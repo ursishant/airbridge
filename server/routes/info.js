@@ -34,11 +34,13 @@ function createInfoRouter(options) {
       (state.pendingApprovalRequests || []).some(r => r.id === devId && r.sessionId === session.sessionId)
     );
 
-    let osDisplay = 'macOS ' + require('os').release();
+    let osDisplay = 'macOS';
     if (isWindows) {
       osDisplay = 'Windows ' + (require('os').release().startsWith('10.0.2') ? '11' : '10');
     } else if (isLinux) {
-      osDisplay = 'Linux ' + require('os').release();
+      osDisplay = 'Linux';
+    } else if (!isMac) {
+      osDisplay = 'Host';
     }
 
     let pendingRequests = state.pendingApprovalRequests || [];
@@ -64,7 +66,7 @@ function createInfoRouter(options) {
       isLinux,
       isHost,
       hostToken: isHost ? BOOT_HOST_SECRET : undefined,
-      downloadsDir: getSanitizedDownloadsDir(),
+      downloadsDir: isHost ? getSanitizedDownloadsDir() : 'Shared Folder',
       connectedCount: getUniqueDevices().length,
       roomSettings: state.roomSettings || {
         roomName: 'AirBridge Room',

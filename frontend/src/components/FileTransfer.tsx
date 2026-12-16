@@ -20,6 +20,7 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
+import { UI_LABELS } from '../constants/terminology';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
@@ -309,9 +310,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
   const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
-  const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
-    .replace(/^\/Users\/[^/]+/, '~')
-    .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~');
+  const vaultPathLabel = (() => {
+    if (!serverInfo?.isHost) {
+      return UI_LABELS.vault.sharedFolder;
+    }
+    const raw = (serverInfo.downloadsDir || '').trim();
+    if (!raw) {
+      return UI_LABELS.vault.sharedFolder;
+    }
+    const normalized = raw
+      .replace(/^\/Users\/[^/]+/, '~')
+      .replace(/^\/home\/[^/]+/, '~')
+      .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~')
+      .replace(/\\/g, '/');
+    if (normalized === '~' || normalized.startsWith('~/')) {
+      return normalized;
+    }
+    if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)) {
+      const segments = normalized.split('/').filter(Boolean);
+      return segments[segments.length - 1] || UI_LABELS.vault.sharedFolder;
+    }
+    return normalized;
+  })();
 
   return (
     <div className="w-full space-y-4">

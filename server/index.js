@@ -89,7 +89,16 @@ function getSanitizedHostname() {
 }
 
 function getSanitizedDownloadsDir() {
-  return UPLOADS_DIR.replace(os.homedir(), '~');
+  const resolvedUploads = path.resolve(UPLOADS_DIR);
+  const resolvedHome = path.resolve(os.homedir());
+  const relToHome = path.relative(resolvedHome, resolvedUploads);
+  if (relToHome === '') {
+    return '~';
+  }
+  if (!relToHome.startsWith('..') && !path.isAbsolute(relToHome)) {
+    return `~/${relToHome.split(path.sep).join('/')}`;
+  }
+  return path.basename(resolvedUploads) || 'Shared Folder';
 }
 
 // IP detection helper with Wi-Fi, Hotspot, USB Tethering & virtual interface filtering
@@ -787,7 +796,7 @@ wss.on('connection', (ws, req) => {
       chatHistory: s.chatHistory.slice(-200),
       clipboardHistory: s.clipboardHistory.slice(-50),
       serverInfo: {
-        downloadsDir: getSanitizedDownloadsDir(),
+        downloadsDir: ws.isHost ? getSanitizedDownloadsDir() : 'Shared Folder',
         hostname: getSanitizedHostname(),
         platform: process.platform,
         isWindows,

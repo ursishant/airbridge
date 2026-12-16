@@ -18,6 +18,7 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
+import { UI_LABELS } from './constants/terminology';
 import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
@@ -559,7 +560,7 @@ export const App: React.FC = () => {
                   Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
                 </h4>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
+                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in {UI_LABELS.security.title} from the {UI_LABELS.topBar.name}.
                 </p>
               </div>
             </div>
@@ -614,7 +615,7 @@ export const App: React.FC = () => {
                     className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
                   >
                     {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
-                    <span>Approve</span>
+                    <span>{UI_LABELS.approval.approve}</span>
                   </button>
                   <button
                     type="button"
@@ -631,7 +632,7 @@ export const App: React.FC = () => {
                     className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
                   >
                     <UserX className="w-3.5 h-3.5" />
-                    <span>Deny</span>
+                    <span>{UI_LABELS.approval.deny}</span>
                   </button>
                 </div>
               </motion.div>
@@ -668,10 +669,10 @@ export const App: React.FC = () => {
           >
             {(
               [
-                { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-                { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-                { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-                { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
+                { id: 'files', label: UI_LABELS.tabs.files, icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
+                { id: 'clipboard', label: UI_LABELS.tabs.clipboard, icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
+                { id: 'chat', label: UI_LABELS.tabs.chat, icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
+                { id: 'tools', label: UI_LABELS.tabs.tools, icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
               ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
             ).map((tab) => {
               const active = activeTab === tab.id;
@@ -766,7 +767,7 @@ export const App: React.FC = () => {
                     title="Toggle automatic clipboard sync"
                   >
                     <span className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-                    <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
+                    <span>{autoClipSync ? UI_LABELS.clipboard.syncOn : UI_LABELS.clipboard.syncOff}</span>
                   </button>
                   {clipboardItems[0] && (
                     <button

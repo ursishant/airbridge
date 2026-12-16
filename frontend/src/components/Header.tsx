@@ -39,6 +39,7 @@ import {
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { UI_LABELS } from '../constants/terminology';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatSecondsCompact } from '../utils/formatDuration';
 
@@ -252,15 +253,15 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
+    { id: 'files', label: UI_LABELS.tabs.files, icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
     {
       id: 'clipboard',
-      label: 'Clipboard',
+      label: UI_LABELS.tabs.clipboard,
       icon: <M3ClipboardIcon className="w-3.5 h-3.5" filled={activeTab === 'clipboard'} />,
       badge: clipboardCount,
     },
-    { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
-    { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
+    { id: 'chat', label: UI_LABELS.tabs.chat, icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
+    { id: 'tools', label: UI_LABELS.tabs.tools, icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
 
   const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
@@ -340,7 +341,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={() => setIsExpanded((p) => !p)}
               className={`apple-press flex items-center gap-2 pr-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
-              title={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
+              title={isExpanded ? UI_LABELS.topBar.collapse : UI_LABELS.topBar.expand}
             >
               <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
                 <AirBridgeEmblem className="w-3.5 h-3.5" />
@@ -425,7 +426,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
-                  title={`Room PIN Active: ${officePin}`}
+                  title={`${UI_LABELS.security.title} PIN Active: ${officePin}`}
                 >
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
                 </button>
@@ -445,8 +446,8 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={() => setIsExpanded((p) => !p)}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
-                aria-label={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
-                title={isExpanded ? 'Collapse' : 'Expand Dynamic Island'}
+                aria-label={isExpanded ? UI_LABELS.topBar.collapse : UI_LABELS.topBar.expand}
+                title={isExpanded ? UI_LABELS.topBar.collapse : UI_LABELS.topBar.expand}
               >
                 <motion.div animate={{ rotate: isExpanded ? 180 : 0 }} transition={{ duration: 0.18 }}>
                   <ChevronDown className="w-3.5 h-3.5" />
@@ -682,7 +683,7 @@ export const Header: React.FC<HeaderProps> = ({
                             }`}
                           >
                             <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
-                            <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
+                            <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : UI_LABELS.security.title}</span>
                           </button>
                         )}
                       </div>

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import type { TabType } from './Header';
+import { UI_LABELS } from '../constants/terminology';
 
 interface CommandItem {
   id: string;
@@ -71,7 +72,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const base: CommandItem[] = [
       {
         id: 'nav-files',
-        label: 'Go to Files & Transfer',
+        label: `Go to ${UI_LABELS.tabs.files}`,
         subtitle: 'File dropzone and shared Vault',
         category: 'Navigation',
         icon: <FolderOpen className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
@@ -79,7 +80,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'nav-clipboard',
-        label: 'Go to Live Clipboard',
+        label: `Go to ${UI_LABELS.tabs.clipboard}`,
         subtitle: 'Cross-device universal clipboard stream',
         category: 'Navigation',
         icon: <Clipboard className="w-4 h-4 text-[#10B981]" />,
@@ -87,7 +88,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'nav-chat',
-        label: 'Go to Peer Chat',
+        label: `Go to ${UI_LABELS.tabs.chat}`,
         subtitle: 'Instant local room messaging & links',
         category: 'Navigation',
         icon: <MessageSquare className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
@@ -95,7 +96,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'nav-tools',
-        label: 'Go to Hardware & Tools',
+        label: `Go to ${UI_LABELS.tabs.tools}`,
         subtitle: 'Device vitals, remote browser & utilities',
         category: 'Navigation',
         icon: <Wrench className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8]" />,
@@ -111,7 +112,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'act-shield',
-        label: 'Configure Office Security & Whitelist',
+        label: UI_LABELS.security.commandLabel,
         subtitle: 'Manage Room PIN & approved peers',
         category: 'Actions',
         icon: <Shield className="w-4 h-4 text-[#10B981]" />,

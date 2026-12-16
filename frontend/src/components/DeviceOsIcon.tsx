@@ -21,10 +21,11 @@ export function normalizeOs(os?: string): NormalizedOs {
 }
 
 /** Return a clean human-readable label for the local server host OS. */
-export function getHostLabel(info?: { os?: string; isWindows?: boolean; isMac?: boolean } | null): string {
-  if (info?.isWindows || (info?.os || '').toLowerCase().includes('win')) return 'Windows';
-  if (info?.isMac || (info?.os || '').toLowerCase().includes('mac')) return 'Mac';
-  if (info?.os) return info.os;
+export function getHostLabel(info?: { os?: string; isWindows?: boolean; isMac?: boolean; isLinux?: boolean } | null): string {
+  const rawOs = (info?.os || '').toLowerCase();
+  if (info?.isWindows || rawOs.includes('win')) return 'Windows';
+  if (info?.isMac || rawOs.includes('mac') || rawOs.includes('darwin')) return 'Mac';
+  if (info?.isLinux || rawOs.includes('linux')) return 'Linux';
   return 'Host';
 }
 

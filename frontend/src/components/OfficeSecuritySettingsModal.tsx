@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { UI_LABELS } from '../constants/terminology';
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -224,7 +225,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               </div>
               <div>
                 <h3 className="font-display text-lg font-black tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
-                  Office Space Security & Isolation
+                  {UI_LABELS.security.title}
                 </h3>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
                   Restricts file transfer to only approved colleagues on your Wi-Fi.
@@ -239,7 +240,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             >
               <div>
                 <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                  Office Room Protection
+                  {UI_LABELS.security.protectionToggle}
                 </h4>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
                   Require 4-digit PIN for unauthorized devices on this Wi-Fi
@@ -250,7 +251,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 checked={localEnabled}
                 onChange={handleToggle}
                 activeColor="bg-[#10B981]"
-                ariaLabel="Toggle Office Room Protection"
+                ariaLabel={`Toggle ${UI_LABELS.security.title}`}
               />
             </div>
 
@@ -409,7 +410,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 ) : (
                                   <UserCheck className="w-3.5 h-3.5" />
                                 )}
-                                <span>Accept</span>
+                                <span>{UI_LABELS.approval.approve}</span>
                               </button>
                               <button
                                 type="button"
@@ -427,7 +428,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 title="Deny access"
                               >
                                 <UserX className="w-3.5 h-3.5" />
-                                <span>Deny</span>
+                                <span>{UI_LABELS.approval.deny}</span>
                               </button>
                             </div>
                           </motion.div>
@@ -525,7 +526,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <span>Public Local Network Mode</span>
                   </p>
                   <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
+                    {(Number(roomSettings?.maxParticipants) || 0) > 0
+                      ? `Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable ${UI_LABELS.security.title} to isolate files to approved devices (up to ${roomSettings?.maxParticipants} ${roomSettings?.maxParticipants === 1 ? 'device' : 'devices'}).`
+                      : `Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable ${UI_LABELS.security.title} to isolate files to approved devices in this room.`}
                   </p>
                 </motion.div>
               )}
