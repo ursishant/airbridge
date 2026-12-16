@@ -34,7 +34,12 @@ function getAppDataDir() {
 function normalizeTargetedFileKey(filePath) {
   if (!filePath || typeof filePath !== 'string') return '';
   const posixRaw = filePath.replace(/\\/g, '/');
-  const normalized = path.posix.normalize(posixRaw).replace(/^\/+/, '').replace(/\/+$/, '');
+  let normalized = path.posix.normalize(posixRaw);
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === '/') start++;
+  while (end > start && normalized[end - 1] === '/') end--;
+  normalized = normalized.slice(start, end);
   if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
     return '';
   }
