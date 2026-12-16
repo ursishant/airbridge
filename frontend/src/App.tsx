@@ -1,4 +1,3 @@
-import { serverUrl } from './utils/serverUrl';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
@@ -18,7 +17,11 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
-import { copyToClipboard } from './utils/clipboard';
+import {
+  copyToClipboard,
+  extractFilesFromClipboardData,
+  isEditableElement,
+} from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
 import { OnTheGoModal } from './components/OnTheGoModal';
@@ -27,12 +30,12 @@ import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettings
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
+import { useVaultFiles } from './hooks/useVaultFiles';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
-import { getAuthHeaders } from './utils/device';
 
 const EMPTY_TRAVERSED_FILES: TraversedFile[] = [];
 
@@ -227,67 +230,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
-  // Window-level Drag & Drop detection
-  useEffect(() => {
-    let dragCounter = 0;
-
-    const handleDragEnter = (e: DragEvent) => {
-      e.preventDefault();
-      dragCounter++;
-      if (e.dataTransfer?.types?.includes('Files')) {
-        setIsGlobalDragging(true);
-      }
-    };
-
-    const handleDragLeave = (e: DragEvent) => {
-      e.preventDefault();
-      dragCounter--;
-      if (dragCounter === 0) {
-        setIsGlobalDragging(false);
-      }
-    };
-
-    const handleDragOver = (e: DragEvent) => {
-      e.preventDefault();
-    };
-
-    const clearGlobalDragging = () => {
-      dragCounter = 0;
-      setIsGlobalDragging(false);
-    };
-
-    const handleDrop = async (e: DragEvent) => {
-      e.preventDefault();
-      if (!e.dataTransfer) return;
-      try {
-        const scanned = await scanDataTransferItems(e.dataTransfer.items);
-        if (scanned.length > 0) {
-          handleGlobalUpload(scanned);
-          return;
-        }
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
-        }
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
-      }
-    };
-
-    window.addEventListener('dragenter', handleDragEnter);
-    window.addEventListener('dragleave', handleDragLeave);
-    window.addEventListener('dragover', handleDragOver);
-    window.addEventListener('drop', clearGlobalDragging, true);
-    window.addEventListener('drop', handleDrop);
-
-    return () => {
-      window.removeEventListener('dragenter', handleDragEnter);
-      window.removeEventListener('dragleave', handleDragLeave);
-      window.removeEventListener('dragover', handleDragOver);
-      window.removeEventListener('drop', clearGlobalDragging, true);
-      window.removeEventListener('drop', handleDrop);
-    };
-  }, [deviceName]);
-
   const executeUpload = useCallback(async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
@@ -374,7 +316,7 @@ export const App: React.FC = () => {
     }
   }, [selectedTargetIds, deviceName, uiPrefs.confettiEnabled, showToast]);
 
-  const handleGlobalUpload = async (
+  const handleGlobalUpload = useCallback(async (
     items: TraversedFile[] | FileList | File[],
     isFromInput = false,
     explicitTargetIds?: string[]
@@ -421,7 +363,127 @@ export const App: React.FC = () => {
     }
 
     await executeUpload(normalized, explicitTargetIds);
-  };
+  }, [executeUpload]);
+
+  // Window-level Drag & Drop detection
+  useEffect(() => {
+    let dragCounter = 0;
+
+    const handleDragEnter = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter++;
+      if (e.dataTransfer?.types?.includes('Files')) {
+        setIsGlobalDragging(true);
+      }
+    };
+
+    const handleDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter--;
+      if (dragCounter === 0) {
+        setIsGlobalDragging(false);
+      }
+    };
+
+    const handleDragOver = (e: DragEvent) => {
+      e.preventDefault();
+    };
+
+    const clearGlobalDragging = () => {
+      dragCounter = 0;
+      setIsGlobalDragging(false);
+    };
+
+    const handleDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      if (!e.dataTransfer) return;
+      try {
+        const scanned = await scanDataTransferItems(e.dataTransfer.items);
+        if (scanned.length > 0) {
+          handleGlobalUpload(scanned);
+          return;
+        }
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
+      }
+    };
+
+    window.addEventListener('dragenter', handleDragEnter);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('drop', clearGlobalDragging, true);
+    window.addEventListener('drop', handleDrop);
+
+    return () => {
+      window.removeEventListener('dragenter', handleDragEnter);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('drop', clearGlobalDragging, true);
+      window.removeEventListener('drop', handleDrop);
+    };
+  }, [deviceName, handleGlobalUpload, showToast]);
+
+  const handleClipboardFilePaste = useCallback((clipboardData: DataTransfer | null): boolean => {
+    const pastedFiles = extractFilesFromClipboardData(clipboardData);
+    if (pastedFiles.length === 0) return false;
+
+    if (isOfficeLocked) {
+      showToast('Room is locked. Unlock to paste and upload files.', 'error');
+      return true;
+    }
+    if (!isConnected) {
+      showToast('Not connected to the room', 'error');
+      return true;
+    }
+    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+      showToast('File uploads are disabled by the room host', 'error');
+      return true;
+    }
+
+    void handleGlobalUpload(pastedFiles);
+    return true;
+  }, [isOfficeLocked, isConnected, serverInfo?.isHost, roomSettings.allowUploads, showToast, handleGlobalUpload]);
+
+  const globalPasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  useEffect(() => {
+    globalPasteHandlerRef.current = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+
+      if (handleClipboardFilePaste(e.clipboardData)) {
+        e.preventDefault();
+        return;
+      }
+
+      if (isEditableElement(e.target)) {
+        return;
+      }
+
+      if (isOfficeLocked || !isConnected) return;
+      if (!serverInfo?.isHost && roomSettings.allowClipboard === false) return;
+
+      const text = e.clipboardData?.getData('text/plain') || e.clipboardData?.getData('text');
+      if (text && text.trim()) {
+        e.preventDefault();
+        if (sendClipboard(text)) {
+          lastSyncedClipRef.current = text;
+        }
+      }
+    };
+  });
+
+  // Window-level Paste detection for screenshots, files, and non-input text sync
+  useEffect(() => {
+    const onWindowPaste = (e: ClipboardEvent) => {
+      globalPasteHandlerRef.current(e);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => {
+      window.removeEventListener('paste', onWindowPaste);
+    };
+  }, []);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -447,21 +509,11 @@ export const App: React.FC = () => {
 
   const cleanDevices = useMemo(() => deduplicateDevices(devices), [devices]);
 
-  const [vaultFilesList, setVaultFilesList] = useState<UploadedFileItem[]>([]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetch(serverUrl('/api/files'), { headers: getAuthHeaders() })
-        .then((r) => r.json())
-        .then((d) => {
-          if (d.files && Array.isArray(d.files)) {
-            setVaultFilesList(d.files);
-          }
-        })
-        .catch(() => { });
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [recentUploadedFiles]);
+  const {
+    files: vaultFilesList,
+    removeFilesOptimistically,
+    refreshFiles: refreshVaultFiles,
+  } = useVaultFiles(recentUploadedFiles);
 
   const handleTabChange = useCallback((tab: TabType) => {
     setActiveTab(tab);
@@ -822,9 +874,17 @@ export const App: React.FC = () => {
                     value={quickPasteDraft}
                     onChange={(e) => setQuickPasteDraft(e.target.value)}
                     onPaste={(e) => {
+                      if (handleClipboardFilePaste(e.clipboardData)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
+                        return;
+                      }
                       const pasted = e.clipboardData?.getData('text');
                       if (pasted && pasted.trim()) {
                         e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
                         if (sendClipboard(pasted)) {
                           lastSyncedClipRef.current = pasted;
                           setQuickPasteDraft('');
@@ -844,7 +904,7 @@ export const App: React.FC = () => {
                     placeholder={
                       clipboardItems[0]
                         ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
-                        : 'Paste or type here to instant-sync to other device...'
+                        : 'Paste text, screenshots, or files to instant-sync...'
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
                   />
@@ -875,7 +935,9 @@ export const App: React.FC = () => {
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
-              recentFiles={recentUploadedFiles}
+              files={vaultFilesList}
+              onOptimisticRemove={removeFilesOptimistically}
+              onRefreshFiles={refreshVaultFiles}
               transferTimings={transferTimings}
               onRecordTiming={handleRecordTiming}
               showToast={showToast}
@@ -893,11 +955,13 @@ export const App: React.FC = () => {
             <UniversalClipboard
               items={clipboardItems}
               onSendClipboard={sendClipboard}
+              onPasteFiles={handleClipboardFilePaste}
               onClearClipboard={clearClipboard}
               isAndroid={isAndroid}
               isMac={isMac}
               isWindows={isWindows}
               hostLabel={getHostLabel(serverInfo)}
+              isHost={Boolean(serverInfo?.isHost)}
               showToast={showToast}
             />
           </motion.div>
@@ -916,6 +980,7 @@ export const App: React.FC = () => {
               deviceName={deviceName}
               chatMessages={chatMessages}
               onSendMessage={sendChatMessage}
+              onPasteFiles={handleClipboardFilePaste}
               onRingDevice={ringDevice}
               onClearChat={clearChat}
               showToast={showToast}
@@ -961,6 +1026,7 @@ export const App: React.FC = () => {
 
       <OfficeLockModal
         isOpen={isOfficeLocked}
+        isConnected={isConnected}
         onVerifyPin={verifyAndSetOfficePin}
         showToast={showToast}
         serverInfo={serverInfo}
