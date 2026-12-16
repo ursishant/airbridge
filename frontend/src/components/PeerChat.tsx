@@ -2,7 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
-import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ChatMessage, ServerInfo, ConnectionState } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
@@ -22,6 +22,8 @@ interface PeerChatProps {
   isAndroid: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
+  isConnected?: boolean;
+  connectionState?: ConnectionState;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = ({
@@ -36,6 +38,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   isMac,
   isWindows = false,
   serverInfo,
+  isConnected = true,
+  connectionState,
 }) => {
   const [inputText, setInputText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -48,12 +52,34 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages]);
 
+  const effectiveConnectionState: ConnectionState =
+    connectionState ?? (isConnected ? 'connected' : 'reconnecting');
+  const isSocketConnected = effectiveConnectionState === 'connected';
+
   const peerDevice =
     devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) || null;
 
-  const isPeerOnline = !!peerDevice;
+  const isPeerOnline = isSocketConnected && !!peerDevice;
   const peerOs = peerDevice?.os || (isMac || isWindows ? 'Android' : hostLabel);
   const peerDisplayName = peerDevice ? peerDevice.name : isMac || isWindows ? 'Peer Device' : `${hostLabel} Host`;
+
+  const peerStatusLabel = !isSocketConnected
+    ? effectiveConnectionState === 'kicked'
+      ? 'Removed from room'
+      : effectiveConnectionState === 'room_full'
+      ? 'Room full'
+      : effectiveConnectionState === 'offline'
+      ? 'Offline'
+      : 'Offline · Reconnecting'
+    : isPeerOnline
+    ? 'Online · Direct LAN'
+    : 'Waiting for peer';
+
+  const peerDotClass = isPeerOnline
+    ? 'bg-emerald-500'
+    : effectiveConnectionState === 'kicked'
+    ? 'bg-rose-500'
+    : 'bg-amber-400';
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -115,9 +141,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 <DeviceOsIcon os={peerOs} className="w-5 h-5" active={isPeerOnline} />
               </div>
               <span
-                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 ${
-                  isPeerOnline ? 'bg-emerald-500' : 'bg-amber-400'
-                }`}
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 ${peerDotClass}`}
                 style={{ borderColor: 'var(--surface)' }}
               />
             </div>
@@ -127,7 +151,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 {peerDisplayName}
               </h3>
               <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                {isPeerOnline ? 'Online · Direct LAN' : 'Waiting for peer'}
+                {peerStatusLabel}
               </p>
             </div>
           </div>

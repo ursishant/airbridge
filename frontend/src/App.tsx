@@ -2,7 +2,7 @@ import { serverUrl } from './utils/serverUrl';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, WifiOff } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -38,6 +38,7 @@ export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const {
     isConnected,
+    connectionState,
     devices,
     myDeviceId,
     deviceName,
@@ -45,6 +46,7 @@ export const App: React.FC = () => {
     serverInfo,
     roomSettings,
     roomFullInfo,
+    kickedInfo,
     updateRoomSettings,
     kickDevice,
     retryConnection,
@@ -100,6 +102,18 @@ export const App: React.FC = () => {
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [reconnectingGraceExpired, setReconnectingGraceExpired] = useState(false);
+
+  useEffect(() => {
+    if (connectionState !== 'reconnecting') return;
+    const timer = setTimeout(() => setReconnectingGraceExpired(true), 4000);
+    return () => {
+      clearTimeout(timer);
+      setReconnectingGraceExpired(false);
+    };
+  }, [connectionState]);
+
+  const showReconnectingBanner = connectionState === 'reconnecting' && reconnectingGraceExpired;
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
     try {
@@ -508,6 +522,7 @@ export const App: React.FC = () => {
       {/* Floating Apple Dynamic Island */}
       <Header
         isConnected={isConnected}
+        connectionState={connectionState}
         devices={cleanDevices}
         myDeviceId={myDeviceId}
         serverInfo={serverInfo}
@@ -549,23 +564,73 @@ export const App: React.FC = () => {
       <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6">
         {/* Room Full Capacity Notice */}
         {roomFullInfo && (
-          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40">
+          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40" role="status">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
                 <Users className="w-5 h-5" />
               </div>
               <div className="min-w-0">
                 <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
+                  {roomFullInfo.maxParticipants > 0
+                    ? `Room Capacity Reached (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
+                    : 'Room Capacity Reached'}
                 </h4>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
+                  {roomFullInfo.maxParticipants > 0
+                    ? `This AirBridge room is currently limited to ${roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.`
+                    : 'This AirBridge room is currently full. Ask the host to raise the limit in Dynamic Island.'}
                 </p>
               </div>
             </div>
-            <button onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
+            <button type="button" onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Retry</span>
+            </button>
+          </div>
+        )}
+        {/* Removed by Host Recovery Banner */}
+        {!roomFullInfo && (connectionState === 'kicked' || kickedInfo) && (
+          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40" role="alert">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+                <UserX className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Removed from Room
+                </h4>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  The host removed this device from the room. Reconnect if you have been invited back.
+                </p>
+              </div>
+            </div>
+            <button type="button" onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reconnect</span>
+            </button>
+          </div>
+        )}
+        {/* Persistent Offline / Reconnecting Recovery Banner */}
+        {!roomFullInfo && !kickedInfo && connectionState !== 'kicked' && (connectionState === 'offline' || (connectionState === 'reconnecting' && showReconnectingBanner)) && (
+          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40" role="status">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+                <WifiOff className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {connectionState === 'offline' ? 'Connection Offline' : 'Reconnecting to Room'}
+                </h4>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {connectionState === 'offline'
+                    ? 'Your device appears to be offline. Check your Wi-Fi or hotspot connection and try reconnecting.'
+                    : 'Unable to reach the AirBridge host right now. Check that both devices are on the same network.'}
+                </p>
+              </div>
+            </div>
+            <button type="button" onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reconnect</span>
             </button>
           </div>
         )}
@@ -897,6 +962,8 @@ export const App: React.FC = () => {
               isAndroid={isAndroid}
               isWindows={isWindows}
               serverInfo={serverInfo}
+              isConnected={isConnected}
+              connectionState={connectionState}
             />
           </motion.div>
         )}

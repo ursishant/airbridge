@@ -24,7 +24,7 @@ import {
   Plus,
   Lock,
 } from 'lucide-react';
-import type { ConnectedDevice, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ServerInfo, ClipboardItem, RoomSettings, ConnectionState } from '../hooks/useWebSocket';
 import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
@@ -62,6 +62,7 @@ export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; 
 
 interface HeaderProps {
   isConnected: boolean;
+  connectionState?: ConnectionState;
   devices: ConnectedDevice[];
   myDeviceId?: string;
   serverInfo: ServerInfo | null;
@@ -101,6 +102,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
+  connectionState,
   devices,
   myDeviceId = '',
   serverInfo,
@@ -267,13 +269,41 @@ export const Header: React.FC<HeaderProps> = ({
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
 
-  const statusText = !isConnected
-    ? (window.location.protocol === 'chrome-extension:' ? 'Offline' : '...')
-    : maxLimit > 0
-    ? `${totalOnline}/${maxLimit}`
-    : otherDevices.length > 0
-    ? `${totalOnline}`
-    : 'Ready';
+  const effectiveConnectionState: ConnectionState =
+    connectionState ?? (isConnected ? 'connected' : 'reconnecting');
+
+  const statusText =
+    effectiveConnectionState === 'connected'
+      ? maxLimit > 0
+        ? `${totalOnline}/${maxLimit}`
+        : otherDevices.length > 0
+        ? `${totalOnline}`
+        : 'Ready'
+      : effectiveConnectionState === 'kicked'
+      ? 'Removed'
+      : effectiveConnectionState === 'room_full'
+      ? 'Room Full'
+      : effectiveConnectionState === 'offline'
+      ? 'Offline'
+      : 'Reconnecting';
+
+  const statusDotClass =
+    effectiveConnectionState === 'connected'
+      ? maxLimit > 0 && totalOnline >= maxLimit
+        ? 'bg-amber-400'
+        : 'bg-emerald-500'
+      : effectiveConnectionState === 'kicked'
+      ? 'bg-rose-500'
+      : effectiveConnectionState === 'reconnecting'
+      ? 'bg-amber-400 animate-pulse'
+      : 'bg-amber-400';
+
+  const statusTextClass =
+    effectiveConnectionState === 'connected'
+      ? 'text-emerald-500 font-semibold'
+      : effectiveConnectionState === 'kicked'
+      ? 'text-rose-500 font-semibold'
+      : 'text-amber-500 font-semibold';
 
   // Theme-adaptive Dynamic Island tokens (Light surface in Light Mode, Obsidian in Dark Mode)
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
@@ -349,16 +379,8 @@ export const Header: React.FC<HeaderProps> = ({
                 {brandTitle}
               </span>
               <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${islandSoftBg}`}>
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    !isConnected
-                      ? 'bg-amber-400'
-                      : maxLimit > 0 && totalOnline >= maxLimit
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-500'
-                  }`}
-                />
-                <span className={isConnected ? 'text-emerald-500 font-semibold' : 'text-amber-500'}>
+                <span className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />
+                <span className={statusTextClass}>
                   {statusText}
                 </span>
               </span>
