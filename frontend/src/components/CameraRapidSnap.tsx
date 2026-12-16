@@ -1,8 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { RefreshCw, X, Sparkles } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { M3CameraIcon, M3SendIcon } from './M3Icons';
 import { getAuthHeaders } from '../utils/device';
 
@@ -54,12 +52,16 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       });
 
       if (res.ok) {
-        confetti({
-          particleCount: 40,
-          spread: 60,
-          origin: { y: 0.7 },
-          colors: ['#10B981', '#3B82F6', '#60A5FA'],
-        });
+        import('canvas-confetti')
+          .then(({ default: confetti }) => {
+            confetti({
+              particleCount: 40,
+              spread: 60,
+              origin: { y: 0.7 },
+              colors: ['#10B981', '#3B82F6', '#60A5FA'],
+            });
+          })
+          .catch(() => {});
         showToast('Photo beamed straight to your Host Vault');
         setPhotoData(null);
         setNote('');
@@ -74,27 +76,19 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
     }
   };
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div 
-          key="snap-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div 
-            key="snap-modal"
-            initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
-            animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-md p-6 sm:p-7 transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      key="snap-backdrop"
+      className="ab-fade-in bento-modal-backdrop z-50 flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        key="snap-modal"
+        className="ab-modal-in bento-modal max-w-md p-6 sm:p-7 transition-colors"
+        onClick={(e) => e.stopPropagation()}
+      >
             {/* Close Button */}
             <button
               onClick={onClose}
@@ -186,9 +180,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                 </p>
               </div>
             )}
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          </div>
+    </div>
   );
 };

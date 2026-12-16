@@ -1,6 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
   Download,
@@ -168,26 +167,19 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
   const mediaUrl = file ? buildRawMediaUrl(file.path) : '';
 
+  if (!file) return null;
+
   return (
-    <AnimatePresence>
-      {file && (
-        <motion.div
-          key="quicklook-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-2xl flex flex-col items-center justify-center p-3 sm:p-6"
-        >
-          {/* Top HUD Bar */}
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
-          >
+    <div
+      key="quicklook-backdrop"
+      onClick={onClose}
+      className="ab-fade-in fixed inset-0 z-50 bg-black/85 backdrop-blur-2xl flex flex-col items-center justify-center p-3 sm:p-6"
+    >
+      {/* Top HUD Bar */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ab-fade-down w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
+      >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
                 {kind === 'image' && <ImageIcon className="w-4 h-4" />}
@@ -245,7 +237,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-          </motion.div>
+          </div>
 
           {/* Main Stage + Prev/Next Chevrons */}
           <div
@@ -262,12 +254,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
 
-            <motion.div
+            <div
               key={file.name}
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
+              className="ab-pop-in w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
                 <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
@@ -334,7 +323,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   )}
                 </div>
               )}
-            </motion.div>
+            </div>
 
             {nextFile && (
               <button
@@ -346,8 +335,6 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
           </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </div>
   );
 };

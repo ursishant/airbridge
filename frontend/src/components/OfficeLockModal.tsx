@@ -1,6 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
@@ -91,25 +90,17 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     }
   };
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="office-lock-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090C12]/75 backdrop-blur-xl"
-        >
-          <motion.div
-            key="office-lock-card"
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-sm p-6 sm:p-7"
-          >
+    <div
+      key="office-lock-backdrop"
+      className="ab-fade-in fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090C12]/75 backdrop-blur-xl"
+    >
+      <div
+        key="office-lock-card"
+        className="ab-modal-in bento-modal max-w-sm p-6 sm:p-7"
+      >
             {isWaitingApproval ? (
               /* State 2: Waiting for Host Approval */
               <div className="flex flex-col items-center text-center space-y-4">
@@ -214,9 +205,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 Protected local LAN connection. No internet cloud transfer.
               </p>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 };

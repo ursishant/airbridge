@@ -1,5 +1,4 @@
 import React, { useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { FolderUp, Upload, Clock } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
@@ -175,15 +174,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         style={{ border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}` }}
       >
         {/* Upload Progress Overlay */}
-        <AnimatePresence>
-          {isUploading && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 z-10 rounded-2xl flex flex-col items-center justify-center gap-3"
-              style={{ background: 'var(--surface)' }}
-            >
+        {isUploading && (
+          <div
+            className="ab-fade-in absolute inset-0 z-10 rounded-2xl flex flex-col items-center justify-center gap-3"
+            style={{ background: 'var(--surface)' }}
+          >
               <div className="relative w-16 h-16">
                 <svg className="w-16 h-16 -rotate-90">
                   <circle cx="32" cy="32" r="28" stroke="var(--border)" strokeWidth="3" fill="none" />
@@ -225,9 +220,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   )}
                 </div>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
+        )}
 
         <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div

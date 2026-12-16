@@ -1,6 +1,5 @@
 import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
@@ -55,18 +54,12 @@ const LuxuryToggle: React.FC<LuxuryToggleProps> = ({
         checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
       } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
     >
-      <motion.span
-        animate={{
-          x: checked ? (isPressed ? 17 : 20) : 0,
+      <span
+        style={{
+          transform: `translateX(${checked ? (isPressed ? 17 : 20) : 0}px)`,
           width: isPressed ? 27 : 24,
         }}
-        transition={{
-          type: 'spring',
-          stiffness: 700,
-          damping: 35,
-          mass: 0.8,
-        }}
-        className="pointer-events-none block h-[24px] rounded-full bg-white shadow-[0_2px_5px_rgba(0,0,0,0.18),0_1px_1px_rgba(0,0,0,0.1)] ring-0.5 ring-black/[0.04]"
+        className="pointer-events-none block h-[24px] rounded-full bg-white shadow-[0_2px_5px_rgba(0,0,0,0.18),0_1px_1px_rgba(0,0,0,0.1)] ring-0.5 ring-black/[0.04] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]"
       />
     </button>
   );
@@ -187,27 +180,19 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="office-security-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div
-            key="office-security-modal"
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 6 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-7"
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      key="office-security-backdrop"
+      className="ab-fade-in bento-modal-backdrop z-50 flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        key="office-security-modal"
+        className="ab-modal-in bento-modal max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-7"
+        onClick={(e) => e.stopPropagation()}
+      >
             {/* Close Button */}
             <button
               onClick={onClose}
@@ -313,73 +298,56 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             )}
 
             {/* Strict Device Approval Gate (5-people group isolation) */}
-            <AnimatePresence initial={false}>
-              {localEnabled && (
-                <motion.div
-                  key="whitelist-gate-card"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                  className="overflow-hidden"
+            {localEnabled && (
+              <div
+                key="whitelist-gate-card"
+                className="ab-fade-down overflow-hidden"
+              >
+                <div
+                  onClick={handleToggleRequireApproval}
+                  className="bento-card rounded-2xl p-4 flex items-center justify-between gap-3 mb-3 border border-black/[0.06] dark:border-white/[0.08] cursor-pointer hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150"
                 >
-                  <div 
-                    onClick={handleToggleRequireApproval}
-                    className="bento-card rounded-2xl p-4 flex items-center justify-between gap-3 mb-3 border border-black/[0.06] dark:border-white/[0.08] cursor-pointer hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150"
-                  >
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white flex items-center gap-1.5">
-                        <Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
-                        <span>Host Approval Whitelist</span>
-                      </h4>
-                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                        Colleagues must be manually approved by you before they can view or download files.
-                      </p>
-                    </div>
-
-                    <LuxuryToggle
-                      checked={localRequireApproval}
-                      onChange={handleToggleRequireApproval}
-                      activeColor="bg-[#0071E3]"
-                      ariaLabel="Toggle Host Approval Whitelist"
-                    />
+                  <div>
+                    <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
+                      <span>Host Approval Whitelist</span>
+                    </h4>
+                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                      Colleagues must be manually approved by you before they can view or download files.
+                    </p>
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+
+                  <LuxuryToggle
+                    checked={localRequireApproval}
+                    onChange={handleToggleRequireApproval}
+                    activeColor="bg-[#0071E3]"
+                    ariaLabel="Toggle Host Approval Whitelist"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Pending Requests Section (Live Host Gate) */}
-            <AnimatePresence>
-              {pendingRequests.length > 0 && onApproveDevice && (
-                <motion.div
-                  key="pending-requests-container"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                  className="mb-4 overflow-hidden"
-                >
-                  <div className="p-4 rounded-2xl bg-[#0071E3]/10 dark:bg-[#0071E3]/15 border border-[#0071E3]/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#0071E3] dark:text-[#38BDF8]">
-                        Pending Connection Requests ({pendingRequests.length})
-                      </span>
-                      <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                        Awaiting Host Approval
-                      </span>
-                    </div>
-                    <div className="space-y-2">
-                      <AnimatePresence mode="popLayout">
-                        {pendingRequests.map((req: any) => (
-                          <motion.div
-                            key={req.id}
-                            layout
-                            initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.92, height: 0, marginBottom: 0, padding: 0 }}
-                            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                            className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2"
-                          >
+            {pendingRequests.length > 0 && onApproveDevice && (
+              <div
+                key="pending-requests-container"
+                className="ab-fade-down mb-4 overflow-hidden"
+              >
+                <div className="p-4 rounded-2xl bg-[#0071E3]/10 dark:bg-[#0071E3]/15 border border-[#0071E3]/30 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#0071E3] dark:text-[#38BDF8]">
+                      Pending Connection Requests ({pendingRequests.length})
+                    </span>
+                    <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                      Awaiting Host Approval
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {pendingRequests.map((req: any) => (
+                      <div
+                        key={req.id}
+                        className="ab-fade-down flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2 transition-all duration-200"
+                      >
                             <div className="min-w-0 flex-1">
                               <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
                                 {req.name}
@@ -430,45 +398,32 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 <span>Deny</span>
                               </button>
                             </div>
-                          </motion.div>
-                        ))}
-                      </AnimatePresence>
-                    </div>
+                      </div>
+                    ))}
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                </div>
+              </div>
+            )}
 
             {/* Approved Devices Count */}
-            <AnimatePresence>
-              {localEnabled && localRequireApproval && (
-                <motion.div
-                  key="approved-devices-count"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="overflow-hidden mb-3"
-                >
-                  <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-between">
-                    <span>Approved Colleagues:</span>
-                    <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} devices</span>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {localEnabled && localRequireApproval && (
+              <div
+                key="approved-devices-count"
+                className="ab-fade-in overflow-hidden mb-3"
+              >
+                <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-between">
+                  <span>Approved Colleagues:</span>
+                  <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} devices</span>
+                </div>
+              </div>
+            )}
 
             {/* PIN Card / Public Mode (Smooth Cross-fade) */}
-            <AnimatePresence mode="wait">
-              {localEnabled ? (
-                <motion.div
-                  key="pin-card-section"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-3"
-                >
+            {localEnabled ? (
+              <div
+                key="pin-card-section"
+                className="ab-fade-up space-y-3"
+              >
                   <div className="p-4 rounded-2xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.06] space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
@@ -510,26 +465,21 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
                     <span>{copiedLink ? 'Link Copied to Clipboard' : 'Copy Quick Join Link (Auto-PIN)'}</span>
                   </button>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="public-mode-section"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="p-4 rounded-2xl bg-[#FFFBEB] dark:bg-[#78350F]/20 border border-[#F59E0B]/30 text-[#92400E] dark:text-[#FCD34D] text-xs space-y-1"
-                >
-                  <p className="font-bold flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>Public Local Network Mode</span>
-                  </p>
-                  <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
-                  </p>
-                </motion.div>
-              )}
-            </AnimatePresence>
+              </div>
+            ) : (
+              <div
+                key="public-mode-section"
+                className="ab-fade-up p-4 rounded-2xl bg-[#FFFBEB] dark:bg-[#78350F]/20 border border-[#F59E0B]/30 text-[#92400E] dark:text-[#FCD34D] text-xs space-y-1"
+              >
+                <p className="font-bold flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>Public Local Network Mode</span>
+                </p>
+                <p className="text-[11px] leading-relaxed">
+                  Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
+                </p>
+              </div>
+            )}
 
             {/* Explanatory footer */}
             <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
@@ -537,9 +487,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
               </p>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 };

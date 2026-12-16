@@ -1,6 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
@@ -145,18 +144,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           </div>
         ) : (
           <div className="space-y-2.5">
-            <AnimatePresence>
-              {items.map((item) => {
-                const isCopied = copiedId === item.id;
-                return (
-                  <motion.div
-                    key={item.id}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.14 }}
-                    className="ab-card-flush p-4 space-y-3"
-                  >
+            {items.map((item) => {
+              const isCopied = copiedId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="ab-fade-up ab-card-flush p-4 space-y-3"
+                >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
                         <DeviceOsIcon os={item.from} className="w-3.5 h-3.5 shrink-0" active />
@@ -208,10 +202,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         </button>
                       )}
                     </div>
-                  </motion.div>
-                );
-              })}
-            </AnimatePresence>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

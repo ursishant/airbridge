@@ -1,5 +1,4 @@
 import React, { useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { X, ShieldCheck } from 'lucide-react';
 import type { TraversedFile } from '../utils/folderUpload';
 import { M3FolderIcon, M3AirDropIcon } from './M3Icons';
@@ -43,29 +42,21 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, files, onConfirm, onClose]);
 
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-x-hidden overflow-y-auto">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={onClose}
-            className="ab-modal-backdrop"
-          />
+  if (!isOpen) return null;
 
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-            className="ab-modal max-w-md p-6 overflow-hidden"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="folder-transfer-title"
-          >
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-x-hidden overflow-y-auto">
+      <div
+        onClick={onClose}
+        className="ab-fade-in ab-modal-backdrop"
+      />
+
+      <div
+        className="ab-modal-in ab-modal max-w-md p-6 overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="folder-transfer-title"
+      >
             <button
               onClick={onClose}
               className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors"
@@ -154,9 +145,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                 <span>Send {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}</span>
               </button>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 };

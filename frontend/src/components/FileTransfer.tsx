@@ -1,6 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
   Trash2,
@@ -371,11 +370,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 title="List view"
               >
                 {viewMode === 'table' && (
-                  <motion.div
-                    layoutId="vaultViewModePill"
-                    className="absolute inset-0 rounded-md"
+                  <div
+                    className="ab-pop-in absolute inset-0 rounded-md transition-all duration-150"
                     style={{ background: 'var(--surface)' }}
-                    transition={{ type: 'spring', stiffness: 520, damping: 36 }}
                   />
                 )}
                 <List className="w-3.5 h-3.5 relative z-10" />
@@ -389,11 +386,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 title="Grid view"
               >
                 {viewMode === 'grid' && (
-                  <motion.div
-                    layoutId="vaultViewModePill"
-                    className="absolute inset-0 rounded-md"
+                  <div
+                    className="ab-pop-in absolute inset-0 rounded-md transition-all duration-150"
                     style={{ background: 'var(--surface)' }}
-                    transition={{ type: 'spring', stiffness: 520, damping: 36 }}
                   />
                 )}
                 <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
@@ -431,11 +426,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 >
                   {tab.label}
                   {active && (
-                    <motion.div
-                      layoutId="vaultFilterUnderline"
-                      className="absolute bottom-0 inset-x-0 h-0.5 rounded-full"
+                    <div
+                      className="ab-fade-in absolute bottom-0 inset-x-0 h-0.5 rounded-full transition-all duration-150"
                       style={{ background: 'var(--text-primary)' }}
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
                     />
                   )}
                 </button>
@@ -460,14 +453,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* Contextual Bulk Action Bar */}
-      <AnimatePresence>
       {selectedFiles.size > 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -6 }}
-          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl"
+        <div
+          className="ab-fade-down flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl"
           style={{ background: 'var(--accent-soft)', border: '1px solid var(--border)' }}
         >
           <button
@@ -496,9 +484,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <span>Delete ({selectedFiles.size})</span>
             </button>
           </div>
-        </motion.div>
+        </div>
       )}
-      </AnimatePresence>
 
       {/* Active Download Progress Banner (always visible on mobile & desktop) */}
       {downloadingName && (

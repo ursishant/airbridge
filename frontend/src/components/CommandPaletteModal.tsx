@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
   FolderOpen,
@@ -188,27 +187,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, items, activeIndex, onClose]);
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="cmdk-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 bg-[#090C12]/65 backdrop-blur-xl flex items-start justify-center pt-[14vh] px-4"
-        >
-          <motion.div
-            key="cmdk-dialog"
-            initial={{ opacity: 0, scale: 0.96, y: -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -6 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            onClick={(e) => e.stopPropagation()}
-            className="bento-modal max-w-lg overflow-hidden"
-          >
+    <div
+      key="cmdk-backdrop"
+      onClick={onClose}
+      className="ab-fade-in fixed inset-0 z-50 bg-[#090C12]/65 backdrop-blur-xl flex items-start justify-center pt-[14vh] px-4"
+    >
+      <div
+        key="cmdk-dialog"
+        onClick={(e) => e.stopPropagation()}
+        className="ab-modal-cmdk bento-modal max-w-lg overflow-hidden"
+      >
             <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/[0.06] dark:border-white/[0.08]">
               <Search className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" />
               <input
@@ -275,9 +266,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 })
               )}
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          </div>
+    </div>
   );
 };

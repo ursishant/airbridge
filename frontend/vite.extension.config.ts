@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig({
+  base: '/assets/',
   plugins: [react()],
   publicDir: false,
   build: {
@@ -11,6 +12,7 @@ export default defineConfig({
       input: 'src/main.tsx',
       output: {
         entryFileNames: 'dashboard.js',
+        chunkFileNames: '[name]-[hash].js',
         assetFileNames: (asset) =>
           asset.names.some(name => name.endsWith('.css')) ? 'dashboard.css' : '[name]-[hash][extname]',
       },

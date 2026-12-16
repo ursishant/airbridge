@@ -1,6 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
@@ -192,19 +191,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               </div>
             </div>
           ) : (
-            <AnimatePresence initial={false}>
+            <>
               {chatMessages.map((msg, idx) => {
                 const isMine = msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
                 const detectedUrl = extractUrl(msg.text);
                 const isCopied = copiedId === msg.id;
 
                 return (
-                  <motion.div
+                  <div
                     key={msg.id || idx}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.14 }}
-                    className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
+                    className={`ab-fade-up flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
                   >
                     {!isMine && (
                       <div
@@ -283,10 +279,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         </div>
                       </div>
                     </div>
-                  </motion.div>
+                  </div>
                 );
               })}
-            </AnimatePresence>
+            </>
           )}
           <div ref={messagesEndRef} />
         </div>

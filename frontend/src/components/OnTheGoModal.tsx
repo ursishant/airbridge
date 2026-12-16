@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, 
   Smartphone, 
@@ -27,27 +26,19 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'install' | 'hotspot' | 'usb'>('install');
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div 
-          key="onthego-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div 
-            key="onthego-modal"
-            initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
-            animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-xl p-6 sm:p-7 max-h-[90vh] overflow-y-auto transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      key="onthego-backdrop"
+      className="ab-fade-in bento-modal-backdrop z-50 flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        key="onthego-modal"
+        className="ab-modal-in bento-modal max-w-xl p-6 sm:p-7 max-h-[90vh] overflow-y-auto transition-colors"
+        onClick={(e) => e.stopPropagation()}
+      >
             {/* Close Button */}
             <button
               onClick={onClose}
@@ -110,16 +101,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             </div>
 
             {/* Sub Tab Views */}
-            <AnimatePresence mode="wait">
-              {activeSubTab === 'install' && (
-                <motion.div 
-                  key="install-view"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="space-y-4"
-                >
+            {activeSubTab === 'install' && (
+              <div
+                key="install-view"
+                className="ab-fade-in space-y-4"
+              >
                   {/* Android Card */}
                   <div className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] space-y-3">
                     <div className="flex items-center justify-between">
@@ -183,18 +169,14 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <p>2. Drag it into your <strong>/Applications</strong> folder or Dock for 1-click launch anytime.</p>
                     </div>
                   </div>
-                </motion.div>
-              )}
+              </div>
+            )}
 
-              {activeSubTab === 'hotspot' && (
-                <motion.div 
-                  key="hotspot-view"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="space-y-4"
-                >
+            {activeSubTab === 'hotspot' && (
+              <div
+                key="hotspot-view"
+                className="ab-fade-in space-y-4"
+              >
                   <div className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]">
                     <div className="flex items-center gap-2 font-bold text-sm text-[#0F1115] dark:text-[#F3F4F6]">
                       <Radio className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
@@ -213,18 +195,14 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       </div>
                     </div>
                   </div>
-                </motion.div>
-              )}
+              </div>
+            )}
 
-              {activeSubTab === 'usb' && (
-                <motion.div 
-                  key="usb-view"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="space-y-4"
-                >
+            {activeSubTab === 'usb' && (
+              <div
+                key="usb-view"
+                className="ab-fade-in space-y-4"
+              >
                   <div className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]">
                     <div className="flex items-center gap-2 font-bold text-sm text-[#8B5CF6] dark:text-[#A78BFA]">
                       <Cable className="w-4 h-4 text-[#8B5CF6] dark:text-[#A78BFA]" />
@@ -241,9 +219,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <p>3. macOS instantly establishes a direct hardware network link at up to 10 Gbps speeds!</p>
                     </div>
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+              </div>
+            )}
 
             {/* Done Button */}
             <button
@@ -252,9 +229,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             >
               Got it
             </button>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 };

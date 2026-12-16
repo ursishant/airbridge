@@ -194,8 +194,10 @@ button, [role="button"], a {
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 }
@@ -208,4 +210,112 @@ button, [role="button"], a {
 .animate-eq-bar {
   transform-origin: bottom;
   animation: eq-bar 1.1s ease-in-out infinite;
+}
+
+/* ── Lightweight CSS Transition & Keyframe Utilities (replaces framer-motion) ── */
+@keyframes ab-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ab-fade-up {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ab-fade-down {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ab-modal-in {
+  from { opacity: 0; transform: scale(0.96) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes ab-modal-cmdk {
+  from { opacity: 0; transform: scale(0.96) translateY(-8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes ab-island-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ab-pop-in {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes ab-blur-reveal {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+    transform: translateY(var(--blur-y, 4px)) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ab-ring-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+@keyframes ab-portal-ring-outer {
+  0%, 100% { transform: scale(1); opacity: 0.15; }
+  50% { transform: scale(1.15); opacity: 0.35; }
+}
+
+@keyframes ab-portal-ring-inner {
+  0%, 100% { transform: scale(1); opacity: 0.25; }
+  50% { transform: scale(1.08); opacity: 0.5; }
+}
+
+.ab-fade-in {
+  animation: ab-fade-in 160ms var(--ease-out) both;
+}
+
+.ab-fade-up {
+  animation: ab-fade-up 150ms var(--ease-out) both;
+}
+
+.ab-fade-down {
+  animation: ab-fade-down 180ms var(--ease-out) both;
+}
+
+.ab-modal-in {
+  animation: ab-modal-in 200ms var(--ease-out) both;
+}
+
+.ab-modal-cmdk {
+  animation: ab-modal-cmdk 160ms var(--ease-out) both;
+}
+
+.ab-island-in {
+  animation: ab-island-in 200ms var(--ease-out) both;
+}
+
+.ab-pop-in {
+  animation: ab-pop-in 160ms var(--ease-out) both;
+}
+
+.ab-blur-reveal {
+  animation: ab-blur-reveal var(--blur-duration, 200ms) var(--ease-out) var(--blur-delay, 0ms) both;
+}
+
+.ab-ring-pulse {
+  animation: ab-ring-pulse 1.2s ease-in-out infinite;
+}
+
+.ab-portal-ring-outer {
+  animation: ab-portal-ring-outer 2.4s ease-in-out infinite;
+}
+
+.ab-portal-ring-inner {
+  animation: ab-portal-ring-inner 1.8s ease-in-out 100ms infinite;
 }
