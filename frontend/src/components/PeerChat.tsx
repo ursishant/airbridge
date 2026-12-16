@@ -132,10 +132,11 @@ interface ChatComposerHandle {
 
 interface ChatComposerProps {
   onSendMessage: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
 }
 
 const ChatComposer = React.memo(
-  forwardRef<ChatComposerHandle, ChatComposerProps>(({ onSendMessage }, ref) => {
+  forwardRef<ChatComposerHandle, ChatComposerProps>(({ onSendMessage, onPasteFiles }, ref) => {
     const [inputText, setInputText] = useState('');
 
     useImperativeHandle(
@@ -159,7 +160,14 @@ const ChatComposer = React.memo(
             type="text"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Message, link, or snippet..."
+            onPaste={(e) => {
+              if (onPasteFiles?.(e.clipboardData)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+              }
+            }}
+            placeholder="Message, link, or paste a screenshot..."
             className="ab-input flex-1 h-10 px-3.5 text-sm"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -189,6 +197,7 @@ interface PeerChatProps {
   deviceName: string;
   chatMessages: ChatMessage[];
   onSendMessage: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onClearChat?: () => void;
   showToast: (msg: string) => void;
@@ -204,6 +213,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   deviceName,
   chatMessages,
   onSendMessage,
+  onPasteFiles,
   onRingDevice,
   onClearChat,
   showToast,
@@ -218,6 +228,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
+  const isHost = Boolean(serverInfo?.isHost);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -230,7 +241,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, []);
 
   const normalizedDeviceName = deviceName.toLowerCase();
-  const canOpenRemoteUrl = !isMac && !isWindows;
 
   const peerDevice =
     devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== normalizedDeviceName) || null;
@@ -271,6 +281,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         });
         if (res.ok) {
           showToast(`Opened on ${hostLabel}`);
+        } else if (res.status === 403) {
+          const data = await res.json().catch(() => null);
+          showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
         } else {
           showToast(`Failed to open on ${hostLabel}`);
         }
@@ -384,7 +397,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   peerOs={peerOs}
                   isCopied={copiedId === msg.id}
                   isUrlCopied={copiedId === `url-${msg.id}`}
-                  canOpenRemoteUrl={canOpenRemoteUrl}
+                  canOpenRemoteUrl={isHost}
                   onCopy={handleCopy}
                   onOpenRemoteUrl={handleOpenRemoteUrl}
                 />
@@ -395,7 +408,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         </div>
 
         {/* Composer */}
-        <ChatComposer ref={composerRef} onSendMessage={onSendMessage} />
+        <ChatComposer ref={composerRef} onSendMessage={onSendMessage} onPasteFiles={onPasteFiles} />
       </div>
 
       <ConfirmModal
