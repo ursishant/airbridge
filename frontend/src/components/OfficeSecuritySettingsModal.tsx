@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { Switch } from './ui/Switch';
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -18,59 +19,6 @@ interface OfficeSecuritySettingsModalProps {
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   showToast: (msg: string) => void;
 }
-
-interface LuxuryToggleProps {
-  checked: boolean;
-  onChange: () => void;
-  disabled?: boolean;
-  activeColor?: string;
-  ariaLabel?: string;
-}
-
-const LuxuryToggle: React.FC<LuxuryToggleProps> = ({
-  checked,
-  onChange,
-  disabled = false,
-  activeColor = 'bg-[#10B981]',
-  ariaLabel,
-}) => {
-  const [isPressed, setIsPressed] = useState(false);
-
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      onPointerDown={() => !disabled && setIsPressed(true)}
-      onPointerUp={() => setIsPressed(false)}
-      onPointerCancel={() => setIsPressed(false)}
-      onPointerLeave={() => setIsPressed(false)}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (!disabled) onChange();
-      }}
-      className={`relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-250 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#0071E3] ${
-        checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
-      } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-    >
-      <motion.span
-        animate={{
-          x: checked ? (isPressed ? 17 : 20) : 0,
-          width: isPressed ? 27 : 24,
-        }}
-        transition={{
-          type: 'spring',
-          stiffness: 700,
-          damping: 35,
-          mass: 0.8,
-        }}
-        className="pointer-events-none block h-[24px] rounded-full bg-white shadow-[0_2px_5px_rgba(0,0,0,0.18),0_1px_1px_rgba(0,0,0,0.1)] ring-0.5 ring-black/[0.04]"
-      />
-    </button>
-  );
-};
 
 export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
   isOpen,
@@ -246,11 +194,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 </p>
               </div>
 
-              <LuxuryToggle
+              <Switch
                 checked={localEnabled}
-                onChange={handleToggle}
+                onCheckedChange={() => {
+                  void handleToggle();
+                }}
                 activeColor="bg-[#10B981]"
-                ariaLabel="Toggle Office Room Protection"
+                aria-label="Toggle Office Room Protection"
+                stopPropagation
               />
             </div>
 
@@ -337,11 +288,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       </p>
                     </div>
 
-                    <LuxuryToggle
+                    <Switch
                       checked={localRequireApproval}
-                      onChange={handleToggleRequireApproval}
+                      onCheckedChange={() => {
+                        void handleToggleRequireApproval();
+                      }}
                       activeColor="bg-[#0071E3]"
-                      ariaLabel="Toggle Host Approval Whitelist"
+                      aria-label="Toggle Host Approval Whitelist"
+                      stopPropagation
                     />
                   </div>
                 </motion.div>

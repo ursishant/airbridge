@@ -41,6 +41,9 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { Tabs, TabList, Tab, TabPanel } from './ui/Tabs';
+import { Switch } from './ui/Switch';
+import { Disclosure, DisclosureTrigger, DisclosureContent } from './ui/Disclosure';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
@@ -334,126 +337,124 @@ export const Header: React.FC<HeaderProps> = ({
           }}
         >
           {/* ─── Compact Dynamic Island Capsule Row ─── */}
-          <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
-            {/* Left: Brand / Room Identity + Live Occupancy Pill */}
-            <button
-              type="button"
-              onClick={() => setIsExpanded((p) => !p)}
-              className={`apple-press flex items-center gap-2 pr-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
-              title={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
-            >
-              <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
-                <AirBridgeEmblem className="w-3.5 h-3.5" />
-              </span>
-              <span className="font-display font-bold text-xs tracking-tight truncate max-w-[88px] sm:max-w-[130px]">
-                {brandTitle}
-              </span>
-              <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${islandSoftBg}`}>
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    !isConnected
-                      ? 'bg-amber-400'
-                      : maxLimit > 0 && totalOnline >= maxLimit
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-500'
-                  }`}
-                />
-                <span className={isConnected ? 'text-emerald-500 font-semibold' : 'text-amber-500'}>
-                  {statusText}
+          <Disclosure open={isExpanded} onOpenChange={setIsExpanded} idPrefix="dynamic-island">
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
+              {/* Left: Brand / Room Identity + Live Occupancy Pill */}
+              <DisclosureTrigger
+                className={`apple-press flex items-center gap-2 pr-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${islandHoverBg}`}
+                title={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
+              >
+                <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
+                  <AirBridgeEmblem className="w-3.5 h-3.5" />
                 </span>
-              </span>
-            </button>
+                <span className="font-display font-bold text-xs tracking-tight truncate max-w-[88px] sm:max-w-[130px]">
+                  {brandTitle}
+                </span>
+                <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${islandSoftBg}`}>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !isConnected
+                        ? 'bg-amber-400'
+                        : maxLimit > 0 && totalOnline >= maxLimit
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span className={isConnected ? 'text-emerald-500 font-semibold' : 'text-amber-500'}>
+                    {statusText}
+                  </span>
+                </span>
+              </DisclosureTrigger>
 
-            {/* Center: Desktop Navigation Pills */}
-            {onTabChange && (
-              <>
-                <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-                <nav className="hidden md:flex items-center gap-0.5 shrink-0">
-                  {tabs.map((tab) => {
-                    const active = activeTab === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => onTabChange(tab.id)}
-                        className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
-                          active
-                            ? isDark
-                              ? 'text-[#0B0B0E] font-semibold'
-                              : 'text-white font-semibold'
-                            : `${islandMuted} font-medium`
-                        }`}
-                      >
-                        {active && (
-                          <motion.div
-                            layoutId="islandTabPill"
-                            className={`absolute inset-0 rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                            transition={{ type: 'spring', stiffness: 500, damping: 36 }}
-                          />
-                        )}
-                        <span className="relative z-10 flex items-center gap-1.5">
-                          {tab.icon}
-                          <span>{tab.label}</span>
-                          {tab.badge && tab.badge > 0 ? (
-                            <span
-                              className={`inline-flex items-center justify-center text-[9px] px-1.5 py-0.5 leading-none rounded-full font-mono tabular-nums ${
-                                active
-                                  ? isDark
-                                    ? 'bg-black/10 text-[#0B0B0E]'
-                                    : 'bg-white/20 text-white'
-                                  : isDark
-                                  ? 'bg-white/10 text-zinc-300'
-                                  : 'bg-black/[0.06] text-gray-600'
-                              }`}
-                            >
-                              {tab.badge}
-                            </span>
-                          ) : null}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </nav>
-                <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-              </>
-            )}
-
-            {/* Right: Security + Pair + Expand Dynamic Island */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onOpenSecuritySettings && officeSecurityEnabled && (
-                <button
-                  type="button"
-                  onClick={onOpenSecuritySettings}
-                  className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
-                  title={`Room PIN Active: ${officePin}`}
-                >
-                  <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
-                </button>
+              {/* Center: Desktop Navigation Pills */}
+              {onTabChange && (
+                <>
+                  <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
+                  <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-0.5 shrink-0">
+                    {tabs.map((tab) => {
+                      const active = activeTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => onTabChange(tab.id)}
+                          className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
+                            active
+                              ? isDark
+                                ? 'text-[#0B0B0E] font-semibold'
+                                : 'text-white font-semibold'
+                              : `${islandMuted} font-medium`
+                          }`}
+                        >
+                          {active && (
+                            <motion.div
+                              layoutId="islandTabPill"
+                              className={`absolute inset-0 rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                              transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                            />
+                          )}
+                          <span className="relative z-10 flex items-center gap-1.5">
+                            {tab.icon}
+                            <span>{tab.label}</span>
+                            {tab.badge && tab.badge > 0 ? (
+                              <span
+                                className={`inline-flex items-center justify-center text-[9px] px-1.5 py-0.5 leading-none rounded-full font-mono tabular-nums ${
+                                  active
+                                    ? isDark
+                                      ? 'bg-black/10 text-[#0B0B0E]'
+                                      : 'bg-white/20 text-white'
+                                    : isDark
+                                    ? 'bg-white/10 text-zinc-300'
+                                    : 'bg-black/[0.06] text-gray-600'
+                                }`}
+                              >
+                                {tab.badge}
+                              </span>
+                            ) : null}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </nav>
+                  <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
+                </>
               )}
 
-              <button
-                type="button"
-                onClick={onOpenQR}
-                className={`apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${islandPillActive}`}
-                title="Pair Device via QR"
-              >
-                <M3QrCodeIcon className="w-3 h-3" />
-                <span>Pair</span>
-              </button>
+              {/* Right: Security + Pair + Expand Dynamic Island */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenSecuritySettings && officeSecurityEnabled && (
+                  <button
+                    type="button"
+                    onClick={onOpenSecuritySettings}
+                    className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
+                    title={`Room PIN Active: ${officePin}`}
+                  >
+                    <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
+                  </button>
+                )}
 
-              <button
-                type="button"
-                onClick={() => setIsExpanded((p) => !p)}
-                className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
-                aria-label={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
-                title={isExpanded ? 'Collapse' : 'Expand Dynamic Island'}
-              >
-                <motion.div animate={{ rotate: isExpanded ? 180 : 0 }} transition={{ duration: 0.18 }}>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </motion.div>
-              </button>
+                <button
+                  type="button"
+                  onClick={onOpenQR}
+                  className={`apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${islandPillActive}`}
+                  title="Pair Device via QR"
+                >
+                  <M3QrCodeIcon className="w-3 h-3" />
+                  <span>Pair</span>
+                </button>
+
+                <DisclosureTrigger
+                  className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
+                  aria-label={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
+                  title={isExpanded ? 'Collapse' : 'Expand Dynamic Island'}
+                >
+                  <motion.div animate={{ rotate: isExpanded ? 180 : 0 }} transition={{ duration: 0.18 }}>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </motion.div>
+                </DisclosureTrigger>
+              </div>
             </div>
-          </div>
 
           {/* ─── Live Activity Strip ─── */}
           <AnimatePresence initial={false}>
@@ -536,89 +537,89 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                <div className="p-4 space-y-4">
-                  {/* Dynamic Island Sub-Tabs */}
-                  <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
-                    <div
-                      className={`flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
-                    >
-                      {(
-                        [
-                          { id: 'overview', label: 'Overview', icon: <Users className="w-3 h-3 shrink-0" /> },
-                          { id: 'room', label: 'Room & Limit', icon: <Sliders className="w-3 h-3 shrink-0" /> },
-                          { id: 'customize', label: 'Customize', icon: <Sparkles className="w-3 h-3 shrink-0" /> },
-                        ] as const
-                      ).map((t) => {
-                        const active = islandTab === t.id;
-                        return (
-                          <button
+                <DisclosureContent className="p-4 space-y-4">
+                  <Tabs value={islandTab} onValueChange={setIslandTab} idPrefix="island-subtabs">
+                    {/* Dynamic Island Sub-Tabs */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+                      <TabList
+                        aria-label="Dynamic Island sections"
+                        className={`flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
+                      >
+                        {(
+                          [
+                            { id: 'overview', label: 'Overview', icon: <Users className="w-3 h-3 shrink-0" /> },
+                            { id: 'room', label: 'Room & Limit', icon: <Sliders className="w-3 h-3 shrink-0" /> },
+                            { id: 'customize', label: 'Customize', icon: <Sparkles className="w-3 h-3 shrink-0" /> },
+                          ] as const
+                        ).map((t) => (
+                          <Tab
                             key={t.id}
-                            type="button"
-                            onClick={() => setIslandTab(t.id)}
-                            className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
-                              active
-                                ? isDark
-                                  ? 'text-[#0B0B0E] font-semibold'
-                                  : 'text-white font-semibold'
-                                : islandMuted
-                            }`}
-                          >
-                            {active && (
+                            value={t.id}
+                            className={({ isSelected }) =>
+                              `relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                                isSelected
+                                  ? isDark
+                                    ? 'text-[#0B0B0E] font-semibold'
+                                    : 'text-white font-semibold'
+                                  : islandMuted
+                              }`
+                            }
+                            indicator={
                               <motion.div
                                 layoutId="islandSubTabPill"
                                 className={`absolute inset-0 rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
                                 transition={{ type: 'spring', stiffness: 520, damping: 36 }}
                               />
-                            )}
+                            }
+                          >
                             <span className="relative z-10 flex items-center gap-1.5">
                               {t.icon}
                               <span>{t.label}</span>
                             </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                          </Tab>
+                        ))}
+                      </TabList>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {onOpenCommandPalette && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenCommandPalette && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsExpanded(false);
+                              onOpenCommandPalette();
+                            }}
+                            className={`apple-press hidden sm:inline-flex h-7 px-2.5 rounded-full text-[10px] font-mono items-center gap-1 ${islandSoftBg} ${islandHoverBg}`}
+                            title="Command Palette (⌘K)"
+                          >
+                            <Command className="w-3 h-3" />
+                            <span>K</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setIsExpanded(false);
-                            onOpenCommandPalette();
-                          }}
-                          className={`apple-press hidden sm:inline-flex h-7 px-2.5 rounded-full text-[10px] font-mono items-center gap-1 ${islandSoftBg} ${islandHoverBg}`}
-                          title="Command Palette (⌘K)"
+                          onClick={onToggleTheme}
+                          className={`apple-press w-7 h-7 rounded-full flex items-center justify-center ${islandSoftBg} ${islandHoverBg}`}
+                          title={`Switch to ${isDark ? 'Light' : 'Dark'} mode`}
+                          aria-label="Toggle color theme"
                         >
-                          <Command className="w-3 h-3" />
-                          <span>K</span>
+                          {isDark ? (
+                            <M3SunIcon className="w-3.5 h-3.5 text-amber-400" />
+                          ) : (
+                            <M3MoonIcon className="w-3.5 h-3.5 text-[#111827]" />
+                          )}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={onToggleTheme}
-                        className={`apple-press w-7 h-7 rounded-full flex items-center justify-center ${islandSoftBg} ${islandHoverBg}`}
-                        title={`Switch to ${isDark ? 'Light' : 'Dark'} mode`}
-                        aria-label="Toggle color theme"
-                      >
-                        {isDark ? (
-                          <M3SunIcon className="w-3.5 h-3.5 text-amber-400" />
-                        ) : (
-                          <M3MoonIcon className="w-3.5 h-3.5 text-[#111827]" />
-                        )}
-                      </button>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* TAB 1: OVERVIEW */}
-                  {islandTab === 'overview' && (
-                    <motion.div
-                      key="island-tab-overview"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
-                    >
+                    {/* TAB 1: OVERVIEW */}
+                    <TabPanel value="overview">
+                      <motion.div
+                        key="island-tab-overview"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.14, ease: 'easeOut' }}
+                        className="space-y-3"
+                      >
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
                           {isEditingName ? (
@@ -688,117 +689,117 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       {/* Peers & Hardware */}
-                      <div className={`rounded-2xl border p-3 space-y-2.5 ${islandCard}`}>
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className={`text-[10px] font-mono uppercase tracking-wider flex items-center gap-1.5 ${islandMuted}`}>
-                            <Users className="w-3 h-3 text-sky-500 shrink-0" />
-                            <span>
-                              {otherDevices.length > 0 ? `Peers (${otherDevices.length})` : 'Hardware & Pairing'}
+                      <Disclosure open={showIslandQr} onOpenChange={setShowIslandQr} idPrefix="island-qr">
+                        <div className={`rounded-2xl border p-3 space-y-2.5 ${islandCard}`}>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className={`text-[10px] font-mono uppercase tracking-wider flex items-center gap-1.5 ${islandMuted}`}>
+                              <Users className="w-3 h-3 text-sky-500 shrink-0" />
+                              <span>
+                                {otherDevices.length > 0 ? `Peers (${otherDevices.length})` : 'Hardware & Pairing'}
+                              </span>
                             </span>
-                          </span>
 
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onRingPhone();
-                                onShowToast?.('Ringing paired phones...', 'info');
-                              }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-emerald-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
-                            >
-                              <Volume2 className="w-3 h-3 shrink-0" />
-                              <span>Ring</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onPingMac();
-                                onShowToast?.(`Pinged ${hostLabel}`, 'info');
-                              }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-sky-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
-                            >
-                              <Zap className="w-3 h-3 shrink-0" />
-                              <span>Ping {hostLabel}</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {otherDevices.length > 0 ? (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-0.5">
-                            {otherDevices.map((dev) => (
-                              <div
-                                key={dev.id}
-                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onRingPhone();
+                                  onShowToast?.('Ringing paired phones...', 'info');
+                                }}
+                                className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-emerald-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
                               >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-semibold truncate">{dev.name}</p>
-                                    <p className={`text-[10px] font-mono ${islandMuted}`}>{dev.os}</p>
+                                <Volume2 className="w-3 h-3 shrink-0" />
+                                <span>Ring</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onPingMac();
+                                  onShowToast?.(`Pinged ${hostLabel}`, 'info');
+                                }}
+                                className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium text-sky-500 inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
+                              >
+                                <Zap className="w-3 h-3 shrink-0" />
+                                <span>Ping {hostLabel}</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {otherDevices.length > 0 ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-0.5">
+                              {otherDevices.map((dev) => (
+                                <div
+                                  key={dev.id}
+                                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold truncate">{dev.name}</p>
+                                      <p className={`text-[10px] font-mono ${islandMuted}`}>{dev.os}</p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
+                                    {isHost && onKickDevice && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onKickDevice(dev.id)}
+                                        className={`p-1 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
+                                        title={`Remove ${dev.name} from room`}
+                                      >
+                                        <UserMinus className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
-                                  {isHost && onKickDevice && (
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <p className={`text-xs truncate ${islandMuted}`}>
+                                Open <span className={`font-mono font-medium ${islandText}`}>{rawPairingUrl.replace(/^https?:\/\//, '')}</span>
+                              </p>
+                              <DisclosureTrigger
+                                className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${islandSoftBg} ${islandHoverBg}`}
+                              >
+                                {showIslandQr ? 'Hide QR' : 'Quick QR'}
+                              </DisclosureTrigger>
+                            </div>
+                          )}
+
+                          <AnimatePresence>
+                            {showIslandQr && (
+                              <motion.div
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: 'auto' }}
+                                exit={{ opacity: 0, height: 0 }}
+                                transition={{ duration: 0.16 }}
+                                className="overflow-hidden"
+                              >
+                                <DisclosureContent className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
+                                  <div className="p-2 bg-white rounded-xl border border-black/10 shrink-0">
+                                    <QRCodeSVG value={pairingUrl} size={92} level="M" />
+                                  </div>
+                                  <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
+                                    <p className="text-xs font-semibold">Scan to join room</p>
+                                    <p className="text-[11px] font-mono text-sky-500 truncate">{pairingUrl}</p>
                                     <button
                                       type="button"
-                                      onClick={() => onKickDevice(dev.id)}
-                                      className={`p-1 rounded-md hover:text-rose-500 hover:bg-rose-500/10 transition-colors ${islandMuted}`}
-                                      title={`Remove ${dev.name} from room`}
+                                      onClick={handleCopyPairingUrl}
+                                      className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
                                     >
-                                      <UserMinus className="w-3.5 h-3.5" />
+                                      {copiedUrl ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                                      <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
                                     </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-between gap-2 pt-0.5">
-                            <p className={`text-xs truncate ${islandMuted}`}>
-                              Open <span className={`font-mono font-medium ${islandText}`}>{rawPairingUrl.replace(/^https?:\/\//, '')}</span>
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => setShowIslandQr((q) => !q)}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center ${islandSoftBg} ${islandHoverBg}`}
-                            >
-                              {showIslandQr ? 'Hide QR' : 'Quick QR'}
-                            </button>
-                          </div>
-                        )}
-
-                        <AnimatePresence>
-                          {showIslandQr && (
-                            <motion.div
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: 'auto' }}
-                              exit={{ opacity: 0, height: 0 }}
-                              transition={{ duration: 0.16 }}
-                              className="overflow-hidden"
-                            >
-                              <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                <div className="p-2 bg-white rounded-xl border border-black/10 shrink-0">
-                                  <QRCodeSVG value={pairingUrl} size={92} level="M" />
-                                </div>
-                                <div className="space-y-1.5 text-center sm:text-left min-w-0 flex-1">
-                                  <p className="text-xs font-semibold">Scan to join room</p>
-                                  <p className="text-[11px] font-mono text-sky-500 truncate">{pairingUrl}</p>
-                                  <button
-                                    type="button"
-                                    onClick={handleCopyPairingUrl}
-                                    className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] ${islandSoftBg} ${islandHoverBg}`}
-                                  >
-                                    {copiedUrl ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                                    <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
-                                  </button>
-                                </div>
-                              </div>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-                      </div>
+                                  </div>
+                                </DisclosureContent>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      </Disclosure>
 
                       {/* Latest Clipboard */}
                       {latestClipboard && (
@@ -818,17 +819,17 @@ export const Header: React.FC<HeaderProps> = ({
                         </div>
                       )}
                     </motion.div>
-                  )}
+                    </TabPanel>
 
-                  {/* TAB 2: ROOM & LIMIT */}
-                  {islandTab === 'room' && (
-                    <motion.div
-                      key="island-tab-room"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
-                    >
+                    {/* TAB 2: ROOM & LIMIT */}
+                    <TabPanel value="room">
+                      <motion.div
+                        key="island-tab-room"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.14, ease: 'easeOut' }}
+                        className="space-y-3"
+                      >
                       <div className={`rounded-2xl border p-3.5 space-y-3 ${islandCard}`}>
                         <div className="flex items-center justify-between gap-2">
                           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
@@ -985,11 +986,13 @@ export const Header: React.FC<HeaderProps> = ({
                             { key: 'allowChat', label: 'Peer Chat', val: roomSettings.allowChat },
                           ] as const
                         ).map((perm) => (
-                          <button
+                          <Switch
                             key={perm.key}
-                            type="button"
+                            checked={perm.val}
                             disabled={!isHost || savingRoom}
-                            onClick={() => onUpdateRoomSettings({ [perm.key]: !perm.val })}
+                            onCheckedChange={(checked) => {
+                              void onUpdateRoomSettings({ [perm.key]: checked });
+                            }}
                             className={`apple-press p-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
                               perm.val
                                 ? 'bg-emerald-500/10 border-emerald-500/30'
@@ -1014,21 +1017,21 @@ export const Header: React.FC<HeaderProps> = ({
                                 className="w-3 h-3 rounded-full bg-white shadow-sm block"
                               />
                             </span>
-                          </button>
+                          </Switch>
                         ))}
                       </div>
                     </motion.div>
-                  )}
+                    </TabPanel>
 
-                  {/* TAB 3: CUSTOMIZE */}
-                  {islandTab === 'customize' && (
-                    <motion.div
-                      key="island-tab-customize"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
-                    >
+                    {/* TAB 3: CUSTOMIZE */}
+                    <TabPanel value="customize">
+                      <motion.div
+                        key="island-tab-customize"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.14, ease: 'easeOut' }}
+                        className="space-y-3"
+                      >
                       <div className={`rounded-2xl border p-3.5 space-y-2.5 ${islandCard}`}>
                         <div className="flex items-center justify-between">
                           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
@@ -1086,11 +1089,11 @@ export const Header: React.FC<HeaderProps> = ({
                             { key: 'compactStage', label: 'Drop Zone', onLabel: 'Compact', offLabel: 'Spacious', val: uiPrefs.compactStage },
                           ] as const
                         ).map((pref) => (
-                          <motion.button
+                          <Switch
                             key={pref.key}
-                            type="button"
+                            checked={pref.val}
                             whileTap={{ scale: 0.97 }}
-                            onClick={() => onUpdateUiPrefs({ [pref.key]: !pref.val })}
+                            onCheckedChange={(checked) => onUpdateUiPrefs({ [pref.key]: checked })}
                             className={`p-2.5 rounded-xl border text-left transition-colors ${
                               pref.val
                                 ? isDark
@@ -1101,15 +1104,17 @@ export const Header: React.FC<HeaderProps> = ({
                           >
                             <span className="text-[11px] font-semibold block">{pref.label}</span>
                             <span className="text-[10px] font-mono opacity-75">{pref.val ? pref.onLabel : pref.offLabel}</span>
-                          </motion.button>
+                          </Switch>
                         ))}
                       </div>
                     </motion.div>
-                  )}
-                </div>
+                    </TabPanel>
+                  </Tabs>
+                </DisclosureContent>
               </motion.div>
             )}
           </AnimatePresence>
+          </Disclosure>
         </motion.div>
       </div>
     </>

@@ -23,6 +23,7 @@ import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { Tabs, TabList, Tab, TabPanel } from './ui/Tabs';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
@@ -404,60 +405,59 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       </div>
 
       {/* Filter Tabs + Search (only shown when files exist) */}
-      {allFiles.length > 0 && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div
-            className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            {(
-              [
-                { id: 'all', label: `All (${allFiles.length})` },
-                ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
-                ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
-                ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
-              ] as { id: FilterCategory; label: string }[]
-            ).map((tab) => {
-              const active = activeCategory === tab.id;
-              return (
-                <button
+      <Tabs value={activeCategory} onValueChange={setActiveCategory} idPrefix="vault-filter">
+        {allFiles.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <TabList
+              aria-label="Filter Vault files by category"
+              className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              {(
+                [
+                  { id: 'all', label: `All (${allFiles.length})` },
+                  ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
+                  ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
+                  ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
+                ] as { id: FilterCategory; label: string }[]
+              ).map((tab) => (
+                <Tab
                   key={tab.id}
-                  onClick={() => setActiveCategory(tab.id)}
-                  className="relative pb-2 text-xs transition-colors shrink-0"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {tab.label}
-                  {active && (
+                  value={tab.id}
+                  className="relative pb-2 text-xs transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] rounded-sm"
+                  style={({ isSelected }) => ({
+                    color: isSelected ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                    fontWeight: isSelected ? 600 : 500,
+                  })}
+                  indicator={
                     <motion.div
                       layoutId="vaultFilterUnderline"
                       className="absolute bottom-0 inset-x-0 h-0.5 rounded-full"
                       style={{ background: 'var(--text-primary)' }}
                       transition={{ type: 'spring', stiffness: 520, damping: 36 }}
                     />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                  }
+                >
+                  {tab.label}
+                </Tab>
+              ))}
+            </TabList>
 
-          <div className="relative w-full sm:w-60 shrink-0">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
-              style={{ color: 'var(--text-tertiary)' }}
-            />
-            <input
-              type="text"
-              placeholder="Search files..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="ab-input pl-9 pr-3 h-9 text-xs"
-            />
+            <div className="relative w-full sm:w-60 shrink-0">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+                style={{ color: 'var(--text-tertiary)' }}
+              />
+              <input
+                type="text"
+                placeholder="Search files..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="ab-input pl-9 pr-3 h-9 text-xs"
+              />
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Contextual Bulk Action Bar */}
       <AnimatePresence>
@@ -552,7 +552,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* File List or Grid */}
-      {filteredFiles.length === 0 ? (
+      {allFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             {searchQuery ? 'No matching files' : 'No shared files yet'}
@@ -561,7 +561,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             Drop files or folders above to transfer across devices
           </p>
         </div>
-      ) : viewMode === 'table' ? (
+      ) : (
+        <TabPanel value={activeCategory}>
+          {filteredFiles.length === 0 ? (
+            <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
+              <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {searchQuery ? 'No matching files' : 'No shared files yet'}
+              </p>
+              <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                Drop files or folders above to transfer across devices
+              </p>
+            </div>
+          ) : viewMode === 'table' ? (
         <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
@@ -810,7 +821,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             );
           })}
         </div>
+          )}
+        </TabPanel>
       )}
+      </Tabs>
 
       <FilePreviewModal
         file={previewFile}

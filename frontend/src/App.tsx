@@ -26,6 +26,7 @@ import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { Switch } from './components/ui/Switch';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
@@ -659,7 +660,8 @@ export const App: React.FC = () => {
 
         {/* Mobile Bottom Navigation */}
         <div className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none">
-          <div
+          <nav
+            aria-label="Mobile navigation"
             className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
             style={{
               background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
@@ -678,6 +680,8 @@ export const App: React.FC = () => {
               return (
                 <button
                   key={tab.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => handleTabChange(tab.id)}
                   className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
                   style={{
@@ -709,7 +713,7 @@ export const App: React.FC = () => {
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
@@ -754,9 +758,9 @@ export const App: React.FC = () => {
             {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
               <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={toggleAutoClipSync}
+                  <Switch
+                    checked={autoClipSync}
+                    onCheckedChange={() => toggleAutoClipSync()}
                     className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
                     style={{
                       background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
@@ -767,7 +771,7 @@ export const App: React.FC = () => {
                   >
                     <span className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
-                  </button>
+                  </Switch>
                   {clipboardItems[0] && (
                     <button
                       type="button"

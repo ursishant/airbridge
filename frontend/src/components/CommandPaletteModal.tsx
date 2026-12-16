@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import type { TabType } from './Header';
+import { Combobox, ComboboxInput, ComboboxList, ComboboxOption } from './ui/Combobox';
 
 interface CommandItem {
   id: string;
@@ -188,6 +189,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, items, activeIndex, onClose]);
 
+  const activeItem = items.length > 0 ? items[activeIndex] ?? items[0] : null;
+
   return (
     <AnimatePresence>
       {isOpen && (
@@ -209,72 +212,83 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="bento-modal max-w-lg overflow-hidden"
           >
-            <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/[0.06] dark:border-white/[0.08]">
-              <Search className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Jump to files, security, clipboard, or tools..."
-                className="flex-1 bg-transparent text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none"
-              />
-              <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-[#64748B] dark:text-[#94A3B8]">
-                ESC
-              </span>
-            </div>
+            <Combobox
+              open={isOpen}
+              activeValue={activeItem ? activeItem.id : null}
+              idPrefix="command-palette"
+            >
+              <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/[0.06] dark:border-white/[0.08]">
+                <Search className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" />
+                <ComboboxInput
+                  inputRef={inputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label="Search commands and Vault files"
+                  placeholder="Jump to files, security, clipboard, or tools..."
+                  className="flex-1 bg-transparent text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none"
+                />
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-[#64748B] dark:text-[#94A3B8]">
+                  ESC
+                </span>
+              </div>
 
-            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
-              {items.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
-                  No commands or Vault files match &ldquo;{query}&rdquo;
-                </div>
-              ) : (
-                items.map((item, idx) => {
-                  const isActive = idx === activeIndex;
-                  return (
-                    <button
-                      key={item.id}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => {
-                        item.onSelect();
-                        onClose();
-                      }}
-                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
-                        isActive
-                          ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11]'
-                          : 'hover:bg-[#F1F5F9] dark:hover:bg-white/[0.05] text-[#0F172A] dark:text-white'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
-                          }`}
-                        >
-                          {item.icon}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate">{item.label}</p>
-                          <p
-                            className={`text-[10px] truncate ${
-                              isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
+              <ComboboxList
+                aria-label="Commands and Vault files"
+                className="max-h-80 overflow-y-auto p-2 space-y-1"
+              >
+                {items.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    No commands or Vault files match &ldquo;{query}&rdquo;
+                  </div>
+                ) : (
+                  items.map((item, idx) => {
+                    const isActive = idx === activeIndex;
+                    return (
+                      <ComboboxOption
+                        key={item.id}
+                        value={item.id}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          item.onSelect();
+                          onClose();
+                        }}
+                        className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                          isActive
+                            ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11]'
+                            : 'hover:bg-[#F1F5F9] dark:hover:bg-white/[0.05] text-[#0F172A] dark:text-white'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                              isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
                             }`}
                           >
-                            {item.category} • {item.subtitle}
-                          </p>
+                            {item.icon}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate">{item.label}</p>
+                            <p
+                              className={`text-[10px] truncate ${
+                                isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
+                              }`}
+                            >
+                              {item.category} • {item.subtitle}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      {isActive ? (
-                        <CornerDownLeft className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                      ) : (
-                        <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-30" />
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
+                        {isActive ? (
+                          <CornerDownLeft className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        ) : (
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-30" />
+                        )}
+                      </ComboboxOption>
+                    );
+                  })
+                )}
+              </ComboboxList>
+            </Combobox>
           </motion.div>
         </motion.div>
       )}
