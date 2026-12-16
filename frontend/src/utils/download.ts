@@ -33,17 +33,17 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
   }
   if (fileSize >= 10 * 1024 * 1024 * 1024) return 32 * 1024 * 1024;
   if (fileSize >= 1024 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices keep all 6 workers balanced
-  if (fileSize >= 256 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB slices
-  if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024;    // 4MB slices
+  if (fileSize >= 256 * 1024 * 1024) return 8 * 1024 * 1024; // 8MB slices
+  if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024; // 4MB slices
   return 2 * 1024 * 1024; // 2MB slices
 }
 
 const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop & Mobile
-const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for full 6-channel mobile speed
-const MOBILE_MAX_BLOB_SIZE = 256 * 1024 * 1024;     // 256MB incremental Blob cap on mobile
-const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;  // 4MB threshold for desktop LAN acceleration
-const DESKTOP_DISK_MIN_SIZE = 256 * 1024 * 1024;    // 256MB threshold for direct disk write when available
-const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
+const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024; // 2MB threshold for full 6-channel mobile speed
+const MOBILE_MAX_BLOB_SIZE = 256 * 1024 * 1024; // 256MB incremental Blob cap on mobile
+const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024; // 4MB threshold for desktop LAN acceleration
+const DESKTOP_DISK_MIN_SIZE = 256 * 1024 * 1024; // 256MB threshold for direct disk write when available
+const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024; // 768MB incremental Blob cap when save picker unavailable
 
 function toCompressedRangeUrl(url: string): string {
   const ranged = url.replace('/api/files/', '/api/files-ranged/');
@@ -53,7 +53,11 @@ function toCompressedRangeUrl(url: string): string {
 }
 
 function concatUint8Arrays(chunks: Uint8Array[], totalLength: number): ArrayBuffer {
-  if (chunks.length === 1 && chunks[0].byteOffset === 0 && chunks[0].byteLength === chunks[0].buffer.byteLength) {
+  if (
+    chunks.length === 1 &&
+    chunks[0].byteOffset === 0 &&
+    chunks[0].byteLength === chunks[0].buffer.byteLength
+  ) {
     return chunks[0].buffer as ArrayBuffer;
   }
   const merged = new Uint8Array(totalLength);
@@ -94,13 +98,22 @@ async function fetchRangePartsStreamed(
 
       const contentRange = response.headers.get('Content-Range');
       const expectedRange = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange || '');
-      if (!expectedRange || Number(expectedRange[1]) !== start || Number(expectedRange[2]) !== end) {
+      if (
+        !expectedRange ||
+        Number(expectedRange[1]) !== start ||
+        Number(expectedRange[2]) !== end
+      ) {
         throw new Error('Server returned an unexpected byte range');
       }
 
       // On mobile or <= 4MB slices, C++ response.arrayBuffer() avoids hundreds of JS reader microtasks
       const expectedLen = end - start + 1;
-      if (!isMobile && expectedLen > 4 * 1024 * 1024 && response.body && typeof response.body.getReader === 'function') {
+      if (
+        !isMobile &&
+        expectedLen > 4 * 1024 * 1024 &&
+        response.body &&
+        typeof response.body.getReader === 'function'
+      ) {
         const reader = response.body.getReader();
         // Copy each received chunk directly into its destination, releasing
         // network buffers sooner and avoiding a later range-sized allocation.
@@ -110,7 +123,8 @@ async function fetchRangePartsStreamed(
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
-            if (received + value.byteLength > expectedLen) throw new Error('Server returned too many bytes');
+            if (received + value.byteLength > expectedLen)
+              throw new Error('Server returned too many bytes');
             buffer.set(value, received);
             received += value.byteLength;
             if (onBytesLoaded) onBytesLoaded(received);
@@ -121,7 +135,8 @@ async function fetchRangePartsStreamed(
       }
 
       const buf = new Uint8Array(await response.arrayBuffer());
-      if (buf.byteLength !== expectedLen) throw new Error('Server returned an incomplete byte range');
+      if (buf.byteLength !== expectedLen)
+        throw new Error('Server returned an incomplete byte range');
       if (onBytesLoaded) onBytesLoaded(buf.byteLength);
       return { parts: [buf], totalLength: buf.byteLength };
     } catch (err) {
@@ -156,9 +171,7 @@ function createProgressReporter(
     const elapsedSecs = (now - startTime) / 1000;
     const bytesPerSec = elapsedSecs > 0.05 ? totalLoaded / elapsedSecs : 0;
     const speedMBs =
-      bytesPerSec > 0
-        ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1))
-        : undefined;
+      bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : undefined;
     const etaSecs =
       bytesPerSec > 0 && fileSize > totalLoaded
         ? (fileSize - totalLoaded) / bytesPerSec
@@ -199,9 +212,7 @@ async function downloadParallelToDisk(
   let writeChain: Promise<void> = Promise.resolve();
   const queueDiskWrite = (position: number, data: ArrayBuffer) => {
     const view = new Uint8Array(data);
-    writeChain = writeChain.then(() =>
-      writable.write({ type: 'write', position, data: view })
-    );
+    writeChain = writeChain.then(() => writable.write({ type: 'write', position, data: view }));
     return writeChain;
   };
 
@@ -233,7 +244,9 @@ async function downloadParallelToDisk(
     if (onProgress) onProgress({ percent: 100 });
     return true;
   } catch (err) {
-    try { await writable.abort?.(); } catch (_) {}
+    try {
+      await writable.abort?.();
+    } catch (_) {}
     throw err;
   }
 }
@@ -290,7 +303,9 @@ async function downloadFileParallel(
   link.click();
 
   setTimeout(() => {
-    try { document.body.removeChild(link); } catch (e) {}
+    try {
+      document.body.removeChild(link);
+    } catch (e) {}
     window.URL.revokeObjectURL(blobUrl);
   }, 4000);
 
@@ -306,7 +321,9 @@ function triggerNativeDownload(fullOrRelUrl: string, filename: string): boolean 
   document.body.appendChild(link);
   link.click();
   setTimeout(() => {
-    try { document.body.removeChild(link); } catch (e) {}
+    try {
+      document.body.removeChild(link);
+    } catch (e) {}
   }, 5000);
   return true;
 }
@@ -372,7 +389,10 @@ export async function downloadFileSafely(
           return true;
         }
       } catch (mobileParallelErr) {
-        console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
+        console.warn(
+          'Mobile parallel download failed, falling back to OS download manager:',
+          mobileParallelErr
+        );
       }
     }
     const ok = triggerNativeDownload(authedUrl, filename);

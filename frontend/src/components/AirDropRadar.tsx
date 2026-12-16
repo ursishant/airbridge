@@ -4,14 +4,13 @@ import { FolderUp, Upload, Clock } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
-import {
-  M3PhotosIcon,
-  M3CameraIcon,
-  M3AirDropIcon,
-  M3BatteryPill,
-} from './M3Icons';
+import { M3PhotosIcon, M3CameraIcon, M3AirDropIcon, M3BatteryPill } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
-import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+import {
+  scanDataTransferItems,
+  extractFilesFromList,
+  type TraversedFile,
+} from '../utils/folderUpload';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -39,7 +38,11 @@ interface AirDropRadarProps {
   onOpenSecuritySettings?: () => void;
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
-  onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
+  onDropFiles: (
+    files: TraversedFile[] | FileList | File[],
+    isFromInput?: boolean,
+    explicitTargetIds?: string[]
+  ) => void;
   showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
@@ -96,7 +99,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the dropped files. Select them again using Files or Folder.'
+      );
     }
   };
 
@@ -114,7 +121,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the dropped files. Select them again using Files or Folder.'
+      );
     }
   };
 
@@ -145,7 +156,13 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   return (
     <div className="w-full">
       {/* Hidden File Inputs */}
-      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileInputChange} />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
       <input
         ref={(el) => {
           folderInputRef.current = el;
@@ -161,12 +178,29 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         className="hidden"
         onChange={handleFolderInputChange}
       />
-      <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" className="hidden" onChange={handleFileInputChange} />
-      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFileInputChange} />
+      <input
+        ref={mediaInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
 
       {/* Center Stage Drop Zone */}
       <div
-        onDragOver={(e) => { e.preventDefault(); setIsDraggingStage(true); }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingStage(true);
+        }}
         onDragLeave={() => setIsDraggingStage(false)}
         onDrop={handleStageDrop}
         className={`relative rounded-2xl transition-colors duration-150 ${
@@ -186,7 +220,14 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             >
               <div className="relative w-16 h-16">
                 <svg className="w-16 h-16 -rotate-90">
-                  <circle cx="32" cy="32" r="28" stroke="var(--border)" strokeWidth="3" fill="none" />
+                  <circle
+                    cx="32"
+                    cy="32"
+                    r="28"
+                    stroke="var(--border)"
+                    strokeWidth="3"
+                    fill="none"
+                  />
                   <circle
                     cx="32"
                     cy="32"
@@ -208,39 +249,66 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               </div>
               <div className="text-center px-6">
                 <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {uploadProgressInfo?.currentFileName ? `Sending ${uploadProgressInfo.currentFileName}` : 'Sending...'}
+                  {uploadProgressInfo?.currentFileName
+                    ? `Sending ${uploadProgressInfo.currentFileName}`
+                    : 'Sending...'}
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-1 text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                <div
+                  className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-1 text-xs font-mono tabular-nums"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
                   {uploadProgressInfo?.totalFiles && uploadProgressInfo.totalFiles > 1 && (
-                    <span>{uploadProgressInfo.fileIndex}/{uploadProgressInfo.totalFiles} files</span>
+                    <span>
+                      {uploadProgressInfo.fileIndex}/{uploadProgressInfo.totalFiles} files
+                    </span>
                   )}
                   {uploadProgressInfo?.elapsedSecs !== undefined && (
                     <span>{formatSecondsCompact(uploadProgressInfo.elapsedSecs)} elapsed</span>
                   )}
-                  {uploadProgressInfo?.speedMBs !== undefined && uploadProgressInfo.speedMBs > 0 && (
-                    <span style={{ color: 'var(--success)' }}>{uploadProgressInfo.speedMBs} MB/s</span>
-                  )}
-                  {uploadProgressInfo?.etaSecs !== undefined && uploadProgressInfo.etaSecs > 0.3 && (
-                    <span>~{formatSecondsCompact(uploadProgressInfo.etaSecs)} left</span>
-                  )}
+                  {uploadProgressInfo?.speedMBs !== undefined &&
+                    uploadProgressInfo.speedMBs > 0 && (
+                      <span style={{ color: 'var(--success)' }}>
+                        {uploadProgressInfo.speedMBs} MB/s
+                      </span>
+                    )}
+                  {uploadProgressInfo?.etaSecs !== undefined &&
+                    uploadProgressInfo.etaSecs > 0.3 && (
+                      <span>~{formatSecondsCompact(uploadProgressInfo.etaSecs)} left</span>
+                    )}
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
+        <div
+          className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}
+        >
           <div
             className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-4 sm:mb-5"
             style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
           >
-            <M3AirDropIcon className="w-6 h-6 sm:w-7 sm:h-7" filled style={{ color: 'var(--accent)' }} />
+            <M3AirDropIcon
+              className="w-6 h-6 sm:w-7 sm:h-7"
+              filled
+              style={{ color: 'var(--accent)' }}
+            />
           </div>
 
-          <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
-            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to send' : 'Drop files here'}
+          <h2
+            className="font-display text-lg sm:text-xl font-bold tracking-tight text-center"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            {uploadsDisabled
+              ? 'Uploads paused by host'
+              : isDraggingStage
+                ? 'Drop to send'
+                : 'Drop files here'}
           </h2>
-          <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
+          <p
+            className="text-xs sm:text-sm mt-1.5 text-center max-w-md"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             {uploadsDisabled
               ? 'You can still browse and download shared files below'
               : 'or use the buttons below · direct LAN transfer with no size cap'}
@@ -248,16 +316,32 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
           {!uploadsDisabled && (
             <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
-              <button type="button" onClick={() => fileInputRef.current?.click()} className="ab-btn ab-btn-primary text-xs h-9 px-4">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4"
+              >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
                 <span>Files</span>
               </button>
-              <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title="Send folder">
+              <button
+                type="button"
+                onClick={handlePickFolder}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                title="Send folder"
+              >
                 <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
                 <span>Folder</span>
               </button>
-              <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
-                <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+              >
+                <M3PhotosIcon
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: 'var(--success)' }}
+                />
                 <span>Photos</span>
               </button>
               <button
@@ -306,13 +390,20 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             <span className="ab-kicker flex items-center gap-1.5">
               Nearby ({otherDevices.length})
               {selectedTargetIds.length > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                <span
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-full"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
                   {selectedTargetIds.length} targeted
                 </span>
               )}
             </span>
             {selectedTargetIds.length > 0 && (
-              <button onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+              <button
+                onClick={() => onClearTargetDevices?.()}
+                className="text-[11px] font-medium"
+                style={{ color: 'var(--accent)' }}
+              >
                 Clear
               </button>
             )}
@@ -345,21 +436,31 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   onDrop={(e) => handlePeerDrop(e, dev.id)}
                   className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl shrink-0 cursor-pointer transition-all duration-150"
                   style={{
-                    background: isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)',
+                    background:
+                      isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)',
                     border: `1px solid ${isDropHover || isTargeted ? 'var(--accent)' : 'var(--border)'}`,
                   }}
                   title={`Click to target ${dev.name}`}
                 >
                   <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
+                    <p
+                      className="text-xs font-semibold truncate max-w-[100px]"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
                       {dev.name}
                     </p>
                     <p className="text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
                       {isDropHover ? 'Drop here' : dev.os}
                     </p>
                   </div>
-                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ml-0.5" />}
+                  {dev.battery && (
+                    <M3BatteryPill
+                      level={dev.battery.level}
+                      charging={dev.battery.charging}
+                      className="ml-0.5"
+                    />
+                  )}
                 </div>
               );
             })}

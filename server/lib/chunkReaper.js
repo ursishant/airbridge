@@ -47,7 +47,11 @@ function cleanupAbandonedChunks(dir = CHUNKS_TEMP_DIR, maxAgeMs = 2 * 60 * 60 * 
 /**
  * Starts periodic reaper timer
  */
-function startChunkReaper(dir = CHUNKS_TEMP_DIR, intervalMs = 15 * 60 * 1000, maxAgeMs = 2 * 60 * 60 * 1000) {
+function startChunkReaper(
+  dir = CHUNKS_TEMP_DIR,
+  intervalMs = 15 * 60 * 1000,
+  maxAgeMs = 2 * 60 * 60 * 1000
+) {
   // Run once immediately on startup
   cleanupAbandonedChunks(dir, maxAgeMs);
 

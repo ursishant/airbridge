@@ -77,7 +77,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <motion.div
           key="snap-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -86,7 +86,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div 
+          <motion.div
             key="snap-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -112,7 +112,8 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                 Continuity Snap
               </h3>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
-                Snap documents, whiteboards, or receipts and beam them straight to your desktop Vault.
+                Snap documents, whiteboards, or receipts and beam them straight to your desktop
+                Vault.
               </p>
             </div>
 

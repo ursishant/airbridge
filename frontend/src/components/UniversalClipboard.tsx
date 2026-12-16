@@ -117,7 +117,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             <h3 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               History
             </h3>
-            <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+            <span
+              className="text-xs font-mono tabular-nums"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {items.length}
             </span>
           </div>
@@ -134,8 +137,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         </div>
 
         {items.length === 0 ? (
-          <div className="py-12 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
-            <M3ClipboardIcon className="w-6 h-6 mx-auto mb-2.5" style={{ color: 'var(--text-tertiary)' }} />
+          <div
+            className="py-12 text-center rounded-2xl"
+            style={{ border: '1px solid var(--border)' }}
+          >
+            <M3ClipboardIcon
+              className="w-6 h-6 mx-auto mb-2.5"
+              style={{ color: 'var(--text-tertiary)' }}
+            />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
               Nothing synced yet
             </p>
@@ -160,14 +169,23 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
                         <DeviceOsIcon os={item.from} className="w-3.5 h-3.5 shrink-0" active />
-                        <span className="font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+                        <span
+                          className="font-medium truncate"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
                           {item.from}
                         </span>
                       </div>
 
-                      <span className="flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                      <span
+                        className="flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
                         <Clock className="w-3 h-3" />
-                        {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(item.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
                       </span>
                     </div>
 
@@ -183,10 +201,16 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button onClick={() => handleCopyItem(item)} className="ab-btn ab-btn-ghost h-8 px-3 text-xs">
+                      <button
+                        onClick={() => handleCopyItem(item)}
+                        className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                      >
                         {isCopied ? (
                           <>
-                            <M3CheckIcon className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+                            <M3CheckIcon
+                              className="w-3.5 h-3.5"
+                              style={{ color: 'var(--success)' }}
+                            />
                             <span style={{ color: 'var(--success)' }}>Copied</span>
                           </>
                         ) : (

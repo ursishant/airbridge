@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "lint": "oxlint -c ../.oxlintrc.json .",
     "test": "node --test test/"
   },
   "keywords": [],
@@ -20,6 +21,9 @@
     "open": "^11.0.4",
     "qrcode-terminal": "^0.12.0",
     "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "oxlint": "^1.97.0"
   },
   "overrides": {
     "minimatch": "^11.0.10"

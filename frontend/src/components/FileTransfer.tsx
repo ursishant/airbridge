@@ -71,11 +71,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
-  const [localDownloadTimings, setLocalDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
+  const [localDownloadTimings, setLocalDownloadTimings] = useState<
+    Record<string, TransferTimingRecord>
+  >({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(
+    null
+  );
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
@@ -267,21 +271,42 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
-    if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
+    if (isDirectory)
+      return {
+        icon: <FolderArchive className="w-4 h-4 text-amber-500" />,
+        label: 'FOLDER',
+        type: 'folder',
+      };
     const ext = name.split('.').pop()?.toLowerCase();
     if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
-      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext?.toUpperCase() || 'IMG', type: 'media' };
+      return {
+        icon: <ImageIcon className="w-4 h-4 text-purple-500" />,
+        label: ext?.toUpperCase() || 'IMG',
+        type: 'media',
+      };
     }
     if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
-      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'VID', type: 'media' };
+      return {
+        icon: <Film className="w-4 h-4 text-blue-500" />,
+        label: ext?.toUpperCase() || 'VID',
+        type: 'media',
+      };
     }
     if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
-      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext?.toUpperCase() || 'AUDIO', type: 'media' };
+      return {
+        icon: <Music className="w-4 h-4 text-amber-500" />,
+        label: ext?.toUpperCase() || 'AUDIO',
+        type: 'media',
+      };
     }
     if (['apk'].includes(ext || '')) {
       return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type: 'docs' };
     }
-    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
+    return {
+      icon: <FileText className="w-4 h-4 text-blue-500" />,
+      label: ext?.toUpperCase() || 'FILE',
+      type: 'docs',
+    };
   };
 
   const isImageFile = (name: string, isDirectory?: boolean) => {
@@ -293,9 +318,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const filteredFiles = useMemo(() => {
     return allFiles.filter((f) => {
       if (activeCategory === 'folders' && !f.isDirectory) return false;
-      if (activeCategory === 'media' && getFileBadge(f.name, f.isDirectory).type !== 'media') return false;
-      if (activeCategory === 'docs' && getFileBadge(f.name, f.isDirectory).type !== 'docs') return false;
-      if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+      if (activeCategory === 'media' && getFileBadge(f.name, f.isDirectory).type !== 'media')
+        return false;
+      if (activeCategory === 'docs' && getFileBadge(f.name, f.isDirectory).type !== 'docs')
+        return false;
+      if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.toLowerCase()))
+        return false;
       return true;
     });
   }, [allFiles, activeCategory, searchQuery]);
@@ -306,8 +334,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   );
 
   const folderCount = allFiles.filter((f) => f.isDirectory).length;
-  const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
-  const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
+  const mediaCount = allFiles.filter(
+    (f) => getFileBadge(f.name, f.isDirectory).type === 'media'
+  ).length;
+  const docCount = allFiles.filter(
+    (f) => getFileBadge(f.name, f.isDirectory).type === 'docs'
+  ).length;
 
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')
@@ -318,14 +350,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {/* Header Row: shows item count + total size cleanly on mobile & desktop */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 min-w-0">
-          <h3 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <h3
+            className="font-display text-sm font-bold tracking-tight"
+            style={{ color: 'var(--text-primary)' }}
+          >
             Shared Vault
           </h3>
-          <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+          <span
+            className="text-xs font-mono tabular-nums"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
             {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}
           </span>
-          <span className="hidden md:inline text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
+          <span
+            className="hidden md:inline text-xs font-mono truncate"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             · {vaultPathLabel}
           </span>
         </div>
@@ -413,8 +454,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             {(
               [
                 { id: 'all', label: `All (${allFiles.length})` },
-                ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
-                ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
+                ...(folderCount > 0
+                  ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }]
+                  : []),
+                ...(mediaCount > 0
+                  ? [{ id: 'media' as const, label: `Media (${mediaCount})` }]
+                  : []),
                 ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
               ] as { id: FilterCategory; label: string }[]
             ).map((tab) => {
@@ -461,43 +506,49 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Contextual Bulk Action Bar */}
       <AnimatePresence>
-      {selectedFiles.size > 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -6 }}
-          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl"
-          style={{ background: 'var(--accent-soft)', border: '1px solid var(--border)' }}
-        >
-          <button
-            onClick={toggleSelectAll}
-            className="flex items-center gap-2 text-xs font-medium"
-            style={{ color: 'var(--text-primary)' }}
+        {selectedFiles.size > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl"
+            style={{ background: 'var(--accent-soft)', border: '1px solid var(--border)' }}
           >
-            <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span>{selectedFiles.size} of {filteredFiles.length} selected</span>
-          </button>
+            <button
+              onClick={toggleSelectAll}
+              className="flex items-center gap-2 text-xs font-medium"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+              <span>
+                {selectedFiles.size} of {filteredFiles.length} selected
+              </span>
+            </button>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setSelectedFiles(new Set())}
-              className="text-xs font-medium px-2 py-1"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Clear
-            </button>
-            <button
-              onClick={() => setShowBulkConfirm(true)}
-              disabled={isBulkDeleting}
-              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
-            >
-              {isBulkDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-              <span>Delete ({selectedFiles.size})</span>
-            </button>
-          </div>
-        </motion.div>
-      )}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setSelectedFiles(new Set())}
+                className="text-xs font-medium px-2 py-1"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Clear
+              </button>
+              <button
+                onClick={() => setShowBulkConfirm(true)}
+                disabled={isBulkDeleting}
+                className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
+              >
+                {isBulkDeleting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>Delete ({selectedFiles.size})</span>
+              </button>
+            </div>
+          </motion.div>
+        )}
       </AnimatePresence>
 
       {/* Active Download Progress Banner (always visible on mobile & desktop) */}
@@ -519,7 +570,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 : 'Starting...'}
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-subtle)' }}>
+          <div
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--bg-subtle)' }}
+          >
             <div
               className="h-full bg-indigo-500 transition-all duration-150"
               style={{ width: `${downloadProgress?.percent ?? 0}%` }}
@@ -535,25 +589,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         serverInfo?.primaryIp &&
         /^\d{1,3}(?:\.\d{1,3}){3}$/.test(serverInfo.primaryIp) &&
         Number.isInteger(Number(serverInfo.port)) && (
-        <div
-          className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
-          style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}
-        >
-          <span style={{ color: 'var(--text-secondary)' }}>
-            Using HTTPS encryption. HTTP on local Wi-Fi downloads faster.
-          </span>
-          <a
-            href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
-            className="font-medium text-indigo-400 hover:underline flex-shrink-0"
+          <div
+            className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
+            style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}
           >
-            Switch to HTTP
-          </a>
-        </div>
-      )}
+            <span style={{ color: 'var(--text-secondary)' }}>
+              Using HTTPS encryption. HTTP on local Wi-Fi downloads faster.
+            </span>
+            <a
+              href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
+              className="font-medium text-indigo-400 hover:underline flex-shrink-0"
+            >
+              Switch to HTTP
+            </a>
+          </div>
+        )}
 
       {/* File List or Grid */}
       {filteredFiles.length === 0 ? (
-        <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
+        <div
+          className="py-10 text-center rounded-2xl"
+          style={{ border: '1px solid var(--border)' }}
+        >
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             {searchQuery ? 'No matching files' : 'No shared files yet'}
           </p>
@@ -562,14 +619,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           </p>
         </div>
       ) : viewMode === 'table' ? (
-        <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
+        <div
+          className="rounded-2xl overflow-hidden divide-y"
+          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+        >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const isThisDownloading = downloadingName === downloadKey;
             const isSelected = selectedFiles.has(file.name);
-            const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[file.name];
+            const timing =
+              localDownloadTimings[downloadKey] ||
+              localDownloadTimings[file.name] ||
+              transferTimings[file.name];
 
             return (
               <div
@@ -589,7 +652,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
                     title={isSelected ? 'Deselect' : 'Select'}
                   >
-                    {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+                    {isSelected ? (
+                      <CheckSquare className="w-4 h-4" />
+                    ) : (
+                      <Square className="w-4 h-4" />
+                    )}
                   </button>
 
                   <div
@@ -609,10 +676,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     }}
                     className={`min-w-0 flex-1 ${isPreviewableFile(file.name, isDirectory) ? 'cursor-pointer' : ''}`}
                   >
-                    <p className="font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    <p
+                      className="font-display text-xs sm:text-sm font-semibold truncate"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
                       {file.name}
                     </p>
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    <div
+                      className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
                       <span>{badge.label}</span>
                       <span>·</span>
                       {isDirectory ? (
@@ -626,7 +699,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <>
                           <span>·</span>
                           <span style={{ color: 'var(--success)' }}>
-                            {timing.kind === 'upload' ? 'Up' : 'Down'} {formatDurationMs(timing.durationMs)}
+                            {timing.kind === 'upload' ? 'Up' : 'Down'}{' '}
+                            {formatDurationMs(timing.durationMs)}
                             {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
                           </span>
                         </>
@@ -648,15 +722,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   )}
 
                   <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                    onClick={() =>
+                      handleSafeDownload(
+                        file.path,
+                        isDirectory ? `${file.name}.zip` : file.name,
+                        file.size
+                      )
+                    }
                     disabled={isThisDownloading}
                     className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
                   >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {isThisDownloading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
                     <span className={isThisDownloading ? 'inline' : 'hidden sm:inline'}>
                       {isThisDownloading && downloadProgress
                         ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
+                        : isDirectory
+                          ? 'ZIP'
+                          : 'Save'}
                     </span>
                   </button>
 
@@ -665,14 +751,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       onClick={() => handleOpenInFinder(file.name)}
                       className="apple-press hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors"
                       style={{ color: 'var(--text-secondary)' }}
-                      title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
+                      title={
+                        isWindows || serverInfo?.isWindows
+                          ? 'Reveal in Explorer'
+                          : 'Reveal in Finder'
+                      }
                     >
                       <FolderOpen className="w-4 h-4" />
                     </button>
                   )}
 
                   <button
-                    onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
+                    onClick={() =>
+                      setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })
+                    }
                     className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
                     title={file.isDirectory ? 'Delete folder' : 'Delete file'}
                   >
@@ -692,7 +784,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const isThisDownloading = downloadingName === downloadKey;
             const isSelected = selectedFiles.has(file.name);
-            const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[file.name];
+            const cardTiming =
+              localDownloadTimings[downloadKey] ||
+              localDownloadTimings[file.name] ||
+              transferTimings[file.name];
 
             return (
               <div
@@ -755,34 +850,62 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
                     title={isSelected ? 'Deselect' : 'Select'}
                   >
-                    {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
+                    {isSelected ? (
+                      <CheckSquare className="w-4 h-4" />
+                    ) : (
+                      <Square className="w-4 h-4 opacity-50" />
+                    )}
                   </button>
 
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
+                    <p
+                      className="text-xs font-semibold truncate"
+                      style={{ color: 'var(--text-primary)' }}
+                      title={file.name}
+                    >
                       {file.name}
                     </p>
-                    <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    <p
+                      className="text-[11px] font-mono tabular-nums mt-0.5 truncate"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
                       {badge.label} ·{' '}
                       {isDirectory
                         ? `${file.fileCount || 0} items · ${formatBytes(file.size)}`
                         : formatBytes(file.size)}
-                      {cardTiming ? ` · ${cardTiming.kind === 'upload' ? 'Up' : 'Down'} ${formatDurationMs(cardTiming.durationMs)}` : ''}
+                      {cardTiming
+                        ? ` · ${cardTiming.kind === 'upload' ? 'Up' : 'Down'} ${formatDurationMs(cardTiming.durationMs)}`
+                        : ''}
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-3 pt-2.5 flex items-center justify-between gap-2" style={{ borderTop: '1px solid var(--border)' }}>
+                <div
+                  className="mt-3 pt-2.5 flex items-center justify-between gap-2"
+                  style={{ borderTop: '1px solid var(--border)' }}
+                >
                   <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                    onClick={() =>
+                      handleSafeDownload(
+                        file.path,
+                        isDirectory ? `${file.name}.zip` : file.name,
+                        file.size
+                      )
+                    }
                     disabled={isThisDownloading}
                     className="ab-btn ab-btn-primary h-8 px-3 text-xs"
                   >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {isThisDownloading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
                     <span>
                       {isThisDownloading && downloadProgress
                         ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
+                        : isDirectory
+                          ? 'ZIP'
+                          : 'Save'}
                     </span>
                   </button>
 
@@ -798,7 +921,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </button>
                     )}
                     <button
-                      onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
+                      onClick={() =>
+                        setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })
+                      }
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
                       title="Delete"
                     >
@@ -816,7 +941,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         file={previewFile}
         files={filteredFiles}
         onSelectFile={setPreviewFile}
-        onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
+        onDownload={(f) =>
+          handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)
+        }
         onClose={() => setPreviewFile(null)}
         showToast={showToast}
       />

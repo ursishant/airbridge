@@ -9,8 +9,12 @@ const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-office-te
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch (_) {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch (_) {}
 });
 
 const { app, stateStore } = require('../index');
@@ -55,7 +59,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       const sessionCookie = unapprovedRes.headers.get('set-cookie').split(';')[0];
 
       // Verify pending request was registered on host
-      assert.ok(state.pendingApprovalRequests.some(r => r.id === 'dev_stranger_on_wifi'));
+      assert.ok(state.pendingApprovalRequests.some((r) => r.id === 'dev_stranger_on_wifi'));
 
       // Check /api/office/approval-status before approval
       const statusPendingRes = await fetch(`${baseUrl}/api/office/approval-status`, {
@@ -108,11 +112,18 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.equal(statusApproved.pending, false);
 
       const spoofedStatus = await fetch(`${baseUrl}/api/office/approval-status`, {
-        headers: { 'x-airbridge-device-id': 'dev_stranger_on_wifi', 'x-airbridge-simulated-peer': 'true' },
+        headers: {
+          'x-airbridge-device-id': 'dev_stranger_on_wifi',
+          'x-airbridge-simulated-peer': 'true',
+        },
       });
       assert.equal((await spoofedStatus.json()).approved, false);
       const spoofedFiles = await fetch(`${baseUrl}/api/files`, {
-        headers: { 'x-airbridge-device-id': 'dev_stranger_on_wifi', 'x-airbridge-pin': '4545', 'x-airbridge-simulated-peer': 'true' },
+        headers: {
+          'x-airbridge-device-id': 'dev_stranger_on_wifi',
+          'x-airbridge-pin': '4545',
+          'x-airbridge-simulated-peer': 'true',
+        },
       });
       assert.equal(spoofedFiles.status, 401);
 
@@ -152,7 +163,10 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       assert.equal(listStrangerRes.status, 200);
       const strangerFiles = await listStrangerRes.json();
       // Targeted file should NOT appear in unauthorized peer's list
-      assert.equal(strangerFiles.files.some(f => f.name === 'secret-report.pdf'), false);
+      assert.equal(
+        strangerFiles.files.some((f) => f.name === 'secret-report.pdf'),
+        false
+      );
 
       // Query files from host: host can always see all files
       const listHostRes = await fetch(`${baseUrl}/api/files`);

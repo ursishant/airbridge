@@ -5,7 +5,7 @@ import React from 'react';
 // ============================================================================
 
 /** Official Apple AirDrop Broadcasting Waves Glyph */
-export const AppleAirDropIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+export const AppleAirDropIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* Central Target Dot */}
     <circle cx="12" cy="18" r="1.75" fill="currentColor" />
@@ -36,7 +36,7 @@ export const AppleAirDropIcon: React.FC<{ className?: string }> = ({ className =
 );
 
 /** Authentic Apple Messages SF Symbol */
-export const AppleMessagesIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+export const AppleMessagesIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     <path
       fillRule="evenodd"
@@ -48,13 +48,22 @@ export const AppleMessagesIcon: React.FC<{ className?: string }> = ({ className 
 );
 
 /** Authentic Apple MacBook Pro Hardware Glyph */
-export const AppleMacBookIcon: React.FC<{ className?: string; active?: boolean }> = ({ 
-  className = "w-10 h-10", 
-  active: _active = true 
+export const AppleMacBookIcon: React.FC<{ className?: string; active?: boolean }> = ({
+  className = 'w-10 h-10',
+  active: _active = true,
 }) => (
   <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* Screen Outer Aluminum Shell */}
-    <rect x="6" y="8" width="36" height="24" rx="3.5" fill="#1D1D1F" stroke="#2C2C2E" strokeWidth="1" />
+    <rect
+      x="6"
+      y="8"
+      width="36"
+      height="24"
+      rx="3.5"
+      fill="#1D1D1F"
+      stroke="#2C2C2E"
+      strokeWidth="1"
+    />
     {/* Retina Glass Display */}
     <rect x="8" y="10" width="32" height="20" rx="2" fill="url(#macRetinaScreen)" />
     {/* macOS Menu Bar line */}
@@ -74,7 +83,14 @@ export const AppleMacBookIcon: React.FC<{ className?: string; active?: boolean }
     {/* Specular Display Glare Line */}
     <path d="M8 10L24 10L14 30H8V10Z" fill="white" fillOpacity="0.06" />
     <defs>
-      <linearGradient id="macRetinaScreen" x1="8" y1="10" x2="40" y2="30" gradientUnits="userSpaceOnUse">
+      <linearGradient
+        id="macRetinaScreen"
+        x1="8"
+        y1="10"
+        x2="40"
+        y2="30"
+        gradientUnits="userSpaceOnUse"
+      >
         <stop stopColor="#0071E3" />
         <stop offset="0.6" stopColor="#5AC8FA" />
         <stop offset="1" stopColor="#AF52DE" />
@@ -84,13 +100,22 @@ export const AppleMacBookIcon: React.FC<{ className?: string; active?: boolean }
 );
 
 /** Authentic Smartphone / Android OLED Hardware Glyph */
-export const AppleAndroidPhoneIcon: React.FC<{ className?: string; active?: boolean }> = ({ 
-  className = "w-10 h-10", 
-  active: _active = true 
+export const AppleAndroidPhoneIcon: React.FC<{ className?: string; active?: boolean }> = ({
+  className = 'w-10 h-10',
+  active: _active = true,
 }) => (
   <svg viewBox="0 0 36 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* Phone Chassis */}
-    <rect x="6" y="3" width="24" height="42" rx="6" fill="#1D1D1F" stroke="#3A3A3C" strokeWidth="1" />
+    <rect
+      x="6"
+      y="3"
+      width="24"
+      height="42"
+      rx="6"
+      fill="#1D1D1F"
+      stroke="#3A3A3C"
+      strokeWidth="1"
+    />
     {/* Curved Edge-to-Edge OLED Display */}
     <rect x="7.5" y="4.5" width="21" height="39" rx="4.5" fill="url(#phoneOledScreen)" />
     {/* Punch-hole Selfie Camera */}
@@ -101,7 +126,14 @@ export const AppleAndroidPhoneIcon: React.FC<{ className?: string; active?: bool
     {/* Screen Glass Reflection */}
     <path d="M7.5 4.5L20 4.5L11 43.5H7.5V4.5Z" fill="white" fillOpacity="0.07" />
     <defs>
-      <linearGradient id="phoneOledScreen" x1="7.5" y1="4.5" x2="28.5" y2="43.5" gradientUnits="userSpaceOnUse">
+      <linearGradient
+        id="phoneOledScreen"
+        x1="7.5"
+        y1="4.5"
+        x2="28.5"
+        y2="43.5"
+        gradientUnits="userSpaceOnUse"
+      >
         <stop stopColor="#0F382A" />
         <stop offset="0.5" stopColor="#1B4D3E" />
         <stop offset="1" stopColor="#34C759" stopOpacity="0.9" />
@@ -111,26 +143,54 @@ export const AppleAndroidPhoneIcon: React.FC<{ className?: string; active?: bool
 );
 
 /** Official Apple Photos Multi-Petal Rosette Glyph */
-export const ApplePhotosIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+export const ApplePhotosIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* 8-Petal Apple Photos Rosette */}
     <g transform="translate(12, 12)">
       {/* Top Petal - Yellow/Orange */}
       <ellipse cx="0" cy="-6" rx="2.4" ry="4" fill="#FF9500" />
       {/* Top Right - Orange/Red */}
-      <ellipse cx="4.24" cy="-4.24" rx="2.4" ry="4" transform="rotate(45 4.24 -4.24)" fill="#FF3B30" />
+      <ellipse
+        cx="4.24"
+        cy="-4.24"
+        rx="2.4"
+        ry="4"
+        transform="rotate(45 4.24 -4.24)"
+        fill="#FF3B30"
+      />
       {/* Right - Magenta */}
       <ellipse cx="6" cy="0" rx="4" ry="2.4" fill="#AF52DE" />
       {/* Bottom Right - Purple/Blue */}
-      <ellipse cx="4.24" cy="4.24" rx="2.4" ry="4" transform="rotate(135 4.24 4.24)" fill="#5856D6" />
+      <ellipse
+        cx="4.24"
+        cy="4.24"
+        rx="2.4"
+        ry="4"
+        transform="rotate(135 4.24 4.24)"
+        fill="#5856D6"
+      />
       {/* Bottom - System Blue */}
       <ellipse cx="0" cy="6" rx="2.4" ry="4" fill="#0071E3" />
       {/* Bottom Left - Cyan/Teal */}
-      <ellipse cx="-4.24" cy="4.24" rx="2.4" ry="4" transform="rotate(45 -4.24 4.24)" fill="#5AC8FA" />
+      <ellipse
+        cx="-4.24"
+        cy="4.24"
+        rx="2.4"
+        ry="4"
+        transform="rotate(45 -4.24 4.24)"
+        fill="#5AC8FA"
+      />
       {/* Left - Mint/Green */}
       <ellipse cx="-6" cy="0" rx="4" ry="2.4" fill="#30B0C7" />
       {/* Top Left - Green */}
-      <ellipse cx="-4.24" cy="-4.24" rx="2.4" ry="4" transform="rotate(135 -4.24 -4.24)" fill="#34C759" />
+      <ellipse
+        cx="-4.24"
+        cy="-4.24"
+        rx="2.4"
+        ry="4"
+        transform="rotate(135 -4.24 -4.24)"
+        fill="#34C759"
+      />
       {/* Center Specular Core */}
       <circle cx="0" cy="0" r="2.8" fill="white" />
     </g>
@@ -138,7 +198,7 @@ export const ApplePhotosIcon: React.FC<{ className?: string }> = ({ className = 
 );
 
 /** Official macOS Finder Aqua Blue Folder */
-export const AppleFolderIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+export const AppleFolderIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* Folder Back Plate */}
     <path
@@ -153,11 +213,25 @@ export const AppleFolderIcon: React.FC<{ className?: string }> = ({ className = 
       strokeWidth="0.6"
     />
     <defs>
-      <linearGradient id="macFolderBack" x1="2.5" y1="4" x2="21.5" y2="18.5" gradientUnits="userSpaceOnUse">
+      <linearGradient
+        id="macFolderBack"
+        x1="2.5"
+        y1="4"
+        x2="21.5"
+        y2="18.5"
+        gradientUnits="userSpaceOnUse"
+      >
         <stop stopColor="#0062C4" />
         <stop offset="1" stopColor="#004791" />
       </linearGradient>
-      <linearGradient id="macFolderFront" x1="2" y1="7.5" x2="22" y2="18.5" gradientUnits="userSpaceOnUse">
+      <linearGradient
+        id="macFolderFront"
+        x1="2"
+        y1="7.5"
+        x2="22"
+        y2="18.5"
+        gradientUnits="userSpaceOnUse"
+      >
         <stop stopColor="#5AC8FA" />
         <stop offset="1" stopColor="#0071E3" />
       </linearGradient>
@@ -166,7 +240,7 @@ export const AppleFolderIcon: React.FC<{ className?: string }> = ({ className = 
 );
 
 /** Official Apple Camera SF Symbol */
-export const AppleCameraIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+export const AppleCameraIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* Camera Body */}
     <path
@@ -185,7 +259,7 @@ export const AppleCameraIcon: React.FC<{ className?: string }> = ({ className = 
 );
 
 /** Official Apple Document Icon */
-export const AppleDocumentIcon: React.FC<{ className?: string }> = ({ className = "w-6 h-6" }) => (
+export const AppleDocumentIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     {/* Page body with folded corner */}
     <path
@@ -209,19 +283,21 @@ export const AppleDocumentIcon: React.FC<{ className?: string }> = ({ className 
 );
 
 /** Official Apple Battery Capsule Pill */
-export const AppleBatteryPill: React.FC<{ level: number; charging?: boolean; className?: string }> = ({ 
-  level, 
-  charging = false, 
-  className = "" 
-}) => {
+export const AppleBatteryPill: React.FC<{
+  level: number;
+  charging?: boolean;
+  className?: string;
+}> = ({ level, charging = false, className = '' }) => {
   const isLow = level <= 20;
   const fillColor = isLow ? '#FF3B30' : '#34C759';
 
   return (
-    <div className={`inline-flex items-center gap-1.5 bg-black/[0.04] px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-semibold text-[#1D1D1F] ${className}`}>
+    <div
+      className={`inline-flex items-center gap-1.5 bg-black/[0.04] px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-semibold text-[#1D1D1F] ${className}`}
+    >
       {/* Battery capsule */}
       <div className="relative w-5 h-2.5 rounded-[3px] border border-black/40 p-[1px] flex items-center">
-        <div 
+        <div
           className="h-full rounded-[1.5px] transition-all duration-300"
           style={{ width: `${Math.min(100, Math.max(10, level))}%`, backgroundColor: fillColor }}
         />
@@ -239,14 +315,23 @@ export const AppleBatteryPill: React.FC<{ level: number; charging?: boolean; cla
 };
 
 /** Apple-Style Windows PC Hardware Glyph */
-export const AppleWindowsPcIcon: React.FC<{ className?: string; active?: boolean }> = ({ 
-  className = "w-10 h-10", 
-  active = true 
+export const AppleWindowsPcIcon: React.FC<{ className?: string; active?: boolean }> = ({
+  className = 'w-10 h-10',
+  active = true,
 }) => (
   <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
-    <rect x="5" y="7" width="38" height="25" rx="3" fill="#1C1C1E" stroke="#3A3A3C" strokeWidth="1" />
+    <rect
+      x="5"
+      y="7"
+      width="38"
+      height="25"
+      rx="3"
+      fill="#1C1C1E"
+      stroke="#3A3A3C"
+      strokeWidth="1"
+    />
     <rect x="7" y="9" width="34" height="21" rx="2" fill="url(#appleWinScreen)" />
-    <g transform="translate(21.5, 16.5)" opacity={active ? "0.9" : "0.5"}>
+    <g transform="translate(21.5, 16.5)" opacity={active ? '0.9' : '0.5'}>
       <rect x="0" y="0" width="2.2" height="2.2" rx="0.3" fill="white" />
       <rect x="2.8" y="0" width="2.2" height="2.2" rx="0.3" fill="white" />
       <rect x="0" y="2.8" width="2.2" height="2.2" rx="0.3" fill="white" />
@@ -255,9 +340,25 @@ export const AppleWindowsPcIcon: React.FC<{ className?: string; active?: boolean
     <rect x="7" y="27" width="34" height="3" fill="#1C1C1E" fillOpacity="0.85" />
     <circle cx="24" cy="28.5" r="0.8" fill="#0071E3" />
     <rect x="22" y="32" width="4" height="6" fill="#8E8E93" />
-    <rect x="14" y="38" width="20" height="2" rx="1" fill="#D1D1D6" stroke="#8E8E93" strokeWidth="0.5" />
+    <rect
+      x="14"
+      y="38"
+      width="20"
+      height="2"
+      rx="1"
+      fill="#D1D1D6"
+      stroke="#8E8E93"
+      strokeWidth="0.5"
+    />
     <defs>
-      <linearGradient id="appleWinScreen" x1="7" y1="9" x2="41" y2="30" gradientUnits="userSpaceOnUse">
+      <linearGradient
+        id="appleWinScreen"
+        x1="7"
+        y1="9"
+        x2="41"
+        y2="30"
+        gradientUnits="userSpaceOnUse"
+      >
         <stop stopColor="#0A2540" />
         <stop offset="0.6" stopColor="#0071E3" />
         <stop offset="1" stopColor="#64D2FF" />
@@ -267,7 +368,9 @@ export const AppleWindowsPcIcon: React.FC<{ className?: string; active?: boolean
 );
 
 /** Apple-Style Shield Lock Glyph for Office Protection */
-export const AppleShieldLockIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+export const AppleShieldLockIcon: React.FC<{ className?: string }> = ({
+  className = 'w-5 h-5',
+}) => (
   <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
     <path
       d="M12 2.5L4.5 5.5V11.2C4.5 16.2 7.7 20.8 12 22C16.3 20.8 19.5 16.2 19.5 11.2V5.5L12 2.5Z"
@@ -279,6 +382,10 @@ export const AppleShieldLockIcon: React.FC<{ className?: string }> = ({ classNam
       strokeLinejoin="round"
     />
     <rect x="9.5" y="10.5" width="5" height="4" rx="1" fill="#34C759" />
-    <path d="M10.5 10.5V9.2C10.5 8.4 11.2 7.7 12 7.7C12.8 7.7 13.5 8.4 13.5 9.2V10.5" stroke="#34C759" strokeWidth="1.5" />
+    <path
+      d="M10.5 10.5V9.2C10.5 8.4 11.2 7.7 12 7.7C12.8 7.7 13.5 8.4 13.5 9.2V10.5"
+      stroke="#34C759"
+      strokeWidth="1.5"
+    />
   </svg>
 );

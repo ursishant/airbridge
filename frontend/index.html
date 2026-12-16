@@ -2,21 +2,33 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <meta name="theme-color" content="#111113" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="AirBridge" />
     <meta name="application-name" content="AirBridge" />
     <meta name="mobile-web-app-capable" content="yes" />
-    
+
     <title>AirBridge | Open-Source AirDrop Alternative for Windows, macOS, Android &amp; iOS</title>
-    <meta name="description" content="Zero-install local Wi-Fi file transfer, unlimited folder beaming, peer chat, and live clipboard sync across Windows, macOS, Android, iOS, and Linux." />
-    <meta name="keywords" content="AirDrop alternative, local Wi-Fi file transfer, LAN file sharing, Windows to Android file transfer, Mac to Android AirDrop, clipboard sync, self-hosted file transfer" />
+    <meta
+      name="description"
+      content="Zero-install local Wi-Fi file transfer, unlimited folder beaming, peer chat, and live clipboard sync across Windows, macOS, Android, iOS, and Linux."
+    />
+    <meta
+      name="keywords"
+      content="AirDrop alternative, local Wi-Fi file transfer, LAN file sharing, Windows to Android file transfer, Mac to Android AirDrop, clipboard sync, self-hosted file transfer"
+    />
     <meta property="og:title" content="AirBridge | Cross-Platform Multi-Device Continuity" />
-    <meta property="og:description" content="Open-source AirDrop alternative for Windows, macOS, Android, iOS, and Linux over local Wi-Fi without cloud relays or client app installs." />
+    <meta
+      property="og:description"
+      content="Open-source AirDrop alternative for Windows, macOS, Android, iOS, and Linux over local Wi-Fi without cloud relays or client app installs."
+    />
     <meta property="og:type" content="website" />
-    
+
     <!-- Offline-safe local typography (system fonts, zero external CDN requests) -->
 
     <!-- App Favicon & PWA Icons (1:1 Unified with AirBridge Brand) -->
@@ -26,34 +38,34 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
 
-  <script>
-    // Initialize theme early to avoid flash of wrong background
-    try {
-      const savedTheme = localStorage.getItem('airbridge_theme');
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (savedTheme === 'light' || (!savedTheme && !prefersDark)) {
-        document.documentElement.classList.remove('dark');
-        document.documentElement.classList.add('light');
-      } else {
-        document.documentElement.classList.remove('light');
-        document.documentElement.classList.add('dark');
-      }
-    } catch (e) { }
+    <script>
+      // Initialize theme early to avoid flash of wrong background
+      try {
+        const savedTheme = localStorage.getItem('airbridge_theme');
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (savedTheme === 'light' || (!savedTheme && !prefersDark)) {
+          document.documentElement.classList.remove('dark');
+          document.documentElement.classList.add('light');
+        } else {
+          document.documentElement.classList.remove('light');
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
 
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').catch((err) => {
-          console.log('SW registration note:', err);
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js').catch((err) => {
+            console.log('SW registration note:', err);
+          });
         });
-      });
-    }
-  </script>
-</head>
+      }
+    </script>
+  </head>
 
-<body
-  class="bg-white text-[#111827] dark:bg-[#111113] dark:text-[#FAFAFA] selection:bg-[#3B82F6] selection:text-white min-h-screen">
-  <div id="root"></div>
-  <script type="module" src="/src/main.tsx"></script>
-</body>
-
+  <body
+    class="bg-white text-[#111827] dark:bg-[#111113] dark:text-[#FAFAFA] selection:bg-[#3B82F6] selection:text-white min-h-screen"
+  >
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

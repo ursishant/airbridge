@@ -42,7 +42,11 @@ describe('State Persistence & Atomic Concurrency', () => {
       knownDevices: [],
       officeSecurity: { enabled: true, pin: '7788' },
     };
-    fs.writeFileSync(path.join(tempUploads, '.airbridge_state.json'), JSON.stringify(legacyState), 'utf8');
+    fs.writeFileSync(
+      path.join(tempUploads, '.airbridge_state.json'),
+      JSON.stringify(legacyState),
+      'utf8'
+    );
 
     // Init store with legacyUploadsDir
     const store = new StateStore({

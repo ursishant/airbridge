@@ -2,19 +2,9 @@ import { serverOrigin } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
-import { 
-  X, 
-  Battery, 
-  BatteryCharging, 
-  Wifi, 
-  ShieldCheck
-} from 'lucide-react';
+import { X, Battery, BatteryCharging, Wifi, ShieldCheck } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
-import { 
-  M3AirDropIcon, 
-  M3CopyIcon, 
-  M3CheckIcon 
-} from './M3Icons';
+import { M3AirDropIcon, M3CopyIcon, M3CheckIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 
@@ -47,11 +37,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
   const baseUrl = serverInfo
     ? `http://${activeIp}:${serverInfo.port}`
-    : typeof window !== 'undefined' ? serverOrigin() : '';
+    : typeof window !== 'undefined'
+      ? serverOrigin()
+      : '';
 
-  const currentUrl = officeSecurityEnabled && officePin
-    ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`
-    : baseUrl;
+  const currentUrl =
+    officeSecurityEnabled && officePin
+      ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`
+      : baseUrl;
 
   const handleCopy = async () => {
     const success = await copyToClipboard(currentUrl);
@@ -64,7 +57,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <motion.div
           key="qr-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -73,7 +66,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div 
+          <motion.div
             key="qr-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -100,7 +93,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 AirBridge Pairing
               </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-xs mx-auto">
-                Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
+                Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data
+                needed.
               </p>
               {officeSecurityEnabled && officePin && (
                 <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#10B981]/10 text-[#059669] dark:text-[#34D399] border border-[#10B981]/25 text-xs font-mono font-semibold">
@@ -111,20 +105,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
             {/* QR Code Container */}
             <div className="flex flex-col items-center justify-center p-3.5 bg-white rounded-xl border border-[#E2E8F0] mx-auto w-fit">
-              <QRCodeSVG
-                value={currentUrl}
-                size={180}
-                level="H"
-                includeMargin={true}
-              />
+              <QRCodeSVG value={currentUrl} size={180} level="H" includeMargin={true} />
             </div>
 
             {/* Direct Link & Copy */}
             <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
               <div className="overflow-hidden">
-                <span className="bento-kicker block">
-                  Direct Browser Link
-                </span>
+                <span className="bento-kicker block">Direct Browser Link</span>
                 <span className="text-xs font-mono text-[#2563EB] dark:text-[#60A5FA] font-medium truncate block tabular-nums mt-0.5">
                   {currentUrl}
                 </span>
@@ -159,7 +146,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 >
                   {serverInfo.allIps.map((ip) => (
                     <option key={ip.address} value={ip.address}>
-                      {ip.address} ({ip.interface}) {ip.isHotspot ? 'Hotspot' : ip.isWifi ? 'Wi-Fi' : ip.isEthernet ? 'USB/LAN' : ''}
+                      {ip.address} ({ip.interface}){' '}
+                      {ip.isHotspot
+                        ? 'Hotspot'
+                        : ip.isWifi
+                          ? 'Wi-Fi'
+                          : ip.isEthernet
+                            ? 'USB/LAN'
+                            : ''}
                     </option>
                   ))}
                 </select>
@@ -191,7 +185,9 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                           <DeviceOsIcon os={device.os || device.name} className="w-4 h-4" active />
                         </div>
                         <div className="min-w-0 flex items-center gap-1.5">
-                          <span className="font-medium text-[#0F1115] dark:text-[#F3F4F6] truncate">{device.name}</span>
+                          <span className="font-medium text-[#0F1115] dark:text-[#F3F4F6] truncate">
+                            {device.name}
+                          </span>
                           {isMe && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-[#64748B] dark:text-[#94A3B8] font-mono shrink-0">
                               You

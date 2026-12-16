@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Generated build outputs
+extension/assets/
+frontend/dist/
+frontend/dist-ssr/
+server/public/
+
+# Lockfiles
+package-lock.json
+**/package-lock.json
+
+# Runtime & binary artifacts
+uploads/
+AirBridge.app/
+*.zip
+*.icns

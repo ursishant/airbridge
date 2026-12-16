@@ -7,7 +7,9 @@ import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
-  onVerifyPin: (pin: string) => Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean>;
+  onVerifyPin: (
+    pin: string
+  ) => Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean>;
   showToast: (msg: string) => void;
   serverInfo?: any;
 }
@@ -81,7 +83,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
         showToast('Office Room Access Granted');
         setPinInput('');
       } else {
-        const msg = typeof result === 'object' && result.message ? result.message : 'Invalid PIN. Check the code on the host screen.';
+        const msg =
+          typeof result === 'object' && result.message
+            ? result.message
+            : 'Invalid PIN. Check the code on the host screen.';
         setErrorMsg(msg);
       }
     } catch {
@@ -134,7 +139,9 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 <div className="w-full p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] text-left">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-[#64748B] dark:text-[#94A3B8]">Your Device:</span>
-                    <span className="font-semibold text-[#0F172A] dark:text-white">{getDeviceName()}</span>
+                    <span className="font-semibold text-[#0F172A] dark:text-white">
+                      {getDeviceName()}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-[#64748B] dark:text-[#94A3B8] mt-1">
                     <span>Device ID:</span>
@@ -163,7 +170,8 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                       Office Room Protected
                     </h3>
                     <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
-                      Enter the 4-digit Room PIN shown on the host computer or scan the pairing QR code.
+                      Enter the 4-digit Room PIN shown on the host computer or scan the pairing QR
+                      code.
                     </p>
                   </div>
                 </div>

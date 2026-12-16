@@ -7,6 +7,7 @@ We as members, contributors, and maintainers pledge to make participation in the
 ## Expected Standards
 
 We expect all participants to:
+
 - Demonstrate empathy and respect toward others.
 - Provide and gracefully accept constructive criticism.
 - Focus on what is best for the overall community and project quality.
@@ -15,6 +16,7 @@ We expect all participants to:
 ## Unacceptable Behavior
 
 Unacceptable behaviors include:
+
 - Harassment, insulting or derogatory comments, and personal attacks.
 - Publishing others' private information without explicit permission.
 - Disruptive speech or non-constructive behavior in discussions, issues, or pull requests.

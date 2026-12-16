@@ -131,7 +131,10 @@ describe('Fast Stored ZIP Streamer', () => {
       assert.equal(res.status, 200);
       const zipBuf = Buffer.from(await res.arrayBuffer());
       // Compressed size must be dramatically smaller than original ~11MB
-      assert.ok(zipBuf.length < 512 * 1024, `Expected strong compression, got ${zipBuf.length} bytes`);
+      assert.ok(
+        zipBuf.length < 512 * 1024,
+        `Expected strong compression, got ${zipBuf.length} bytes`
+      );
 
       const outZip = path.join(tmpDir, 'compressed.zip');
       const extractDir = path.join(tmpDir, 'extracted');
@@ -142,9 +145,18 @@ describe('Fast Stored ZIP Streamer', () => {
 
       execFileSync('/usr/bin/unzip', ['-q', outZip, '-d', extractDir]);
       assert.equal(fs.readFileSync(path.join(extractDir, 'bundle', 'empty.txt')).length, 0);
-      assert.equal(fs.readFileSync(path.join(extractDir, 'bundle', 'app.ts')).equals(codeSmall), true);
-      assert.equal(fs.readFileSync(path.join(extractDir, 'bundle', 'photo.jpg')).equals(mediaDense), true);
-      assert.equal(fs.readFileSync(path.join(extractDir, 'bundle', 'huge.log')).equals(largeLog), true);
+      assert.equal(
+        fs.readFileSync(path.join(extractDir, 'bundle', 'app.ts')).equals(codeSmall),
+        true
+      );
+      assert.equal(
+        fs.readFileSync(path.join(extractDir, 'bundle', 'photo.jpg')).equals(mediaDense),
+        true
+      );
+      assert.equal(
+        fs.readFileSync(path.join(extractDir, 'bundle', 'huge.log')).equals(largeLog),
+        true
+      );
     } finally {
       await new Promise((r) => srv.close(r));
       fs.rmSync(tmpDir, { recursive: true, force: true });

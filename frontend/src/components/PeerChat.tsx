@@ -49,11 +49,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [chatMessages]);
 
   const peerDevice =
-    devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) || null;
+    devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) ||
+    null;
 
   const isPeerOnline = !!peerDevice;
   const peerOs = peerDevice?.os || (isMac || isWindows ? 'Android' : hostLabel);
-  const peerDisplayName = peerDevice ? peerDevice.name : isMac || isWindows ? 'Peer Device' : `${hostLabel} Host`;
+  const peerDisplayName = peerDevice
+    ? peerDevice.name
+    : isMac || isWindows
+      ? 'Peer Device'
+      : `${hostLabel} Host`;
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -94,7 +99,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   };
 
   const extractUrl = (text: string) => {
-    const match = text.match(/(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9-]+\.(com|org|net|io|dev|app|edu|gov|co|ai)[^\s]*)/i);
+    const match = text.match(
+      /(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9-]+\.(com|org|net|io|dev|app|edu|gov|co|ai)[^\s]*)/i
+    );
     return match ? match[0] : null;
   };
 
@@ -123,10 +130,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </div>
 
             <div className="min-w-0">
-              <h3 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              <h3
+                className="font-display text-sm font-bold truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 {peerDisplayName}
               </h3>
-              <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
+              <p
+                className="text-[11px] font-mono truncate"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {isPeerOnline ? 'Online · Direct LAN' : 'Waiting for peer'}
               </p>
             </div>
@@ -169,8 +182,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         <div className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3">
           {chatMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
-              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} />
-              <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              <M3AirDropIcon
+                className="w-7 h-7 mb-3"
+                filled
+                style={{ color: 'var(--text-tertiary)' }}
+              />
+              <p
+                className="font-display text-sm font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 Direct LAN Chat
               </p>
               <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
@@ -194,7 +214,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           ) : (
             <AnimatePresence initial={false}>
               {chatMessages.map((msg, idx) => {
-                const isMine = msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
+                const isMine =
+                  msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
                 const detectedUrl = extractUrl(msg.text);
                 const isCopied = copiedId === msg.id;
 
@@ -209,7 +230,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     {!isMine && (
                       <div
                         className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
-                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                        style={{
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                        }}
                       >
                         <DeviceOsIcon os={msg.from || peerOs} className="w-4 h-4" active />
                       </div>
@@ -217,7 +241,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
                     <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
                       {!isMine && (
-                        <span className="text-[10px] font-medium mb-1 pl-1" style={{ color: 'var(--text-tertiary)' }}>
+                        <span
+                          className="text-[10px] font-medium mb-1 pl-1"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
                           {msg.from}
                         </span>
                       )}
@@ -227,7 +254,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         style={
                           isMine
                             ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                            : { background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-primary)' }
+                            : {
+                                background: 'var(--surface-alt)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--text-primary)',
+                              }
                         }
                       >
                         <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
@@ -239,7 +270,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                             className="mt-2 p-2 rounded-lg flex items-center justify-between gap-2 text-xs"
                             style={{
                               background: isMine ? 'rgba(255,255,255,0.12)' : 'var(--surface)',
-                              border: isMine ? '1px solid rgba(255,255,255,0.18)' : '1px solid var(--border)',
+                              border: isMine
+                                ? '1px solid rgba(255,255,255,0.18)'
+                                : '1px solid var(--border)',
                             }}
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
@@ -271,14 +304,21 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
                         <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono opacity-60">
                           <span>
-                            {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            {new Date(msg.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
                           </span>
                           <button
                             onClick={() => handleCopy(msg.text, msg.id)}
                             className="apple-press p-0.5 rounded"
                             title="Copy"
                           >
-                            {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            {isCopied ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
                           </button>
                         </div>
                       </div>

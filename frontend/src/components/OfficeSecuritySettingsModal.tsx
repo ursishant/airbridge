@@ -1,7 +1,17 @@
 import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
+import {
+  X,
+  Copy,
+  Check,
+  RefreshCw,
+  ShieldCheck,
+  ShieldAlert,
+  UserCheck,
+  UserX,
+  Users,
+} from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
 
@@ -14,7 +24,11 @@ interface OfficeSecuritySettingsModalProps {
   serverInfo?: any;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
-  onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
+  onConfigureSecurity: (
+    enabled: boolean,
+    pin?: string,
+    requireApproval?: boolean
+  ) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   showToast: (msg: string) => void;
 }
@@ -90,7 +104,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
-  const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
+  const [customLimit, setCustomLimit] = useState<string>(
+    String(roomSettings?.maxParticipants || 0)
+  );
 
   useEffect(() => {
     setCustomLimit(String(roomSettings?.maxParticipants || 0));
@@ -118,11 +134,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   }, [officePin]);
 
-  const quickJoinUrl = serverUrl 
+  const quickJoinUrl = serverUrl
     ? `${serverUrl}/?pin=${encodeURIComponent(officePin || customPin)}`
     : typeof window !== 'undefined'
-    ? `${serverOrigin()}/?pin=${encodeURIComponent(officePin || customPin)}`
-    : '';
+      ? `${serverOrigin()}/?pin=${encodeURIComponent(officePin || customPin)}`
+      : '';
 
   const handleToggle = async () => {
     const next = !localEnabled;
@@ -233,7 +249,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             </div>
 
             {/* Main Toggle Card */}
-            <div 
+            <div
               onClick={handleToggle}
               className="bento-card rounded-2xl p-4 flex items-center justify-between gap-3 mb-3 border border-black/[0.06] dark:border-white/[0.08] cursor-pointer hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150"
             >
@@ -274,7 +290,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     onChange={(e) => setCustomLimit(e.target.value)}
                     onBlur={() => {
                       const n = parseInt(customLimit, 10);
-                      if (!isNaN(n) && n >= 0 && n <= 100 && n !== (roomSettings?.maxParticipants || 0)) {
+                      if (
+                        !isNaN(n) &&
+                        n >= 0 &&
+                        n <= 100 &&
+                        n !== (roomSettings?.maxParticipants || 0)
+                      ) {
                         onUpdateRoomSettings({ maxParticipants: n });
                       }
                     }}
@@ -323,7 +344,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
                   className="overflow-hidden"
                 >
-                  <div 
+                  <div
                     onClick={handleToggleRequireApproval}
                     className="bento-card rounded-2xl p-4 flex items-center justify-between gap-3 mb-3 border border-black/[0.06] dark:border-white/[0.08] cursor-pointer hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150"
                   >
@@ -333,7 +354,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         <span>Host Approval Whitelist</span>
                       </h4>
                       <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                        Colleagues must be manually approved by you before they can view or download files.
+                        Colleagues must be manually approved by you before they can view or download
+                        files.
                       </p>
                     </div>
 
@@ -376,7 +398,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                             layout
                             initial={{ opacity: 0, scale: 0.96, y: -4 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.92, height: 0, marginBottom: 0, padding: 0 }}
+                            exit={{
+                              opacity: 0,
+                              scale: 0.92,
+                              height: 0,
+                              marginBottom: 0,
+                              padding: 0,
+                            }}
                             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                             className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2"
                           >
@@ -452,7 +480,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 >
                   <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-between">
                     <span>Approved Colleagues:</span>
-                    <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} devices</span>
+                    <span className="font-bold text-[#0F1115] dark:text-white">
+                      {approvedDevices.length} devices
+                    </span>
                   </div>
                 </motion.div>
               )}
@@ -492,13 +522,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         onClick={handleCopyPin}
                         className="bento-btn-primary px-3.5 py-1.5 rounded-xl text-xs"
                       >
-                        {copiedPin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedPin ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
                         <span>{copiedPin ? 'Copied' : 'Copy'}</span>
                       </button>
                     </div>
 
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                      Colleagues typing the host IP in their browser must enter this PIN to access the shared folder.
+                      Colleagues typing the host IP in their browser must enter this PIN to access
+                      the shared folder.
                     </p>
                   </div>
 
@@ -507,8 +542,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     onClick={handleCopyLink}
                     className="bento-btn-secondary w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
-                    {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
-                    <span>{copiedLink ? 'Link Copied to Clipboard' : 'Copy Quick Join Link (Auto-PIN)'}</span>
+                    {copiedLink ? (
+                      <Check className="w-4 h-4 text-[#10B981]" />
+                    ) : (
+                      <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                    )}
+                    <span>
+                      {copiedLink ? 'Link Copied to Clipboard' : 'Copy Quick Join Link (Auto-PIN)'}
+                    </span>
                   </button>
                 </motion.div>
               ) : (
@@ -525,7 +566,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <span>Public Local Network Mode</span>
                   </p>
                   <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
+                    Anyone on this Wi-Fi network who visits your IP can browse and download shared
+                    files. Enable Office Protection to isolate files to your group of 5.
                   </p>
                 </motion.div>
               )}
@@ -534,7 +576,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Explanatory footer */}
             <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
               <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
+                With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or
+                download files even with the PIN.
               </p>
             </div>
           </motion.div>

@@ -6,7 +6,7 @@
 
 ### High-Speed Local Wi-Fi File Transfer & Clipboard Sync for Windows, macOS, Android, iOS, and Linux
 
-*Zero client app installation • Direct gigabit LAN file transfer (10GB+) • Office Wi-Fi PIN security • Live clipboard sync • Cross-platform AirDrop alternative*
+_Zero client app installation • Direct gigabit LAN file transfer (10GB+) • Office Wi-Fi PIN security • Live clipboard sync • Cross-platform AirDrop alternative_
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#)
@@ -23,16 +23,16 @@
 
 <br />
 
-| Dark Mode (Dynamic Island & Center Stage) | Light Mode (Adaptive Dynamic Island) |
-|:---:|:---:|
+|                                     Dark Mode (Dynamic Island & Center Stage)                                     |                                     Light Mode (Adaptive Dynamic Island)                                      |
+| :---------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------: |
 | ![AirBridge Dark Mode UI showing Dynamic Island and local Wi-Fi file dropzone](docs/screenshots/desktop-dark.png) | ![AirBridge Light Mode UI showing adaptive Dynamic Island and file vault](docs/screenshots/desktop-light.png) |
 
-| Dynamic Island (Room Limits & Controls) | Office Wi-Fi Security & PIN Shield |
-|:---:|:---:|
+|                                           Dynamic Island (Room Limits & Controls)                                            |                                        Office Wi-Fi Security & PIN Shield                                        |
+| :--------------------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------: |
 | ![AirBridge Expanded Dynamic Island with room capacity limits and permissions](docs/screenshots/dynamic-island-expanded.png) | ![AirBridge Office Wi-Fi Security Shield and 4-digit Room PIN modal](docs/screenshots/office-security-modal.png) |
 
-| Direct LAN Peer Chat |
-|:---:|
+|                                                       Direct LAN Peer Chat                                                        |
+| :-------------------------------------------------------------------------------------------------------------------------------: |
 | <img src="docs/screenshots/chat-dark.png" width="760" alt="AirBridge Direct LAN Peer Chat between macOS, Windows, and Android" /> |
 
 </div>
@@ -59,28 +59,33 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 ## Core Capabilities
 
 ### 1. Multi-Device LAN File & Folder Sharing
+
 - **Recursive Folder Engine**: Preserves complete directory trees during upload and download.
 - **Large File Streaming**: Resumable chunked pipeline reliably beams multi-gigabyte video archives and ISO images up to 10GB+.
 - **Vault Archive & Bulk Deletion**: Grid and list views with file previews, on-demand ZIP archive compilation, single-file downloads, and multi-file bulk deletion with select-all bar.
 - **Native OS Reveal**: Click Explorer on Windows or Finder on macOS to highlight files directly in their folder.
 
 ### 2. Dynamic Island Hub, Room Limits & Full Customization
+
 - **Theme-Adaptive Floating Dynamic Island**: Smoothly switches between a crisp frosted white capsule in Light Mode and deep obsidian in Dark Mode, expanding into a tabbed control hub (`Overview`, `Room & Limit`, `Customize`) and showing live upload progress and toast notifications.
 - **Customizable Room Capacity**: Hosts can rename the room, set an exact people limit (`Unlimited` or `1` to `100` participants) enforced over WebSocket and HTTP, kick devices, and toggle room-wide File Uploads, Clipboard Sync, or Peer Chat permissions in real time.
 - **UI Personalization**: Live accent color switcher, Light/Dark mode, confetti toggle, alert sound mute, drop-zone density, and a `Cmd+K` / `Ctrl+K` Command Palette.
 
 ### 3. Office Wi-Fi Security, Room PIN & Host Approval Whitelist
+
 - **Subnet Privacy**: Protects your shared files and clipboard from unauthorized devices on shared office or co-working Wi-Fi networks.
 - **4-Digit Room PIN & HMAC Sessions**: Constant-time PIN verification (`crypto.timingSafeEqual`) with cryptographic HMAC-signed session cookies (`httpOnly`, `sameSite=strict`) and per-boot host secret validation.
 - **Host Approval Whitelist & Targeted Peer Sharing**: Restrict access to manually approved colleagues, isolate individual file transfers to selected peers with download quotas/expiry, and prevent device-ID spoofing across LAN IPs.
 - **Progressive Brute-Force Rate Limiting**: Exponential lockout on PIN and WebSocket upgrade endpoints mitigates automated subnet probing.
 
 ### 4. Universal Live Clipboard, Peer Chat & Quick Look
+
 - **Instant Clipboard Sync**: Text, URLs, code snippets, or tokens copied on any connected device sync immediately via WebSockets.
 - **Direct LAN Peer Chat**: Focused messaging stream with peer online status, Ring/Ping controls, copyable snippets, and remote URL link cards.
 - **Quick Look Previews**: In-browser preview modal for images (with zoom), video, audio, PDFs, and source code/text files, plus sandboxed raw file headers (`nosniff`, `sandbox` CSP for HTML/SVG).
 
 ### 5. Hardware Remote Tools
+
 - **Find My Phone**: Trigger haptic vibration patterns on connected Android devices.
 - **Host Ping Alert**: Send an acoustic chime to your host computer (using Windows console tone or macOS alert).
 - **Battery Telemetry**: Real-time host battery reporting via Windows CIM (`Win32_Battery`) and macOS `pmset`.
@@ -91,8 +96,8 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 <div align="center">
 
-| Mobile Dark Mode | Mobile Light Mode |
-|:---:|:---:|
+|                                 Mobile Dark Mode                                  |                                  Mobile Light Mode                                  |
+| :-------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------: |
 | <img src="docs/screenshots/mobile-dark.png" width="280" alt="Mobile Dark View" /> | <img src="docs/screenshots/mobile-light.png" width="280" alt="Mobile Light View" /> |
 
 </div>
@@ -102,6 +107,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 ## Getting Started
 
 ### System Requirements
+
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
 - **Node.js**: v18.0 or newer.
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
@@ -126,18 +132,23 @@ npm run setup
 #### On Windows
 
 **Option A: 24/7 Background Service (Recommended)**
+
 ```cmd
 install-service-windows.bat
 ```
+
 - Automatically registers AirBridge in the Windows Startup folder.
 - Runs silently in the background consuming under 25MB RAM.
 - To uninstall: run `uninstall-service-windows.bat`.
 
 **Option B: Interactive Launcher (Command Prompt or PowerShell)**
+
 ```cmd
 start.bat
 ```
+
 Or with PowerShell:
+
 ```powershell
 .\start.ps1
 ```
@@ -145,17 +156,22 @@ Or with PowerShell:
 #### On macOS & Linux
 
 **Option A: 24/7 Background Daemon (macOS)**
+
 ```bash
 ./install-service.sh
 ```
+
 - Runs via native macOS `launchd`.
 - To uninstall: run `./uninstall-service.sh`.
 
 **Option B: Interactive Launcher**
+
 ```bash
 ./start.sh
 ```
+
 Or directly:
+
 ```bash
 npm start
 ```
@@ -192,16 +208,20 @@ If you ever wish to stop or completely remove AirBridge from your system:
 ### 1. Stop & Remove Background Auto-Start Service
 
 - **On macOS**:
+
   ```bash
   ./uninstall-service.sh
   ```
-  *Stops the background daemon, unloads `launchd`, removes `~/Library/LaunchAgents/com.airbridge.server.plist`, and frees port `5050`.*
+
+  _Stops the background daemon, unloads `launchd`, removes `~/Library/LaunchAgents/com.airbridge.server.plist`, and frees port `5050`._
 
 - **On Windows**:
+
   ```cmd
   uninstall-service-windows.bat
   ```
-  *Removes the startup task from `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` and stops the background process.*
+
+  _Removes the startup task from `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` and stops the background process._
 
 - **On Linux / Terminal Mode**:
   If running interactively (`./start.sh` or `npm start`), press `Ctrl + C` in your terminal.
@@ -272,42 +292,46 @@ If you ever wish to stop or completely remove AirBridge from your system:
 
 ## Comparison: AirBridge vs. AirDrop vs. Cloud Storage
 
-| Feature | AirBridge (Self-Hosted) | Apple AirDrop | Cloud Storage (Drive / Dropbox) |
-|:---|:---|:---|:---|
-| **Cross-Platform Support** | Windows, macOS, Android, iOS, Linux | Apple devices only | All platforms |
-| **Client App Required** | None (instant browser & QR code) | Built-in (Apple only) | App or login required |
-| **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | No (requires internet upload) |
-| **Transfer Speed** | Gigabit LAN speed (50 to 100+ MB/s) | Fast Wi-Fi Direct | Limited by internet upload speed |
-| **Folder Hierarchy Preservation** | Yes (1,000+ nested files) | Flattened or zipped | Yes (after cloud sync) |
-| **Shared Office Wi-Fi PIN Lock** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Account-based |
-| **Live Clipboard Sync & Peer Chat** | Yes (real-time WebSocket) | Universal Clipboard (Apple only) | No |
+| Feature                             | AirBridge (Self-Hosted)             | Apple AirDrop                    | Cloud Storage (Drive / Dropbox)  |
+| :---------------------------------- | :---------------------------------- | :------------------------------- | :------------------------------- |
+| **Cross-Platform Support**          | Windows, macOS, Android, iOS, Linux | Apple devices only               | All platforms                    |
+| **Client App Required**             | None (instant browser & QR code)    | Built-in (Apple only)            | App or login required            |
+| **Works Offline (No Internet)**     | Yes (100% local Wi-Fi / LAN)        | Yes (peer-to-peer)               | No (requires internet upload)    |
+| **Transfer Speed**                  | Gigabit LAN speed (50 to 100+ MB/s) | Fast Wi-Fi Direct                | Limited by internet upload speed |
+| **Folder Hierarchy Preservation**   | Yes (1,000+ nested files)           | Flattened or zipped              | Yes (after cloud sync)           |
+| **Shared Office Wi-Fi PIN Lock**    | Yes (4-digit PIN + Host Approval)   | Contacts / Everyone only         | Account-based                    |
+| **Live Clipboard Sync & Peer Chat** | Yes (real-time WebSocket)           | Universal Clipboard (Apple only) | No                               |
 
 ---
 
 ## Frequently Asked Questions (FAQ)
 
 ### How do I transfer files between MacBook, Windows, and Android without cables?
+
 Start AirBridge on your Mac, Windows PC, or Linux host (`npm start`), then scan the displayed QR code with your Android phone, iPhone, or open the local LAN URL in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi.
 
 ### Does AirBridge work without an internet connection?
+
 Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
 
 ### What is the maximum file size AirBridge supports?
+
 AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.
 
 ### Is AirBridge safe to use on shared office or co-working Wi-Fi?
+
 Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history.
 
 ---
 
 ## Keyboard Shortcuts
 
-| Key | Function |
-|:---|:---|
-| `Cmd + K` / `Ctrl + K` | Open Command Palette |
-| `Enter` | Send message in Peer Chat |
-| `Escape` | Close active modal or collapse Dynamic Island |
-| `Ctrl + Enter` / `Cmd + Enter` | Sync clipboard text |
+| Key                            | Function                                      |
+| :----------------------------- | :-------------------------------------------- |
+| `Cmd + K` / `Ctrl + K`         | Open Command Palette                          |
+| `Enter`                        | Send message in Peer Chat                     |
+| `Escape`                       | Close active modal or collapse Dynamic Island |
+| `Ctrl + Enter` / `Cmd + Enter` | Sync clipboard text                           |
 
 ---
 

@@ -7,7 +7,8 @@ function isSafeVaultPath(root, target) {
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
-  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+    return false;
   let current = base;
   for (const part of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, part);

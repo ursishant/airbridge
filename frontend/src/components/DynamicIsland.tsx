@@ -32,15 +32,19 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
 }) => {
   if (!isTransferring && !activeToast) return null;
 
-  const toast: ToastInfo | null = typeof activeToast === 'string'
-    ? {
-        message: activeToast,
-        type: /fail|error|denied|reject|timed out|abort/i.test(activeToast) ? 'error'
-          : /success|beamed|synced|uploaded|unlocked|installed|received/i.test(activeToast) ? 'success'
-          : /warning|incorrect|disconnected|caution/i.test(activeToast) ? 'warning'
-          : 'info',
-      }
-    : activeToast;
+  const toast: ToastInfo | null =
+    typeof activeToast === 'string'
+      ? {
+          message: activeToast,
+          type: /fail|error|denied|reject|timed out|abort/i.test(activeToast)
+            ? 'error'
+            : /success|beamed|synced|uploaded|unlocked|installed|received/i.test(activeToast)
+              ? 'success'
+              : /warning|incorrect|disconnected|caution/i.test(activeToast)
+                ? 'warning'
+                : 'info',
+        }
+      : activeToast;
 
   const toastIcon = {
     error: <AlertCircle className="w-3.5 h-3.5" />,
@@ -63,7 +67,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         initial={{ opacity: 0, y: -10, scale: 0.95 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: -10, scale: 0.95 }}
-        transition={{ type: "spring", stiffness: 440, damping: 28 }}
+        transition={{ type: 'spring', stiffness: 440, damping: 28 }}
         className="backdrop-blur-2xl rounded-full overflow-hidden select-none font-sans shadow-lg"
         style={{
           background: 'rgba(17, 17, 19, 0.92)',
@@ -82,10 +86,25 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
             >
               <div className="relative w-5 h-5 flex items-center justify-center">
                 <svg className="w-5 h-5 -rotate-90">
-                  <circle cx="10" cy="10" r="8" stroke="rgba(255,255,255,0.15)" strokeWidth="2.5" fill="none" />
-                  <circle cx="10" cy="10" r="8" stroke="#60A5FA" strokeWidth="2.5" fill="none"
-                    strokeDasharray={50.2} strokeDashoffset={50.2 - (50.2 * transferProgress) / 100}
-                    strokeLinecap="round" className="transition-[stroke-dashoffset] duration-150"
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="8"
+                    stroke="rgba(255,255,255,0.15)"
+                    strokeWidth="2.5"
+                    fill="none"
+                  />
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="8"
+                    stroke="#60A5FA"
+                    strokeWidth="2.5"
+                    fill="none"
+                    strokeDasharray={50.2}
+                    strokeDashoffset={50.2 - (50.2 * transferProgress) / 100}
+                    strokeLinecap="round"
+                    className="transition-[stroke-dashoffset] duration-150"
                   />
                 </svg>
                 <Upload className="w-2.5 h-2.5 absolute" />

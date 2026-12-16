@@ -51,14 +51,24 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
 
           <div className="mt-10 text-center space-y-2 px-6">
             {targetCount > 0 && (
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono font-semibold uppercase tracking-wider"
-                style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--border)' }}
+              <div
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono font-semibold uppercase tracking-wider"
+                style={{
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  border: '1px solid var(--border)',
+                }}
               >
                 <ShieldCheck className="w-3 h-3" />
-                <span>Private → {targetCount} peer{targetCount > 1 ? 's' : ''}</span>
+                <span>
+                  Private → {targetCount} peer{targetCount > 1 ? 's' : ''}
+                </span>
               </div>
             )}
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            <h2
+              className="font-display text-2xl sm:text-3xl font-bold tracking-tight"
+              style={{ color: 'var(--text-primary)' }}
+            >
               {targetCount > 0 ? 'Release to send privately' : 'Release to send'}
             </h2>
             <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>

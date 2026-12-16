@@ -4,9 +4,9 @@
 
 The following versions of AirBridge currently receive security updates:
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | Yes                |
+| Version | Supported |
+| ------- | --------- |
+| 1.0.x   | Yes       |
 
 ## Reporting a Vulnerability
 
@@ -25,6 +25,7 @@ Please do NOT file a public issue on GitHub. Instead, use one of the following p
 ### What to Include
 
 To help us investigate and resolve the issue quickly, please provide:
+
 - A detailed description of the vulnerability.
 - Step-by-step instructions or a minimal proof of concept to reproduce the issue.
 - Potential impact and affected components (for example, local WebSocket server, file upload pipeline, or frontend client).

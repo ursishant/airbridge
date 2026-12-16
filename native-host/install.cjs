@@ -10,13 +10,17 @@ const HOST_NAME = 'com.airbridge.host';
 const EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/';
 
 function xmlEscape(value) {
-  return value.replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&apos;',
-  })[character]);
+  return value.replace(
+    /[&<>"']/g,
+    (character) =>
+      ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&apos;',
+      })[character]
+  );
 }
 
 function shellQuote(value) {
@@ -46,22 +50,27 @@ function samePath(first, second) {
 function serviceIsCurrent(servicePlist, projectDir, nodePath, serverPath) {
   if (!fs.existsSync(servicePlist)) return false;
   try {
-    const plist = JSON.parse(execFileSync('/usr/bin/plutil', [
-      '-convert', 'json', '-o', '-', servicePlist,
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    const plist = JSON.parse(
+      execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', servicePlist], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    );
     const args = plist.ProgramArguments;
     const environment = plist.EnvironmentVariables;
-    return plist.Label === SERVICE_LABEL
-      && samePath(plist.WorkingDirectory, projectDir)
-      && Array.isArray(args)
-      && args.length === 2
-      && samePath(args[0], nodePath)
-      && typeof args[1] === 'string'
-      && samePath(path.resolve(projectDir, args[1]), serverPath)
-      && environment?.PORT === '5050'
-      && environment?.AUTO_OPEN === 'false'
-      && plist.RunAtLoad === true
-      && plist.KeepAlive === true;
+    return (
+      plist.Label === SERVICE_LABEL &&
+      samePath(plist.WorkingDirectory, projectDir) &&
+      Array.isArray(args) &&
+      args.length === 2 &&
+      samePath(args[0], nodePath) &&
+      typeof args[1] === 'string' &&
+      samePath(path.resolve(projectDir, args[1]), serverPath) &&
+      environment?.PORT === '5050' &&
+      environment?.AUTO_OPEN === 'false' &&
+      plist.RunAtLoad === true &&
+      plist.KeepAlive === true
+    );
   } catch {
     return false;
   }
@@ -79,7 +88,9 @@ function install() {
   const nodePath = process.execPath;
   for (const requiredFile of [serverPath, hostSource, dashboardPath]) {
     if (!fs.statSync(requiredFile, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error(`Required AirBridge file is missing. Run npm run setup in ${projectDir} and try again. Missing file ${requiredFile}`);
+      throw new Error(
+        `Required AirBridge file is missing. Run npm run setup in ${projectDir} and try again. Missing file ${requiredFile}`
+      );
     }
   }
   fs.accessSync(nodePath, fs.constants.X_OK);
@@ -90,7 +101,9 @@ function install() {
     try {
       serverRequire.resolve(dependency);
     } catch {
-      throw new Error(`AirBridge dependency ${dependency} is missing. Run npm run setup in ${projectDir} and try again.`);
+      throw new Error(
+        `AirBridge dependency ${dependency} is missing. Run npm run setup in ${projectDir} and try again.`
+      );
     }
   }
 
@@ -105,19 +118,33 @@ function install() {
   const installedHost = path.join(nativeDirectory, 'host.cjs');
   const launcher = path.join(nativeDirectory, 'airbridge-native-host');
   writeAtomic(installedHost, fs.readFileSync(hostSource), 0o600);
-  writeAtomic(path.join(nativeDirectory, 'config.json'), JSON.stringify({
-    projectDir,
-    nodePath,
-    serviceLabel: SERVICE_LABEL,
-    servicePlist,
-  }, null, 2) + '\n', 0o600);
-  writeAtomic(launcher, `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`, 0o700);
+  writeAtomic(
+    path.join(nativeDirectory, 'config.json'),
+    JSON.stringify(
+      {
+        projectDir,
+        nodePath,
+        serviceLabel: SERVICE_LABEL,
+        servicePlist,
+      },
+      null,
+      2
+    ) + '\n',
+    0o600
+  );
+  writeAtomic(
+    launcher,
+    `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(installedHost)} "$@"\n`,
+    0o700
+  );
 
   if (!serviceIsCurrent(servicePlist, projectDir, nodePath, serverPath)) {
     const logDirectory = path.join(os.homedir(), 'Library', 'Logs', 'AirBridge');
     fs.mkdirSync(logDirectory, { recursive: true, mode: 0o700 });
     const logFile = path.join(logDirectory, 'server.log');
-    writeAtomic(servicePlist, `<?xml version="1.0" encoding="UTF-8"?>
+    writeAtomic(
+      servicePlist,
+      `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -137,16 +164,23 @@ function install() {
   <key>StandardErrorPath</key><string>${xmlEscape(logFile)}</string>
 </dict>
 </plist>
-`, 0o600);
+`,
+      0o600
+    );
   }
 
-  const manifest = JSON.stringify({
-    name: HOST_NAME,
-    description: 'Starts the local AirBridge service for the AirBridge extension.',
-    path: launcher,
-    type: 'stdio',
-    allowed_origins: [EXTENSION_ORIGIN],
-  }, null, 2) + '\n';
+  const manifest =
+    JSON.stringify(
+      {
+        name: HOST_NAME,
+        description: 'Starts the local AirBridge service for the AirBridge extension.',
+        path: launcher,
+        type: 'stdio',
+        allowed_origins: [EXTENSION_ORIGIN],
+      },
+      null,
+      2
+    ) + '\n';
   const browserDirectories = [
     { name: 'Chrome', directory: ['Google', 'Chrome'], required: true },
     { name: 'Chromium', directory: ['Chromium'], app: 'Chromium.app' },
@@ -155,21 +189,34 @@ function install() {
   ];
   const registered = [];
   for (const browser of browserDirectories) {
-    if (!browser.required && !['/Applications', path.join(os.homedir(), 'Applications')]
-      .some(directory => fs.existsSync(path.join(directory, browser.app)))) continue;
+    if (
+      !browser.required &&
+      !['/Applications', path.join(os.homedir(), 'Applications')].some((directory) =>
+        fs.existsSync(path.join(directory, browser.app))
+      )
+    )
+      continue;
     try {
-      const registrationDirectory = path.join(supportDirectory, ...browser.directory, 'NativeMessagingHosts');
+      const registrationDirectory = path.join(
+        supportDirectory,
+        ...browser.directory,
+        'NativeMessagingHosts'
+      );
       fs.mkdirSync(registrationDirectory, { recursive: true });
       writeAtomic(path.join(registrationDirectory, `${HOST_NAME}.json`), manifest, 0o600);
       registered.push(browser.name);
     } catch (error) {
       if (browser.required) throw error;
-      console.error(`Optional ${browser.name} setup was unavailable. AirBridge setup continues for Chrome.`);
+      console.error(
+        `Optional ${browser.name} setup was unavailable. AirBridge setup continues for Chrome.`
+      );
     }
   }
 
   console.log(`AirBridge host helper installed for ${registered.join(', ')}.`);
-  console.log('Load or reload the extension folder in chrome://extensions, then click AirBridge to connect.');
+  console.log(
+    'Load or reload the extension folder in chrome://extensions, then click AirBridge to connect.'
+  );
   console.log('Other devices can join from their browsers using the pairing QR code.');
 }
 

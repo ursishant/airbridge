@@ -85,10 +85,17 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
 
               <div className="min-w-0 pr-6">
                 <span className="ab-kicker block">Folder Transfer</span>
-                <h3 id="folder-transfer-title" className="font-display text-xl sm:text-2xl font-bold mt-1 leading-snug tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                <h3
+                  id="folder-transfer-title"
+                  className="font-display text-xl sm:text-2xl font-bold mt-1 leading-snug tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   Ready to send?
                 </h3>
-                <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                <p
+                  className="text-xs mt-1 leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
                   Your folder is ready to share across your local network.
                 </p>
               </div>
@@ -107,7 +114,10 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                     <M3FolderIcon className="w-4 h-4 text-amber-500" />
                   </div>
                   <div className="min-w-0">
-                    <p className="font-display text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                    <p
+                      className="font-display text-xs sm:text-sm font-bold truncate"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
                       {folderName}
                     </p>
                     <p className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
@@ -116,10 +126,16 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="font-mono text-xs font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  <p
+                    className="font-mono text-xs font-semibold tabular-nums"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
                     {files.length.toLocaleString()} files
                   </p>
-                  <p className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                  <p
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
                     {formatBytes(totalBytes)}
                   </p>
                 </div>
@@ -151,7 +167,9 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                 className="ab-btn ab-btn-primary w-full sm:flex-1 px-5 text-xs"
               >
                 <M3AirDropIcon className="w-4 h-4" filled />
-                <span>Send {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}</span>
+                <span>
+                  Send {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}
+                </span>
               </button>
             </div>
           </motion.div>

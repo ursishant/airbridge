@@ -18,11 +18,49 @@ const FLAG_DATA_DESCRIPTOR = 0x0008;
  * wastes CPU for negligible savings. Everything else compresses losslessly.
  */
 const INCOMPRESSIBLE_EXTS = new Set([
-  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif',
-  '.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm', '.wmv', '.flv',
-  '.mp3', '.aac', '.m4a', '.ogg', '.opus', '.flac', '.wma',
-  '.zip', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.br', '.lz4', '.7z', '.rar',
-  '.apk', '.ipa', '.jar', '.war', '.woff', '.woff2', '.dmg', '.pkg', '.deb', '.rpm',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.heic',
+  '.heif',
+  '.avif',
+  '.mp4',
+  '.mov',
+  '.m4v',
+  '.mkv',
+  '.avi',
+  '.webm',
+  '.wmv',
+  '.flv',
+  '.mp3',
+  '.aac',
+  '.m4a',
+  '.ogg',
+  '.opus',
+  '.flac',
+  '.wma',
+  '.zip',
+  '.gz',
+  '.tgz',
+  '.bz2',
+  '.xz',
+  '.zst',
+  '.br',
+  '.lz4',
+  '.7z',
+  '.rar',
+  '.apk',
+  '.ipa',
+  '.jar',
+  '.war',
+  '.woff',
+  '.woff2',
+  '.dmg',
+  '.pkg',
+  '.deb',
+  '.rpm',
 ]);
 
 function isCompressiblePath(filePath) {
@@ -36,14 +74,9 @@ function isCompressiblePath(filePath) {
 function toDosTimeDate(mtimeMs) {
   const d = new Date(mtimeMs || Date.now());
   const time =
-    ((d.getHours() & 0x1f) << 11) |
-    ((d.getMinutes() & 0x3f) << 5) |
-    ((d.getSeconds() >> 1) & 0x1f);
+    ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
   const year = Math.min(127, Math.max(0, d.getFullYear() - 1980));
-  const date =
-    ((year & 0x7f) << 9) |
-    (((d.getMonth() + 1) & 0x0f) << 5) |
-    (d.getDate() & 0x1f);
+  const date = ((year & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
   return { time, date };
 }
 
@@ -193,8 +226,7 @@ function buildStoredZipPlan(entries) {
   }
 
   const cdOffset = offset;
-  const needZip64Eocd =
-    plan.length >= 0xffff || cdSize >= 0xffffffffn || cdOffset >= 0xffffffffn;
+  const needZip64Eocd = plan.length >= 0xffff || cdSize >= 0xffffffffn || cdOffset >= 0xffffffffn;
   const totalBytes = cdOffset + cdSize + (needZip64Eocd ? 56n + 20n : 0n) + 22n;
 
   return { plan, cdOffset, cdSize, needZip64Eocd, totalBytes };
@@ -232,7 +264,7 @@ function writeWithBackpressure(res, buf, signal) {
 }
 
 function buildLocalFileHeader(item) {
-  const flags = item.hasDescriptor ? (FLAG_UTF8 | FLAG_DATA_DESCRIPTOR) : FLAG_UTF8;
+  const flags = item.hasDescriptor ? FLAG_UTF8 | FLAG_DATA_DESCRIPTOR : FLAG_UTF8;
   const buf = Buffer.allocUnsafe(30 + item.nameBuf.length + (item.needZip64 ? 20 : 0));
   buf.writeUInt32LE(0x04034b50, 0);
   buf.writeUInt16LE(item.needZip64 ? 45 : 20, 4);
@@ -240,9 +272,15 @@ function buildLocalFileHeader(item) {
   buf.writeUInt16LE(item.method || 0, 8);
   buf.writeUInt16LE(item.dos.time, 10);
   buf.writeUInt16LE(item.dos.date, 12);
-  buf.writeUInt32LE(item.hasDescriptor ? 0 : (item.crc >>> 0), 14);
+  buf.writeUInt32LE(item.hasDescriptor ? 0 : item.crc >>> 0, 14);
   buf.writeUInt32LE(
-    item.hasDescriptor ? (item.needZip64 ? 0xffffffff : item.sizeNum) : (item.needZip64 ? 0xffffffff : item.compSizeNum),
+    item.hasDescriptor
+      ? item.needZip64
+        ? 0xffffffff
+        : item.sizeNum
+      : item.needZip64
+        ? 0xffffffff
+        : item.compSizeNum,
     18
   );
   buf.writeUInt32LE(item.needZip64 ? 0xffffffff : item.sizeNum, 22);
@@ -296,7 +334,7 @@ function buildCentralDirectoryBuffer(plan) {
     const cdExtraPayload =
       (needCdUncomp64 ? 8 : 0) + (needCdComp64 ? 8 : 0) + (needCdOff64 ? 8 : 0);
     const cdExtraLen = cdExtraPayload > 0 ? 4 + cdExtraPayload : 0;
-    const flags = item.hasDescriptor ? (FLAG_UTF8 | FLAG_DATA_DESCRIPTOR) : FLAG_UTF8;
+    const flags = item.hasDescriptor ? FLAG_UTF8 | FLAG_DATA_DESCRIPTOR : FLAG_UTF8;
 
     const cd = Buffer.allocUnsafe(46 + item.nameBuf.length + cdExtraLen);
     cd.writeUInt32LE(0x02014b50, 0);
@@ -339,8 +377,7 @@ function buildCentralDirectoryBuffer(plan) {
     parts.push(cd);
   }
 
-  const needZip64Eocd =
-    plan.length >= 0xffff || cdSize >= 0xffffffffn || cdOffset >= 0xffffffffn;
+  const needZip64Eocd = plan.length >= 0xffff || cdSize >= 0xffffffffn || cdOffset >= 0xffffffffn;
 
   if (needZip64Eocd) {
     const z64 = Buffer.allocUnsafe(56 + 20);
@@ -400,7 +437,9 @@ async function streamStoredZipResponse(entries, req, res) {
   const onAbort = () => {
     signal.aborted = true;
     if (activeReadStream) {
-      try { activeReadStream.destroy(); } catch (_) {}
+      try {
+        activeReadStream.destroy();
+      } catch (_) {}
       activeReadStream = null;
     }
   };
@@ -454,7 +493,9 @@ async function streamStoredZipResponse(entries, req, res) {
     req.off('aborted', onAbort);
     res.off('close', onAbort);
     if (activeReadStream) {
-      try { activeReadStream.destroy(); } catch (_) {}
+      try {
+        activeReadStream.destroy();
+      } catch (_) {}
     }
   }
 }
@@ -518,7 +559,9 @@ async function streamCompressedZipResponse(entries, req, res) {
   const onAbort = () => {
     signal.aborted = true;
     for (const s of activeStreams) {
-      try { s.destroy(); } catch (_) {}
+      try {
+        s.destroy();
+      } catch (_) {}
     }
     activeStreams = [];
   };
@@ -534,7 +577,8 @@ async function streamCompressedZipResponse(entries, req, res) {
 
   const flushCoalesced = async () => {
     if (pendingBytes === 0) return;
-    const batch = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
+    const batch =
+      pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
     pendingChunks = [];
     pendingBytes = 0;
     await writeWithBackpressure(res, batch, signal);
@@ -559,7 +603,11 @@ async function streamCompressedZipResponse(entries, req, res) {
   let nextPrefetchIdx = 0;
 
   const pumpPrefetch = () => {
-    while (prefetchPromises.size < PREFETCH_CONCURRENCY && nextPrefetchIdx < entries.length && !signal.aborted) {
+    while (
+      prefetchPromises.size < PREFETCH_CONCURRENCY &&
+      nextPrefetchIdx < entries.length &&
+      !signal.aborted
+    ) {
       const idx = nextPrefetchIdx++;
       const entry = entries[idx];
       const sz = Math.max(0, Number(entry.size) || 0);
@@ -706,7 +754,9 @@ async function streamCompressedZipResponse(entries, req, res) {
     req.off('aborted', onAbort);
     res.off('close', onAbort);
     for (const s of activeStreams) {
-      try { s.destroy(); } catch (_) {}
+      try {
+        s.destroy();
+      } catch (_) {}
     }
   }
 }

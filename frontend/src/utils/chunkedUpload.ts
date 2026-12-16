@@ -24,8 +24,8 @@ export interface UploadResult {
  */
 export function getOptimalChunkSize(fileSize: number): number {
   if (fileSize >= 1024 * 1024 * 1024) return 32 * 1024 * 1024; // 32MB chunks (>= 1GB)
-  if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024;  // 16MB chunks (>= 256MB)
-  if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB chunks (>= 64MB)
+  if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB chunks (>= 256MB)
+  if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024; // 8MB chunks (>= 64MB)
   return 4 * 1024 * 1024; // 4MB chunks for smaller files
 }
 
@@ -37,17 +37,27 @@ const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 
 class UploadHttpError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 function uploadError(xhr: XMLHttpRequest, fallback: string): UploadHttpError {
   let detail = '';
-  try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch (_) {}
+  try {
+    detail = JSON.parse(xhr.responseText)?.error || '';
+  } catch (_) {}
   return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`);
 }
 
 function isRetryableUploadError(err: unknown): boolean {
-  return !(err instanceof UploadHttpError) || err.status === 408 || err.status === 429 || err.status >= 500;
+  return (
+    !(err instanceof UploadHttpError) ||
+    err.status === 408 ||
+    err.status === 429 ||
+    err.status >= 500
+  );
 }
 
 function watchUploadActivity(xhr: XMLHttpRequest, reject: (error: Error) => void): () => void {
@@ -161,7 +171,9 @@ function uploadOneChunk(
       console.warn(`Retry chunk ${chunkIndex + 1}/${totalChunks} (attempt ${attempts}):`, err);
       if (!isRetryableUploadError(err)) throw err;
       if (attempts >= 3) {
-        throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err instanceof Error ? err.message : 'network error'}`);
+        throw new Error(
+          `Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err instanceof Error ? err.message : 'network error'}`
+        );
       }
       await new Promise((r) => setTimeout(r, Math.min(3000, 200 * Math.pow(1.4, attempts))));
       return attempt();
@@ -226,7 +238,9 @@ async function uploadSingleFileChunked(
 
   if (!completedResponse) throw new Error(`Server did not confirm completion of ${file.name}`);
   if (completedResponse.file?.size !== file.size) {
-    throw new Error(`Server received an unexpected size for ${file.name}. Expected ${file.size} bytes.`);
+    throw new Error(
+      `Server received an unexpected size for ${file.name}. Expected ${file.size} bytes.`
+    );
   }
   return completedResponse;
 }
@@ -302,29 +316,37 @@ export async function uploadFilesSmartly(
   // Fast path: Single small file (< 16MB)
   if (items.length === 1 && items[0].file.size < LARGE_FILE_THRESHOLD) {
     let loadedBytes = 0;
-    await uploadSmallBatch(items, sender, (loaded) => {
-      loadedBytes = loaded;
-      const percent = totalBytesAll > 0 ? Math.min(99, Math.round((loadedBytes / totalBytesAll) * 100)) : 50;
-      const elapsedSecs = (performance.now() - startTime) / 1000;
-      const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
-      const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
-      const etaSecs = bytesPerSec > 0 && totalBytesAll > loadedBytes
-        ? (totalBytesAll - loadedBytes) / bytesPerSec
-        : undefined;
-      onProgress({
-        percent,
-        currentFileName: items[0].file.name,
-        fileIndex: 1,
-        totalFiles: 1,
-        speedMBs,
-        elapsedSecs,
-        etaSecs,
-      });
-    }, options);
+    await uploadSmallBatch(
+      items,
+      sender,
+      (loaded) => {
+        loadedBytes = loaded;
+        const percent =
+          totalBytesAll > 0 ? Math.min(99, Math.round((loadedBytes / totalBytesAll) * 100)) : 50;
+        const elapsedSecs = (performance.now() - startTime) / 1000;
+        const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
+        const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
+        const etaSecs =
+          bytesPerSec > 0 && totalBytesAll > loadedBytes
+            ? (totalBytesAll - loadedBytes) / bytesPerSec
+            : undefined;
+        onProgress({
+          percent,
+          currentFileName: items[0].file.name,
+          fileIndex: 1,
+          totalFiles: 1,
+          speedMBs,
+          elapsedSecs,
+          etaSecs,
+        });
+      },
+      options
+    );
 
     const durationMs = Math.max(1, performance.now() - startTime);
     const elapsedSecs = durationMs / 1000;
-    const avgSpeedMBs = totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
+    const avgSpeedMBs =
+      totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
     onProgress({
       percent: 100,
       currentFileName: 'Complete',
@@ -356,7 +378,10 @@ export async function uploadFilesSmartly(
 
   for (const item of smallFiles) {
     const size = item.file.size || 0;
-    if (currentBatch.length >= 200 || (currentBatchBytes + size > 100 * 1024 * 1024 && currentBatch.length > 0)) {
+    if (
+      currentBatch.length >= 200 ||
+      (currentBatchBytes + size > 100 * 1024 * 1024 && currentBatch.length > 0)
+    ) {
       batches.push(currentBatch);
       currentBatch = [];
       currentBatchBytes = 0;
@@ -376,14 +401,18 @@ export async function uploadFilesSmartly(
 
   const updateProgress = (key: string, extraLoaded: number, label: string, index: number) => {
     activeBytes.set(key, extraLoaded);
-    const totalSoFar = cumulativeLoadedBytes + Array.from(activeBytes.values()).reduce((sum, bytes) => sum + bytes, 0);
-    const percent = totalBytesAll > 0 ? Math.min(99, Math.round((totalSoFar / totalBytesAll) * 100)) : 50;
+    const totalSoFar =
+      cumulativeLoadedBytes +
+      Array.from(activeBytes.values()).reduce((sum, bytes) => sum + bytes, 0);
+    const percent =
+      totalBytesAll > 0 ? Math.min(99, Math.round((totalSoFar / totalBytesAll) * 100)) : 50;
     const elapsedSecs = (performance.now() - startTime) / 1000;
     const bytesPerSec = elapsedSecs > 0.05 ? totalSoFar / elapsedSecs : 0;
     const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
-    const etaSecs = bytesPerSec > 0 && totalBytesAll > totalSoFar
-      ? (totalBytesAll - totalSoFar) / bytesPerSec
-      : undefined;
+    const etaSecs =
+      bytesPerSec > 0 && totalBytesAll > totalSoFar
+        ? (totalBytesAll - totalSoFar) / bytesPerSec
+        : undefined;
 
     onProgress({
       percent,
@@ -406,9 +435,19 @@ export async function uploadFilesSmartly(
         const { item } = largeQueue.shift()!;
         const key = `large:${item.relativePath}`;
         try {
-          await uploadSingleFileChunked(item, sender, (loadedBytes, totalChunks) => {
-            updateProgress(key, Math.min(item.file.size, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1);
-          }, options);
+          await uploadSingleFileChunked(
+            item,
+            sender,
+            (loadedBytes, totalChunks) => {
+              updateProgress(
+                key,
+                Math.min(item.file.size, loadedBytes),
+                `${item.file.name} (${totalChunks} parallel chunks)`,
+                completedLargeCount + 1
+              );
+            },
+            options
+          );
         } catch (err) {
           console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
           failedFiles.push(item.relativePath || item.file.name);
@@ -417,7 +456,7 @@ export async function uploadFilesSmartly(
           completedLargeCount++;
           continue;
         }
-        cumulativeLoadedBytes += (item.file.size || 0);
+        cumulativeLoadedBytes += item.file.size || 0;
         activeBytes.delete(key);
         completedLargeCount++;
         updateProgress(key, 0, item.file.name, completedLargeCount);
@@ -448,11 +487,24 @@ export async function uploadFilesSmartly(
         while (batchAttempts < 5) {
           try {
             batchAttempts++;
-            await uploadSmallBatch(batch, sender, (loaded) => {
-              batchLoaded = loaded;
-              const display = batch.length === 1 ? batch[0].file.name : `Batch ${id + 1} (${batch.length} files)`;
-              updateProgress(key, Math.min(batchSize, batchLoaded), display, largeFiles.length + id + 1);
-            }, options);
+            await uploadSmallBatch(
+              batch,
+              sender,
+              (loaded) => {
+                batchLoaded = loaded;
+                const display =
+                  batch.length === 1
+                    ? batch[0].file.name
+                    : `Batch ${id + 1} (${batch.length} files)`;
+                updateProgress(
+                  key,
+                  Math.min(batchSize, batchLoaded),
+                  display,
+                  largeFiles.length + id + 1
+                );
+              },
+              options
+            );
             uploaded = true;
             break;
           } catch (err) {
@@ -488,12 +540,15 @@ export async function uploadFilesSmartly(
 
   if (failedFiles.length > 0) {
     const names = failedFiles.slice(0, 3).join(', ');
-    throw new Error(`Failed to upload ${failedFiles.length} file(s): ${names}${failedFiles.length > 3 ? ', …' : ''}. ${firstFailure ? `${firstFailure}. ` : ''}Other files may have uploaded.`);
+    throw new Error(
+      `Failed to upload ${failedFiles.length} file(s): ${names}${failedFiles.length > 3 ? ', …' : ''}. ${firstFailure ? `${firstFailure}. ` : ''}Other files may have uploaded.`
+    );
   }
 
   const durationMs = Math.max(1, performance.now() - startTime);
   const elapsedSecs = durationMs / 1000;
-  const avgSpeedMBs = totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
+  const avgSpeedMBs =
+    totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
 
   onProgress({
     percent: 100,

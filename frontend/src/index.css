@@ -4,53 +4,71 @@
 
 :root {
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --surface: #FFFFFF;
-  --surface-hover: #F9FAFB;
-  --surface-alt: #F3F4F6;
-  --border: #E5E7EB;
-  --border-hover: #D1D5DB;
+  --surface: #ffffff;
+  --surface-hover: #f9fafb;
+  --surface-alt: #f3f4f6;
+  --border: #e5e7eb;
+  --border-hover: #d1d5db;
   --text-primary: #111827;
-  --text-secondary: #6B7280;
-  --text-tertiary: #9CA3AF;
-  --accent: #3B82F6;
-  --accent-soft: #EFF6FF;
-  --success: #10B981;
-  --danger: #EF4444;
+  --text-secondary: #6b7280;
+  --text-tertiary: #9ca3af;
+  --accent: #3b82f6;
+  --accent-soft: #eff6ff;
+  --success: #10b981;
+  --danger: #ef4444;
 }
 
 .dark {
   --surface: #111113;
-  --surface-hover: #18181B;
-  --surface-alt: #18181B;
+  --surface-hover: #18181b;
+  --surface-alt: #18181b;
   --border: rgba(255, 255, 255, 0.08);
   --border-hover: rgba(255, 255, 255, 0.14);
-  --text-primary: #FAFAFA;
-  --text-secondary: #A1A1AA;
-  --text-tertiary: #71717A;
-  --accent: #60A5FA;
+  --text-primary: #fafafa;
+  --text-secondary: #a1a1aa;
+  --text-tertiary: #71717a;
+  --accent: #60a5fa;
   --accent-soft: rgba(96, 165, 250, 0.08);
-  --success: #34D399;
-  --danger: #F87171;
+  --success: #34d399;
+  --danger: #f87171;
 }
 
 @layer base {
-  html, body {
+  html,
+  body {
     overflow-x: hidden;
     max-width: 100%;
   }
 
   body {
     @apply antialiased min-h-screen;
-    font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
+    font-family:
+      'Satoshi',
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Text',
+      'Segoe UI',
+      Roboto,
+      sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11', 'tnum';
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     background: var(--surface);
     color: var(--text-primary);
   }
 
-  h1, h2, h3, .font-display {
-    font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family:
+      'Satoshi',
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Display',
+      'Segoe UI',
+      Roboto,
+      sans-serif;
     letter-spacing: -0.025em;
   }
 
@@ -59,18 +77,20 @@
   }
 
   /* Hide native number input spinners so centered steppers stay dead-center */
-  input[type="number"] {
+  input[type='number'] {
     -moz-appearance: textfield;
     appearance: textfield;
   }
-  input[type="number"]::-webkit-outer-spin-button,
-  input[type="number"]::-webkit-inner-spin-button {
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
     -webkit-appearance: none;
     margin: 0;
   }
 }
 
-button, [role="button"], a {
+button,
+[role='button'],
+a {
   user-select: none;
   -webkit-user-select: none;
 }
@@ -78,7 +98,9 @@ button, [role="button"], a {
 @layer components {
   /* ── Press feedback ── */
   .apple-press {
-    transition: transform 100ms var(--ease-out), opacity 100ms ease;
+    transition:
+      transform 100ms var(--ease-out),
+      opacity 100ms ease;
   }
   .apple-press:active {
     transform: scale(0.97);
@@ -111,7 +133,7 @@ button, [role="button"], a {
     color: var(--surface);
   }
   .dark .ab-btn-primary {
-    background: #FAFAFA;
+    background: #fafafa;
     color: #111113;
   }
 
@@ -169,30 +191,74 @@ button, [role="button"], a {
   }
 
   /* Legacy compat aliases used by modal components */
-  .bento-card { @apply ab-card; }
-  .bento-card-interactive { @apply ab-card-flush; border-color: var(--border); }
-  .bento-card-interactive:hover { border-color: var(--border-hover); background: var(--surface-hover); }
-  .bento-header { background: var(--surface); border-bottom: 1px solid var(--border); }
-  .bento-nav-track { @apply flex items-center p-1 rounded-xl; background: var(--surface-alt); border: 1px solid var(--border); }
-  .bento-btn-primary { @apply ab-btn ab-btn-primary; }
-  .bento-btn-secondary { @apply ab-btn ab-btn-ghost; }
-  .bento-input { @apply ab-input; }
-  .bento-modal-backdrop { @apply ab-modal-backdrop; }
-  .bento-modal { @apply ab-modal; }
-  .bento-kicker { @apply ab-kicker; }
+  .bento-card {
+    @apply ab-card;
+  }
+  .bento-card-interactive {
+    @apply ab-card-flush;
+    border-color: var(--border);
+  }
+  .bento-card-interactive:hover {
+    border-color: var(--border-hover);
+    background: var(--surface-hover);
+  }
+  .bento-header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .bento-nav-track {
+    @apply flex items-center p-1 rounded-xl;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+  }
+  .bento-btn-primary {
+    @apply ab-btn ab-btn-primary;
+  }
+  .bento-btn-secondary {
+    @apply ab-btn ab-btn-ghost;
+  }
+  .bento-input {
+    @apply ab-input;
+  }
+  .bento-modal-backdrop {
+    @apply ab-modal-backdrop;
+  }
+  .bento-modal {
+    @apply ab-modal;
+  }
+  .bento-kicker {
+    @apply ab-kicker;
+  }
 }
 
 /* ── Minimal Scrollbar ── */
-::-webkit-scrollbar { width: 5px; height: 5px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 100px; }
-.dark ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); }
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.1);
+  border-radius: 100px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+}
 
-.scrollbar-none::-webkit-scrollbar { display: none; }
-.scrollbar-none { -ms-overflow-style: none; scrollbar-width: none; }
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after {
+  *,
+  ::before,
+  ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -201,8 +267,13 @@ button, [role="button"], a {
 }
 
 @keyframes eq-bar {
-  0%, 100% { transform: scaleY(0.35); }
-  50% { transform: scaleY(1); }
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
 }
 
 .animate-eq-bar {

@@ -26,7 +26,14 @@ export interface RoomSettings {
 
 export interface ServerInfo {
   primaryIp: string;
-  allIps: Array<{ interface: string; address: string; isWifi: boolean; isEthernet?: boolean; isHotspot?: boolean; isVirtual?: boolean }>;
+  allIps: Array<{
+    interface: string;
+    address: string;
+    isWifi: boolean;
+    isEthernet?: boolean;
+    isHotspot?: boolean;
+    isVirtual?: boolean;
+  }>;
   port: number;
   httpsPort?: number | null;
   url: string;
@@ -132,10 +139,14 @@ export function useWebSocket() {
     allowChat: true,
     allowClipboard: true,
   });
-  const [roomFullInfo, setRoomFullInfo] = useState<{ maxParticipants: number; currentCount: number; message: string } | null>(null);
+  const [roomFullInfo, setRoomFullInfo] = useState<{
+    maxParticipants: number;
+    currentCount: number;
+    message: string;
+  } | null>(null);
   const officePinRef = useRef(officePin);
   officePinRef.current = officePin;
-  
+
   // Persistent device ID - stable for the entire browser session
   const [myDeviceId] = useState<string>(() => getDeviceId());
 
@@ -241,12 +252,15 @@ export function useWebSocket() {
   }, [devices]);
 
   const showToast = useCallback((msg: string, type?: 'info' | 'success' | 'error' | 'warning') => {
-    const detectedType = type || (
-      /fail|error|denied|reject|timed out|abort/i.test(msg) ? 'error' :
-      /success|beamed|synced|uploaded|unlocked|installed|received/i.test(msg) ? 'success' :
-      /warning|incorrect|disconnected|caution/i.test(msg) ? 'warning' :
-      'info'
-    );
+    const detectedType =
+      type ||
+      (/fail|error|denied|reject|timed out|abort/i.test(msg)
+        ? 'error'
+        : /success|beamed|synced|uploaded|unlocked|installed|received/i.test(msg)
+          ? 'success'
+          : /warning|incorrect|disconnected|caution/i.test(msg)
+            ? 'warning'
+            : 'info');
     const toastObj: ToastInfo = { message: msg, type: detectedType, id: Date.now() };
     setActiveToast(toastObj);
     setTimeout(() => {
@@ -260,7 +274,11 @@ export function useWebSocket() {
       reconnectTimeoutRef.current = null;
     }
 
-    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+    if (
+      wsRef.current &&
+      (wsRef.current.readyState === WebSocket.OPEN ||
+        wsRef.current.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
 
@@ -312,21 +330,25 @@ export function useWebSocket() {
             if (!info) return;
             setServerInfo((prev) => ({ ...prev, ...info }));
             if (info.isHost && info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+              try {
+                localStorage.setItem('airbridge_host_token', info.hostToken);
+              } catch (_) {}
             }
           })
           .catch(() => {});
 
         // Identify this client with persistent device ID
-        ws.send(JSON.stringify({
-          type: 'identify',
-          payload: {
-            id: myDeviceIdRef.current,
-            name: deviceNameRef.current,
-            os: myOs,
-            battery: batteryInfo,
-          },
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'identify',
+            payload: {
+              id: myDeviceIdRef.current,
+              name: deviceNameRef.current,
+              os: myOs,
+              battery: batteryInfo,
+            },
+          })
+        );
       };
 
       ws.onmessage = (event) => {
@@ -364,25 +386,31 @@ export function useWebSocket() {
               if (!isEnabled) {
                 setIsOfficeLocked(false);
               }
-              setServerInfo((prev) => prev ? {
-                ...prev,
-                officeSecurity: {
-                  ...prev.officeSecurity,
-                  enabled: isEnabled,
-                  pin: data.officeSecurity?.pin,
-                  requireApproval: Boolean(data.officeSecurity?.requireApproval),
-                  requiresAuth: isEnabled,
-                  isPendingApproval: false,
-                },
-                pendingApprovalRequests: isEnabled ? prev.pendingApprovalRequests : [],
-              } : prev);
+              setServerInfo((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      officeSecurity: {
+                        ...prev.officeSecurity,
+                        enabled: isEnabled,
+                        pin: data.officeSecurity?.pin,
+                        requireApproval: Boolean(data.officeSecurity?.requireApproval),
+                        requiresAuth: isEnabled,
+                        isPendingApproval: false,
+                      },
+                      pendingApprovalRequests: isEnabled ? prev.pendingApprovalRequests : [],
+                    }
+                  : prev
+              );
               break;
             }
 
             case 'room_settings_updated': {
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 setRoomSettings(data.roomSettings);
-                setServerInfo((prev) => prev ? { ...prev, roomSettings: data.roomSettings } : prev);
+                setServerInfo((prev) =>
+                  prev ? { ...prev, roomSettings: data.roomSettings } : prev
+                );
               }
               break;
             }
@@ -413,7 +441,9 @@ export function useWebSocket() {
                 setIsOfficeLocked(false);
               }
               if (data.isHost && data.hostToken) {
-                try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
+                try {
+                  localStorage.setItem('airbridge_host_token', data.hostToken);
+                } catch (_) {}
               }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {
@@ -457,11 +487,14 @@ export function useWebSocket() {
                 });
               }
               if (data.serverInfo) {
-                setServerInfo((prev) => ({
-                  ...prev,
-                  ...data.serverInfo,
-                  isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
-                } as ServerInfo));
+                setServerInfo(
+                  (prev) =>
+                    ({
+                      ...prev,
+                      ...data.serverInfo,
+                      isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
+                    }) as ServerInfo
+                );
               }
               break;
             }
@@ -487,10 +520,22 @@ export function useWebSocket() {
                 }
               })();
               setClipboardItems((prev) => {
-                if (prev.some((c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000))) {
+                if (
+                  prev.some(
+                    (c) =>
+                      c.id === incoming.id ||
+                      (c.text === incoming.text &&
+                        Math.abs(c.timestamp - incoming.timestamp) < 2000)
+                  )
+                ) {
                   return prev;
                 }
-                if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
+                if (
+                  autoSync &&
+                  incoming.text &&
+                  document.visibilityState === 'visible' &&
+                  navigator.clipboard?.writeText
+                ) {
                   navigator.clipboard.writeText(incoming.text).catch(() => {});
                 }
                 showToast(`Synced clipboard from ${incoming.from}`);
@@ -517,7 +562,11 @@ export function useWebSocket() {
               const deletedFilename = data.filename;
               if (deletedFilename) {
                 setRecentUploadedFiles((prev) => prev.filter((f) => f.name !== deletedFilename));
-                window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filename: deletedFilename } }));
+                window.dispatchEvent(
+                  new CustomEvent('airbridge_file_deleted', {
+                    detail: { filename: deletedFilename },
+                  })
+                );
               }
               break;
             }
@@ -546,7 +595,7 @@ export function useWebSocket() {
                 setServerInfo((prev) => {
                   if (!prev) return null;
                   const currentPending = prev.pendingApprovalRequests || [];
-                  if (currentPending.some(r => r.id === data.device.id)) return prev;
+                  if (currentPending.some((r) => r.id === data.device.id)) return prev;
                   return {
                     ...prev,
                     pendingApprovalRequests: [...currentPending, data.device],
@@ -563,10 +612,15 @@ export function useWebSocket() {
                   if (!prev) return null;
                   return {
                     ...prev,
-                    pendingApprovalRequests: (prev.pendingApprovalRequests || []).filter(r => r.id !== data.deviceId),
+                    pendingApprovalRequests: (prev.pendingApprovalRequests || []).filter(
+                      (r) => r.id !== data.deviceId
+                    ),
                     approvedDevices: data.approved
-                      ? [...(prev.approvedDevices || []).filter(id => id !== data.deviceId), data.deviceId]
-                      : (prev.approvedDevices || []).filter(id => id !== data.deviceId),
+                      ? [
+                          ...(prev.approvedDevices || []).filter((id) => id !== data.deviceId),
+                          data.deviceId,
+                        ]
+                      : (prev.approvedDevices || []).filter((id) => id !== data.deviceId),
                   };
                 });
                 if (data.deviceId === myDeviceId) {
@@ -588,7 +642,9 @@ export function useWebSocket() {
                   if (!prev) return null;
                   return {
                     ...prev,
-                    approvedDevices: (prev.approvedDevices || []).filter(id => id !== data.deviceId),
+                    approvedDevices: (prev.approvedDevices || []).filter(
+                      (id) => id !== data.deviceId
+                    ),
                   };
                 });
                 if (data.deviceId === myDeviceId) {
@@ -676,7 +732,9 @@ export function useWebSocket() {
           if (info.isHost) {
             setIsOfficeLocked(false);
             if (info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+              try {
+                localStorage.setItem('airbridge_host_token', info.hostToken);
+              } catch (_) {}
             }
           }
           if (info.officeSecurity) {
@@ -723,168 +781,186 @@ export function useWebSocket() {
   }, []);
 
   // Office PIN Verification
-  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
-    const cleanPin = pin.trim();
-    const devId = myDeviceIdRef.current || getDeviceId();
-    const devName = deviceNameRef.current || getDeviceName();
+  const verifyAndSetOfficePin = useCallback(
+    async (
+      pin: string
+    ): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
+      const cleanPin = pin.trim();
+      const devId = myDeviceIdRef.current || getDeviceId();
+      const devName = deviceNameRef.current || getDeviceName();
 
-    try {
-      const res = await fetch(serverUrl('/api/office/verify-pin'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': devId,
-        },
-        body: JSON.stringify({
-          pin: cleanPin,
-          deviceId: devId,
-          deviceName: devName,
-        }),
-      });
+      try {
+        const res = await fetch(serverUrl('/api/office/verify-pin'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-device-id': devId,
+          },
+          body: JSON.stringify({
+            pin: cleanPin,
+            deviceId: devId,
+            deviceName: devName,
+          }),
+        });
 
-      const data = await res.json().catch(() => ({}));
+        const data = await res.json().catch(() => ({}));
 
-      if (res.ok && data.success) {
-        setOfficePin(cleanPin);
-        officePinRef.current = cleanPin;
-        try {
-          localStorage.setItem('airbridge_office_pin', cleanPin);
-        } catch (e) {}
+        if (res.ok && data.success) {
+          setOfficePin(cleanPin);
+          officePinRef.current = cleanPin;
+          try {
+            localStorage.setItem('airbridge_office_pin', cleanPin);
+          } catch (e) {}
 
-        if (data.pendingApproval) {
-          setIsOfficeLocked(true);
-          showToast('Request sent! Waiting for host approval...');
-          return { success: true, pendingApproval: true, message: data.message };
+          if (data.pendingApproval) {
+            setIsOfficeLocked(true);
+            showToast('Request sent! Waiting for host approval...');
+            return { success: true, pendingApproval: true, message: data.message };
+          }
+
+          setIsOfficeLocked(false);
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({ type: 'authenticate', pin: cleanPin, deviceId: devId })
+            );
+          } else {
+            connect();
+          }
+          showToast('Office Workspace Unlocked');
+          return { success: true, pendingApproval: false };
         }
 
-        setIsOfficeLocked(false);
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'authenticate', pin: cleanPin, deviceId: devId }));
-        } else {
-          connect();
-        }
-        showToast('Office Workspace Unlocked');
-        return { success: true, pendingApproval: false };
+        showToast(data.error || 'Incorrect Office PIN');
+        return { success: false, message: data.error };
+      } catch (e) {
+        showToast('PIN Verification Failed');
+        return { success: false, message: 'Connection error' };
       }
-
-      showToast(data.error || 'Incorrect Office PIN');
-      return { success: false, message: data.error };
-    } catch (e) {
-      showToast('PIN Verification Failed');
-      return { success: false, message: 'Connection error' };
-    }
-  }, [connect, showToast]);
+    },
+    [connect, showToast]
+  );
 
   // Office Security Configuration (Enable/Disable/Change PIN & Toggle Device Approval)
-  const configureOfficeSecurity = useCallback(async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
-    try {
-      const pinToSend = newPin || officePinRef.current;
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/configure'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ enabled, pin: pinToSend, requireApproval }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setOfficeSecurityEnabled(data.officeSecurity.enabled);
-        if (data.officeSecurity.pin) {
-          setOfficePin(data.officeSecurity.pin);
-          officePinRef.current = data.officeSecurity.pin;
-          try {
-            localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-          } catch (e) {}
-        }
-        setServerInfo((prev) => {
-          if (!prev) return null;
-          return {
-            ...prev,
-            officeSecurity: prev.officeSecurity ? {
-              ...prev.officeSecurity,
-              enabled: data.officeSecurity.enabled,
-              pin: data.officeSecurity.pin,
-              requireApproval: data.officeSecurity.requireApproval,
-            } : {
-              enabled: data.officeSecurity.enabled,
-              requiresAuth: true,
-              pin: data.officeSecurity.pin,
-              requireApproval: data.officeSecurity.requireApproval,
-            },
-            approvedDevices: data.approvedDevices || prev.approvedDevices || [],
-          };
+  const configureOfficeSecurity = useCallback(
+    async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
+      try {
+        const pinToSend = newPin || officePinRef.current;
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/office/configure'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ enabled, pin: pinToSend, requireApproval }),
         });
-        showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
-        return true;
+        if (res.ok) {
+          const data = await res.json();
+          setOfficeSecurityEnabled(data.officeSecurity.enabled);
+          if (data.officeSecurity.pin) {
+            setOfficePin(data.officeSecurity.pin);
+            officePinRef.current = data.officeSecurity.pin;
+            try {
+              localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
+            } catch (e) {}
+          }
+          setServerInfo((prev) => {
+            if (!prev) return null;
+            return {
+              ...prev,
+              officeSecurity: prev.officeSecurity
+                ? {
+                    ...prev.officeSecurity,
+                    enabled: data.officeSecurity.enabled,
+                    pin: data.officeSecurity.pin,
+                    requireApproval: data.officeSecurity.requireApproval,
+                  }
+                : {
+                    enabled: data.officeSecurity.enabled,
+                    requiresAuth: true,
+                    pin: data.officeSecurity.pin,
+                    requireApproval: data.officeSecurity.requireApproval,
+                  },
+              approvedDevices: data.approvedDevices || prev.approvedDevices || [],
+            };
+          });
+          showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
+          return true;
+        }
+        return false;
+      } catch (e) {
+        return false;
       }
-      return false;
-    } catch (e) {
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast]
+  );
 
   // Host Action: Approve or Deny Colleague Device
-  const handleApproveDevice = useCallback(async (deviceId: string, approved: boolean): Promise<boolean> => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const hostToken = localStorage.getItem('airbridge_host_token');
-      if (hostToken) headers['x-airbridge-host-token'] = hostToken;
+  const handleApproveDevice = useCallback(
+    async (deviceId: string, approved: boolean): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const hostToken = localStorage.getItem('airbridge_host_token');
+        if (hostToken) headers['x-airbridge-host-token'] = hostToken;
 
-      const res = await fetch(serverUrl('/api/office/approve-device'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ deviceId, approved }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setServerInfo((prev) => {
-          if (!prev) return null;
-          const pending = (prev.pendingApprovalRequests || []).filter(r => r.id !== deviceId);
-          const approvedList = approved
-            ? [...(prev.approvedDevices || []), deviceId]
-            : (prev.approvedDevices || []).filter(id => id !== deviceId);
-          return {
-            ...prev,
-            pendingApprovalRequests: pending,
-            approvedDevices: approvedList,
-          };
+        const res = await fetch(serverUrl('/api/office/approve-device'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ deviceId, approved }),
         });
-        showToast(approved ? 'Colleague Approved! Access Granted' : 'Device Access Denied');
-        return true;
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          setServerInfo((prev) => {
+            if (!prev) return null;
+            const pending = (prev.pendingApprovalRequests || []).filter((r) => r.id !== deviceId);
+            const approvedList = approved
+              ? [...(prev.approvedDevices || []), deviceId]
+              : (prev.approvedDevices || []).filter((id) => id !== deviceId);
+            return {
+              ...prev,
+              pendingApprovalRequests: pending,
+              approvedDevices: approvedList,
+            };
+          });
+          showToast(approved ? 'Colleague Approved! Access Granted' : 'Device Access Denied');
+          return true;
+        }
+        showToast(data.error || 'Failed to approve device');
+        return false;
+      } catch (_) {
+        showToast('Error connecting to server');
+        return false;
       }
-      showToast(data.error || 'Failed to approve device');
-      return false;
-    } catch (_) {
-      showToast('Error connecting to server');
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast]
+  );
 
   // Methods to trigger
-  const sendClipboard = useCallback((text: string) => {
-    if (!text.trim()) return false;
-    if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
-      return false;
-    }
-    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
-      return false;
-    }
-    const isUrl = /^https?:\/\//i.test(text.trim());
-    const isPhone = /^\+?[0-9\s-]{7,15}$/.test(text.trim());
+  const sendClipboard = useCallback(
+    (text: string) => {
+      if (!text.trim()) return false;
+      if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
+        showToast('Clipboard sync is disabled by the room host', 'error');
+        return false;
+      }
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast('Not connected to the room', 'error');
+        return false;
+      }
+      const isUrl = /^https?:\/\//i.test(text.trim());
+      const isPhone = /^\+?[0-9\s-]{7,15}$/.test(text.trim());
 
-    const item: ClipboardItem = {
-      id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text,
-      from: deviceName,
-      timestamp: Date.now(),
-      isUrl,
-      isPhone,
-    };
+      const item: ClipboardItem = {
+        id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        text,
+        from: deviceName,
+        timestamp: Date.now(),
+        isUrl,
+        isPhone,
+      };
 
-    wsRef.current.send(JSON.stringify({ type: 'clipboard_sync', payload: item }));
-    return true;
-  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+      wsRef.current.send(JSON.stringify({ type: 'clipboard_sync', payload: item }));
+      return true;
+    },
+    [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]
+  );
 
   const clearClipboard = useCallback(() => {
     setClipboardItems([]);
@@ -899,15 +975,20 @@ export function useWebSocket() {
     fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers }).catch(() => {});
   }, []);
 
-  const ringDevice = useCallback((target: 'android' | 'mac' | 'all') => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'ring_device',
-        target,
-      }));
-      showToast(`Ringing ${target === 'android' ? 'Android Device' : 'Host Device'}...`);
-    }
-  }, [showToast]);
+  const ringDevice = useCallback(
+    (target: 'android' | 'mac' | 'all') => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'ring_device',
+            target,
+          })
+        );
+        showToast(`Ringing ${target === 'android' ? 'Android Device' : 'Host Device'}...`);
+      }
+    },
+    [showToast]
+  );
 
   const dismissRing = useCallback(() => {
     setIsRinging(false);
@@ -916,9 +997,11 @@ export function useWebSocket() {
 
   const pingHost = useCallback(() => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'ping_mac',
-      }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'ping_mac',
+        })
+      );
       showToast('Ping sent to host speakers');
     }
   }, [showToast]);
@@ -927,34 +1010,39 @@ export function useWebSocket() {
     setDeviceName(newName);
     localStorage.setItem('airbridge_device_name', newName);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: newName },
-      }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: { name: newName },
+        })
+      );
     }
   }, []);
 
-  const sendChatMessage = useCallback((text: string) => {
-    if (!text.trim()) return false;
-    if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
-      return false;
-    }
-    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
-      return false;
-    }
-    const newMsg: ChatMessage = {
-      id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text: text.trim(),
-      from: deviceName,
-      fromId: myDeviceId,
-      timestamp: Date.now(),
-    };
+  const sendChatMessage = useCallback(
+    (text: string) => {
+      if (!text.trim()) return false;
+      if (!serverInfo?.isHost && !roomSettings.allowChat) {
+        showToast('Peer chat is disabled by the room host', 'error');
+        return false;
+      }
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast('Not connected to the room', 'error');
+        return false;
+      }
+      const newMsg: ChatMessage = {
+        id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        text: text.trim(),
+        from: deviceName,
+        fromId: myDeviceId,
+        timestamp: Date.now(),
+      };
 
-    wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
-    return true;
-  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+      wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
+      return true;
+    },
+    [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]
+  );
 
   const clearChat = useCallback(() => {
     setChatMessages([]);
@@ -970,51 +1058,57 @@ export function useWebSocket() {
   }, []);
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
-  const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
-    // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
-    setRoomSettings((prev) => ({ ...prev, ...patch }));
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/room-settings'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(patch),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.roomSettings) {
-        setRoomSettings(data.roomSettings);
-        setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
-        return true;
+  const updateRoomSettings = useCallback(
+    async (patch: Partial<RoomSettings>): Promise<boolean> => {
+      // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
+      setRoomSettings((prev) => ({ ...prev, ...patch }));
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/office/room-settings'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.roomSettings) {
+          setRoomSettings(data.roomSettings);
+          setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
+          return true;
+        }
+        showToast(data.error || 'Failed to update room settings', 'error');
+        return false;
+      } catch (_) {
+        showToast('Failed to update room settings', 'error');
+        return false;
       }
-      showToast(data.error || 'Failed to update room settings', 'error');
-      return false;
-    } catch (_) {
-      showToast('Failed to update room settings', 'error');
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast]
+  );
 
   // Kick/Disconnect participant from room (Host-only)
-  const kickDevice = useCallback(async (deviceId: string): Promise<boolean> => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/kick-device'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ deviceId }),
-      });
-      if (res.ok) {
-        showToast('Participant removed from room', 'info');
-        return true;
+  const kickDevice = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/office/kick-device'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ deviceId }),
+        });
+        if (res.ok) {
+          showToast('Participant removed from room', 'info');
+          return true;
+        }
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Failed to remove participant', 'error');
+        return false;
+      } catch (_) {
+        showToast('Failed to remove participant', 'error');
+        return false;
       }
-      const data = await res.json().catch(() => ({}));
-      showToast(data.error || 'Failed to remove participant', 'error');
-      return false;
-    } catch (_) {
-      showToast('Failed to remove participant', 'error');
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast]
+  );
 
   const retryConnection = useCallback(() => {
     setRoomFullInfo(null);
@@ -1061,4 +1155,3 @@ export function useWebSocket() {
     handleApproveDevice,
   };
 }
-

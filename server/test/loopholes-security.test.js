@@ -10,8 +10,12 @@ const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-sec-test-
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch (_) {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch (_) {}
 });
 
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
@@ -28,7 +32,7 @@ const {
 
 describe('Security Loophole Regression Tests', () => {
   it('requires the approved session on WebSocket even when the PIN and device ID are known', async () => {
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const state = stateStore.getState();
     const previous = { ...state.officeSecurity };
     const previousApproved = state.approvedDevices;
@@ -37,23 +41,27 @@ describe('Security Loophole Regression Tests', () => {
     const token = issueSession('127.0.0.1', 'approved_ws');
     setSessionApproval('approved_ws', verifySessionToken(token).sessionId, true);
     const sockets = [];
-    const connect = (cookie) => new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?id=approved_ws&pin=2468`, {
-        headers: { 'x-airbridge-simulated-peer': 'true', ...(cookie ? { cookie } : {}) },
+    const connect = (cookie) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${server.address().port}/ws?id=approved_ws&pin=2468`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true', ...(cookie ? { cookie } : {}) },
+          }
+        );
+        sockets.push(ws);
+        ws.once('message', (raw) => resolve(JSON.parse(raw.toString()).type));
+        ws.once('error', reject);
       });
-      sockets.push(ws);
-      ws.once('message', raw => resolve(JSON.parse(raw.toString()).type));
-      ws.once('error', reject);
-    });
     try {
       assert.equal(await connect(), 'auth_required');
       assert.equal(await connect(`airbridge_session=${token}`), 'init');
     } finally {
-      sockets.forEach(ws => ws.terminate());
+      sockets.forEach((ws) => ws.terminate());
       setSessionApproval('approved_ws', null, false);
       state.officeSecurity = previous;
       state.approvedDevices = previousApproved;
-      await new Promise(resolve => server.close(resolve));
+      await new Promise((resolve) => server.close(resolve));
     }
   });
   it('blocks non-host peers from calling /api/office/configure and /api/open-in-finder', async () => {
@@ -102,7 +110,10 @@ describe('Security Loophole Regression Tests', () => {
   });
 
   it('rejects arbitrary .local LAN origins in CORS validator', () => {
-    assert.equal(isAllowedBrowserOrigin({ headers: { origin: 'http://attacker-laptop.local:8080' } }), false);
+    assert.equal(
+      isAllowedBrowserOrigin({ headers: { origin: 'http://attacker-laptop.local:8080' } }),
+      false
+    );
   });
 
   it('prevents device-id header spoofing when held by another active IP', () => {
@@ -204,14 +215,19 @@ describe('Security Loophole Regression Tests', () => {
       // Trigger clipboard and security update via host -> pending socket must not see clipboard or PIN
       const { broadcast } = require('../index');
       broadcast({ type: 'clipboard_sync', payload: { id: 'c1', text: 'secret-token' } });
-      broadcast({ type: 'office_security_updated', officeSecurity: { enabled: true, pin: '2468', requireApproval: true } });
+      broadcast({
+        type: 'office_security_updated',
+        officeSecurity: { enabled: true, pin: '2468', requireApproval: true },
+      });
 
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(receivedTypes.includes('clipboard_sync'), false);
       assert.equal(leakedPin, false);
     } finally {
       if (pendingWs) {
-        try { pendingWs.terminate(); } catch (_) {}
+        try {
+          pendingWs.terminate();
+        } catch (_) {}
       }
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.requireApproval = prevReqApproval;
@@ -319,15 +335,27 @@ describe('Security Loophole Regression Tests', () => {
           'x-airbridge-simulated-peer': 'true',
         },
       });
-      assert.equal(Buffer.from(await exhaustedZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), false);
+      assert.equal(
+        Buffer.from(await exhaustedZip.arrayBuffer()).includes(
+          Buffer.from('private_contract_test.txt')
+        ),
+        false
+      );
 
       stateStore.setTargetedFile('private_contract_test.txt', {
-        recipientIds: ['dev_alice'], maxDownloads: 1, downloadCount: 0,
+        recipientIds: ['dev_alice'],
+        maxDownloads: 1,
+        downloadCount: 0,
       });
       const firstZip = await fetch(`${baseUrl}/api/download-zip`, {
         headers: { 'x-airbridge-device-id': 'dev_alice', 'x-airbridge-simulated-peer': 'true' },
       });
-      assert.equal(Buffer.from(await firstZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), true);
+      assert.equal(
+        Buffer.from(await firstZip.arrayBuffer()).includes(
+          Buffer.from('private_contract_test.txt')
+        ),
+        true
+      );
       assert.equal(stateStore.getTargetedFile('private_contract_test.txt').downloadCount, 1);
 
       // Untargeted raw SVG preview must force sandbox CSP & attachment disposition
@@ -339,8 +367,12 @@ describe('Security Loophole Regression Tests', () => {
       state.officeSecurity.enabled = prevEnabled;
       state.officeSecurity.requireApproval = prevReqApproval;
       stateStore.removeTargetedFile('private_contract_test.txt');
-      try { fs.unlinkSync(secretFile); } catch (_) {}
-      try { fs.unlinkSync(svgFile); } catch (_) {}
+      try {
+        fs.unlinkSync(secretFile);
+      } catch (_) {}
+      try {
+        fs.unlinkSync(svgFile);
+      } catch (_) {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -358,7 +390,10 @@ describe('Security Loophole Regression Tests', () => {
       form1.append('filename', 'bad.bin');
       form1.append('chunk', new Blob(['hello']), 'bad.bin');
 
-      const badIdRes = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form1 });
+      const badIdRes = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: form1,
+      });
       assert.equal(badIdRes.status, 400);
 
       const form2 = new FormData();
@@ -368,7 +403,10 @@ describe('Security Loophole Regression Tests', () => {
       form2.append('filename', 'bad.bin');
       form2.append('chunk', new Blob(['hello']), 'bad.bin');
 
-      const badIdxRes = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form2 });
+      const badIdxRes = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: form2,
+      });
       assert.equal(badIdxRes.status, 400);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
@@ -382,7 +420,9 @@ describe('Security Loophole Regression Tests', () => {
     const prevEnabled = state.officeSecurity.enabled;
     const prevChat = [...state.chatHistory];
     state.officeSecurity.enabled = false;
-    state.chatHistory = [{ id: 'msg_keep', text: 'important', from: 'Host', timestamp: Date.now() }];
+    state.chatHistory = [
+      { id: 'msg_keep', text: 'important', from: 'Host', timestamp: Date.now() },
+    ];
 
     let hostWs = null;
     let peerWs = null;
@@ -430,8 +470,16 @@ describe('Security Loophole Regression Tests', () => {
       });
 
       // 3. Peer attempts to spoof system events and wipe chat history
-      peerWs.send(JSON.stringify({ type: 'office_security_updated', officeSecurity: { enabled: false } }));
-      peerWs.send(JSON.stringify({ type: 'device_approval_resolved', deviceId: 'dev_peer_check', approved: true }));
+      peerWs.send(
+        JSON.stringify({ type: 'office_security_updated', officeSecurity: { enabled: false } })
+      );
+      peerWs.send(
+        JSON.stringify({
+          type: 'device_approval_resolved',
+          deviceId: 'dev_peer_check',
+          approved: true,
+        })
+      );
       peerWs.send(JSON.stringify({ type: 'clear_chat' }));
 
       await new Promise((r) => setTimeout(r, 150));
@@ -442,9 +490,15 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(state.chatHistory.length, 1);
       assert.equal(state.chatHistory[0].id, 'msg_keep');
     } finally {
-      try { evilWs?.terminate(); } catch (_) {}
-      try { hostWs?.close(); } catch (_) {}
-      try { peerWs?.close(); } catch (_) {}
+      try {
+        evilWs?.terminate();
+      } catch (_) {}
+      try {
+        hostWs?.close();
+      } catch (_) {}
+      try {
+        peerWs?.close();
+      } catch (_) {}
       state.officeSecurity.enabled = prevEnabled;
       state.chatHistory = prevChat;
       await new Promise((resolve) => server.close(resolve));
@@ -461,8 +515,12 @@ describe('Security Loophole Regression Tests', () => {
     const prevChat = [...state.chatHistory];
     const prevClip = [...state.clipboardHistory];
     state.officeSecurity.enabled = false;
-    state.chatHistory = [{ id: 'msg_keep_http', text: 'important chat', from: 'Host', timestamp: Date.now() }];
-    state.clipboardHistory = [{ id: 'clip_keep_http', text: 'important clip', from: 'Host', timestamp: Date.now() }];
+    state.chatHistory = [
+      { id: 'msg_keep_http', text: 'important chat', from: 'Host', timestamp: Date.now() },
+    ];
+    state.clipboardHistory = [
+      { id: 'clip_keep_http', text: 'important clip', from: 'Host', timestamp: Date.now() },
+    ];
 
     try {
       const peerClearChat = await fetch(`${baseUrl}/api/chat/clear`, {
@@ -553,7 +611,9 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(buf[1], 0x4b); // 'K'
     } finally {
       state.officeSecurity.enabled = prevEnabled;
-      try { fs.rmSync(dashDir, { recursive: true, force: true }); } catch (_) {}
+      try {
+        fs.rmSync(dashDir, { recursive: true, force: true });
+      } catch (_) {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -575,7 +635,10 @@ describe('Security Loophole Regression Tests', () => {
       form12Gb.append('fileSize', String(350 * 32 * 1024 * 1024 + 5));
       form12Gb.append('chunk', new Blob(['hello']), 'large_12gb.bin');
 
-      const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: form12Gb });
+      const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: form12Gb,
+      });
       assert.equal(res12Gb.status, 200);
 
       const formTooManyChunks = new FormData();
@@ -585,10 +648,15 @@ describe('Security Loophole Regression Tests', () => {
       formTooManyChunks.append('filename', 'bad.bin');
       formTooManyChunks.append('chunk', new Blob(['hello']), 'bad.bin');
 
-      const resTooMany = await fetch(`${baseUrl}/api/upload-parallel`, { method: 'POST', body: formTooManyChunks });
+      const resTooMany = await fetch(`${baseUrl}/api/upload-parallel`, {
+        method: 'POST',
+        body: formTooManyChunks,
+      });
       assert.equal(resTooMany.status, 400);
     } finally {
-      try { fs.unlinkSync(path.join(UPLOADS_DIR, partGlobPrefix)); } catch (_) {}
+      try {
+        fs.unlinkSync(path.join(UPLOADS_DIR, partGlobPrefix));
+      } catch (_) {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
@@ -610,12 +678,15 @@ describe('Security Loophole Regression Tests', () => {
     state.officeSecurity.enabled = false;
 
     try {
-      const compRes = await fetch(`${baseUrl}/api/files-ranged/range_compress_test.json?compress=1`, {
-        headers: {
-          Range: 'bytes=0-131071',
-          'Accept-Encoding': 'gzip',
-        },
-      });
+      const compRes = await fetch(
+        `${baseUrl}/api/files-ranged/range_compress_test.json?compress=1`,
+        {
+          headers: {
+            Range: 'bytes=0-131071',
+            'Accept-Encoding': 'gzip',
+          },
+        }
+      );
       assert.equal(compRes.status, 206);
       assert.equal(compRes.headers.get('content-encoding'), 'gzip');
       const decoded = Buffer.from(await compRes.arrayBuffer());
@@ -633,8 +704,12 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(rawJpg.equals(mediaData.subarray(0, 65536)), true);
     } finally {
       state.officeSecurity.enabled = prevEnabled;
-      try { fs.unlinkSync(jsonPath); } catch (_) {}
-      try { fs.unlinkSync(jpgPath); } catch (_) {}
+      try {
+        fs.unlinkSync(jsonPath);
+      } catch (_) {}
+      try {
+        fs.unlinkSync(jpgPath);
+      } catch (_) {}
       await new Promise((resolve) => testServer.close(resolve));
     }
   });

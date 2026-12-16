@@ -11,12 +11,7 @@ import { FileTransfer, type TransferTimingRecord } from './components/FileTransf
 import { UniversalClipboard } from './components/UniversalClipboard';
 import { DeviceRemoteTools } from './components/DeviceRemoteTools';
 import { PeerChat } from './components/PeerChat';
-import {
-  M3AirDropIcon,
-  M3ClipboardIcon,
-  M3ChatIcon,
-  M3ToolsIcon,
-} from './components/M3Icons';
+import { M3AirDropIcon, M3ClipboardIcon, M3ChatIcon, M3ToolsIcon } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
@@ -28,7 +23,11 @@ import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
-import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
+import {
+  scanDataTransferItems,
+  extractFilesFromList,
+  type TraversedFile,
+} from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
@@ -88,7 +87,7 @@ export const App: React.FC = () => {
       if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
         return saved;
       }
-    } catch (e) { }
+    } catch (e) {}
     return 'files';
   };
 
@@ -107,7 +106,10 @@ export const App: React.FC = () => {
       if (saved) {
         const parsed = JSON.parse(saved);
         return {
-          accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
+          accentColor:
+            parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS]
+              ? parsed.accentColor
+              : 'blue',
           confettiEnabled: parsed.confettiEnabled !== false,
           soundEnabled: parsed.soundEnabled !== false,
           compactStage: Boolean(parsed.compactStage),
@@ -212,7 +214,15 @@ export const App: React.FC = () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [autoClipSync, isConnected, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, sendClipboard, showToast]);
+  }, [
+    autoClipSync,
+    isConnected,
+    isOfficeLocked,
+    serverInfo?.isHost,
+    roomSettings.allowClipboard,
+    sendClipboard,
+    showToast,
+  ]);
 
   useEffect(() => {
     const handleCmdK = (e: KeyboardEvent) => {
@@ -267,7 +277,12 @@ export const App: React.FC = () => {
           handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
+        showToast(
+          error instanceof Error
+            ? error.message
+            : 'Could not read the dropped files. Select them again using Files or Folder.',
+          'error'
+        );
       }
     };
 
@@ -289,7 +304,8 @@ export const App: React.FC = () => {
   const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
-    const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    const targetIds =
+      explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
     setIsUploading(true);
     setUploadProgress(5);
     setUploadProgressInfo({
@@ -327,8 +343,8 @@ export const App: React.FC = () => {
       const label = hasFolder
         ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
         : files.length === 1
-        ? files[0].file.name
-        : `${files.length} files`;
+          ? files[0].file.name
+          : `${files.length} files`;
 
       if (result.ok) {
         setLastUploadSummary({
@@ -354,7 +370,10 @@ export const App: React.FC = () => {
         });
       }
 
-      const privateSuffix = targetIds.length > 0 ? ` privately to ${targetIds.length} peer${targetIds.length > 1 ? 's' : ''}` : '';
+      const privateSuffix =
+        targetIds.length > 0
+          ? ` privately to ${targetIds.length} peer${targetIds.length > 1 ? 's' : ''}`
+          : '';
       const timingSuffix = result.ok
         ? ` (${formatByteCount(result.totalBytes)}) in ${formatDurationMs(result.durationMs)}${result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''}`
         : '';
@@ -456,7 +475,7 @@ export const App: React.FC = () => {
             setVaultFilesList(d.files);
           }
         })
-        .catch(() => { });
+        .catch(() => {});
     }, 1000);
     return () => clearTimeout(timer);
   }, [recentUploadedFiles]);
@@ -466,7 +485,7 @@ export const App: React.FC = () => {
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
-    } catch (e) { }
+    } catch (e) {}
   };
 
   useEffect(() => {
@@ -478,7 +497,7 @@ export const App: React.FC = () => {
         } else if (hash === 'airdrop') {
           setActiveTab('files');
         }
-      } catch (e) { }
+      } catch (e) {}
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -491,517 +510,587 @@ export const App: React.FC = () => {
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
-    } catch (e) { }
+    } catch (e) {}
   }, [activeTab]);
 
   const isDark = theme === 'dark';
 
   return (
     <MotionConfig reducedMotion="user">
-    <div
-      className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
-      style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
-    >
-      {/* Full-Screen Drag & Drop Portal */}
-      <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+      <div
+        className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
+        style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
+      >
+        {/* Full-Screen Drag & Drop Portal */}
+        <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
 
-      {/* Floating Apple Dynamic Island */}
-      <Header
-        isConnected={isConnected}
-        devices={cleanDevices}
-        myDeviceId={myDeviceId}
-        serverInfo={serverInfo}
-        deviceName={deviceName}
-        isAndroid={isAndroid}
-        isMac={isMac}
-        isWindows={isWindows}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-        roomSettings={roomSettings}
-        uiPrefs={uiPrefs}
-        onUpdateUiPrefs={updateUiPrefs}
-        onUpdateRoomSettings={updateRoomSettings}
-        onKickDevice={kickDevice}
-        theme={theme}
-        activeTab={activeTab}
-        onTabChange={handleTabChange}
-        chatCount={chatMessages.length}
-        clipboardCount={clipboardItems.length}
-        latestClipboard={clipboardItems[0] || null}
-        isTransferring={isUploading}
-        transferProgress={uploadProgress}
-        transferFileName={uploadProgressInfo?.currentFileName}
-        transferSpeedMBs={uploadProgressInfo?.speedMBs}
-        transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
-        activeToast={activeToast}
-        onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
-        onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-        onOpenCommandPalette={() => setIsCommandOpen(true)}
-        onUpdateName={updateDeviceName}
-        onRingPhone={() => ringDevice('android')}
-        onPingMac={pingHost}
-        onShowToast={showToast}
-      />
+        {/* Floating Apple Dynamic Island */}
+        <Header
+          isConnected={isConnected}
+          devices={cleanDevices}
+          myDeviceId={myDeviceId}
+          serverInfo={serverInfo}
+          deviceName={deviceName}
+          isAndroid={isAndroid}
+          isMac={isMac}
+          isWindows={isWindows}
+          officeSecurityEnabled={officeSecurityEnabled}
+          officePin={officePin}
+          roomSettings={roomSettings}
+          uiPrefs={uiPrefs}
+          onUpdateUiPrefs={updateUiPrefs}
+          onUpdateRoomSettings={updateRoomSettings}
+          onKickDevice={kickDevice}
+          theme={theme}
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          chatCount={chatMessages.length}
+          clipboardCount={clipboardItems.length}
+          latestClipboard={clipboardItems[0] || null}
+          isTransferring={isUploading}
+          transferProgress={uploadProgress}
+          transferFileName={uploadProgressInfo?.currentFileName}
+          transferSpeedMBs={uploadProgressInfo?.speedMBs}
+          transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
+          activeToast={activeToast}
+          onToggleTheme={toggleTheme}
+          onOpenQR={() => setIsQrOpen(true)}
+          onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
+          onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+          onOpenCommandPalette={() => setIsCommandOpen(true)}
+          onUpdateName={updateDeviceName}
+          onRingPhone={() => ringDevice('android')}
+          onPingMac={pingHost}
+          onShowToast={showToast}
+        />
 
-      {/* Centered Single-Focus Content */}
-      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6">
-        {/* Room Full Capacity Notice */}
-        {roomFullInfo && (
-          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
-                <Users className="w-5 h-5" />
+        {/* Centered Single-Focus Content */}
+        <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6">
+          {/* Room Full Capacity Notice */}
+          {roomFullInfo && (
+            <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4
+                    className="font-display text-sm font-bold"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    Room Capacity Reached ({roomFullInfo.currentCount}/
+                    {roomFullInfo.maxParticipants})
+                  </h4>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    This AirBridge room is currently limited to {roomFullInfo.maxParticipants}{' '}
+                    people. Ask the host to raise the limit in Dynamic Island.
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
-                </h4>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
-                </p>
-              </div>
-            </div>
-            <button onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Retry</span>
-            </button>
-          </div>
-        )}
-        {/* Live Host Connection Approval Banner */}
-        <AnimatePresence>
-          {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
-            const firstReq = serverInfo.pendingApprovalRequests![0];
-            return (
-              <motion.div
-                key="host-approval-banner"
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
+              <button
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <Users className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      Connection Request ({serverInfo.pendingApprovalRequests!.length})
-                    </h4>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
-                      {' '}({firstReq.ip}) verified the PIN
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, true);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
-                  >
-                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
-                    <span>Approve</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, false);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
-                  >
-                    <UserX className="w-3.5 h-3.5" />
-                    <span>Deny</span>
-                  </button>
-                </div>
-              </motion.div>
-            );
-          })()}
-        </AnimatePresence>
-
-        {/* Android PWA Install Banner */}
-        {isAndroid && deferredPrompt && (
-          <div className="ab-card p-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
-                <Download className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h4 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>Install AirBridge</h4>
-                <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>Add to Home Screen</p>
-              </div>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
             </div>
-            <button onClick={handleInstallPwa} className="ab-btn bg-emerald-600 text-white text-xs h-8 px-3 shrink-0">
-              Install
-            </button>
-          </div>
-        )}
-
-        {/* Mobile Bottom Navigation */}
-        <div className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none">
-          <div
-            className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
-            style={{
-              background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
-              border: '1px solid var(--border)',
-            }}
-          >
-            {(
-              [
-                { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-                { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-                { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-                { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
-              ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => handleTabChange(tab.id)}
-                  className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
-                  style={{
-                    color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {active && (
-                    <motion.div
-                      layoutId="mobileNavPill"
-                      className="absolute inset-0 rounded-xl"
-                      style={{ background: 'var(--text-primary)' }}
-                      transition={{ type: "spring", stiffness: 500, damping: 36 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center justify-center">
-                    {tab.icon}
-                    {tab.badge && tab.badge > 0 ? (
-                      <span
-                        className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
-                          active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
-                        }`}
-                      >
-                        {tab.badge}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="relative z-10 font-display text-[10px] leading-tight">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
-        {activeTab === 'files' && (
-          <motion.div
-            key="files"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className="space-y-8"
-          >
-            <AirDropRadar
-              devices={cleanDevices}
-              myDeviceId={myDeviceId}
-              serverInfo={serverInfo}
-              isMac={isMac}
-              isAndroid={isAndroid}
-              isWindows={isWindows}
-              officeSecurityEnabled={officeSecurityEnabled}
-              officePin={officePin}
-              onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-              deviceName={deviceName}
-              isUploading={isUploading}
-              uploadProgress={uploadProgress}
-              uploadProgressInfo={uploadProgressInfo}
-              lastUploadSummary={lastUploadSummary}
-              selectedTargetIds={selectedTargetIds}
-              onToggleTargetDevice={(id) =>
-                setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-              }
-              onClearTargetDevices={() => setSelectedTargetIds([])}
-              onOpenQR={() => setIsQrOpen(true)}
-              onRingDevice={ringDevice}
-              onDropFiles={handleGlobalUpload}
-              showToast={(message) => showToast(message, 'error')}
-              onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
-              compactStage={uiPrefs.compactStage}
-              uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
-            />
-
-            {/* Live Bidirectional Clipboard Strip */}
-            {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
-              <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={toggleAutoClipSync}
-                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
-                    style={{
-                      background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
-                      color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
-                    }}
-                    title="Toggle automatic clipboard sync"
+          )}
+          {/* Live Host Connection Approval Banner */}
+          <AnimatePresence>
+            {serverInfo?.isHost &&
+              (serverInfo?.pendingApprovalRequests || []).length > 0 &&
+              (() => {
+                const firstReq = serverInfo.pendingApprovalRequests![0];
+                return (
+                  <motion.div
+                    key="host-approval-banner"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
+                    transition={{ duration: 0.18 }}
+                    className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                    style={{ borderColor: 'var(--accent)' }}
                   >
-                    <span className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-                    <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
-                  </button>
-                  {clipboardItems[0] && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await copyToClipboard(clipboardItems[0].text);
-                        if (ok) {
-                          setCopiedLatestClip(true);
-                          showToast('Copied latest clip');
-                          setTimeout(() => setCopiedLatestClip(false), 1600);
-                        }
-                      }}
-                      className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
-                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                    >
-                      {copiedLatestClip ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  )}
-                </div>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        <Users className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h4
+                          className="font-display text-sm font-bold"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          Connection Request ({serverInfo.pendingApprovalRequests!.length})
+                        </h4>
+                        <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                          <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            {firstReq.name}
+                          </span>{' '}
+                          ({firstReq.ip}) verified the PIN
+                        </p>
+                      </div>
+                    </div>
 
-                <div className="flex-1 min-w-0 flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={quickPasteDraft}
-                    onChange={(e) => setQuickPasteDraft(e.target.value)}
-                    onPaste={(e) => {
-                      const pasted = e.clipboardData?.getData('text');
-                      if (pasted && pasted.trim()) {
-                        e.preventDefault();
-                        if (sendClipboard(pasted)) {
-                          lastSyncedClipRef.current = pasted;
-                          setQuickPasteDraft('');
-                        } else {
-                          setQuickPasteDraft(pasted);
-                        }
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && quickPasteDraft.trim()) {
-                        if (sendClipboard(quickPasteDraft)) {
-                          lastSyncedClipRef.current = quickPasteDraft;
-                          setQuickPasteDraft('');
-                        }
-                      }
-                    }}
-                    placeholder={
-                      clipboardItems[0]
-                        ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
-                        : 'Paste or type here to instant-sync to other device...'
-                    }
-                    className="ab-input h-9 text-xs flex-1 min-w-0"
-                  />
-                  {clipboardItems[0] && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await copyToClipboard(clipboardItems[0].text);
-                        if (ok) {
-                          setCopiedLatestClip(true);
-                          showToast('Copied to clipboard');
-                          setTimeout(() => setCopiedLatestClip(false), 1600);
-                        }
-                      }}
-                      className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${clipboardItems[0].from}`}
-                    >
-                      {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  )}
+                    <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                      <button
+                        type="button"
+                        disabled={isApprovingReq}
+                        onClick={async () => {
+                          if (isApprovingReq) return;
+                          setIsApprovingReq(true);
+                          try {
+                            await handleApproveDevice(firstReq.id, true);
+                          } finally {
+                            setIsApprovingReq(false);
+                          }
+                        }}
+                        className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
+                      >
+                        {isApprovingReq ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <UserCheck className="w-3.5 h-3.5" />
+                        )}
+                        <span>Approve</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isApprovingReq}
+                        onClick={async () => {
+                          if (isApprovingReq) return;
+                          setIsApprovingReq(true);
+                          try {
+                            await handleApproveDevice(firstReq.id, false);
+                          } finally {
+                            setIsApprovingReq(false);
+                          }
+                        }}
+                        className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                        <span>Deny</span>
+                      </button>
+                    </div>
+                  </motion.div>
+                );
+              })()}
+          </AnimatePresence>
+
+          {/* Android PWA Install Banner */}
+          {isAndroid && deferredPrompt && (
+            <div className="ab-card p-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+                  <Download className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4
+                    className="font-display text-xs font-bold truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    Install AirBridge
+                  </h4>
+                  <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    Add to Home Screen
+                  </p>
                 </div>
               </div>
-            )}
+              <button
+                onClick={handleInstallPwa}
+                className="ab-btn bg-emerald-600 text-white text-xs h-8 px-3 shrink-0"
+              >
+                Install
+              </button>
+            </div>
+          )}
 
-            <FileTransfer
-              isAndroid={isAndroid}
-              isMac={isMac}
-              isWindows={isWindows}
-              serverInfo={serverInfo}
-              recentFiles={recentUploadedFiles}
-              transferTimings={transferTimings}
-              onRecordTiming={(name, timing) =>
-                setTransferTimings((prev) => ({ ...prev, [name]: timing }))
-              }
-              showToast={showToast}
-            />
-          </motion.div>
-        )}
+          {/* Mobile Bottom Navigation */}
+          <div className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none">
+            <div
+              className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
+              style={{
+                background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              {(
+                [
+                  {
+                    id: 'files',
+                    label: 'Transfer',
+                    icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} />,
+                  },
+                  {
+                    id: 'clipboard',
+                    label: 'Clip',
+                    icon: (
+                      <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />
+                    ),
+                    badge: clipboardItems.length,
+                  },
+                  {
+                    id: 'chat',
+                    label: 'Chat',
+                    icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />,
+                    badge: chatMessages.length,
+                  },
+                  {
+                    id: 'tools',
+                    label: 'Tools',
+                    icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} />,
+                  },
+                ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => handleTabChange(tab.id)}
+                    className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
+                    style={{
+                      color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    {active && (
+                      <motion.div
+                        layoutId="mobileNavPill"
+                        className="absolute inset-0 rounded-xl"
+                        style={{ background: 'var(--text-primary)' }}
+                        transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center justify-center">
+                      {tab.icon}
+                      {tab.badge && tab.badge > 0 ? (
+                        <span
+                          className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
+                            active
+                              ? 'bg-white/20 dark:bg-black/15'
+                              : 'bg-black/[0.06] dark:bg-white/[0.08]'
+                          }`}
+                        >
+                          {tab.badge}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="relative z-10 font-display text-[10px] leading-tight">
+                      {tab.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-        {activeTab === 'clipboard' && (
-          <motion.div
-            key="clipboard"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <UniversalClipboard
-              items={clipboardItems}
-              onSendClipboard={sendClipboard}
-              onClearClipboard={clearClipboard}
-              isAndroid={isAndroid}
-              isMac={isMac}
-              isWindows={isWindows}
-              hostLabel={getHostLabel(serverInfo)}
-              showToast={showToast}
-            />
-          </motion.div>
-        )}
+          {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
+          {activeTab === 'files' && (
+            <motion.div
+              key="files"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+              className="space-y-8"
+            >
+              <AirDropRadar
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                serverInfo={serverInfo}
+                isMac={isMac}
+                isAndroid={isAndroid}
+                isWindows={isWindows}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+                deviceName={deviceName}
+                isUploading={isUploading}
+                uploadProgress={uploadProgress}
+                uploadProgressInfo={uploadProgressInfo}
+                lastUploadSummary={lastUploadSummary}
+                selectedTargetIds={selectedTargetIds}
+                onToggleTargetDevice={(id) =>
+                  setSelectedTargetIds((prev) =>
+                    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                  )
+                }
+                onClearTargetDevices={() => setSelectedTargetIds([])}
+                onOpenQR={() => setIsQrOpen(true)}
+                onRingDevice={ringDevice}
+                onDropFiles={handleGlobalUpload}
+                showToast={(message) => showToast(message, 'error')}
+                onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
+                compactStage={uiPrefs.compactStage}
+                uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
+              />
 
-        {activeTab === 'chat' && (
-          <motion.div
-            key="chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <PeerChat
-              devices={cleanDevices}
-              myDeviceId={myDeviceId}
-              deviceName={deviceName}
-              chatMessages={chatMessages}
-              onSendMessage={sendChatMessage}
-              onRingDevice={ringDevice}
-              onClearChat={clearChat}
-              showToast={showToast}
-              isMac={isMac}
-              isAndroid={isAndroid}
-              isWindows={isWindows}
-              serverInfo={serverInfo}
-            />
-          </motion.div>
-        )}
+              {/* Live Bidirectional Clipboard Strip */}
+              {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
+                <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={toggleAutoClipSync}
+                      className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                      style={{
+                        background: autoClipSync
+                          ? 'rgba(16, 185, 129, 0.12)'
+                          : 'var(--surface-alt)',
+                        borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
+                        color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
+                      }}
+                      title="Toggle automatic clipboard sync"
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`}
+                      />
+                      <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
+                    </button>
+                    {clipboardItems[0] && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyToClipboard(clipboardItems[0].text);
+                          if (ok) {
+                            setCopiedLatestClip(true);
+                            showToast('Copied latest clip');
+                            setTimeout(() => setCopiedLatestClip(false), 1600);
+                          }
+                        }}
+                        className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      >
+                        {copiedLatestClip ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
+                  </div>
 
-        {activeTab === 'tools' && (
-          <motion.div
-            key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <DeviceRemoteTools
-              devices={cleanDevices}
-              chatMessages={chatMessages}
-              serverInfo={serverInfo}
-              onRingPhone={() => ringDevice('android')}
-              onPingMac={pingMac}
-              onSendMessage={sendChatMessage}
-              onOpenChat={() => handleTabChange('chat')}
-              showToast={showToast}
-            />
-          </motion.div>
-        )}
-      </main>
+                  <div className="flex-1 min-w-0 flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={quickPasteDraft}
+                      onChange={(e) => setQuickPasteDraft(e.target.value)}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData?.getData('text');
+                        if (pasted && pasted.trim()) {
+                          e.preventDefault();
+                          if (sendClipboard(pasted)) {
+                            lastSyncedClipRef.current = pasted;
+                            setQuickPasteDraft('');
+                          } else {
+                            setQuickPasteDraft(pasted);
+                          }
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && quickPasteDraft.trim()) {
+                          if (sendClipboard(quickPasteDraft)) {
+                            lastSyncedClipRef.current = quickPasteDraft;
+                            setQuickPasteDraft('');
+                          }
+                        }
+                      }}
+                      placeholder={
+                        clipboardItems[0]
+                          ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                          : 'Paste or type here to instant-sync to other device...'
+                      }
+                      className="ab-input h-9 text-xs flex-1 min-w-0"
+                    />
+                    {clipboardItems[0] && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyToClipboard(clipboardItems[0].text);
+                          if (ok) {
+                            setCopiedLatestClip(true);
+                            showToast('Copied to clipboard');
+                            setTimeout(() => setCopiedLatestClip(false), 1600);
+                          }
+                        }}
+                        className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
+                        title={`Copy latest from ${clipboardItems[0].from}`}
+                      >
+                        {copiedLatestClip ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
-      {/* Modals */}
-      <DevicePairingQR
-        isOpen={isQrOpen}
-        onClose={() => setIsQrOpen(false)}
-        serverInfo={serverInfo}
-        devices={cleanDevices}
-        myDeviceId={myDeviceId}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-      />
+              <FileTransfer
+                isAndroid={isAndroid}
+                isMac={isMac}
+                isWindows={isWindows}
+                serverInfo={serverInfo}
+                recentFiles={recentUploadedFiles}
+                transferTimings={transferTimings}
+                onRecordTiming={(name, timing) =>
+                  setTransferTimings((prev) => ({ ...prev, [name]: timing }))
+                }
+                showToast={showToast}
+              />
+            </motion.div>
+          )}
 
-      <OfficeLockModal
-        isOpen={isOfficeLocked}
-        onVerifyPin={verifyAndSetOfficePin}
-        showToast={showToast}
-        serverInfo={serverInfo}
-      />
+          {activeTab === 'clipboard' && (
+            <motion.div
+              key="clipboard"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+            >
+              <UniversalClipboard
+                items={clipboardItems}
+                onSendClipboard={sendClipboard}
+                onClearClipboard={clearClipboard}
+                isAndroid={isAndroid}
+                isMac={isMac}
+                isWindows={isWindows}
+                hostLabel={getHostLabel(serverInfo)}
+                showToast={showToast}
+              />
+            </motion.div>
+          )}
 
-      <OfficeSecuritySettingsModal
-        isOpen={isOfficeSecurityOpen}
-        onClose={() => setIsOfficeSecurityOpen(false)}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-        serverUrl={serverInfo?.url}
-        serverInfo={serverInfo}
-        roomSettings={roomSettings}
-        onUpdateRoomSettings={updateRoomSettings}
-        onConfigureSecurity={configureOfficeSecurity}
-        onApproveDevice={handleApproveDevice}
-        showToast={showToast}
-      />
+          {activeTab === 'chat' && (
+            <motion.div
+              key="chat"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+            >
+              <PeerChat
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                deviceName={deviceName}
+                chatMessages={chatMessages}
+                onSendMessage={sendChatMessage}
+                onRingDevice={ringDevice}
+                onClearChat={clearChat}
+                showToast={showToast}
+                isMac={isMac}
+                isAndroid={isAndroid}
+                isWindows={isWindows}
+                serverInfo={serverInfo}
+              />
+            </motion.div>
+          )}
 
-      <CameraRapidSnap
-        isOpen={isCameraSnapOpen}
-        onClose={() => setIsCameraSnapOpen(false)}
-        deviceName={deviceName}
-        showToast={showToast}
-      />
+          {activeTab === 'tools' && (
+            <motion.div
+              key="tools"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+            >
+              <DeviceRemoteTools
+                devices={cleanDevices}
+                chatMessages={chatMessages}
+                serverInfo={serverInfo}
+                onRingPhone={() => ringDevice('android')}
+                onPingMac={pingMac}
+                onSendMessage={sendChatMessage}
+                onOpenChat={() => handleTabChange('chat')}
+                showToast={showToast}
+              />
+            </motion.div>
+          )}
+        </main>
 
-      <OnTheGoModal
-        isOpen={isOnTheGoOpen}
-        onClose={() => setIsOnTheGoOpen(false)}
-        deferredPrompt={deferredPrompt}
-        onInstallPwa={handleInstallPwa}
-        isAndroid={isAndroid}
-        isMac={isMac}
-      />
+        {/* Modals */}
+        <DevicePairingQR
+          isOpen={isQrOpen}
+          onClose={() => setIsQrOpen(false)}
+          serverInfo={serverInfo}
+          devices={cleanDevices}
+          myDeviceId={myDeviceId}
+          officeSecurityEnabled={officeSecurityEnabled}
+          officePin={officePin}
+        />
 
-      <RingingModal
-        isOpen={isRinging && uiPrefs.soundEnabled}
-        ringSource={ringSource}
-        onDismiss={dismissRing}
-      />
+        <OfficeLockModal
+          isOpen={isOfficeLocked}
+          onVerifyPin={verifyAndSetOfficePin}
+          showToast={showToast}
+          serverInfo={serverInfo}
+        />
 
-      <FolderBeamModal
-        isOpen={!!pendingFolderUpload}
-        folderName={pendingFolderUpload?.folderName || ''}
-        files={pendingFolderUpload?.files || []}
-        onConfirm={(selectedFiles) => {
-          const explicitTargets = pendingFolderUpload?.targetIds;
-          setPendingFolderUpload(null);
-          executeUpload(selectedFiles, explicitTargets);
-        }}
-        onClose={() => setPendingFolderUpload(null)}
-      />
+        <OfficeSecuritySettingsModal
+          isOpen={isOfficeSecurityOpen}
+          onClose={() => setIsOfficeSecurityOpen(false)}
+          officeSecurityEnabled={officeSecurityEnabled}
+          officePin={officePin}
+          serverUrl={serverInfo?.url}
+          serverInfo={serverInfo}
+          roomSettings={roomSettings}
+          onUpdateRoomSettings={updateRoomSettings}
+          onConfigureSecurity={configureOfficeSecurity}
+          onApproveDevice={handleApproveDevice}
+          showToast={showToast}
+        />
 
-      <CommandPaletteModal
-        isOpen={isCommandOpen}
-        onClose={() => setIsCommandOpen(false)}
-        theme={theme}
-        files={vaultFilesList}
-        onNavigate={handleTabChange}
-        onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-        onRingPhone={() => ringDevice('android')}
-        onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
-      />
-    </div>
+        <CameraRapidSnap
+          isOpen={isCameraSnapOpen}
+          onClose={() => setIsCameraSnapOpen(false)}
+          deviceName={deviceName}
+          showToast={showToast}
+        />
+
+        <OnTheGoModal
+          isOpen={isOnTheGoOpen}
+          onClose={() => setIsOnTheGoOpen(false)}
+          deferredPrompt={deferredPrompt}
+          onInstallPwa={handleInstallPwa}
+          isAndroid={isAndroid}
+          isMac={isMac}
+        />
+
+        <RingingModal
+          isOpen={isRinging && uiPrefs.soundEnabled}
+          ringSource={ringSource}
+          onDismiss={dismissRing}
+        />
+
+        <FolderBeamModal
+          isOpen={!!pendingFolderUpload}
+          folderName={pendingFolderUpload?.folderName || ''}
+          files={pendingFolderUpload?.files || []}
+          onConfirm={(selectedFiles) => {
+            const explicitTargets = pendingFolderUpload?.targetIds;
+            setPendingFolderUpload(null);
+            executeUpload(selectedFiles, explicitTargets);
+          }}
+          onClose={() => setPendingFolderUpload(null)}
+        />
+
+        <CommandPaletteModal
+          isOpen={isCommandOpen}
+          onClose={() => setIsCommandOpen(false)}
+          theme={theme}
+          files={vaultFilesList}
+          onNavigate={handleTabChange}
+          onToggleTheme={toggleTheme}
+          onOpenQR={() => setIsQrOpen(true)}
+          onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+          onRingPhone={() => ringDevice('android')}
+          onPingMac={pingMac}
+          onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
+        />
+      </div>
     </MotionConfig>
   );
 };

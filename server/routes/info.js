@@ -1,5 +1,14 @@
 const express = require('express');
-const { isHostRequest, isHostAddress, isAuthorizedRequest, getClientDeviceId, extractVerifiedSession, isCurrentSession, BOOT_HOST_SECRET, getHostAddresses } = require('../middleware/auth');
+const {
+  isHostRequest,
+  isHostAddress,
+  isAuthorizedRequest,
+  getClientDeviceId,
+  extractVerifiedSession,
+  isCurrentSession,
+  BOOT_HOST_SECRET,
+  getHostAddresses,
+} = require('../middleware/auth');
 
 function createInfoRouter(options) {
   const router = express.Router();
@@ -30,8 +39,11 @@ function createInfoRouter(options) {
       isSecEnabled &&
       state.officeSecurity?.requireApproval &&
       !isHost &&
-      !isAuthed && isCurrentSession(session) &&
-      (state.pendingApprovalRequests || []).some(r => r.id === devId && r.sessionId === session.sessionId)
+      !isAuthed &&
+      isCurrentSession(session) &&
+      (state.pendingApprovalRequests || []).some(
+        (r) => r.id === devId && r.sessionId === session.sessionId
+      )
     );
 
     let osDisplay = 'macOS ' + require('os').release();
@@ -44,7 +56,9 @@ function createInfoRouter(options) {
     let pendingRequests = state.pendingApprovalRequests || [];
     if (Array.isArray(pendingRequests)) {
       const hostIps = getHostAddresses();
-      pendingRequests = pendingRequests.filter(r => !hostIps.has(r.ip?.toLowerCase()) && !isHostAddress(r.ip));
+      pendingRequests = pendingRequests.filter(
+        (r) => !hostIps.has(r.ip?.toLowerCase()) && !isHostAddress(r.ip)
+      );
       state.pendingApprovalRequests = pendingRequests;
     }
 
@@ -78,10 +92,10 @@ function createInfoRouter(options) {
         requiresAuth: isSecEnabled && !isAuthed,
         requireApproval: isSecEnabled && Boolean(state.officeSecurity?.requireApproval),
         isPendingApproval,
-        pin: (isAuthed && isSecEnabled) ? state.officeSecurity?.pin : undefined,
+        pin: isAuthed && isSecEnabled ? state.officeSecurity?.pin : undefined,
       },
-      approvedDevices: (isHost && isSecEnabled) ? (state.approvedDevices || []) : undefined,
-      pendingApprovalRequests: (isHost && isSecEnabled) ? pendingRequests : undefined,
+      approvedDevices: isHost && isSecEnabled ? state.approvedDevices || [] : undefined,
+      pendingApprovalRequests: isHost && isSecEnabled ? pendingRequests : undefined,
     });
   });
 

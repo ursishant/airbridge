@@ -90,7 +90,10 @@ class StateStore {
         try {
           fs.unlinkSync(legacyPath);
         } catch (_) {}
-        console.log('[StateStore] Migrated legacy state file from uploads directory to:', this.stateFilePath);
+        console.log(
+          '[StateStore] Migrated legacy state file from uploads directory to:',
+          this.stateFilePath
+        );
       } catch (err) {
         if (err.code !== 'ENOENT' && err.code !== 'EEXIST') {
           console.warn('[StateStore] Failed to migrate legacy state:', err.message);
@@ -103,9 +106,11 @@ class StateStore {
       const raw = fs.readFileSync(this.stateFilePath, 'utf8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.chatHistory)) this.state.chatHistory = parsed.chatHistory;
-      if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
+      if (Array.isArray(parsed.clipboardHistory))
+        this.state.clipboardHistory = parsed.clipboardHistory;
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
-      if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
+      if (Array.isArray(parsed.approvedDevices))
+        this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
         this.targetedFiles = new Map(parsed.targetedFiles);
       } else if (parsed.targetedFiles && typeof parsed.targetedFiles === 'object') {
@@ -119,7 +124,10 @@ class StateStore {
         this.state.officeSecurity.requireApproval = Boolean(parsed.officeSecurity.requireApproval);
       }
       if (parsed.roomSettings && typeof parsed.roomSettings === 'object') {
-        if (typeof parsed.roomSettings.roomName === 'string' && parsed.roomSettings.roomName.trim()) {
+        if (
+          typeof parsed.roomSettings.roomName === 'string' &&
+          parsed.roomSettings.roomName.trim()
+        ) {
           this.state.roomSettings.roomName = parsed.roomSettings.roomName.trim().slice(0, 40);
         }
         const maxP = parseInt(parsed.roomSettings.maxParticipants, 10);
@@ -136,7 +144,9 @@ class StateStore {
           this.state.roomSettings.allowClipboard = parsed.roomSettings.allowClipboard;
         }
       }
-      console.log(`[StateStore] Loaded state: ${this.state.chatHistory.length} chats, ${this.state.clipboardHistory.length} clipboard items, ${this.state.approvedDevices.length} approved devices.`);
+      console.log(
+        `[StateStore] Loaded state: ${this.state.chatHistory.length} chats, ${this.state.clipboardHistory.length} clipboard items, ${this.state.approvedDevices.length} approved devices.`
+      );
     } catch (err) {
       if (err.code !== 'ENOENT') {
         console.warn('[StateStore] Error reading state file, starting fresh:', err.message);
@@ -152,57 +162,67 @@ class StateStore {
    * Serialized atomic async write
    */
   async save() {
-    this.writeQueue = this.writeQueue.then(async () => {
-      try {
-        if (!fs.existsSync(this.appDataDir)) {
-          fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
+    this.writeQueue = this.writeQueue
+      .then(async () => {
+        try {
+          if (!fs.existsSync(this.appDataDir)) {
+            fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
+          }
+
+          const serialized = JSON.stringify(
+            {
+              chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
+              clipboardHistory: Array.isArray(this.state.clipboardHistory)
+                ? this.state.clipboardHistory
+                : [],
+              knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
+              approvedDevices: Array.isArray(this.state.approvedDevices)
+                ? this.state.approvedDevices
+                : [],
+              targetedFiles: Array.from(this.targetedFiles.entries()),
+              officeSecurity: {
+                enabled: Boolean(this.state.officeSecurity?.enabled),
+                pin: String(this.state.officeSecurity?.pin || ''),
+                requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
+              },
+              roomSettings: {
+                roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),
+                maxParticipants: Number(this.state.roomSettings?.maxParticipants) || 0,
+                allowUploads: this.state.roomSettings?.allowUploads !== false,
+                allowChat: this.state.roomSettings?.allowChat !== false,
+                allowClipboard: this.state.roomSettings?.allowClipboard !== false,
+              },
+            },
+            null,
+            2
+          );
+
+          const tempFile = path.join(
+            this.appDataDir,
+            `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+          );
+
+          await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
+          try {
+            if (process.platform !== 'win32') {
+              await fs.promises.chmod(tempFile, 0o600);
+            }
+          } catch (_) {}
+
+          await fs.promises.rename(tempFile, this.stateFilePath);
+
+          try {
+            if (process.platform !== 'win32') {
+              await fs.promises.chmod(this.stateFilePath, 0o600);
+            }
+          } catch (_) {}
+        } catch (err) {
+          console.error('[StateStore] Error saving persistent state:', err.message);
         }
-
-        const serialized = JSON.stringify({
-          chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
-          clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
-          knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
-          approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
-          targetedFiles: Array.from(this.targetedFiles.entries()),
-          officeSecurity: {
-            enabled: Boolean(this.state.officeSecurity?.enabled),
-            pin: String(this.state.officeSecurity?.pin || ''),
-            requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
-          },
-          roomSettings: {
-            roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),
-            maxParticipants: Number(this.state.roomSettings?.maxParticipants) || 0,
-            allowUploads: this.state.roomSettings?.allowUploads !== false,
-            allowChat: this.state.roomSettings?.allowChat !== false,
-            allowClipboard: this.state.roomSettings?.allowClipboard !== false,
-          },
-        }, null, 2);
-
-        const tempFile = path.join(
-          this.appDataDir,
-          `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
-        );
-
-        await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
-        try {
-          if (process.platform !== 'win32') {
-            await fs.promises.chmod(tempFile, 0o600);
-          }
-        } catch (_) {}
-
-        await fs.promises.rename(tempFile, this.stateFilePath);
-
-        try {
-          if (process.platform !== 'win32') {
-            await fs.promises.chmod(this.stateFilePath, 0o600);
-          }
-        } catch (_) {}
-      } catch (err) {
-        console.error('[StateStore] Error saving persistent state:', err.message);
-      }
-    }).catch((err) => {
-      console.error('[StateStore] Uncaught error in write queue:', err);
-    });
+      })
+      .catch((err) => {
+        console.error('[StateStore] Uncaught error in write queue:', err);
+      });
 
     return this.writeQueue;
   }

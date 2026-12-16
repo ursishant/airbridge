@@ -17,22 +17,31 @@ const knownDeviceIps = new Map();
 // Approval belongs to the signed browser session that requested it, not a public device ID.
 const approvedSessions = new Map();
 let authVersion = 0;
-function rotateSessions() { authVersion++; approvedSessions.clear(); }
+function rotateSessions() {
+  authVersion++;
+  approvedSessions.clear();
+}
 
 // Periodically prune expired PIN lockouts to prevent unbounded memory growth
-setInterval(() => {
-  const now = Date.now();
-  for (const [ip, record] of pinLockouts.entries()) {
-    if (record.lockedUntil && record.lockedUntil <= now) {
-      pinLockouts.delete(ip);
+setInterval(
+  () => {
+    const now = Date.now();
+    for (const [ip, record] of pinLockouts.entries()) {
+      if (record.lockedUntil && record.lockedUntil <= now) {
+        pinLockouts.delete(ip);
+      }
     }
-  }
-}, 5 * 60 * 1000).unref?.();
+  },
+  5 * 60 * 1000
+).unref?.();
 
 function registerActiveDeviceIp(deviceId, ip) {
   if (!deviceId || !ip) return;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  const cleanIp = String(ip)
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:/, '');
   if (!cleanId || !cleanIp) return;
   let ips = activeDeviceIps.get(cleanId);
   if (!ips) {
@@ -56,7 +65,10 @@ function registerActiveDeviceIp(deviceId, ip) {
 function unregisterActiveDeviceIp(deviceId, ip) {
   if (!deviceId || !ip) return;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  const cleanIp = String(ip)
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:/, '');
   const ips = activeDeviceIps.get(cleanId);
   if (ips) {
     ips.delete(cleanIp);
@@ -92,7 +104,9 @@ function getNormalizedRemoteAddress(req) {
   } else if (req.connection && req.connection.remoteAddress) {
     remote = req.connection.remoteAddress;
   }
-  remote = String(remote || '').trim().toLowerCase();
+  remote = String(remote || '')
+    .trim()
+    .toLowerCase();
   return remote.replace(/^::ffff:/, '');
 }
 
@@ -127,12 +141,14 @@ function isHostRequest(req, requireToken = false) {
     return false;
   }
 
-  const token = (req.headers && req.headers['x-airbridge-host-token']) ||
-    (req.query && req.query.hostToken);
+  const token =
+    (req.headers && req.headers['x-airbridge-host-token']) || (req.query && req.query.hostToken);
 
-  if (typeof token === 'string' &&
-      token.length === BOOT_HOST_SECRET.length &&
-      crypto.timingSafeEqual(Buffer.from(token, 'utf8'), Buffer.from(BOOT_HOST_SECRET, 'utf8'))) {
+  if (
+    typeof token === 'string' &&
+    token.length === BOOT_HOST_SECRET.length &&
+    crypto.timingSafeEqual(Buffer.from(token, 'utf8'), Buffer.from(BOOT_HOST_SECRET, 'utf8'))
+  ) {
     return true;
   }
 
@@ -154,7 +170,7 @@ const HOST_IPS_CACHE_TTL_MS = 3000;
  */
 function getHostAddresses() {
   const now = Date.now();
-  if (cachedHostIps && (now - cachedHostIpsAt) < HOST_IPS_CACHE_TTL_MS) {
+  if (cachedHostIps && now - cachedHostIpsAt < HOST_IPS_CACHE_TTL_MS) {
     return cachedHostIps;
   }
   const ips = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -302,12 +318,18 @@ function setSessionApproval(deviceId, sessionId, approved) {
 }
 
 function isSessionApproved(session, state) {
-  return Boolean(session?.deviceId && session.sessionId &&
+  return Boolean(
+    session?.deviceId &&
+    session.sessionId &&
     approvedSessions.get(session.deviceId) === session.sessionId &&
-    Array.isArray(state.approvedDevices) && state.approvedDevices.includes(session.deviceId));
+    Array.isArray(state.approvedDevices) &&
+    state.approvedDevices.includes(session.deviceId)
+  );
 }
 
-function isCurrentSession(session) { return Boolean(session && session.authVersion === authVersion); }
+function isCurrentSession(session) {
+  return Boolean(session && session.authVersion === authVersion);
+}
 
 /**
  * Records a failed PIN attempt with progressive lockout
@@ -437,7 +459,8 @@ function isAuthorizedRequest(req, state) {
 
   // Check direct PIN fallback
   if (!isPinAuthed) {
-    const rawPin = (req.headers['x-airbridge-pin'] || req.query.pin || (req.body && req.body.pin) || '');
+    const rawPin =
+      req.headers['x-airbridge-pin'] || req.query.pin || (req.body && req.body.pin) || '';
     const clientPin = typeof rawPin === 'string' ? rawPin.trim() : String(rawPin).trim();
     const ip = getNormalizedRemoteAddress(req);
     if (getPinLockoutInfo(ip).locked) return false;
@@ -460,7 +483,8 @@ function isAuthorizedRequest(req, state) {
 
   // If host requires explicit approval for non-host peers:
   if (state.officeSecurity.requireApproval) {
-    if (!isCurrentSession(verifiedSession) || !isSessionApproved(verifiedSession, state)) return false;
+    if (!isCurrentSession(verifiedSession) || !isSessionApproved(verifiedSession, state))
+      return false;
   }
 
   return true;
@@ -477,13 +501,16 @@ function createRequireOfficeAuth(getState) {
     }
 
     const devId = getClientDeviceId(req);
-    const isPendingApproval = state.officeSecurity?.requireApproval &&
+    const isPendingApproval =
+      state.officeSecurity?.requireApproval &&
       state.officeSecurity?.enabled &&
       !isHostRequest(req) &&
       (!devId || !(state.approvedDevices || []).includes(devId));
 
     return res.status(401).json({
-      error: isPendingApproval ? 'Waiting for host approval' : 'Office Space is protected by Room PIN',
+      error: isPendingApproval
+        ? 'Waiting for host approval'
+        : 'Office Space is protected by Room PIN',
       officeSecurity: true,
       requiresPin: !isPendingApproval,
       requiresApproval: isPendingApproval,

@@ -8,11 +8,52 @@
     "url": "https://github.com/ursishant/airbridge.git"
   },
   "scripts": {
+    "prepare": "husky",
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
     "build:extension": "npm --prefix frontend run build:extension",
     "start": "node server/index.js",
-    "dev": "node server/index.js"
+    "dev": "node server/index.js",
+    "lint": "npm run lint:server && npm run lint:extension && npm run lint:native-host && npm run lint:frontend",
+    "lint:server": "oxlint -c .oxlintrc.json server",
+    "lint:extension": "oxlint -c .oxlintrc.json extension/background.js extension/popup.js",
+    "lint:native-host": "oxlint -c .oxlintrc.json native-host",
+    "lint:frontend": "npm --prefix frontend run lint",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "husky": "^9.1.7",
+    "lint-staged": "^15.5.2",
+    "oxlint": "^1.97.0",
+    "prettier": "^3.10.3"
+  },
+  "lint-staged": {
+    "server/**/*.{js,cjs}": [
+      "oxlint -c .oxlintrc.json",
+      "prettier --check"
+    ],
+    "native-host/**/*.{js,cjs}": [
+      "oxlint -c .oxlintrc.json",
+      "prettier --check"
+    ],
+    "extension/*.js": [
+      "oxlint -c .oxlintrc.json",
+      "prettier --check"
+    ],
+    "frontend/**/*.{ts,tsx,js,jsx}": [
+      "oxlint -c frontend/.oxlintrc.json",
+      "prettier --check"
+    ],
+    "{server,frontend}/**/*.{json,css,html}": [
+      "prettier --check"
+    ],
+    "extension/{manifest.json,popup.css,popup.html,index.html}": [
+      "prettier --check"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --check"
+    ]
   },
   "keywords": [
     "airdrop",
@@ -35,4 +76,3 @@
   "author": "",
   "license": "Apache-2.0"
 }
-

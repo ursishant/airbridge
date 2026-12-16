@@ -39,9 +39,5 @@ export const BlurTextReveal: React.FC<{
   className?: string;
   delay?: number;
 }> = ({ text, className = '' }) => {
-  return (
-    <span className={className}>
-      {text}
-    </span>
-  );
+  return <span className={className}>{text}</span>;
 };

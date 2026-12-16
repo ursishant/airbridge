@@ -9,8 +9,12 @@ const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-room-test
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 after(async () => {
-  try { await stateStore?.writeQueue; } catch (_) {}
-  try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
+  try {
+    await stateStore?.writeQueue;
+  } catch (_) {}
+  try {
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
+  } catch (_) {}
 });
 
 const { server, stateStore } = require('../index');
@@ -112,9 +116,15 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
       });
       assert.ok(ws3);
     } finally {
-      try { ws1?.close(); } catch (_) {}
-      try { ws2?.close(); } catch (_) {}
-      try { ws3?.close(); } catch (_) {}
+      try {
+        ws1?.close();
+      } catch (_) {}
+      try {
+        ws2?.close();
+      } catch (_) {}
+      try {
+        ws3?.close();
+      } catch (_) {}
       state.officeSecurity.enabled = prevSec;
       state.roomSettings = {
         roomName: prevSettings.roomName || 'AirBridge Room',

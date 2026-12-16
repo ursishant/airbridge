@@ -99,7 +99,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {displayDevices.map((device) => (
-            <div key={device.id} className="ab-card-flush px-4 py-3 flex items-center justify-between gap-3">
+            <div
+              key={device.id}
+              className="ab-card-flush px-4 py-3 flex items-center justify-between gap-3"
+            >
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
@@ -108,10 +111,16 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active />
                 </div>
                 <div className="min-w-0">
-                  <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                  <p
+                    className="font-display text-xs font-bold truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
                     {device.name}
                   </p>
-                  <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
+                  <p
+                    className="text-[11px] font-mono truncate"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
                     {device.os}
                   </p>
                 </div>
@@ -131,16 +140,25 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
       {/* Remote Actions */}
       <div className="space-y-2.5">
-        <h3 className="font-display text-sm font-bold px-1" style={{ color: 'var(--text-primary)' }}>
+        <h3
+          className="font-display text-sm font-bold px-1"
+          style={{ color: 'var(--text-primary)' }}
+        >
           Remote Actions
         </h3>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
-          <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+          <div
+            className="p-4 flex items-center justify-between gap-3"
+            style={{ borderColor: 'var(--border)' }}
+          >
             <div className="flex items-center gap-3 min-w-0">
               <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: 'var(--success)' }} />
               <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <p
+                  className="font-display text-sm font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   Find Phone
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
@@ -161,11 +179,17 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </button>
           </div>
 
-          <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+          <div
+            className="p-4 flex items-center justify-between gap-3"
+            style={{ borderColor: 'var(--border)' }}
+          >
             <div className="flex items-center gap-3 min-w-0">
               <M3VolumeIcon className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
               <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <p
+                  className="font-display text-sm font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   Ping {hostLabel}
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
@@ -174,7 +198,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               </div>
             </div>
 
-            <button onClick={triggerPingMac} className="ab-btn ab-btn-ghost h-9 px-4 text-xs shrink-0">
+            <button
+              onClick={triggerPingMac}
+              className="ab-btn ab-btn-ghost h-9 px-4 text-xs shrink-0"
+            >
               Ping
             </button>
           </div>
@@ -183,7 +210,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             <div className="flex items-center gap-3 min-w-0">
               <Globe className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
               <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <p
+                  className="font-display text-sm font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   Open URL on {hostLabel}
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
@@ -200,7 +230,11 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                 placeholder="https://example.com"
                 className="ab-input flex-1 text-xs h-9 px-3.5"
               />
-              <button type="submit" disabled={!remoteUrl.trim()} className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0">
+              <button
+                type="submit"
+                disabled={!remoteUrl.trim()}
+                className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
+              >
                 <span>Open</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </button>

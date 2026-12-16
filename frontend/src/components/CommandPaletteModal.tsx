@@ -122,7 +122,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`,
         subtitle: 'Toggle dark/light appearance',
         category: 'Actions',
-        icon: theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />,
+        icon:
+          theme === 'dark' ? (
+            <Sun className="w-4 h-4 text-amber-400" />
+          ) : (
+            <Moon className="w-4 h-4 text-slate-600" />
+          ),
         onSelect: onToggleTheme,
       },
       {
@@ -161,7 +166,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         item.subtitle.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
-  }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
+  }, [
+    files,
+    query,
+    theme,
+    onNavigate,
+    onOpenQR,
+    onOpenSecurity,
+    onToggleTheme,
+    onRingPhone,
+    onPingMac,
+    onDownloadFile,
+  ]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -249,7 +265,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
+                            isActive
+                              ? 'bg-white/15 dark:bg-[#0B0D11]/10'
+                              : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
                           }`}
                         >
                           {item.icon}
@@ -258,7 +276,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           <p className="text-xs font-semibold truncate">{item.label}</p>
                           <p
                             className={`text-[10px] truncate ${
-                              isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
+                              isActive
+                                ? 'text-white/75 dark:text-[#0B0D11]/75'
+                                : 'text-[#64748B] dark:text-[#94A3B8]'
                             }`}
                           >
                             {item.category} • {item.subtitle}

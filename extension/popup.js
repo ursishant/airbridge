@@ -13,7 +13,9 @@ let busy = false;
 function setRunning(value) {
   running = value;
   statusTitle.textContent = value ? 'AirBridge is on' : 'AirBridge is off';
-  statusDetail.textContent = value ? 'Available to devices on your local network' : 'Files are not being shared right now';
+  statusDetail.textContent = value
+    ? 'Available to devices on your local network'
+    : 'Files are not being shared right now';
   statusDot.className = `dot ${value ? 'online' : 'offline'}`;
   switchState.textContent = value ? 'ON' : 'OFF';
   switchState.classList.toggle('is-on', value);
@@ -26,10 +28,14 @@ function setRunning(value) {
 function sendNativeMessage(action) {
   return new Promise((resolve, reject) => {
     try {
-      chrome.runtime.sendNativeMessage('com.airbridge.host', { action }, response => {
+      chrome.runtime.sendNativeMessage('com.airbridge.host', { action }, (response) => {
         const runtimeError = chrome.runtime.lastError;
         if (runtimeError) {
-          reject(new Error('AirBridge host setup is missing. Run install-host-macos.command from the extension folder.'));
+          reject(
+            new Error(
+              'AirBridge host setup is missing. Run install-host-macos.command from the extension folder.'
+            )
+          );
           return;
         }
         if (!response || response.ok !== true) {
@@ -39,13 +45,19 @@ function sendNativeMessage(action) {
         resolve(response);
       });
     } catch {
-      reject(new Error('AirBridge host setup is missing. Run install-host-macos.command from the extension folder.'));
+      reject(
+        new Error(
+          'AirBridge host setup is missing. Run install-host-macos.command from the extension folder.'
+        )
+      );
     }
   });
 }
 
 function setExtensionEnabled(value) {
-  try { localStorage.setItem(DISABLED_KEY, value ? 'true' : 'false'); } catch {}
+  try {
+    localStorage.setItem(DISABLED_KEY, value ? 'true' : 'false');
+  } catch {}
 }
 
 async function refreshStatus() {

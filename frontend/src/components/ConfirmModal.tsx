@@ -75,11 +75,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
             {/* Header Icon + Details */}
             <div className="flex items-start gap-4">
-              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-inner ${
-                isDestructive 
-                  ? 'bg-rose-500/10 dark:bg-rose-500/15 text-rose-500 border border-rose-500/20' 
-                  : 'bg-amber-500/10 dark:bg-amber-500/15 text-amber-500 border border-amber-500/20'
-              }`}>
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-inner ${
+                  isDestructive
+                    ? 'bg-rose-500/10 dark:bg-rose-500/15 text-rose-500 border border-rose-500/20'
+                    : 'bg-amber-500/10 dark:bg-amber-500/15 text-amber-500 border border-amber-500/20'
+                }`}
+              >
                 {isDestructive ? (
                   <Trash2 className="w-5 h-5 text-rose-500 stroke-[2.2]" />
                 ) : (
@@ -88,11 +90,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               </div>
 
               <div className="min-w-0 pr-4">
-                <span className={`text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full inline-block mb-1.5 ${
-                  isDestructive 
-                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20' 
-                    : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                }`}>
+                <span
+                  className={`text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full inline-block mb-1.5 ${
+                    isDestructive
+                      ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                  }`}
+                >
                   {isDestructive ? 'Destructive Action' : 'Notice'}
                 </span>
                 <h3 className="font-display font-bold text-base sm:text-lg text-[#0F1115] dark:text-[#F3F4F6] tracking-tight">

@@ -1,9 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: [
-    "./index.html",
-    "./src/**/*.{js,ts,jsx,tsx}",
-  ],
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   darkMode: 'class',
   theme: {
     extend: {
@@ -49,7 +46,7 @@ export default {
         android: {
           green: '#00C853',
           dark: '#073042',
-        }
+        },
       },
       fontFamily: {
         sans: [
@@ -60,19 +57,8 @@ export default {
           'Roboto',
           'sans-serif',
         ],
-        display: [
-          'Satoshi',
-          '-apple-system',
-          'BlinkMacSystemFont',
-          'sans-serif',
-        ],
-        mono: [
-          '"JetBrains Mono"',
-          '"SF Mono"',
-          'SFMono-Regular',
-          'Consolas',
-          'monospace',
-        ],
+        display: ['Satoshi', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        mono: ['"JetBrains Mono"', '"SF Mono"', 'SFMono-Regular', 'Consolas', 'monospace'],
       },
       boxShadow: {
         'bento-sm': '0 2px 8px -1px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03)',
@@ -87,15 +73,15 @@ export default {
       },
       animation: {
         'ping-slow': 'ping 2.5s cubic-bezier(0, 0, 0.2, 1) infinite',
-        'ripple': 'ripple 2s linear infinite',
+        ripple: 'ripple 2s linear infinite',
       },
       keyframes: {
         ripple: {
           '0%': { transform: 'scale(0.8)', opacity: '1' },
           '100%': { transform: 'scale(2.2)', opacity: '0' },
-        }
-      }
+        },
+      },
     },
   },
   plugins: [],
-}
+};

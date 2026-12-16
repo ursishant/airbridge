@@ -21,7 +21,9 @@ export function chunkFileArray<T>(items: T[], batchSize = 200): T[][] {
  * using the HTML5 FileSystem API (webkitGetAsEntry).
  * Reads full binary files without dropping or filtering any files.
  */
-export async function scanDataTransferItems(items: DataTransferItemList | null): Promise<TraversedFile[]> {
+export async function scanDataTransferItems(
+  items: DataTransferItemList | null
+): Promise<TraversedFile[]> {
   if (!items || items.length === 0) return [];
 
   const results: TraversedFile[] = [];
@@ -37,7 +39,10 @@ export async function scanDataTransferItems(items: DataTransferItemList | null):
             results.push({ file, relativePath: rel });
             resolve();
           },
-          () => reject(new Error(`Could not read ${rel}. Select the folder again using the Folder button.`))
+          () =>
+            reject(
+              new Error(`Could not read ${rel}. Select the folder again using the Folder button.`)
+            )
         );
       });
     } else if (entry.isDirectory) {
@@ -46,7 +51,13 @@ export async function scanDataTransferItems(items: DataTransferItemList | null):
 
       while (true) {
         const entries = await new Promise<any[]>((resolve, reject) => {
-          dirReader.readEntries(resolve, () => reject(new Error(`Could not read ${nextPath}. Select the folder again using the Folder button.`)));
+          dirReader.readEntries(resolve, () =>
+            reject(
+              new Error(
+                `Could not read ${nextPath}. Select the folder again using the Folder button.`
+              )
+            )
+          );
         });
         if (entries.length === 0) return;
         for (const child of entries) {
@@ -68,7 +79,8 @@ export async function scanDataTransferItems(items: DataTransferItemList | null):
         }
       }
       const f = item.getAsFile();
-      if (!f) throw new Error('Could not read a dropped file. Select it again using Files or Folder.');
+      if (!f)
+        throw new Error('Could not read a dropped file. Select it again using Files or Folder.');
       results.push({
         file: f,
         relativePath: (f as any).webkitRelativePath || f.name,

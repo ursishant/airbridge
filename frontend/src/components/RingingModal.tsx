@@ -8,15 +8,11 @@ interface RingingModalProps {
   onDismiss: () => void;
 }
 
-export const RingingModal: React.FC<RingingModalProps> = ({
-  isOpen,
-  ringSource,
-  onDismiss,
-}) => {
+export const RingingModal: React.FC<RingingModalProps> = ({ isOpen, ringSource, onDismiss }) => {
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <motion.div
           key="ringing-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -24,7 +20,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090C12]/65 backdrop-blur-xl"
         >
-          <motion.div 
+          <motion.div
             key="ringing-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -33,9 +29,9 @@ export const RingingModal: React.FC<RingingModalProps> = ({
             className="bento-modal max-w-sm border-2 border-red-500/45 p-7 text-center"
           >
             {/* Pulsing Alert Icon */}
-            <motion.div 
+            <motion.div
               animate={{ scale: [1, 1.08, 1] }}
-              transition={{ repeat: Infinity, duration: 1.2, ease: "easeInOut" }}
+              transition={{ repeat: Infinity, duration: 1.2, ease: 'easeInOut' }}
               className="w-20 h-20 mx-auto rounded-3xl bg-red-500/15 text-red-500 flex items-center justify-center mb-4 shadow-sm"
             >
               <Volume2 className="w-10 h-10" />
@@ -45,7 +41,8 @@ export const RingingModal: React.FC<RingingModalProps> = ({
               Device Alert!
             </h3>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1.5">
-              Triggered by <span className="font-semibold text-red-500">{ringSource || 'Remote Device'}</span>
+              Triggered by{' '}
+              <span className="font-semibold text-red-500">{ringSource || 'Remote Device'}</span>
             </p>
 
             <button

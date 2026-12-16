@@ -19,7 +19,10 @@ describe('Security & Auth Unit Tests', () => {
     it('accepts genuine loopback IPv4 and IPv6 addresses', () => {
       assert.equal(isHostRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }), true);
       assert.equal(isHostRequest({ socket: { remoteAddress: '::1' }, headers: {} }), true);
-      assert.equal(isHostRequest({ socket: { remoteAddress: '::ffff:127.0.0.1' }, headers: {} }), true);
+      assert.equal(
+        isHostRequest({ socket: { remoteAddress: '::ffff:127.0.0.1' }, headers: {} }),
+        true
+      );
     });
 
     it('rejects spoofed Host or X-Forwarded-Host from remote LAN/external IPs', () => {
@@ -80,7 +83,11 @@ describe('Security & Auth Unit Tests', () => {
     it('locks out direct PIN attempts on protected routes', () => {
       const ip = '10.0.0.43';
       const state = { officeSecurity: { enabled: true, pin: '1234', requireApproval: false } };
-      const req = { socket: { remoteAddress: ip }, headers: { 'x-airbridge-pin': '0000' }, query: {} };
+      const req = {
+        socket: { remoteAddress: ip },
+        headers: { 'x-airbridge-pin': '0000' },
+        query: {},
+      };
       resetPinAttempts(ip);
       for (let i = 0; i < 5; i++) assert.equal(isAuthorizedRequest(req, state), false);
       req.headers['x-airbridge-pin'] = '1234';
@@ -91,7 +98,11 @@ describe('Security & Auth Unit Tests', () => {
 
     it('invalidates sessions when security settings change', () => {
       const token = issueSession('10.0.0.44', 'device');
-      const req = { socket: { remoteAddress: '10.0.0.44' }, headers: { authorization: `Bearer ${token}` }, query: {} };
+      const req = {
+        socket: { remoteAddress: '10.0.0.44' },
+        headers: { authorization: `Bearer ${token}` },
+        query: {},
+      };
       const state = { officeSecurity: { enabled: true, pin: '1234', requireApproval: false } };
       assert.equal(isAuthorizedRequest(req, state), true);
       rotateSessions();

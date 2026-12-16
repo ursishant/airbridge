@@ -1,0 +1,35 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["oxc"],
+  "ignorePatterns": [
+    "extension/assets/**",
+    "frontend/dist/**",
+    "frontend/dist-ssr/**",
+    "server/public/**",
+    "**/node_modules/**"
+  ],
+  "rules": {
+    "no-undef": "error"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.js", "**/*.cjs"],
+      "env": {
+        "node": true,
+        "commonjs": true
+      }
+    },
+    {
+      "files": ["extension/background.js", "extension/popup.js"],
+      "env": {
+        "node": false,
+        "commonjs": false,
+        "browser": true,
+        "webextensions": true
+      },
+      "globals": {
+        "chrome": "readonly"
+      }
+    }
+  ]
+}

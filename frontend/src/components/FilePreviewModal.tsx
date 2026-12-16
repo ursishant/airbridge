@@ -39,8 +39,31 @@ const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif'])
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v', 'ogv']);
 const AUDIO_EXTS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg']);
 const CODE_EXTS = new Set([
-  'txt', 'md', 'json', 'js', 'ts', 'tsx', 'jsx', 'py', 'css', 'scss',
-  'yml', 'yaml', 'csv', 'log', 'sh', 'sql', 'env', 'ini', 'toml', 'rs', 'go', 'java', 'cpp', 'c', 'h',
+  'txt',
+  'md',
+  'json',
+  'js',
+  'ts',
+  'tsx',
+  'jsx',
+  'py',
+  'css',
+  'scss',
+  'yml',
+  'yaml',
+  'csv',
+  'log',
+  'sh',
+  'sql',
+  'env',
+  'ini',
+  'toml',
+  'rs',
+  'go',
+  'java',
+  'cpp',
+  'c',
+  'h',
 ]);
 const PDF_EXTS = new Set(['pdf']);
 
@@ -98,7 +121,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
   const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
   const prevFile = currentIdx > 0 ? previewableList[currentIdx - 1] : null;
-  const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
+  const nextFile =
+    currentIdx >= 0 && currentIdx < previewableList.length - 1
+      ? previewableList[currentIdx + 1]
+      : null;
 
   const kind = file ? getPreviewKind(file.name) : 'unknown';
 
@@ -118,7 +144,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
         if (!cancelled) {
-          setTextContent(text.length > 250000 ? text.slice(0, 250000) + '\n\n... [Preview truncated at 250 KB]' : text);
+          setTextContent(
+            text.length > 250000
+              ? text.slice(0, 250000) + '\n\n... [Preview truncated at 250 KB]'
+              : text
+          );
         }
       })
       .catch((err) => {
@@ -202,7 +232,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 </p>
                 <p className="font-mono text-[10px] text-slate-400">
                   {formatBytes(file.size)}
-                  {previewableList.length > 1 && ` • ${currentIdx + 1} of ${previewableList.length}`}
+                  {previewableList.length > 1 &&
+                    ` • ${currentIdx + 1} of ${previewableList.length}`}
                   {' • Use ← → arrows'}
                 </p>
               </div>
@@ -224,7 +255,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   onClick={handleCopySnippet}
                   className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
                 >
-                  {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedText ? (
+                    <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
                   <span className="hidden sm:inline">{copiedText ? 'Copied' : 'Copy'}</span>
                 </button>
               )}
@@ -270,7 +305,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
+                <div
+                  className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}
+                >
                   <img
                     src={mediaUrl}
                     alt={file.name}
@@ -296,15 +333,31 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <div className="w-full max-w-md p-8 text-center space-y-6">
                   <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
                     <div className="flex items-end gap-1.5 h-10">
-                      <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-                      <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-                      <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+                      <span
+                        className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar"
+                        style={{ animationDelay: '0ms' }}
+                      />
+                      <span
+                        className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar"
+                        style={{ animationDelay: '180ms' }}
+                      />
+                      <span
+                        className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar"
+                        style={{ animationDelay: '340ms' }}
+                      />
+                      <span
+                        className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar"
+                        style={{ animationDelay: '120ms' }}
+                      />
                     </div>
                   </div>
                   <div>
-                    <h4 className="font-display text-base font-bold text-white truncate">{file.name}</h4>
-                    <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
+                    <h4 className="font-display text-base font-bold text-white truncate">
+                      {file.name}
+                    </h4>
+                    <p className="font-mono text-xs text-slate-400 mt-1">
+                      Streaming directly over local Wi-Fi
+                    </p>
                   </div>
                   <audio src={mediaUrl} controls autoPlay className="w-full" />
                 </div>

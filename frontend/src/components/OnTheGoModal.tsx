@@ -1,14 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  X, 
-  Smartphone, 
-  Laptop, 
-  Cable, 
-  Download, 
-  Plane,
-  Radio
-} from 'lucide-react';
+import { X, Smartphone, Laptop, Cable, Download, Plane, Radio } from 'lucide-react';
 
 interface OnTheGoModalProps {
   isOpen: boolean;
@@ -30,7 +22,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <motion.div
           key="onthego-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -39,7 +31,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div 
+          <motion.div
             key="onthego-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -112,7 +104,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             {/* Sub Tab Views */}
             <AnimatePresence mode="wait">
               {activeSubTab === 'install' && (
-                <motion.div 
+                <motion.div
                   key="install-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -128,8 +120,12 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           <Smartphone className="w-5 h-5" />
                         </div>
                         <div>
-                          <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">Android App (PWA)</h4>
-                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">Add to home screen & Share Sheet</p>
+                          <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
+                            Android App (PWA)
+                          </h4>
+                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                            Add to home screen & Share Sheet
+                          </p>
                         </div>
                       </div>
 
@@ -151,10 +147,16 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-1.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                       <p className="font-semibold text-[#10B981]">How to install on Android:</p>
                       <p>1. Open Chrome or Samsung Internet on Android.</p>
-                      <p>2. Tap the <strong>⋮ (three dots menu)</strong>.</p>
-                      <p>3. Tap <strong>"Install app"</strong> or <strong>"Add to Home screen"</strong>.</p>
+                      <p>
+                        2. Tap the <strong>⋮ (three dots menu)</strong>.
+                      </p>
+                      <p>
+                        3. Tap <strong>"Install app"</strong> or{' '}
+                        <strong>"Add to Home screen"</strong>.
+                      </p>
                       <p className="text-[#64748B] dark:text-[#94A3B8] text-[11px] mt-1">
-                        Automatically appears in your Android <strong>Share Sheet</strong>! Beam photos directly from Gallery.
+                        Automatically appears in your Android <strong>Share Sheet</strong>! Beam
+                        photos directly from Gallery.
                       </p>
                     </div>
                   </div>
@@ -167,8 +169,12 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           <Laptop className="w-5 h-5" />
                         </div>
                         <div>
-                          <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">macOS Desktop App</h4>
-                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">AirBridge.app bundle in your folder</p>
+                          <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
+                            macOS Desktop App
+                          </h4>
+                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                            AirBridge.app bundle in your folder
+                          </p>
                         </div>
                       </div>
 
@@ -178,16 +184,23 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     </div>
 
                     <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-1.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
-                      <p className="font-semibold text-[#0071E3] dark:text-[#38BDF8]">How to use on Mac:</p>
-                      <p>1. Double-click <strong>AirBridge.app</strong> in your project directory.</p>
-                      <p>2. Drag it into your <strong>/Applications</strong> folder or Dock for 1-click launch anytime.</p>
+                      <p className="font-semibold text-[#0071E3] dark:text-[#38BDF8]">
+                        How to use on Mac:
+                      </p>
+                      <p>
+                        1. Double-click <strong>AirBridge.app</strong> in your project directory.
+                      </p>
+                      <p>
+                        2. Drag it into your <strong>/Applications</strong> folder or Dock for
+                        1-click launch anytime.
+                      </p>
                     </div>
                   </div>
                 </motion.div>
               )}
 
               {activeSubTab === 'hotspot' && (
-                <motion.div 
+                <motion.div
                   key="hotspot-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -206,10 +219,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 
                     <div className="space-y-2 mt-2">
                       <div className="p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm space-y-1.5">
-                        <p className="font-semibold text-[#10B981]">Android Personal Hotspot (Recommended)</p>
-                        <p>1. On your Android phone, turn on <strong>Personal Hotspot</strong>.</p>
+                        <p className="font-semibold text-[#10B981]">
+                          Android Personal Hotspot (Recommended)
+                        </p>
+                        <p>
+                          1. On your Android phone, turn on <strong>Personal Hotspot</strong>.
+                        </p>
                         <p>2. Connect your Mac to your phone's Wi-Fi network.</p>
-                        <p>3. Open AirBridge: everything works at full speed, even with zero cellular data!</p>
+                        <p>
+                          3. Open AirBridge: everything works at full speed, even with zero cellular
+                          data!
+                        </p>
                       </div>
                     </div>
                   </div>
@@ -217,7 +237,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               )}
 
               {activeSubTab === 'usb' && (
-                <motion.div 
+                <motion.div
                   key="usb-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -235,10 +255,21 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     </p>
 
                     <div className="p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm space-y-1.5">
-                      <p className="font-semibold text-[#8B5CF6] dark:text-[#A78BFA]">1-Toggle USB Tethering:</p>
+                      <p className="font-semibold text-[#8B5CF6] dark:text-[#A78BFA]">
+                        1-Toggle USB Tethering:
+                      </p>
                       <p>1. Connect your Android phone to your Mac with a USB-C cable.</p>
-                      <p>2. On Android, go to <strong>Settings → Network → Hotspot &amp; tethering → USB tethering</strong> (toggle ON).</p>
-                      <p>3. macOS instantly establishes a direct hardware network link at up to 10 Gbps speeds!</p>
+                      <p>
+                        2. On Android, go to{' '}
+                        <strong>
+                          Settings → Network → Hotspot &amp; tethering → USB tethering
+                        </strong>{' '}
+                        (toggle ON).
+                      </p>
+                      <p>
+                        3. macOS instantly establishes a direct hardware network link at up to 10
+                        Gbps speeds!
+                      </p>
                     </div>
                   </div>
                 </motion.div>
