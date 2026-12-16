@@ -200,12 +200,10 @@ class StateStore {
       }
 
       if (typeof entry.seq === 'number' && Number.isFinite(entry.seq)) {
-        if (entry.seq <= snapshotSeq) {
+        if (entry.seq <= snapshotSeq || entry.seq <= this.mutationSeq) {
           continue;
         }
-        if (entry.seq > this.mutationSeq) {
-          this.mutationSeq = entry.seq;
-        }
+        this.mutationSeq = entry.seq;
       }
 
       this._applyMutation(entry.op, entry.payload);
@@ -217,9 +215,7 @@ class StateStore {
 
   init() {
     try {
-      if (!fs.existsSync(this.appDataDir)) {
-        fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
-      }
+      fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
     } catch (e) {
       console.error('[StateStore] Failed to create appDataDir:', e.message);
     }
@@ -469,20 +465,27 @@ class StateStore {
       const serialized = this._serializeState(snapshotSeq);
       this.walEntryCount = this._pendingWalLines.length;
 
-      // Rotate active WAL to .wal.compacting without losing any prior uncompacted WAL
+      // Atomically rotate active WAL to .wal.compacting without overwriting any prior uncompacted WAL
       try {
-        if (fs.existsSync(this.walCompactingPath)) {
-          try {
+        try {
+          await fs.promises.link(this.walFilePath, this.walCompactingPath);
+          await fs.promises.unlink(this.walFilePath);
+        } catch (err) {
+          if (
+            err &&
+            (err.code === 'EEXIST' ||
+              err.code === 'EXDEV' ||
+              err.code === 'EPERM' ||
+              err.code === 'ENOTSUP')
+          ) {
             const activeRaw = await fs.promises.readFile(this.walFilePath, 'utf8');
             if (activeRaw) {
               await fs.promises.appendFile(this.walCompactingPath, activeRaw, { mode: 0o600 });
             }
             await fs.promises.unlink(this.walFilePath);
-          } catch (err) {
-            if (err && err.code !== 'ENOENT') throw err;
+          } else {
+            throw err;
           }
-        } else {
-          await fs.promises.rename(this.walFilePath, this.walCompactingPath);
         }
         this._walModeEnsured = false;
       } catch (err) {
@@ -499,9 +502,7 @@ class StateStore {
   }
 
   async _compactSnapshot() {
-    if (!fs.existsSync(this.appDataDir)) {
-      fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
-    }
+    await fs.promises.mkdir(this.appDataDir, { recursive: true, mode: 0o700 });
 
     const serialized = await this._rotateWalForCompaction();
 

@@ -260,4 +260,53 @@ describe('State Persistence & Atomic Concurrency', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('merges active WAL into existing .wal.compacting atomically without overwriting prior entries', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-wal-rotate-'));
+    try {
+      const store = new StateStore({
+        appDataDir: tempDir,
+        compactDebounceMs: 60000,
+        compactMaxWalEntries: 1000,
+      });
+
+      // Seed an existing .wal.compacting left over from a prior interrupted compaction
+      const priorEntry =
+        JSON.stringify({
+          seq: 1,
+          op: 'chat_add',
+          payload: { id: 'prior_1', text: 'From prior compacting WAL', from: 'Host', timestamp: 1 },
+          ts: 1,
+        }) + '\n';
+      fs.writeFileSync(store.walCompactingPath, priorEntry, { mode: 0o600 });
+      store.mutationSeq = 1;
+
+      await store.recordChatMessage({
+        id: 'active_2',
+        text: 'From active WAL',
+        from: 'Peer',
+        timestamp: 2,
+      });
+
+      // Rotate WAL: must not overwrite prior_1 in .wal.compacting
+      await store._rotateWalForCompaction();
+
+      assert.equal(fs.existsSync(store.walFilePath), false);
+      assert.equal(fs.existsSync(store.walCompactingPath), true);
+
+      const mergedRaw = fs.readFileSync(store.walCompactingPath, 'utf8');
+      assert.match(mergedRaw, /prior_1/);
+      assert.match(mergedRaw, /active_2/);
+
+      // Also verify idempotent replay if both .wal.compacting and .wal contain overlapping seqs
+      fs.writeFileSync(store.walFilePath, mergedRaw, { mode: 0o600 });
+      const recovered = new StateStore({ appDataDir: tempDir, compactDebounceMs: 60000 });
+      assert.deepEqual(
+        recovered.getState().chatHistory.map((m) => m.id),
+        ['prior_1', 'active_2']
+      );
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
