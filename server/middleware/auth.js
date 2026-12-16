@@ -491,6 +491,53 @@ function createRequireOfficeAuth(getState) {
   };
 }
 
+/**
+ * Checks whether the requesting client is allowed to access or modify a file.
+ * Host is ALWAYS allowed (unless simulating a peer).
+ * If file is targeted, enforces expiration, recipient whitelist, and download limits.
+ */
+function isClientPermittedForFile(req, stateStore, fileKey, fallbackName = null, hasActiveDownloadGrant = null) {
+  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+  if (isHostRequest(req) && !isSimulatedPeer) {
+    return { permitted: true };
+  }
+
+  let resolvedKey = fileKey;
+  let targetInfo = stateStore && stateStore.getTargetedFile ? stateStore.getTargetedFile(fileKey) : null;
+  if (!targetInfo && fallbackName && stateStore && stateStore.getTargetedFile) {
+    targetInfo = stateStore.getTargetedFile(fallbackName);
+    if (targetInfo) resolvedKey = fallbackName;
+  }
+
+  if (!targetInfo) {
+    // Normal untargeted file: accessible to anyone authorized in room
+    return { permitted: true };
+  }
+
+  const clientDevId = getClientDeviceId(req);
+
+  // Check expiration
+  if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) {
+    return { permitted: false, reason: 'File link has expired' };
+  }
+
+  // Check recipient whitelist BEFORE exposing download limit
+  if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+    if (!clientDevId || !targetInfo.recipientIds.includes(clientDevId)) {
+      return { permitted: false, reason: 'This file is targeted to specific recipients only' };
+    }
+  }
+
+  // Check max download limit (allow active multi-range transfer grant)
+  if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) {
+    if (!(typeof hasActiveDownloadGrant === 'function' && hasActiveDownloadGrant(req, resolvedKey))) {
+      return { permitted: false, reason: 'File download limit reached' };
+    }
+  }
+
+  return { permitted: true, targetInfo, targetKey: resolvedKey };
+}
+
 module.exports = {
   BOOT_HOST_SECRET,
   SESSION_SECRET,
@@ -519,5 +566,6 @@ module.exports = {
   unregisterActiveDeviceIp,
   getClientDeviceId,
   isAuthorizedRequest,
+  isClientPermittedForFile,
   createRequireOfficeAuth,
 };
