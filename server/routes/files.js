@@ -144,7 +144,7 @@ function createFilesRouter(options) {
     return Boolean(grant && grant.expiresAt > Date.now());
   }
 
-  function consumeTargetedDownload(req, access, range = null) {
+  function consumeTargetedDownload(req, access, range = null, deferSave = false) {
     if (!access || !access.targetInfo || !access.targetKey) return true;
     const targetInfo = access.targetInfo;
     if (!targetInfo.maxDownloads) return true;
@@ -168,7 +168,9 @@ function createFilesRouter(options) {
       expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
       ranges: [[range.start, range.end]],
     });
-    stateStore.save();
+    if (!deferSave) {
+      stateStore.save();
+    }
     return true;
   }
 
@@ -1187,11 +1189,20 @@ function createFilesRouter(options) {
       : collectPermittedArchiveEntries(dirPath, req);
 
     if (permitted !== null && req.method !== 'HEAD') {
+      let stateChanged = false;
       permitted = permitted.filter((entry) => {
-        const allowed = consumeTargetedDownload(req, entry.access);
-        if (!allowed) excludedCount++;
+        const prevCount = entry.access && entry.access.targetInfo ? entry.access.targetInfo.downloadCount : undefined;
+        const allowed = consumeTargetedDownload(req, entry.access, null, true);
+        if (!allowed) {
+          excludedCount++;
+        } else if (entry.access && entry.access.targetInfo && entry.access.targetInfo.downloadCount !== prevCount) {
+          stateChanged = true;
+        }
         return allowed;
       });
+      if (stateChanged) {
+        await stateStore.save();
+      }
     }
 
     if (enforceNonEmpty && !isHost && excludedCount > 0 && permitted.length === 0) {

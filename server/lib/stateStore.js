@@ -53,8 +53,17 @@ class StateStore {
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
-    this.writeQueue = Promise.resolve();
+    this.isWriting = false;
+    this.dirty = false;
+    this.activeWritePromise = null;
+    this.pendingSavePromise = null;
+    this._pendingSaveResolve = null;
+    this.dirReady = false;
     this.init();
+  }
+
+  get writeQueue() {
+    return this.pendingSavePromise || this.activeWritePromise || Promise.resolve();
   }
 
   setTargetedFile(filename, meta) {
@@ -77,7 +86,9 @@ class StateStore {
       if (!fs.existsSync(this.appDataDir)) {
         fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
       }
+      this.dirReady = true;
     } catch (e) {
+      this.dirReady = false;
       console.error('[StateStore] Failed to create appDataDir:', e.message);
     }
 
@@ -149,62 +160,118 @@ class StateStore {
   }
 
   /**
-   * Serialized atomic async write
+   * Perform one atomic write of the current in-memory state to disk.
    */
-  async save() {
-    this.writeQueue = this.writeQueue.then(async () => {
-      try {
-        if (!fs.existsSync(this.appDataDir)) {
-          fs.mkdirSync(this.appDataDir, { recursive: true, mode: 0o700 });
-        }
+  async _writeOnce() {
+    const serialized = JSON.stringify({
+      chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
+      clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
+      knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
+      approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
+      targetedFiles: Array.from(this.targetedFiles.entries()),
+      officeSecurity: {
+        enabled: Boolean(this.state.officeSecurity?.enabled),
+        pin: String(this.state.officeSecurity?.pin || ''),
+        requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
+      },
+      roomSettings: {
+        roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),
+        maxParticipants: Number(this.state.roomSettings?.maxParticipants) || 0,
+        allowUploads: this.state.roomSettings?.allowUploads !== false,
+        allowChat: this.state.roomSettings?.allowChat !== false,
+        allowClipboard: this.state.roomSettings?.allowClipboard !== false,
+      },
+    });
 
-        const serialized = JSON.stringify({
-          chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
-          clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
-          knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
-          approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
-          targetedFiles: Array.from(this.targetedFiles.entries()),
-          officeSecurity: {
-            enabled: Boolean(this.state.officeSecurity?.enabled),
-            pin: String(this.state.officeSecurity?.pin || ''),
-            requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
-          },
-          roomSettings: {
-            roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),
-            maxParticipants: Number(this.state.roomSettings?.maxParticipants) || 0,
-            allowUploads: this.state.roomSettings?.allowUploads !== false,
-            allowChat: this.state.roomSettings?.allowChat !== false,
-            allowClipboard: this.state.roomSettings?.allowClipboard !== false,
-          },
-        }, null, 2);
+    const tempFile = path.join(
+      this.appDataDir,
+      `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+    );
 
-        const tempFile = path.join(
-          this.appDataDir,
-          `.airbridge_state_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
-        );
+    if (!this.dirReady) {
+      await fs.promises.mkdir(this.appDataDir, { recursive: true, mode: 0o700 });
+      this.dirReady = true;
+    }
 
+    try {
+      await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        this.dirReady = false;
+        await fs.promises.mkdir(this.appDataDir, { recursive: true, mode: 0o700 });
+        this.dirReady = true;
         await fs.promises.writeFile(tempFile, serialized, { mode: 0o600 });
-        try {
-          if (process.platform !== 'win32') {
-            await fs.promises.chmod(tempFile, 0o600);
-          }
-        } catch (_) {}
+      } else {
+        throw err;
+      }
+    }
 
-        await fs.promises.rename(tempFile, this.stateFilePath);
+    try {
+      if (process.platform !== 'win32') {
+        await fs.promises.chmod(tempFile, 0o600);
+      }
+    } catch (_) {}
 
-        try {
-          if (process.platform !== 'win32') {
-            await fs.promises.chmod(this.stateFilePath, 0o600);
-          }
-        } catch (_) {}
+    await fs.promises.rename(tempFile, this.stateFilePath);
+
+    try {
+      if (process.platform !== 'win32') {
+        await fs.promises.chmod(this.stateFilePath, 0o600);
+      }
+    } catch (_) {}
+  }
+
+  _startFlush(onComplete = null) {
+    this.isWriting = true;
+    const flushPromise = (async () => {
+      try {
+        await this._writeOnce();
       } catch (err) {
         console.error('[StateStore] Error saving persistent state:', err.message);
       }
+    })().then(() => {
+      if (this.dirty) {
+        const nextResolve = this._pendingSaveResolve;
+        this.dirty = false;
+        this.pendingSavePromise = null;
+        this._pendingSaveResolve = null;
+        this._startFlush(nextResolve);
+      } else {
+        this.isWriting = false;
+        this.activeWritePromise = null;
+      }
+      if (onComplete) {
+        onComplete();
+      }
     }).catch((err) => {
       console.error('[StateStore] Uncaught error in write queue:', err);
+      this.isWriting = false;
+      this.activeWritePromise = null;
+      if (onComplete) {
+        onComplete();
+      }
     });
 
-    return this.writeQueue;
+    this.activeWritePromise = flushPromise;
+    return flushPromise;
+  }
+
+  /**
+   * Coalesced single-flight atomic async write.
+   * Each caller resolves only after a flush started at or after its call finishes.
+   */
+  save() {
+    if (!this.isWriting) {
+      return this._startFlush();
+    }
+
+    this.dirty = true;
+    if (!this.pendingSavePromise) {
+      this.pendingSavePromise = new Promise((resolve) => {
+        this._pendingSaveResolve = resolve;
+      });
+    }
+    return this.pendingSavePromise;
   }
 }
 
