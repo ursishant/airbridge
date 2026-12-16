@@ -211,6 +211,9 @@ export function useWebSocket() {
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
   const isUnmountedRef = useRef<boolean>(false);
+  const hasConnectedOnceRef = useRef(false);
+  const hasLoadedInfoRef = useRef(false);
+  const infoInFlightRef = useRef<Promise<void> | null>(null);
 
   // Auto-detect this device
   const ua = navigator.userAgent;
@@ -283,6 +286,72 @@ export function useWebSocket() {
     }, 4500);
   }, []);
 
+  const applyServerInfo = useCallback((updater: (prev: ServerInfo | null) => ServerInfo | null) => {
+    setServerInfo((prev) => {
+      const next = updater(prev);
+      if (prev === next) return prev;
+      if (prev && next) {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(next)) {
+            return prev;
+          }
+        } catch (_) {}
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshInfo = useCallback(() => {
+    if (infoInFlightRef.current) return infoInFlightRef.current;
+
+    const req = fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (!info) return;
+        hasLoadedInfoRef.current = true;
+        applyServerInfo(() => info);
+        if (info.roomSettings && typeof info.roomSettings === 'object') {
+          setRoomSettings((prev) => {
+            try {
+              if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
+            } catch (_) {}
+            return info.roomSettings;
+          });
+        }
+        if (info.isHost) {
+          setIsOfficeLocked(false);
+          if (info.hostToken) {
+            try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+          }
+        }
+        if (info.officeSecurity) {
+          const isSec = Boolean(info.officeSecurity.enabled);
+          setOfficeSecurityEnabled(isSec);
+          if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
+            setIsOfficeLocked(true);
+          } else {
+            setIsOfficeLocked(false);
+          }
+          if (info.officeSecurity.pin) {
+            setOfficePin(info.officeSecurity.pin);
+            try {
+              localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
+            } catch (e) {}
+          }
+        } else {
+          setIsOfficeLocked(false);
+          setOfficeSecurityEnabled(false);
+        }
+      })
+      .catch((e) => console.log('Info fetch error:', e))
+      .finally(() => {
+        infoInFlightRef.current = null;
+      });
+
+    infoInFlightRef.current = req;
+    return req;
+  }, [applyServerInfo]);
+
   const connect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -336,17 +405,12 @@ export function useWebSocket() {
           } catch (e) {}
         }
 
-        // Refresh /api/info on every WS open/reconnect so hostToken stays valid across server restarts
-        fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
-          .then((res) => (res.ok ? res.json() : null))
-          .then((info) => {
-            if (!info) return;
-            setServerInfo((prev) => ({ ...prev, ...info }));
-            if (info.isHost && info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
-            }
-          })
-          .catch(() => {});
+        // Refresh /api/info on reconnect (or if initial fetch failed) so hostToken stays valid across server restarts
+        const isReconnect = hasConnectedOnceRef.current;
+        hasConnectedOnceRef.current = true;
+        if (isReconnect || !hasLoadedInfoRef.current) {
+          void refreshInfo();
+        }
 
         // Identify this client with persistent device ID
         ws.send(JSON.stringify({
@@ -494,7 +558,7 @@ export function useWebSocket() {
                 });
               }
               if (data.serverInfo) {
-                setServerInfo((prev) => ({
+                applyServerInfo((prev) => ({
                   ...prev,
                   ...data.serverInfo,
                   isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
@@ -723,54 +787,18 @@ export function useWebSocket() {
         reconnectTimeoutRef.current = setTimeout(connect, delay);
       }
     }
-  }, [isAndroid, isMac, showToast, updateConnectionState]);
+  }, [isAndroid, isMac, showToast, refreshInfo, applyServerInfo, updateConnectionState]);
 
   useEffect(() => {
     isUnmountedRef.current = false;
     connect();
+    void refreshInfo();
 
-    const refreshInfo = () => {
-      // Fetch server info with auth headers (including deviceId, pin, and host token)
-      fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
-        .then((res) => res.json())
-        .then((info) => {
-          setServerInfo(info);
-          if (info.roomSettings && typeof info.roomSettings === 'object') {
-            setRoomSettings(info.roomSettings);
-          }
-          if (info.isHost) {
-            setIsOfficeLocked(false);
-            if (info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
-            }
-          }
-          if (info.officeSecurity) {
-            const isSec = Boolean(info.officeSecurity.enabled);
-            setOfficeSecurityEnabled(isSec);
-            if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
-              setIsOfficeLocked(true);
-            } else {
-              setIsOfficeLocked(false);
-            }
-            if (info.officeSecurity.pin) {
-              setOfficePin(info.officeSecurity.pin);
-              try {
-                localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
-              } catch (e) {}
-            }
-          } else {
-            setIsOfficeLocked(false);
-            setOfficeSecurityEnabled(false);
-          }
-        })
-        .catch((e) => console.log('Info fetch error:', e));
-    };
-
-    refreshInfo();
+    const isWsOpen = () => wsRef.current?.readyState === WebSocket.OPEN;
 
     // Auto-refresh IPs and immediately reconnect WebSocket on network recovery or window focus
     const onOnline = () => {
-      refreshInfo();
+      void refreshInfo();
       const state = connectionStateRef.current;
       if (state === 'reconnecting' || state === 'offline') {
         reconnectAttemptRef.current = 0;
@@ -779,7 +807,9 @@ export function useWebSocket() {
       }
     };
     const onFocus = () => {
-      refreshInfo();
+      if (!isWsOpen()) {
+        void refreshInfo();
+      }
       const state = connectionStateRef.current;
       if (state === 'reconnecting' || state === 'offline') {
         connect();
@@ -795,8 +825,8 @@ export function useWebSocket() {
     window.addEventListener('focus', onFocus);
     window.addEventListener('offline', onOffline);
     const infoPoll = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshInfo();
+      if (document.visibilityState === 'visible' && !isWsOpen()) {
+        void refreshInfo();
       }
     }, 10000);
 
