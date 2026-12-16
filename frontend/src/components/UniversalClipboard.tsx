@@ -13,21 +13,25 @@ import { parseJsonResponse } from '../utils/apiResponse';
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onClearClipboard?: () => void;
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
+  isHost?: boolean;
   showToast: (msg: string) => void;
 }
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
   onSendClipboard,
+  onPasteFiles,
   onClearClipboard,
   isMac,
   isWindows = false,
   hostLabel,
+  isHost = false,
   showToast,
 }) => {
   const [inputText, setInputText] = useState('');
@@ -61,11 +65,15 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url }),
       });
-      const result = await parseJsonResponse(res, 'Failed to trigger browser');
+      const fallbackError =
+        res.status === 403
+          ? `Only ${resolvedHostLabel} can open URLs in the host browser`
+          : `Failed to open on ${resolvedHostLabel}`;
+      const result = await parseJsonResponse(res, fallbackError);
       if (result.ok) {
         showToast(`Opened on ${resolvedHostLabel}`);
       } else {
-        showToast(result.error || 'Failed to trigger browser');
+        showToast(result.error || fallbackError);
       }
     } catch {
       showToast('Failed to trigger browser');
@@ -87,7 +95,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           <textarea
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Paste text, links, code snippets, or Wi-Fi credentials to sync..."
+            onPaste={(e) => {
+              if (onPasteFiles?.(e.clipboardData)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.nativeEvent.stopPropagation();
+              }
+            }}
+            placeholder="Paste text, links, screenshots, or code snippets to sync..."
             rows={3}
             className="ab-input p-3.5 text-sm resize-none"
             onKeyDown={(e) => {
@@ -201,7 +216,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         )}
                       </button>
 
-                      {item.isUrl && (
+                      {isHost && item.isUrl && (
                         <button
                           onClick={() => handleOpenRemoteMacUrl(item.text)}
                           className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
