@@ -170,10 +170,6 @@ button, [role="button"], a {
 
   /* Legacy compat aliases used by modal components */
   .bento-card { @apply ab-card; }
-  .bento-card-interactive { @apply ab-card-flush; border-color: var(--border); }
-  .bento-card-interactive:hover { border-color: var(--border-hover); background: var(--surface-hover); }
-  .bento-header { background: var(--surface); border-bottom: 1px solid var(--border); }
-  .bento-nav-track { @apply flex items-center p-1 rounded-xl; background: var(--surface-alt); border: 1px solid var(--border); }
   .bento-btn-primary { @apply ab-btn ab-btn-primary; }
   .bento-btn-secondary { @apply ab-btn ab-btn-ghost; }
   .bento-input { @apply ab-input; }
