@@ -19,6 +19,7 @@ interface UniversalClipboardProps {
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
+  isHost?: boolean;
   showToast: (msg: string) => void;
 }
 
@@ -29,6 +30,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   isMac,
   isWindows = false,
   hostLabel,
+  isHost = false,
   showToast,
 }) => {
   const [inputText, setInputText] = useState('');
@@ -64,6 +66,11 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       });
       if (res.ok) {
         showToast(`Opened on ${resolvedHostLabel}`);
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || `Only ${resolvedHostLabel} can open URLs in the host browser`);
+      } else {
+        showToast(`Failed to open on ${resolvedHostLabel}`);
       }
     } catch (e) {
       showToast('Failed to trigger browser');
@@ -202,7 +209,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         )}
                       </button>
 
-                      {item.isUrl && (
+                      {isHost && item.isUrl && (
                         <button
                           onClick={() => handleOpenRemoteMacUrl(item.text)}
                           className="ab-btn ab-btn-ghost h-8 px-3 text-xs"

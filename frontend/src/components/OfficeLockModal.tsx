@@ -8,6 +8,7 @@ import { FormField } from './ui/FormField';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
+  isConnected: boolean;
   onVerifyPin: (pin: string) => Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean>;
   showToast: (msg: string) => void;
   serverInfo?: any;
@@ -15,6 +16,7 @@ interface OfficeLockModalProps {
 
 export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   isOpen,
+  isConnected,
   onVerifyPin,
   showToast,
   serverInfo,
@@ -26,6 +28,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
 
   // Auto-detect if server already reported pending approval or if security is disabled
   useEffect(() => {
+    if (!isOpen) {
+      setIsWaitingApproval(false);
+      return;
+    }
     if (serverInfo?.officeSecurity && !serverInfo.officeSecurity.enabled) {
       setIsWaitingApproval(false);
       return;
@@ -33,11 +39,11 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     if (serverInfo?.officeSecurity?.isPendingApproval) {
       setIsWaitingApproval(true);
     }
-  }, [serverInfo?.officeSecurity?.isPendingApproval, serverInfo?.officeSecurity?.enabled]);
+  }, [isOpen, serverInfo?.officeSecurity?.isPendingApproval, serverInfo?.officeSecurity?.enabled]);
 
-  // Polling for approval resolution while waiting
+  // Fallback polling for approval resolution only when WebSocket is disconnected
   useEffect(() => {
-    if (!isOpen || !isWaitingApproval) return;
+    if (!isOpen || !isWaitingApproval || isConnected) return;
 
     let isMounted = true;
     const interval = setInterval(async () => {
@@ -59,7 +65,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       isMounted = false;
       clearInterval(interval);
     };
-  }, [isOpen, isWaitingApproval, showToast]);
+  }, [isOpen, isWaitingApproval, isConnected, showToast]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
