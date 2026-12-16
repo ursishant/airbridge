@@ -8,6 +8,7 @@ import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { selectDevicePresence } from '../utils/presence';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
@@ -48,10 +49,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages]);
 
-  const peerDevice =
-    devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) || null;
-
-  const isPeerOnline = !!peerDevice;
+  const { peerDevices, isPeerOnline } = selectDevicePresence(devices, myDeviceId);
+  const peerDevice = peerDevices[0] || null;
   const peerOs = peerDevice?.os || (isMac || isWindows ? 'Android' : hostLabel);
   const peerDisplayName = peerDevice ? peerDevice.name : isMac || isWindows ? 'Peer Device' : `${hostLabel} Host`;
 

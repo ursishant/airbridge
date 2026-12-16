@@ -2,13 +2,14 @@ import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
-import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
+import { selectDevicePresence } from '../utils/presence';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 
 interface DeviceRemoteToolsProps {
   devices: ConnectedDevice[];
+  myDeviceId?: string;
   chatMessages: ChatMessage[];
   serverInfo?: ServerInfo | null;
   onRingPhone: () => void;
@@ -20,6 +21,7 @@ interface DeviceRemoteToolsProps {
 
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   devices,
+  myDeviceId = '',
   serverInfo,
   onRingPhone,
   onPingMac,
@@ -69,7 +71,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     showToast(`Chime played on ${hostLabel}`);
   };
 
-  const cleanDevices = deduplicateDevices(devices);
+  const { devices: cleanDevices, selfDevice } = selectDevicePresence(devices, myDeviceId);
   const displayDevices =
     cleanDevices.length > 0
       ? cleanDevices
@@ -98,7 +100,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {displayDevices.map((device) => (
+          {displayDevices.map((device) => {
+            const isMe = Boolean(selfDevice ? device.id === selfDevice.id : myDeviceId && device.id === myDeviceId);
+            return (
             <div key={device.id} className="ab-card-flush px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div
@@ -108,9 +112,16 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active />
                 </div>
                 <div className="min-w-0">
-                  <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                    {device.name}
-                  </p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {device.name}
+                    </p>
+                    {isMe && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-[#64748B] dark:text-[#94A3B8] font-mono shrink-0">
+                        You
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
                     {device.os}
                   </p>
@@ -125,7 +136,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                 </span>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

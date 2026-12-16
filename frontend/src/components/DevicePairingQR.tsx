@@ -17,6 +17,7 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
+import { selectDevicePresence } from '../utils/presence';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
+  const { devices: cleanDevices, selfDevice } = selectDevicePresence(devices, myDeviceId);
 
   const activeIp =
     selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
@@ -170,7 +172,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             <div className="mt-4 border-t border-black/[0.06] dark:border-white/[0.06] pt-3.5">
               <div className="flex items-center justify-between text-xs mb-2">
                 <span className="font-display font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                  Active Devices ({devices.length})
+                  Active Devices ({cleanDevices.length})
                 </span>
                 <span className="flex items-center gap-1 text-[11px] text-[#10B981] font-semibold">
                   <ShieldCheck className="w-3.5 h-3.5" />
@@ -179,8 +181,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               </div>
 
               <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
-                {devices.map((device) => {
-                  const isMe = device.id === myDeviceId;
+                {cleanDevices.map((device) => {
+                  const isMe = Boolean(selfDevice ? device.id === selfDevice.id : myDeviceId && device.id === myDeviceId);
                   return (
                     <div
                       key={device.id}
@@ -200,7 +202,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                         </div>
                       </div>
 
-                      {device.battery && (
+                      {device.battery ? (
                         <div className="flex items-center gap-1 text-[#64748B] dark:text-[#94A3B8] text-[11px] font-mono tabular-nums shrink-0">
                           {device.battery.charging ? (
                             <BatteryCharging className="w-3.5 h-3.5 text-[#10B981]" />
@@ -209,6 +211,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                           )}
                           <span>{device.battery.level}%</span>
                         </div>
+                      ) : (
+                        <span className="text-[11px] font-mono text-[#10B981] shrink-0">
+                          Online
+                        </span>
                       )}
                     </div>
                   );

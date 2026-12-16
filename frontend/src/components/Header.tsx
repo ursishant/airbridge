@@ -41,6 +41,7 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { selectDevicePresence } from '../utils/presence';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
@@ -147,8 +148,7 @@ export const Header: React.FC<HeaderProps> = ({
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
   const hostLabel = getHostLabel(serverInfo);
-  const otherDevices = devices.filter((d) => d.id !== myDeviceId);
-  const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
+  const { peerDevices, totalOnline, isPeerOnline } = selectDevicePresence(devices, myDeviceId, { isConnected });
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
 
   useEffect(() => {
@@ -271,7 +271,7 @@ export const Header: React.FC<HeaderProps> = ({
     ? (window.location.protocol === 'chrome-extension:' ? 'Offline' : '...')
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`
-    : otherDevices.length > 0
+    : isPeerOnline
     ? `${totalOnline}`
     : 'Ready';
 
@@ -693,7 +693,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={`text-[10px] font-mono uppercase tracking-wider flex items-center gap-1.5 ${islandMuted}`}>
                             <Users className="w-3 h-3 text-sky-500 shrink-0" />
                             <span>
-                              {otherDevices.length > 0 ? `Peers (${otherDevices.length})` : 'Hardware & Pairing'}
+                              {isPeerOnline ? `Peers (${peerDevices.length})` : 'Hardware & Pairing'}
                             </span>
                           </span>
 
@@ -724,9 +724,9 @@ export const Header: React.FC<HeaderProps> = ({
                           </div>
                         </div>
 
-                        {otherDevices.length > 0 ? (
+                        {isPeerOnline ? (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-0.5">
-                            {otherDevices.map((dev) => (
+                            {peerDevices.map((dev) => (
                               <div
                                 key={dev.id}
                                 className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${islandCard}`}

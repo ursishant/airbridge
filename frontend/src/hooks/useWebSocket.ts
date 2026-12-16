@@ -3,6 +3,11 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
 import { getDeviceId, getDeviceName, getHostToken, getAuthHeaders } from '../utils/device';
+import {
+  deduplicateDevices,
+  filterCachedDevicesForSelf,
+  extractBrowserBattery,
+} from '../utils/presence';
 
 export interface ConnectedDevice {
   id: string;
@@ -81,27 +86,7 @@ export interface ChatMessage {
   timestamp: number;
 }
 
-export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
-  if (!Array.isArray(list)) return [];
-  const map = new Map<string, ConnectedDevice>();
-  for (const d of list) {
-    if (!d) continue;
-    const ip = (d.ip || 'local').replace(/^.*:/, '').trim().toLowerCase();
-    const os = (d.os || 'unknown').trim().toLowerCase();
-    const name = (d.name || '').trim().toLowerCase();
-    // Unique key per physical device: IP + OS (and fallback to name/id if local)
-    const key = `${ip}_${os}_${name}`;
-    if (map.has(key)) {
-      const existing = map.get(key)!;
-      if (!existing.battery && d.battery) {
-        map.set(key, d);
-      }
-    } else {
-      map.set(key, d);
-    }
-  }
-  return Array.from(map.values()).slice(0, 50);
-}
+export { deduplicateDevices };
 
 export function useWebSocket() {
   const [isConnected, setIsConnected] = useState(false);
@@ -139,15 +124,17 @@ export function useWebSocket() {
   // Persistent device ID - stable for the entire browser session
   const [myDeviceId] = useState<string>(() => getDeviceId());
 
-  // Cached devices to prevent blank flash on refresh, strictly deduplicated
+  // Cached devices to prevent blank flash on refresh, restricted to self to avoid phantom peers
   const [devices, setDevices] = useState<ConnectedDevice[]>(() => {
     try {
       const cached = localStorage.getItem('airbridge_cached_devices');
       if (cached) {
         const parsed = JSON.parse(cached);
-        const clean = deduplicateDevices(parsed);
-        if (Array.isArray(parsed) && parsed.length > clean.length) {
+        const clean = filterCachedDevicesForSelf(parsed, myDeviceId);
+        if (clean.length > 0) {
           localStorage.setItem('airbridge_cached_devices', JSON.stringify(clean));
+        } else {
+          localStorage.removeItem('airbridge_cached_devices');
         }
         return clean;
       }
@@ -233,12 +220,15 @@ export function useWebSocket() {
   }, [clipboardItems]);
 
   useEffect(() => {
-    if (devices.length > 0) {
-      try {
-        localStorage.setItem('airbridge_cached_devices', JSON.stringify(devices));
-      } catch (e) {}
-    }
-  }, [devices]);
+    try {
+      const selfOnly = filterCachedDevicesForSelf(devices, myDeviceId);
+      if (selfOnly.length > 0) {
+        localStorage.setItem('airbridge_cached_devices', JSON.stringify(selfOnly));
+      } else {
+        localStorage.removeItem('airbridge_cached_devices');
+      }
+    } catch (e) {}
+  }, [devices, myDeviceId]);
 
   const showToast = useCallback((msg: string, type?: 'info' | 'success' | 'error' | 'warning') => {
     const detectedType = type || (
@@ -279,15 +269,12 @@ export function useWebSocket() {
         setIsConnected(true);
         console.log('[WebSocket] Connected to AirBridge');
 
-        // Fetch battery if available
-        let batteryInfo = null;
+        // Fetch battery if available (ignoring static desktop Chromium fallback)
+        let batteryInfo: { level: number; charging: boolean } | null = null;
         try {
           if ('getBattery' in navigator) {
             const b: any = await (navigator as any).getBattery();
-            batteryInfo = {
-              level: Math.round(b.level * 100),
-              charging: b.charging,
-            };
+            batteryInfo = extractBrowserBattery(b, isAndroid || isIOS);
           }
         } catch (e) {}
 
@@ -424,10 +411,15 @@ export function useWebSocket() {
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
-                const uniqueDevs = deduplicateDevices(data.devices);
+                const uniqueDevs = deduplicateDevices(data.devices, myDeviceIdRef.current);
                 setDevices(uniqueDevs);
                 try {
-                  localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
+                  const selfOnly = filterCachedDevicesForSelf(uniqueDevs, myDeviceIdRef.current);
+                  if (selfOnly.length > 0) {
+                    localStorage.setItem('airbridge_cached_devices', JSON.stringify(selfOnly));
+                  } else {
+                    localStorage.removeItem('airbridge_cached_devices');
+                  }
                 } catch (e) {}
               }
               // Merge server chat history with local messages
@@ -468,10 +460,15 @@ export function useWebSocket() {
 
             case 'devices_update': {
               if (data.devices && Array.isArray(data.devices)) {
-                const uniqueDevs = deduplicateDevices(data.devices);
+                const uniqueDevs = deduplicateDevices(data.devices, myDeviceIdRef.current);
                 setDevices(uniqueDevs);
                 try {
-                  localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
+                  const selfOnly = filterCachedDevicesForSelf(uniqueDevs, myDeviceIdRef.current);
+                  if (selfOnly.length > 0) {
+                    localStorage.setItem('airbridge_cached_devices', JSON.stringify(selfOnly));
+                  } else {
+                    localStorage.removeItem('airbridge_cached_devices');
+                  }
                 } catch (e) {}
               }
               break;

@@ -443,7 +443,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const cleanDevices = deduplicateDevices(devices);
+  const cleanDevices = deduplicateDevices(devices, myDeviceId);
 
   const [vaultFilesList, setVaultFilesList] = useState<UploadedFileItem[]>([]);
 
@@ -910,6 +910,7 @@ export const App: React.FC = () => {
           >
             <DeviceRemoteTools
               devices={cleanDevices}
+              myDeviceId={myDeviceId}
               chatMessages={chatMessages}
               serverInfo={serverInfo}
               onRingPhone={() => ringDevice('android')}

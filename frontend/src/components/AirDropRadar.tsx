@@ -12,6 +12,7 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+import { selectDevicePresence } from '../utils/presence';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -71,7 +72,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
-  const otherDevices = devices.filter((d) => d.id !== myDeviceId);
+  const { peerDevices, isPeerOnline } = selectDevicePresence(devices, myDeviceId);
 
   const handleDeviceClick = (device: ConnectedDevice) => {
     if (device.os === 'Android' || device.os === 'iOS') {
@@ -300,11 +301,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       </div>
 
       {/* Connected Peers Strip (only shown when nearby devices are online) */}
-      {otherDevices.length > 0 && (
+      {isPeerOnline && (
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="ab-kicker flex items-center gap-1.5">
-              Nearby ({otherDevices.length})
+              Nearby ({peerDevices.length})
               {selectedTargetIds.length > 0 && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
                   {selectedTargetIds.length} targeted
@@ -319,7 +320,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </div>
 
           <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-            {otherDevices.map((dev) => {
+            {peerDevices.map((dev) => {
               const isTargeted = selectedTargetIds.includes(dev.id);
               const isDropHover = hoveredTargetPeerId === dev.id;
               return (
