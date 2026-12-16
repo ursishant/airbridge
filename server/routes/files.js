@@ -7,6 +7,7 @@ const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { isSafeVaultPath } = require('../lib/uploadPaths');
+const { VaultIndex } = require('../lib/vaultIndex');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
@@ -21,6 +22,7 @@ const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunk
 const MAX_TOTAL_CHUNKS = 1000000;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
 const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
+const PERMITTED_RESULT = Object.freeze({ permitted: true });
 
 function createFilesRouter(options) {
   const router = express.Router();
@@ -36,8 +38,9 @@ function createFilesRouter(options) {
     stateStore,
   } = options;
 
-  let cachedFilesList = null;
-  let lastFilesListTime = 0;
+  const vaultIndex = options.vaultIndex || new VaultIndex(UPLOADS_DIR);
+  vaultIndex.warmUp();
+  router.vaultIndex = vaultIndex;
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
@@ -56,13 +59,6 @@ function createFilesRouter(options) {
       }
     }
   }, 60000).unref?.();
-
-  const dirStatsCache = new Map();
-
-  function invalidateCache() {
-    cachedFilesList = null;
-    dirStatsCache.clear();
-  }
 
   function hasSufficientDiskSpace(requiredBytes = 0) {
     try {
@@ -132,24 +128,55 @@ function createFilesRouter(options) {
     };
   }
 
-  function getDownloadGrantKey(req, targetKey) {
-    const devId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+  function resolveRequestAuthContext(req) {
+    if (req && req._isAirBridgeAuthContext) return req;
+    const isSimulatedPeer = Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    let clientDeviceIdResolved = false;
+    let clientDeviceId = null;
+    let remoteAddressResolved = false;
+    let remoteAddress = null;
+
+    return {
+      _isAirBridgeAuthContext: true,
+      req,
+      isHost,
+      getClientDeviceId() {
+        if (!clientDeviceIdResolved) {
+          clientDeviceId = getClientDeviceId(req);
+          clientDeviceIdResolved = true;
+        }
+        return clientDeviceId;
+      },
+      getRemoteAddress() {
+        if (!remoteAddressResolved) {
+          remoteAddress = getNormalizedRemoteAddress(req);
+          remoteAddressResolved = true;
+        }
+        return remoteAddress;
+      },
+    };
+  }
+
+  function getDownloadGrantKey(reqOrCtx, targetKey) {
+    const authCtx = resolveRequestAuthContext(reqOrCtx);
+    const devId = authCtx.getClientDeviceId() || authCtx.getRemoteAddress() || 'anon';
     return `${devId}|${targetKey}`;
   }
 
-  function hasActiveDownloadGrant(req, targetKey) {
+  function hasActiveDownloadGrant(reqOrCtx, targetKey, now = Date.now()) {
     if (!targetKey) return false;
-    const key = getDownloadGrantKey(req, targetKey);
+    const key = getDownloadGrantKey(reqOrCtx, targetKey);
     const grant = activeDownloadGrants.get(key);
-    return Boolean(grant && grant.expiresAt > Date.now());
+    return Boolean(grant && grant.expiresAt > now);
   }
 
-  function consumeTargetedDownload(req, access, range = null) {
+  function consumeTargetedDownload(reqOrCtx, access, range = null) {
     if (!access || !access.targetInfo || !access.targetKey) return true;
     const targetInfo = access.targetInfo;
     if (!targetInfo.maxDownloads) return true;
 
-    const grantKey = getDownloadGrantKey(req, access.targetKey);
+    const grantKey = getDownloadGrantKey(reqOrCtx, access.targetKey);
     const grant = activeDownloadGrants.get(grantKey);
 
     if (range && grant && grant.expiresAt > Date.now() &&
@@ -172,72 +199,34 @@ function createFilesRouter(options) {
     return true;
   }
 
-  async function getDirectoryStatsAsync(dirPath, rootMtimeMs) {
-    const cached = dirStatsCache.get(dirPath);
-    const now = Date.now();
-    if (cached && cached.mtimeMs === rootMtimeMs && now - cached.cachedAt < 30000) {
-      return { count: cached.count, totalBytes: cached.totalBytes };
-    }
-
+  async function collectPermittedArchiveEntriesAsync(dirPath, reqOrCtx) {
+    const authCtx = resolveRequestAuthContext(reqOrCtx);
+    const ROOT = path.resolve(UPLOADS_DIR);
     const entries = await collectArchiveEntriesAsync(dirPath, '');
-    let totalBytes = 0;
-    for (let i = 0; i < entries.length; i++) {
-      totalBytes += entries[i].size;
-    }
-    dirStatsCache.set(dirPath, {
-      mtimeMs: rootMtimeMs,
-      count: entries.length,
-      totalBytes,
-      cachedAt: Date.now(),
-    });
-    return { count: entries.length, totalBytes };
-  }
-
-  function collectPermittedArchiveEntries(dirPath, req) {
     const permitted = [];
     let excludedCount = 0;
-    const ROOT = path.resolve(UPLOADS_DIR);
+    const now = Date.now();
 
-    function recurse(current) {
-      let items = [];
-      try {
-        items = fs.readdirSync(current);
-      } catch (_) {
-        return;
-      }
-      for (const item of items) {
-        if (item.startsWith('.') || item === 'Thumbs.db') continue;
-        const full = path.join(current, item);
-        let st;
-        try {
-          st = fs.lstatSync(full);
-        } catch (_) {
-          continue;
-        }
-        if (st.isDirectory()) {
-          recurse(full);
-        } else if (st.isFile()) {
-          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
-          const access = isClientPermittedForFile(req, relFromUploads, item);
-          if (access.permitted) {
-            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
-            permitted.push({
-              fullPath: full,
-              archiveName: relInsideArchive,
-              relFromUploads,
-              filename: item,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              access,
-            });
-          } else {
-            excludedCount++;
-          }
-        }
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const relFromUploads = path.relative(ROOT, entry.fullPath).replace(/\\/g, '/');
+      const filename = path.basename(entry.fullPath);
+      const access = isClientPermittedForFile(authCtx, relFromUploads, filename, now);
+      if (access.permitted) {
+        permitted.push({
+          fullPath: entry.fullPath,
+          archiveName: entry.archiveName,
+          relFromUploads,
+          filename,
+          size: entry.size,
+          mtimeMs: entry.mtimeMs,
+          access,
+        });
+      } else {
+        excludedCount++;
       }
     }
 
-    recurse(dirPath);
     return { permitted, excludedCount };
   }
 
@@ -247,10 +236,10 @@ function createFilesRouter(options) {
    * If file is targeted, clientDeviceId must be in recipientIds list.
    * Checks download limits and expiration.
    */
-  function isClientPermittedForFile(req, fileKey, fallbackName = null) {
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    if (isHostRequest(req) && !isSimulatedPeer) {
-      return { permitted: true };
+  function isClientPermittedForFile(reqOrCtx, fileKey, fallbackName = null, now = Date.now()) {
+    const authCtx = resolveRequestAuthContext(reqOrCtx);
+    if (authCtx.isHost) {
+      return PERMITTED_RESULT;
     }
 
     let resolvedKey = fileKey;
@@ -262,13 +251,13 @@ function createFilesRouter(options) {
 
     if (!targetInfo) {
       // Normal untargeted file: visible to anyone authorized in room
-      return { permitted: true };
+      return PERMITTED_RESULT;
     }
 
-    const clientDevId = getClientDeviceId(req);
+    const clientDevId = authCtx.getClientDeviceId();
 
     // Check expiration
-    if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) {
+    if (targetInfo.expiresAt && now > targetInfo.expiresAt) {
       return { permitted: false, reason: 'File link has expired' };
     }
 
@@ -281,7 +270,7 @@ function createFilesRouter(options) {
 
     // Check max download limit (allow active multi-range transfer grant)
     if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) {
-      if (!hasActiveDownloadGrant(req, resolvedKey)) {
+      if (!hasActiveDownloadGrant(authCtx, resolvedKey, now)) {
         return { permitted: false, reason: 'File download limit reached' };
       }
     }
@@ -290,7 +279,7 @@ function createFilesRouter(options) {
   }
 
   // Upload endpoint (supports targeted recipient list and ephemeral limits)
-  router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), (req, res) => {
+  router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), async (req, res) => {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
@@ -309,6 +298,8 @@ function createFilesRouter(options) {
     }
 
     const targetedMeta = parseTargetedOptions(req.body);
+    const now = Date.now();
+    const touchedPaths = new Set();
 
     const uploadedFiles = req.files.map((file) => {
       const relFromUploads = path.relative(UPLOADS_DIR, file.path).replace(/\\/g, '/');
@@ -328,6 +319,9 @@ function createFilesRouter(options) {
         }
       }
 
+      vaultIndex.recordFile(relFromUploads, { size: file.size, mtimeMs: now });
+      touchedPaths.add(relFromUploads);
+
       return {
         name: file.filename,
         originalName: file.originalname,
@@ -337,7 +331,7 @@ function createFilesRouter(options) {
         mimetype: file.mimetype,
         path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
         fullPath: file.path,
-        uploadedAt: Date.now(),
+        uploadedAt: now,
         targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
       };
     });
@@ -345,7 +339,7 @@ function createFilesRouter(options) {
     if (targetedMeta) {
       stateStore.save();
     }
-    invalidateCache();
+    await Promise.all(Array.from(touchedPaths).map((relPath) => vaultIndex.syncMtimesForPath(relPath)));
 
     // Broadcast WebSocket notification only to targeted recipients (or everyone if untargeted)
     broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device');
@@ -538,7 +532,8 @@ function createFilesRouter(options) {
           targeted: Boolean(finalMeta && finalMeta.recipientIds.length > 0),
         };
 
-        invalidateCache();
+        vaultIndex.recordFile(relFromUploads, { size: stats.size, mtimeMs: stats.mtimeMs });
+        await vaultIndex.syncMtimesForPath(relFromUploads);
         broadcastFilesUploaded([fileInfo], sender || 'Unknown Device');
 
         return res.json({
@@ -829,7 +824,8 @@ function createFilesRouter(options) {
           targeted: Boolean(transfer.targetedMeta && transfer.targetedMeta.recipientIds.length > 0),
         };
 
-        invalidateCache();
+        vaultIndex.recordFile(relFromUploads, { size: stats.size, mtimeMs: stats.mtimeMs });
+        await vaultIndex.syncMtimesForPath(relFromUploads);
         broadcastFilesUploaded([fileInfo], transfer.sender);
 
         completedTransfers.set(safeFileId, {
@@ -869,7 +865,7 @@ function createFilesRouter(options) {
   });
 
   // Instant Camera Snap
-  router.post('/upload-snap', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.single('file'), (req, res) => {
+  router.post('/upload-snap', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.single('file'), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ error: 'No image uploaded' });
@@ -892,6 +888,7 @@ function createFilesRouter(options) {
         stateStore.save();
       }
 
+      const now = Date.now();
       const fileInfo = {
         name: req.file.filename,
         originalName: req.file.originalname,
@@ -900,7 +897,7 @@ function createFilesRouter(options) {
         mimetype: req.file.mimetype || 'image/jpeg',
         path: `/api/files/${encodeURIComponent(req.file.filename)}`,
         fullPath: req.file.path,
-        uploadedAt: Date.now(),
+        uploadedAt: now,
         isSnap: true,
         note: req.body.note || '',
         targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
@@ -912,7 +909,8 @@ function createFilesRouter(options) {
         });
       }
 
-      invalidateCache();
+      vaultIndex.recordFile(req.file.filename, { size: req.file.size, mtimeMs: now });
+      await vaultIndex.syncMtimesForPath(req.file.filename);
       broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera');
 
       res.json({ success: true, file: fileInfo });
@@ -922,66 +920,72 @@ function createFilesRouter(options) {
     }
   });
 
-  // List files (filters targeted files and private folders for unauthorized peers without blocking event loop)
+  // List files (filters targeted files and private folders in memory without blocking event loop)
   router.get('/files', async (req, res) => {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const authCtx = resolveRequestAuthContext(req);
+    const isHost = authCtx.isHost;
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-    const now = Date.now();
-
-    if ((isHost || !hasTargeted) && cachedFilesList && (now - lastFilesListTime < 5000)) {
-      return res.json({ files: cachedFilesList });
-    }
 
     try {
-      const items = await fs.promises.readdir(UPLOADS_DIR);
+      await vaultIndex.ensureReady();
+      const now = Date.now();
       const files = [];
 
-      await Promise.all(
-        items.map(async (item) => {
-          if (item.startsWith('.')) return;
-          const fullPath = path.join(UPLOADS_DIR, item);
-          try {
-            const stats = await fs.promises.lstat(fullPath);
-            if (stats.isDirectory()) {
-              const { permitted, excludedCount } = (isHost || !hasTargeted)
-                ? { permitted: [], excludedCount: 0 }
-                : collectPermittedArchiveEntries(fullPath, req);
+      for (const folder of vaultIndex.topLevelFolders.values()) {
+        if (isHost || !hasTargeted) {
+          files.push({
+            name: folder.name,
+            isDirectory: true,
+            fileCount: folder.fileCount,
+            size: folder.totalBytes,
+            modifiedAt: folder.mtimeMs,
+            path: `/api/download-folder/${encodeURIComponent(folder.name)}`,
+          });
+          continue;
+        }
 
-              if (!isHost && excludedCount > 0 && permitted.length === 0) {
-                return;
-              }
+        let permittedCount = 0;
+        let excludedCount = 0;
+        for (const entry of folder.files.values()) {
+          const access = isClientPermittedForFile(authCtx, entry.relPath, entry.filename, now);
+          if (access.permitted) {
+            permittedCount++;
+          } else {
+            excludedCount++;
+          }
+        }
 
-              const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
-              files.push({
-                name: item,
-                isDirectory: true,
-                fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
-                size: dirStats.totalBytes,
-                modifiedAt: stats.mtimeMs,
-                path: `/api/download-folder/${encodeURIComponent(item)}`,
-              });
-            } else if (stats.isFile()) {
-              const access = isClientPermittedForFile(req, item);
-              if (!access.permitted) {
-                return;
-              }
-              files.push({
-                name: item,
-                isDirectory: false,
-                size: stats.size,
-                modifiedAt: stats.mtimeMs,
-                path: `/api/files/${encodeURIComponent(item)}`,
-              });
-            }
-          } catch (e) {}
-        })
-      );
+        if (excludedCount > 0 && permittedCount === 0) {
+          continue;
+        }
+
+        files.push({
+          name: folder.name,
+          isDirectory: true,
+          fileCount: excludedCount > 0 ? permittedCount : folder.fileCount,
+          size: folder.totalBytes,
+          modifiedAt: folder.mtimeMs,
+          path: `/api/download-folder/${encodeURIComponent(folder.name)}`,
+        });
+      }
+
+      for (const file of vaultIndex.topLevelFiles.values()) {
+        if (!isHost && hasTargeted) {
+          const access = isClientPermittedForFile(authCtx, file.name, null, now);
+          if (!access.permitted) {
+            continue;
+          }
+        }
+        files.push({
+          name: file.name,
+          isDirectory: false,
+          size: file.size,
+          modifiedAt: file.mtimeMs,
+          path: `/api/files/${encodeURIComponent(file.name)}`,
+        });
+      }
 
       files.sort((a, b) => b.modifiedAt - a.modifiedAt);
-      if (isHost || !hasTargeted) {
-        cachedFilesList = files;
-        lastFilesListTime = Date.now();
-      }
       res.json({ files });
     } catch (err) {
       res.status(500).json({ error: 'Failed to read directory' });
@@ -1011,8 +1015,9 @@ function createFilesRouter(options) {
         throw err;
       }
 
+      const authCtx = resolveRequestAuthContext(req);
       const filename = path.basename(filePath);
-      const access = isClientPermittedForFile(req, cleanPath, filename);
+      const access = isClientPermittedForFile(authCtx, cleanPath, filename);
       if (!access.permitted) {
         return res.status(403).json({ error: access.reason || 'Forbidden' });
       }
@@ -1041,7 +1046,7 @@ function createFilesRouter(options) {
       }
 
       // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
-      if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, rangeHeader ? { start: rangeStart, end: rangeEnd } : null)) {
+      if (req.method !== 'HEAD' && !consumeTargetedDownload(authCtx, access, rangeHeader ? { start: rangeStart, end: rangeEnd } : null)) {
         return res.status(403).json({ error: 'File download limit reached' });
       }
 
@@ -1180,15 +1185,16 @@ function createFilesRouter(options) {
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
   async function streamZipFiltered(req, res, dirPath, downloadFilename, nativeZipArgs, nativeCwd, enforceNonEmpty = false) {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const authCtx = resolveRequestAuthContext(req);
+    const isHost = authCtx.isHost;
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
     let { permitted, excludedCount } = (isHost || !hasTargeted)
       ? { permitted: null, excludedCount: 0 }
-      : collectPermittedArchiveEntries(dirPath, req);
+      : await collectPermittedArchiveEntriesAsync(dirPath, authCtx);
 
     if (permitted !== null && req.method !== 'HEAD') {
       permitted = permitted.filter((entry) => {
-        const allowed = consumeTargetedDownload(req, entry.access);
+        const allowed = consumeTargetedDownload(authCtx, entry.access);
         if (!allowed) excludedCount++;
         return allowed;
       });
@@ -1265,7 +1271,7 @@ function createFilesRouter(options) {
   }
 
   // Download folder as ZIP (filters targeted files per recipient)
-  router.get(/^\/download-folder\/(.*)/, (req, res) => {
+  router.get(/^\/download-folder\/(.*)/, async (req, res) => {
     const folderRelPath = decodeURIComponent(req.params[0] || '');
     const ROOT = path.resolve(UPLOADS_DIR);
     const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
@@ -1277,11 +1283,16 @@ function createFilesRouter(options) {
     }
     if (!isSafeVaultPath(ROOT, folderPath)) return res.status(403).json({ error: 'Forbidden' });
 
-    if (!fs.existsSync(folderPath)) {
-      return res.status(404).json({ error: 'Folder not found' });
+    let stat;
+    try {
+      stat = await fs.promises.stat(folderPath);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        return res.status(404).json({ error: 'Folder not found' });
+      }
+      return res.status(500).json({ error: 'Failed to inspect folder' });
     }
 
-    const stat = fs.statSync(folderPath);
     if (!stat.isDirectory()) {
       return res.status(400).json({ error: 'Not a directory' });
     }
@@ -1335,7 +1346,50 @@ function createFilesRouter(options) {
     return true;
   }
 
-  const handleDeleteFileRequest = (req, res) => {
+  async function canDeleteTargetAsync(targetName, authCtx) {
+    if (authCtx.isHost) return true;
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const cleanTarget = path.normalize(targetName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const targetPath = path.resolve(ROOT, cleanTarget);
+    const rel = path.relative(ROOT, targetPath);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
+      return true; // Let deleteFileOrDirectory reject traversal normally
+    }
+    if (!isSafeVaultPath(ROOT, targetPath)) return false;
+
+    let stat;
+    try {
+      stat = await fs.promises.lstat(targetPath);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        return true; // Let deleteFileOrDirectory report Not Found
+      }
+      return false;
+    }
+
+    if (stat.isSymbolicLink()) return false;
+
+    const now = Date.now();
+    if (stat.isDirectory()) {
+      if (vaultIndex.isFolderFresh(cleanTarget, stat.mtimeMs)) {
+        const entries = vaultIndex.getFolderEntries(cleanTarget);
+        if (entries) {
+          for (const entry of entries) {
+            if (!isClientPermittedForFile(authCtx, entry.relPath, entry.filename, now).permitted) {
+              return false;
+            }
+          }
+          return true;
+        }
+      }
+      const { excludedCount } = await collectPermittedArchiveEntriesAsync(targetPath, authCtx);
+      return excludedCount === 0;
+    }
+
+    return isClientPermittedForFile(authCtx, cleanTarget, path.basename(targetPath), now).permitted;
+  }
+
+  const handleDeleteFileRequest = async (req, res) => {
     let filename = '';
     if (req.body && req.body.filename) {
       filename = req.body.filename;
@@ -1350,31 +1404,17 @@ function createFilesRouter(options) {
       return res.status(400).json({ error: 'Filename is required' });
     }
 
-    const canDeleteTarget = (targetName) => {
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      if (isHostRequest(req) && !isSimulatedPeer) return true;
-      const ROOT = path.resolve(UPLOADS_DIR);
-      const cleanTarget = path.normalize(targetName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-      const targetPath = path.resolve(ROOT, cleanTarget);
-      const rel = path.relative(ROOT, targetPath);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
-        return true; // Let deleteFileOrDirectory reject traversal normally
-      }
-      if (!isSafeVaultPath(ROOT, targetPath)) return false;
-      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
-        return collectPermittedArchiveEntries(targetPath, req).excludedCount === 0;
-      }
-      return isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
-    };
-
-    if (!canDeleteTarget(filename)) {
+    const authCtx = resolveRequestAuthContext(req);
+    if (!(await canDeleteTargetAsync(filename, authCtx))) {
       return res.status(403).json({ error: 'Forbidden: cannot delete another recipient\'s targeted file' });
     }
 
     try {
+      const cleanTarget = path.normalize(filename).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
       const deleted = deleteFileOrDirectory(filename);
       if (deleted) {
-        invalidateCache();
+        vaultIndex.removePath(cleanTarget);
+        await vaultIndex.syncMtimesForPath(cleanTarget);
         if (stateStore.removeTargetedFile) {
           stateStore.removeTargetedFile(filename);
           stateStore.save();
@@ -1389,42 +1429,34 @@ function createFilesRouter(options) {
   };
 
   // Bulk / Batch Delete Endpoint
-  const handleBulkDeleteFilesRequest = (req, res) => {
+  const handleBulkDeleteFilesRequest = async (req, res) => {
     const rawFiles = req.body && req.body.filenames;
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
       return res.status(400).json({ error: 'Array of filenames is required' });
     }
 
+    const authCtx = resolveRequestAuthContext(req);
     const deleted = [];
     const errors = [];
+    const touchedDeletedPaths = new Set();
 
     for (const name of rawFiles) {
       if (typeof name !== 'string' || !name.trim()) continue;
       const safeName = name.trim();
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      if (!isHostRequest(req) || isSimulatedPeer) {
-        const ROOT = path.resolve(UPLOADS_DIR);
-        const cleanTarget = path.normalize(safeName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-        const targetPath = path.resolve(ROOT, cleanTarget);
-        const rel = path.relative(ROOT, targetPath);
-        if (!isSafeVaultPath(ROOT, targetPath)) {
+      if (!authCtx.isHost) {
+        const allowed = await canDeleteTargetAsync(safeName, authCtx);
+        if (!allowed) {
           errors.push({ filename: safeName, error: 'Forbidden' });
           continue;
         }
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath.startsWith(ROOT + path.sep) && fs.existsSync(targetPath)) {
-          const allowed = fs.statSync(targetPath).isDirectory()
-            ? collectPermittedArchiveEntries(targetPath, req).excludedCount === 0
-            : isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
-          if (!allowed) {
-            errors.push({ filename: safeName, error: 'Forbidden' });
-            continue;
-          }
-        }
       }
       try {
+        const cleanTarget = path.normalize(safeName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
         const ok = deleteFileOrDirectory(safeName);
         if (ok) {
           deleted.push(safeName);
+          vaultIndex.removePath(cleanTarget);
+          touchedDeletedPaths.add(cleanTarget);
           if (stateStore.removeTargetedFile) {
             stateStore.removeTargetedFile(safeName);
           }
@@ -1438,7 +1470,7 @@ function createFilesRouter(options) {
     }
 
     if (deleted.length > 0) {
-      invalidateCache();
+      await Promise.all(Array.from(touchedDeletedPaths).map((p) => vaultIndex.syncMtimesForPath(p)));
       stateStore.save();
     }
 
