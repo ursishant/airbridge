@@ -878,6 +878,7 @@ export const App: React.FC = () => {
               isMac={isMac}
               isWindows={isWindows}
               hostLabel={getHostLabel(serverInfo)}
+              isHost={Boolean(serverInfo?.isHost)}
               showToast={showToast}
             />
           </motion.div>
