@@ -1487,7 +1487,7 @@ function createFilesRouter(options) {
   }
 
   const handleRevealInFileManager = (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can reveal files in local file manager' });
     }
 
