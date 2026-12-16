@@ -2,7 +2,7 @@ import { serverUrl } from './utils/serverUrl';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, WifiOff, LifeBuoy } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -21,7 +21,7 @@ import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
-import { OnTheGoModal } from './components/OnTheGoModal';
+import { OnTheGoModal, type OnTheGoTab } from './components/OnTheGoModal';
 import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
@@ -38,6 +38,9 @@ export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const {
     isConnected,
+    connectionStatus,
+    disconnectReason,
+    hasDisconnected,
     devices,
     myDeviceId,
     deviceName,
@@ -96,6 +99,11 @@ export const App: React.FC = () => {
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
+  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab>('troubleshoot');
+  const openOnTheGoModal = (tab: OnTheGoTab = 'troubleshoot') => {
+    setOnTheGoTab(tab);
+    setIsOnTheGoOpen(true);
+  };
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
@@ -508,6 +516,7 @@ export const App: React.FC = () => {
       {/* Floating Apple Dynamic Island */}
       <Header
         isConnected={isConnected}
+        connectionStatus={connectionStatus}
         devices={cleanDevices}
         myDeviceId={myDeviceId}
         serverInfo={serverInfo}
@@ -536,7 +545,7 @@ export const App: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
+        onOpenOnTheGo={() => openOnTheGoModal('troubleshoot')}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
@@ -569,6 +578,79 @@ export const App: React.FC = () => {
             </button>
           </div>
         )}
+
+        {/* Persistent Connection Recovery Banner (Offline / Reconnecting / Removed by Host) */}
+        {!roomFullInfo &&
+          !isConnected &&
+          (hasDisconnected || connectionStatus === 'offline' || connectionStatus === 'kicked') && (() => {
+            const isKicked = connectionStatus === 'kicked';
+            const isOffline = connectionStatus === 'offline';
+            const bannerTitle = isKicked
+              ? 'Removed by host'
+              : isOffline
+              ? 'Connection lost'
+              : 'Reconnecting to AirBridge…';
+            const bannerDescription = isKicked
+              ? disconnectReason || 'The room host removed this device from the session. Click Rejoin when allowed.'
+              : isOffline
+              ? disconnectReason || 'Disconnected from the AirBridge host. Check your Wi-Fi connection or try reconnecting.'
+              : disconnectReason || 'Local network connection dropped. Attempting to restore your session automatically.';
+
+            return (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${
+                  isKicked || isOffline ? 'border-rose-500/40' : 'border-amber-500/40'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      isKicked || isOffline
+                        ? 'bg-rose-500/10 text-rose-500'
+                        : 'bg-amber-500/10 text-amber-500'
+                    }`}
+                  >
+                    {isKicked ? (
+                      <UserX className="w-5 h-5" />
+                    ) : isOffline ? (
+                      <WifiOff className="w-5 h-5" />
+                    ) : (
+                      <RefreshCw className="w-5 h-5 animate-spin" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                      {bannerTitle}
+                    </h4>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      {bannerDescription}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => openOnTheGoModal('troubleshoot')}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 shrink-0"
+                  >
+                    <LifeBuoy className="w-3.5 h-3.5" />
+                    <span>Troubleshoot</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={retryConnection}
+                    className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{isKicked ? 'Rejoin' : 'Reconnect'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         {/* Live Host Connection Approval Banner */}
         <AnimatePresence>
           {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
@@ -909,6 +991,7 @@ export const App: React.FC = () => {
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
             <DeviceRemoteTools
+              isConnected={isConnected}
               devices={cleanDevices}
               chatMessages={chatMessages}
               serverInfo={serverInfo}
@@ -968,6 +1051,9 @@ export const App: React.FC = () => {
         onInstallPwa={handleInstallPwa}
         isAndroid={isAndroid}
         isMac={isMac}
+        initialTab={onTheGoTab}
+        serverInfo={serverInfo}
+        onRetryConnection={retryConnection}
       />
 
       <RingingModal

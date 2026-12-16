@@ -8,6 +8,7 @@ import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 
 interface DeviceRemoteToolsProps {
+  isConnected: boolean;
   devices: ConnectedDevice[];
   chatMessages: ChatMessage[];
   serverInfo?: ServerInfo | null;
@@ -19,6 +20,7 @@ interface DeviceRemoteToolsProps {
 }
 
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
+  isConnected,
   devices,
   serverInfo,
   onRingPhone,
@@ -32,7 +34,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
   const handleOpenRemoteUrl = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!remoteUrl.trim()) return;
+    if (!isConnected || !remoteUrl.trim()) return;
 
     let formattedUrl = remoteUrl.trim();
     if (!/^https?:\/\//i.test(formattedUrl)) {
@@ -58,6 +60,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   };
 
   const triggerRingPhone = () => {
+    if (!isConnected) return;
     setIsRingingLocal(true);
     onRingPhone();
     showToast('Ringing paired phones...');
@@ -65,13 +68,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   };
 
   const triggerPingMac = () => {
+    if (!isConnected) return;
     onPingMac();
     showToast(`Chime played on ${hostLabel}`);
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const displayDevices =
-    cleanDevices.length > 0
+  const displayDevices = isConnected
+    ? cleanDevices.length > 0
       ? cleanDevices
       : [
           {
@@ -82,7 +86,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             connectedAt: Date.now(),
             battery: null,
           },
-        ];
+        ]
+    : cleanDevices;
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-6">
@@ -93,49 +98,76 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             Devices
           </h2>
           <span className="text-xs font-mono" style={{ color: 'var(--text-tertiary)' }}>
-            {displayDevices.length} online
+            {isConnected ? `${displayDevices.length} online` : '0 online'}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {displayDevices.map((device) => (
-            <div key={device.id} className="ab-card-flush px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div
-                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                  style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                >
-                  <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active />
+        {displayDevices.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {displayDevices.map((device) => (
+              <div
+                key={device.id}
+                className={`ab-card-flush px-4 py-3 flex items-center justify-between gap-3 ${
+                  isConnected ? '' : 'opacity-75'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  >
+                    <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active={isConnected} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {device.name}
+                    </p>
+                    <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
+                      {device.os}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                    {device.name}
-                  </p>
-                  <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                    {device.os}
-                  </p>
-                </div>
-              </div>
 
-              {device.battery ? (
-                <M3BatteryPill level={device.battery.level} charging={device.battery.charging} />
-              ) : (
-                <span className="text-[11px] font-mono" style={{ color: 'var(--success)' }}>
-                  Online
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
+                {!isConnected ? (
+                  <span className="text-[11px] font-mono text-amber-500 shrink-0">
+                    Offline (cached)
+                  </span>
+                ) : device.battery ? (
+                  <M3BatteryPill level={device.battery.level} charging={device.battery.charging} />
+                ) : (
+                  <span className="text-[11px] font-mono" style={{ color: 'var(--success)' }}>
+                    Online
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="ab-card-flush px-4 py-5 text-center">
+            <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              No devices reachable while offline
+            </p>
+            <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
+              Reconnect to AirBridge to see live peers on your network.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Remote Actions */}
       <div className="space-y-2.5">
-        <h3 className="font-display text-sm font-bold px-1" style={{ color: 'var(--text-primary)' }}>
-          Remote Actions
-        </h3>
+        <div className="flex items-baseline justify-between px-1">
+          <h3 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+            Remote Actions
+          </h3>
+          {!isConnected && (
+            <span className="text-[11px] font-mono text-amber-500">
+              Offline — reconnect to use
+            </span>
+          )}
+        </div>
 
-        <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
+        <div className={`ab-card divide-y ${isConnected ? '' : 'opacity-65'}`} style={{ borderColor: 'var(--border)' }}>
           <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-3 min-w-0">
               <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: 'var(--success)' }} />
@@ -151,6 +183,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
             <button
               onClick={triggerRingPhone}
+              disabled={!isConnected}
               className={`shrink-0 ${
                 isRingingLocal
                   ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
@@ -174,7 +207,11 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               </div>
             </div>
 
-            <button onClick={triggerPingMac} className="ab-btn ab-btn-ghost h-9 px-4 text-xs shrink-0">
+            <button
+              onClick={triggerPingMac}
+              disabled={!isConnected}
+              className="ab-btn ab-btn-ghost h-9 px-4 text-xs shrink-0"
+            >
               Ping
             </button>
           </div>
@@ -197,10 +234,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                 type="text"
                 value={remoteUrl}
                 onChange={(e) => setRemoteUrl(e.target.value)}
+                disabled={!isConnected}
                 placeholder="https://example.com"
-                className="ab-input flex-1 text-xs h-9 px-3.5"
+                className="ab-input flex-1 text-xs h-9 px-3.5 disabled:opacity-50 disabled:cursor-not-allowed"
               />
-              <button type="submit" disabled={!remoteUrl.trim()} className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0">
+              <button
+                type="submit"
+                disabled={!isConnected || !remoteUrl.trim()}
+                className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
+              >
                 <span>Open</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </button>

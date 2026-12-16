@@ -23,8 +23,9 @@ import {
   Minus,
   Plus,
   Lock,
+  LifeBuoy,
 } from 'lucide-react';
-import type { ConnectedDevice, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionStatus, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
 import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
@@ -62,6 +63,7 @@ export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; 
 
 interface HeaderProps {
   isConnected: boolean;
+  connectionStatus?: ConnectionStatus;
   devices: ConnectedDevice[];
   myDeviceId?: string;
   serverInfo: ServerInfo | null;
@@ -101,6 +103,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
+  connectionStatus,
   devices,
   myDeviceId = '',
   serverInfo,
@@ -126,6 +129,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeToast = null,
   onToggleTheme,
   onOpenQR,
+  onOpenOnTheGo,
   onOpenSecuritySettings,
   onOpenCommandPalette,
   onUpdateName,
@@ -148,7 +152,7 @@ export const Header: React.FC<HeaderProps> = ({
   const isHost = Boolean(serverInfo?.isHost);
   const hostLabel = getHostLabel(serverInfo);
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
-  const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
+  const totalOnline = isConnected ? Math.max(devices.length, 1) : 0;
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
 
   useEffect(() => {
@@ -267,13 +271,35 @@ export const Header: React.FC<HeaderProps> = ({
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
 
+  const effectiveStatus: ConnectionStatus = connectionStatus ?? (isConnected ? 'connected' : 'offline');
+
   const statusText = !isConnected
-    ? (window.location.protocol === 'chrome-extension:' ? 'Offline' : '...')
+    ? effectiveStatus === 'kicked'
+      ? 'Removed'
+      : effectiveStatus === 'room_full'
+      ? 'Room Full'
+      : effectiveStatus === 'reconnecting'
+      ? 'Reconnecting'
+      : 'Offline'
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`
     : otherDevices.length > 0
     ? `${totalOnline}`
     : 'Ready';
+
+  const statusDotClass = !isConnected
+    ? effectiveStatus === 'kicked' || effectiveStatus === 'offline'
+      ? 'bg-rose-500'
+      : 'bg-amber-400 animate-pulse'
+    : maxLimit > 0 && totalOnline >= maxLimit
+    ? 'bg-amber-400'
+    : 'bg-emerald-500';
+
+  const statusTextClass = !isConnected
+    ? effectiveStatus === 'kicked' || effectiveStatus === 'offline'
+      ? 'text-rose-500 font-semibold'
+      : 'text-amber-500 font-semibold'
+    : 'text-emerald-500 font-semibold';
 
   // Theme-adaptive Dynamic Island tokens (Light surface in Light Mode, Obsidian in Dark Mode)
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
@@ -324,8 +350,8 @@ export const Header: React.FC<HeaderProps> = ({
           transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.8 }}
           className={`pointer-events-auto overflow-hidden select-none border ${islandText} ${
             isExpanded
-              ? 'w-full max-w-[680px]'
-              : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
+              ? 'w-full max-w-[720px]'
+              : 'w-auto md:min-w-[680px] max-w-[calc(100vw-24px)]'
           }`}
           style={{
             background: isDark ? 'rgba(22, 22, 27, 0.97)' : 'rgba(255, 255, 255, 0.97)',
@@ -349,16 +375,8 @@ export const Header: React.FC<HeaderProps> = ({
                 {brandTitle}
               </span>
               <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${islandSoftBg}`}>
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    !isConnected
-                      ? 'bg-amber-400'
-                      : maxLimit > 0 && totalOnline >= maxLimit
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-500'
-                  }`}
-                />
-                <span className={isConnected ? 'text-emerald-500 font-semibold' : 'text-amber-500'}>
+                <span className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />
+                <span className={statusTextClass}>
                   {statusText}
                 </span>
               </span>
@@ -430,6 +448,20 @@ export const Header: React.FC<HeaderProps> = ({
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={onOpenOnTheGo}
+                className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                  !isConnected
+                    ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30 hover:bg-amber-500/25'
+                    : `${islandSoftBg} ${islandHoverBg} ${islandMuted}`
+                }`}
+                aria-label="Connection Help & Troubleshooter"
+                title="Connection Help & Troubleshooter"
+              >
+                <LifeBuoy className="w-3.5 h-3.5" />
+              </button>
 
               <button
                 type="button"

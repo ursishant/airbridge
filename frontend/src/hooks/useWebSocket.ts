@@ -4,6 +4,8 @@ import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
 import { getDeviceId, getDeviceName, getHostToken, getAuthHeaders } from '../utils/device';
 
+export type ConnectionStatus = 'connected' | 'reconnecting' | 'offline' | 'kicked' | 'room_full';
+
 export interface ConnectedDevice {
   id: string;
   name: string;
@@ -105,6 +107,18 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
 
 export function useWebSocket() {
   const [isConnected, setIsConnected] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting'
+  );
+  const [disconnectReason, setDisconnectReason] = useState<string | null>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'Your device is offline. Check your Wi-Fi connection.'
+      : null
+  );
+  const [disconnectCode, setDisconnectCode] = useState<number | null>(null);
+  const [hasDisconnected, setHasDisconnected] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false
+  );
 
   // Office Room PIN & Security states
   const [officePin, setOfficePin] = useState<string>(() => {
@@ -181,7 +195,12 @@ export function useWebSocket() {
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<any>(null);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const kickedReasonRef = useRef<string | null>(null);
+  const connectionStatusRef = useRef<ConnectionStatus>(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const isUnmountedRef = useRef(false);
 
   // Auto-detect this device
   const ua = navigator.userAgent;
@@ -254,10 +273,41 @@ export function useWebSocket() {
     }, 4500);
   }, []);
 
-  const connect = useCallback(() => {
+  const scheduleReconnect = useCallback((connectFn: () => void) => {
+    if (isUnmountedRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setConnectionStatus('offline');
+      setDisconnectReason('Your device is offline. Check your Wi-Fi connection.');
+      return;
+    }
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
+    }
+    const nextAttempt = reconnectAttemptRef.current + 1;
+    reconnectAttemptRef.current = nextAttempt;
+    const delayMs = Math.min(1000 * Math.pow(2, nextAttempt - 1), 10000);
+    setConnectionStatus(nextAttempt >= 4 ? 'offline' : 'reconnecting');
+    reconnectTimeoutRef.current = setTimeout(() => {
+      reconnectTimeoutRef.current = null;
+      connectFn();
+    }, delayMs);
+  }, []);
+
+  const connect = useCallback(() => {
+    if (isUnmountedRef.current) return;
+
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsConnected(false);
+      setConnectionStatus('offline');
+      setDisconnectReason('Your device is offline. Check your Wi-Fi connection.');
+      setHasDisconnected(true);
+      return;
     }
 
     if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
@@ -276,7 +326,14 @@ export function useWebSocket() {
       wsRef.current = ws;
 
       ws.onopen = async () => {
+        if (wsRef.current !== ws || isUnmountedRef.current) return;
+        reconnectAttemptRef.current = 0;
+        kickedReasonRef.current = null;
         setIsConnected(true);
+        setConnectionStatus('connected');
+        setDisconnectReason(null);
+        setDisconnectCode(null);
+        setHasDisconnected(false);
         console.log('[WebSocket] Connected to AirBridge');
 
         // Fetch battery if available
@@ -388,17 +445,28 @@ export function useWebSocket() {
             }
 
             case 'room_full': {
+              const reason = data.message || 'Room is full';
               setRoomFullInfo({
                 maxParticipants: Number(data.maxParticipants) || 0,
                 currentCount: Number(data.currentCount) || 0,
-                message: data.message || 'Room is full',
+                message: reason,
               });
-              showToast(data.message || 'Room is full', 'error');
+              setConnectionStatus('room_full');
+              setDisconnectCode(4003);
+              setDisconnectReason(reason);
+              setHasDisconnected(true);
+              showToast(reason, 'error');
               break;
             }
 
             case 'device_kicked': {
-              showToast(data.message || 'Removed from room by host', 'warning');
+              const reason = data.message || 'Removed from room by host';
+              kickedReasonRef.current = reason;
+              setConnectionStatus('kicked');
+              setDisconnectCode(4004);
+              setDisconnectReason(reason);
+              setHasDisconnected(true);
+              showToast(reason, 'warning');
               break;
             }
 
@@ -641,27 +709,49 @@ export function useWebSocket() {
       };
 
       ws.onclose = (ev) => {
-        setIsConnected(false);
+        if (wsRef.current !== ws) return;
         wsRef.current = null;
-        if (ev?.code === 4003 || ev?.code === 4004) {
+        setIsConnected(false);
+        setHasDisconnected(true);
+
+        const closeCode = typeof ev?.code === 'number' ? ev.code : 1006;
+        setDisconnectCode(closeCode);
+
+        if (closeCode === 4003) {
+          setConnectionStatus('room_full');
+          setDisconnectReason(ev?.reason || 'Room is full');
           return;
         }
-        if (!reconnectTimeoutRef.current) {
-          reconnectTimeoutRef.current = setTimeout(connect, 3000);
+        if (closeCode === 4004) {
+          setConnectionStatus('kicked');
+          setDisconnectReason(kickedReasonRef.current || ev?.reason || 'Removed from room by host');
+          return;
         }
+
+        const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        setDisconnectReason(
+          isBrowserOffline
+            ? 'Your device is offline. Check your Wi-Fi connection.'
+            : ev?.reason || 'Connection to the AirBridge host was interrupted.'
+        );
+        scheduleReconnect(connect);
       };
 
       ws.onerror = () => {
+        if (wsRef.current !== ws) return;
         ws.close();
       };
     } catch (e) {
-      if (!reconnectTimeoutRef.current) {
-        reconnectTimeoutRef.current = setTimeout(connect, 3000);
-      }
+      setIsConnected(false);
+      setHasDisconnected(true);
+      setDisconnectCode(1006);
+      setDisconnectReason('Unable to reach the AirBridge host.');
+      scheduleReconnect(connect);
     }
-  }, [isAndroid, isMac, showToast]);
+  }, [isAndroid, isMac, scheduleReconnect, showToast]);
 
   useEffect(() => {
+    isUnmountedRef.current = false;
     connect();
 
     const refreshInfo = () => {
@@ -703,10 +793,39 @@ export function useWebSocket() {
 
     refreshInfo();
 
-    // Auto-refresh IPs when switching to a Phone Hotspot / USB tethering / offline LAN
-    const onNetOrFocus = () => refreshInfo();
-    window.addEventListener('online', onNetOrFocus);
-    window.addEventListener('focus', onNetOrFocus);
+    // Auto-refresh IPs and immediately retry WebSocket when network returns
+    const handleOnline = () => {
+      refreshInfo();
+      const status = connectionStatusRef.current;
+      if (status !== 'connected' && status !== 'kicked' && status !== 'room_full') {
+        reconnectAttemptRef.current = 0;
+        setConnectionStatus('reconnecting');
+        setDisconnectReason('Network restored. Reconnecting to AirBridge...');
+        connect();
+      }
+    };
+
+    const handleOffline = () => {
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      setIsConnected(false);
+      setHasDisconnected(true);
+      setConnectionStatus('offline');
+      setDisconnectCode(1006);
+      setDisconnectReason('Your device is offline. Check your Wi-Fi connection.');
+      if (wsRef.current) {
+        const staleWs = wsRef.current;
+        wsRef.current = null;
+        try { staleWs.close(); } catch (_) {}
+      }
+    };
+
+    const onFocus = () => refreshInfo();
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', onFocus);
     const infoPoll = setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshInfo();
@@ -714,13 +833,22 @@ export function useWebSocket() {
     }, 10000);
 
     return () => {
-      window.removeEventListener('online', onNetOrFocus);
-      window.removeEventListener('focus', onNetOrFocus);
+      isUnmountedRef.current = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', onFocus);
       clearInterval(infoPoll);
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-      if (wsRef.current) wsRef.current.close();
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (wsRef.current) {
+        const currentWs = wsRef.current;
+        wsRef.current = null;
+        currentWs.close();
+      }
     };
-  }, []);
+  }, [connect]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
@@ -1017,12 +1145,39 @@ export function useWebSocket() {
   }, [showToast]);
 
   const retryConnection = useCallback(() => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    reconnectAttemptRef.current = 0;
+    kickedReasonRef.current = null;
     setRoomFullInfo(null);
+    setDisconnectReason(null);
+    setDisconnectCode(null);
+
+    if (wsRef.current && wsRef.current.readyState !== WebSocket.OPEN) {
+      const staleWs = wsRef.current;
+      wsRef.current = null;
+      try { staleWs.close(); } catch (_) {}
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setConnectionStatus('offline');
+      setDisconnectReason('Your device is offline. Check your Wi-Fi connection.');
+      setHasDisconnected(true);
+      return;
+    }
+
+    setConnectionStatus('reconnecting');
     connect();
   }, [connect]);
 
   return {
     isConnected,
+    connectionStatus,
+    disconnectReason,
+    disconnectCode,
+    hasDisconnected,
     devices,
     myDeviceId,
     deviceName,
