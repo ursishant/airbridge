@@ -26,10 +26,11 @@ import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ConfirmModal } from './components/ConfirmModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
-import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
+import { uploadFilesSmartly, isUploadAbortError, type UploadProgressInfo, type FailedUploadItem } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
@@ -144,6 +145,13 @@ export const App: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
+  const [showCancelUploadConfirm, setShowCancelUploadConfirm] = useState(false);
+  const [failedUpload, setFailedUpload] = useState<{
+    items: FailedUploadItem[];
+    targetIds: string[];
+    succeededCount: number;
+  } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -286,10 +294,26 @@ export const App: React.FC = () => {
     };
   }, [deviceName]);
 
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
+  const executeUpload = async (
+    files: TraversedFile[],
+    explicitTargetIds?: string[],
+    retryContext?: { remainingFailed: FailedUploadItem[]; priorSucceededCount: number }
+  ) => {
     if (!files || files.length === 0) return;
 
-    const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    const targetIds = explicitTargetIds && explicitTargetIds.length > 0
+      ? explicitTargetIds
+      : retryContext
+      ? []
+      : selectedTargetIds;
+
+    if (!retryContext) {
+      setFailedUpload(null);
+    }
+
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     setIsUploading(true);
     setUploadProgress(5);
     setUploadProgressInfo({
@@ -307,12 +331,41 @@ export const App: React.FC = () => {
           setUploadProgress(progressInfo.percent);
           setUploadProgressInfo(progressInfo);
         },
-        targetIds.length > 0 ? { recipients: targetIds } : undefined
+        {
+          ...(targetIds.length > 0 ? { recipients: targetIds } : {}),
+          signal: controller.signal,
+        }
       );
 
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
+
+      if (!result.ok && result.failedItems && result.failedItems.length > 0) {
+        const combinedFailed = [...(retryContext?.remainingFailed || []), ...result.failedItems];
+        const totalSucceeded = (retryContext?.priorSucceededCount || 0) + (result.succeededCount || 0);
+        setFailedUpload({
+          items: combinedFailed,
+          targetIds: [...targetIds],
+          succeededCount: totalSucceeded,
+        });
+        showToast(
+          `${result.failedItems.length} ${result.failedItems.length === 1 ? 'file' : 'files'} failed to upload`,
+          'error'
+        );
+        return;
+      }
+
+      if (retryContext && retryContext.remainingFailed.length > 0) {
+        setFailedUpload({
+          items: retryContext.remainingFailed,
+          targetIds: [...targetIds],
+          succeededCount: retryContext.priorSucceededCount + files.length,
+        });
+      } else {
+        setFailedUpload(null);
+      }
+
       if ('vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
         confetti({
@@ -368,8 +421,57 @@ export const App: React.FC = () => {
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      showToast(err.message || 'Transfer failed', 'error');
+      if (isUploadAbortError(err)) {
+        showToast('Upload canceled', 'info');
+      } else {
+        const message = err?.message || 'Transfer failed';
+        const newlyFailed: FailedUploadItem[] = files.map((item) => ({ item, error: message }));
+        setFailedUpload({
+          items: [...(retryContext?.remainingFailed || []), ...newlyFailed],
+          targetIds: [...targetIds],
+          succeededCount: retryContext?.priorSucceededCount || 0,
+        });
+        showToast(message, 'error');
+      }
+    } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
+      setShowCancelUploadConfirm(false);
     }
+  };
+
+  const handleConfirmCancelUpload = () => {
+    setShowCancelUploadConfirm(false);
+    uploadAbortRef.current?.abort();
+  };
+
+  const handleRetryFailedFile = (target: FailedUploadItem) => {
+    if (!failedUpload || isUploading) return;
+    const remaining = failedUpload.items.filter((entry) => entry !== target);
+    const savedTargets = failedUpload.targetIds;
+    const priorSucceeded = failedUpload.succeededCount;
+    setFailedUpload(remaining.length > 0 ? { items: remaining, targetIds: savedTargets, succeededCount: priorSucceeded } : null);
+    void executeUpload([target.item], savedTargets, {
+      remainingFailed: remaining,
+      priorSucceededCount: priorSucceeded,
+    });
+  };
+
+  const handleRetryAllFailed = () => {
+    if (!failedUpload || failedUpload.items.length === 0 || isUploading) return;
+    const filesToRetry = failedUpload.items.map((entry) => entry.item);
+    const savedTargets = failedUpload.targetIds;
+    const priorSucceeded = failedUpload.succeededCount;
+    setFailedUpload(null);
+    void executeUpload(filesToRetry, savedTargets, {
+      remainingFailed: [],
+      priorSucceededCount: priorSucceeded,
+    });
+  };
+
+  const handleDismissFailedUpload = () => {
+    setFailedUpload(null);
   };
 
   const handleGlobalUpload = async (
@@ -533,6 +635,7 @@ export const App: React.FC = () => {
         transferFileName={uploadProgressInfo?.currentFileName}
         transferSpeedMBs={uploadProgressInfo?.speedMBs}
         transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
+        onCancelTransfer={() => setShowCancelUploadConfirm(true)}
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
@@ -748,6 +851,12 @@ export const App: React.FC = () => {
               onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
               compactStage={uiPrefs.compactStage}
               uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
+              onCancelUpload={() => setShowCancelUploadConfirm(true)}
+              failedUploadItems={failedUpload?.items || []}
+              failedUploadSucceededCount={failedUpload?.succeededCount || 0}
+              onRetryFailedFile={handleRetryFailedFile}
+              onRetryAllFailed={handleRetryAllFailed}
+              onDismissFailedUpload={handleDismissFailedUpload}
             />
 
             {/* Live Bidirectional Clipboard Strip */}
@@ -986,6 +1095,19 @@ export const App: React.FC = () => {
           executeUpload(selectedFiles, explicitTargets);
         }}
         onClose={() => setPendingFolderUpload(null)}
+      />
+
+      <ConfirmModal
+        isOpen={showCancelUploadConfirm && isUploading}
+        title="Cancel Upload?"
+        message="Stopping this transfer will abort active chunks and remove any partial file on the host."
+        itemName={uploadProgressInfo?.currentFileName}
+        itemType="file"
+        confirmLabel="Cancel Upload"
+        cancelLabel="Keep Uploading"
+        isDestructive={true}
+        onConfirm={handleConfirmCancelUpload}
+        onClose={() => setShowCancelUploadConfirm(false)}
       />
 
       <CommandPaletteModal

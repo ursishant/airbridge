@@ -564,20 +564,79 @@ function createFilesRouter(options) {
   const activeTransfers = new Map();
   // A lost response must not turn a retry into a new, incomplete transfer.
   const completedTransfers = new Map();
+  // Track recently aborted fileIds so late chunks are rejected instead of recreating .part files.
+  const abortedTransfers = new Map();
+
+  function waitForActiveWrites(transfer) {
+    if (!transfer || transfer.activeWrites <= 0) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      transfer.onWritesDrained.push(resolve);
+    });
+  }
+
+  function cleanupTransferResources(safeFileId, transfer) {
+    try {
+      if (transfer.fd !== null && transfer.fd !== undefined) {
+        fs.closeSync(transfer.fd);
+        transfer.fd = null;
+      }
+    } catch (e) { }
+    try {
+      if (transfer.partPath && fs.existsSync(transfer.partPath)) {
+        fs.unlinkSync(transfer.partPath);
+      }
+    } catch (e) { }
+    activeTransfers.delete(safeFileId);
+  }
 
   setInterval(() => {
     const now = Date.now();
     for (const [id, t] of completedTransfers.entries()) {
       if (now - t.completedAt > 10 * 60 * 1000) completedTransfers.delete(id);
     }
+    for (const [id, abortedAt] of abortedTransfers.entries()) {
+      if (now - abortedAt > 10 * 60 * 1000) abortedTransfers.delete(id);
+    }
     for (const [id, t] of activeTransfers.entries()) {
       if (now - t.lastActivity > 10 * 60 * 1000 && t.activeWrites === 0) {
-        try { if (t.fd) fs.closeSync(t.fd); } catch (e) { }
-        try { if (fs.existsSync(t.partPath)) fs.unlinkSync(t.partPath); } catch (e) { }
-        activeTransfers.delete(id);
+        cleanupTransferResources(id, t);
       }
     }
   }, 60000).unref?.();
+
+  router.post('/upload-parallel/abort', checkUploadAllowedMiddleware, async (req, res) => {
+    try {
+      const { fileId } = req.body || {};
+      const safeFileId = String(fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (safeFileId.length < 4 || safeFileId.length > 128) {
+        return res.status(400).json({ error: 'Invalid fileId format' });
+      }
+
+      abortedTransfers.set(safeFileId, Date.now());
+      const transfer = activeTransfers.get(safeFileId);
+      if (!transfer) {
+        return res.json({ success: true, aborted: true, cleaned: false });
+      }
+      if (transfer.finalizing) {
+        return res.status(409).json({ error: 'Transfer already finalizing' });
+      }
+
+      transfer.aborted = true;
+      if (!transfer.abortPromise) {
+        transfer.abortPromise = (async () => {
+          await waitForActiveWrites(transfer);
+          cleanupTransferResources(safeFileId, transfer);
+        })();
+      }
+      await transfer.abortPromise;
+      return res.json({ success: true, aborted: true, cleaned: true });
+    } catch (err) {
+      console.error('Error in /api/upload-parallel/abort:', err);
+      return res.status(500).json({ error: err.message || 'Failed to abort upload' });
+    }
+  });
 
   router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, chunkUpload.single('chunk'), async (req, res) => {
     const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
@@ -655,6 +714,10 @@ function createFilesRouter(options) {
 
       let transfer = activeTransfers.get(safeFileId);
       if (!transfer) {
+        if (abortedTransfers.has(safeFileId)) {
+          cleanupTempChunk();
+          return res.status(409).json({ error: 'Transfer was aborted', aborted: true });
+        }
         const completed = completedTransfers.get(safeFileId);
         if (completed) {
           cleanupTempChunk();
@@ -725,10 +788,17 @@ function createFilesRouter(options) {
           targetedMeta: parseTargetedOptions(req.body),
           activeWrites: 0,
           finalizing: false,
+          aborted: false,
+          abortPromise: null,
+          onWritesDrained: [],
           lastActivity: Date.now(),
         };
         activeTransfers.set(safeFileId, transfer);
       } else {
+        if (transfer.aborted || abortedTransfers.has(safeFileId)) {
+          cleanupTempChunk();
+          return res.status(409).json({ error: 'Transfer was aborted', aborted: true });
+        }
         if (transfer.filename !== String(filename) || transfer.totalChunks !== tChunks || transfer.chunkSize !== cSize || transfer.requestedRelativePath !== requestedRelativePath || transfer.fileSize !== declaredSize) {
           cleanupTempChunk();
           return res.status(409).json({ error: 'Conflicting upload parameters for active fileId' });
@@ -758,13 +828,21 @@ function createFilesRouter(options) {
       } finally {
         transfer.activeWrites--;
         cleanupTempChunk();
+        if (transfer.activeWrites === 0 && transfer.onWritesDrained.length > 0) {
+          const waiters = transfer.onWritesDrained.splice(0);
+          for (const resolve of waiters) resolve();
+        }
+      }
+
+      if (transfer.aborted || abortedTransfers.has(safeFileId)) {
+        return res.status(409).json({ error: 'Transfer was aborted', aborted: true });
       }
 
       transfer.received.add(cIndex);
       if (isLegacyFinalChunk) transfer.expectedSize = position + req.file.size;
       transfer.lastActivity = Date.now();
 
-      if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
+      if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing && !transfer.aborted) {
         transfer.finalizing = true;
         const actualSize = fs.fstatSync(transfer.fd).size;
         try {

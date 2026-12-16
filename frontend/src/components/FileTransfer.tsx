@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -18,13 +18,21 @@ import {
   Square,
   Eye,
   FolderOpen,
+  X,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { getAuthHeaders } from '../utils/device';
-import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
+import {
+  downloadFileSafely,
+  isDownloadAbortError,
+  type DownloadProgressInfo,
+  type DownloadStats,
+} from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -71,6 +79,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
+  const [downloadMode, setDownloadMode] = useState<DownloadStats['mode'] | null>(null);
+  const [showCancelDownloadConfirm, setShowCancelDownloadConfirm] = useState(false);
+  const [failedDownload, setFailedDownload] = useState<{
+    url: string;
+    filename: string;
+    fileSize?: number;
+    error: string;
+  } | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const [localDownloadTimings, setLocalDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
@@ -217,8 +234,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+
+    setFailedDownload(null);
     setDownloadingName(filename);
     setDownloadProgress(null);
+    setDownloadMode(null);
     showToast(`Downloading ${filename}...`);
     try {
       let statsSummary: { durationMs: number; avgSpeedMBs?: number; mode: string } | null = null;
@@ -231,6 +253,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         },
         (stats) => {
           statsSummary = stats;
+        },
+        {
+          signal: controller.signal,
+          onMode: (mode) => setDownloadMode(mode),
         }
       );
 
@@ -251,11 +277,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(success ? `Saved ${filename}` : 'Download started');
       }
     } catch (e) {
-      showToast('Download error');
+      if (isDownloadAbortError(e)) {
+        showToast('Download canceled');
+      } else {
+        const errorMessage = e instanceof Error ? e.message : 'Download failed';
+        setFailedDownload({ url, filename, fileSize, error: errorMessage });
+        showToast(errorMessage);
+      }
     } finally {
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null;
+      }
       setDownloadingName(null);
       setDownloadProgress(null);
+      setDownloadMode(null);
+      setShowCancelDownloadConfirm(false);
     }
+  };
+
+  const handleConfirmCancelDownload = () => {
+    setShowCancelDownloadConfirm(false);
+    downloadAbortRef.current?.abort();
   };
 
   const formatBytes = (bytes: number) => {
@@ -513,17 +555,73 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 Downloading {downloadingName}
               </span>
             </div>
-            <span className="font-mono flex-shrink-0" style={{ color: 'var(--text-secondary)' }}>
-              {downloadProgress
-                ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}${downloadProgress.etaSecs !== undefined && downloadProgress.etaSecs > 0 ? ` · ~${formatSecondsCompact(downloadProgress.etaSecs)} left` : ''}`
-                : 'Starting...'}
-            </span>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>
+                {downloadProgress
+                  ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}${downloadProgress.etaSecs !== undefined && downloadProgress.etaSecs > 0 ? ` · ~${formatSecondsCompact(downloadProgress.etaSecs)} left` : ''}`
+                  : 'Starting...'}
+              </span>
+              {(downloadMode === 'parallel' || downloadMode === 'disk') && (
+                <button
+                  type="button"
+                  onClick={() => setShowCancelDownloadConfirm(true)}
+                  className="apple-press inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25 transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-subtle)' }}>
             <div
               className="h-full bg-indigo-500 transition-all duration-150"
               style={{ width: `${downloadProgress?.percent ?? 0}%` }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Inline Failed Download Retry Banner */}
+      {!downloadingName && failedDownload && (
+        <div
+          className="mb-3 p-3 rounded-xl flex flex-wrap items-center justify-between gap-3"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid rgba(244, 63, 94, 0.35)',
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={failedDownload.filename}>
+                Download failed: {failedDownload.filename}
+              </p>
+              <p className="text-[11px] text-rose-500 truncate mt-0.5" title={failedDownload.error}>
+                {failedDownload.error}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSafeDownload(failedDownload.url, failedDownload.filename, failedDownload.fileSize)}
+              className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFailedDownload(null)}
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+              aria-label="Dismiss failed download"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Dismiss</span>
+            </button>
           </div>
         </div>
       )}
@@ -836,6 +934,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           if (deleteTarget) executeDelete(deleteTarget.name);
         }}
         onClose={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmModal
+        isOpen={showCancelDownloadConfirm && !!downloadingName}
+        title="Cancel Download?"
+        message="Stopping this download will abort active range requests and discard partial data."
+        itemName={downloadingName || undefined}
+        itemType="file"
+        confirmLabel="Cancel Download"
+        cancelLabel="Keep Downloading"
+        isDestructive={true}
+        onConfirm={handleConfirmCancelDownload}
+        onClose={() => setShowCancelDownloadConfirm(false)}
       />
 
       <ConfirmModal

@@ -1,8 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload, Clock } from 'lucide-react';
+import { FolderUp, Upload, Clock, X, RefreshCw, AlertTriangle } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
-import type { UploadProgressInfo } from '../utils/chunkedUpload';
+import type { UploadProgressInfo, FailedUploadItem } from '../utils/chunkedUpload';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
@@ -44,6 +44,12 @@ interface AirDropRadarProps {
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
   uploadsDisabled?: boolean;
+  onCancelUpload?: () => void;
+  failedUploadItems?: FailedUploadItem[];
+  failedUploadSucceededCount?: number;
+  onRetryFailedFile?: (failedItem: FailedUploadItem) => void;
+  onRetryAllFailed?: () => void;
+  onDismissFailedUpload?: () => void;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -62,6 +68,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onOpenCameraSnap,
   compactStage = false,
   uploadsDisabled = false,
+  onCancelUpload,
+  failedUploadItems = [],
+  failedUploadSucceededCount = 0,
+  onRetryFailedFile,
+  onRetryAllFailed,
+  onDismissFailedUpload,
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
@@ -224,6 +236,18 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                     <span>~{formatSecondsCompact(uploadProgressInfo.etaSecs)} left</span>
                   )}
                 </div>
+                {onCancelUpload && (
+                  <div className="mt-3 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={onCancelUpload}
+                      className="apple-press inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cancel</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </motion.div>
           )}
@@ -298,6 +322,105 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           )}
         </div>
       </div>
+
+      {/* Inline Failed Upload Retry Card */}
+      <AnimatePresence>
+        {!isUploading && failedUploadItems.length > 0 && (
+          <motion.div
+            key="failed-upload-card"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+            className="mt-4 ab-card p-3.5 sm:p-4 space-y-3"
+            style={{ borderColor: 'rgba(244, 63, 94, 0.35)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="font-display text-xs sm:text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {failedUploadItems.length} {failedUploadItems.length === 1 ? 'file' : 'files'} failed to upload
+                  </h4>
+                  <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                    {failedUploadSucceededCount > 0
+                      ? `${failedUploadSucceededCount} uploaded successfully · retry failed items below`
+                      : 'Retry individual files or retry all without reselecting'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onRetryAllFailed && (
+                  <button
+                    type="button"
+                    onClick={onRetryAllFailed}
+                    className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Retry All</span>
+                  </button>
+                )}
+                {onDismissFailedUpload && (
+                  <button
+                    type="button"
+                    onClick={onDismissFailedUpload}
+                    className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+                    aria-label="Dismiss failed uploads"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Dismiss</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+              {failedUploadItems.map((entry, idx) => {
+                const displayName = entry.item.relativePath || entry.item.file.name;
+                return (
+                  <div
+                    key={`${displayName}-${idx}`}
+                    className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl"
+                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={displayName}>
+                          {displayName}
+                        </span>
+                        <span className="text-[10px] font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                          {formatByteCount(entry.item.file.size)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-rose-500 truncate mt-0.5" title={entry.error}>
+                        {entry.error}
+                      </p>
+                    </div>
+                    {onRetryFailedFile && (
+                      <button
+                        type="button"
+                        onClick={() => onRetryFailedFile(entry)}
+                        className="apple-press inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-semibold shrink-0 transition-colors"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Connected Peers Strip (only shown when nearby devices are online) */}
       {otherDevices.length > 0 && (

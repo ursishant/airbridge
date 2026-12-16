@@ -87,6 +87,7 @@ interface HeaderProps {
   transferFileName?: string;
   transferSpeedMBs?: number;
   transferElapsedSecs?: number;
+  onCancelTransfer?: () => void;
   activeToast?: ToastInfo | string | null;
   onToggleTheme: () => void;
   onOpenQR: () => void;
@@ -123,6 +124,7 @@ export const Header: React.FC<HeaderProps> = ({
   transferFileName,
   transferSpeedMBs,
   transferElapsedSecs,
+  onCancelTransfer,
   activeToast = null,
   onToggleTheme,
   onOpenQR,
@@ -509,6 +511,18 @@ export const Header: React.FC<HeaderProps> = ({
                         <span className="font-semibold" style={{ color: 'var(--accent)' }}>
                           {transferProgress}%
                         </span>
+                        {onCancelTransfer && (
+                          <button
+                            type="button"
+                            onClick={onCancelTransfer}
+                            className="apple-press inline-flex items-center gap-1 h-6 px-2 rounded-full text-[10px] font-sans font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border border-rose-500/25 transition-colors ml-0.5"
+                            aria-label="Cancel upload"
+                            title="Cancel upload"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                            <span>Cancel</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
