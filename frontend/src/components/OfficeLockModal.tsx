@@ -8,6 +8,7 @@ import type { ApprovalStatus, LockoutInfo, VerifyPinResult } from '../hooks/useW
 
 interface OfficeLockModalProps {
   isOpen: boolean;
+  isConnected: boolean;
   onVerifyPin: (pin: string) => Promise<VerifyPinResult | boolean>;
   showToast: (msg: string) => void;
   serverInfo?: any;
@@ -28,6 +29,7 @@ function formatCountdown(seconds: number): string {
 
 export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   isOpen,
+  isConnected,
   onVerifyPin,
   showToast,
   serverInfo,
@@ -57,9 +59,9 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     }
   }, [serverInfo?.officeSecurity?.enabled, approvalStatus, onApprovalStatusChange]);
 
-  // Polling for approval resolution strictly while waiting (pending)
+  // Fallback polling for approval resolution strictly while waiting (pending) and WebSocket is disconnected
   useEffect(() => {
-    if (!isOpen || approvalStatus !== 'pending') return;
+    if (!isOpen || approvalStatus !== 'pending' || isConnected) return;
 
     let isMounted = true;
     const interval = setInterval(async () => {
@@ -84,7 +86,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       isMounted = false;
       clearInterval(interval);
     };
-  }, [isOpen, approvalStatus, onApprovalStatusChange, showToast]);
+  }, [isOpen, approvalStatus, isConnected, onApprovalStatusChange, showToast]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

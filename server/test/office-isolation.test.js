@@ -13,7 +13,7 @@ after(async () => {
   try { fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true }); } catch (_) {}
 });
 
-const { app, stateStore } = require('../index');
+const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   let testServer;
@@ -86,7 +86,10 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       // 2. Host approves the device
       const approveRes = await fetch(`${baseUrl}/api/office/approve-device`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
         body: JSON.stringify({
           deviceId: 'dev_stranger_on_wifi',
           approved: true,
@@ -221,7 +224,10 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       // 2. Host denies the pending peer
       const denyRes = await fetch(`${baseUrl}/api/office/approve-device`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
         body: JSON.stringify({
           deviceId: 'dev_denied_peer',
           approved: false,
@@ -257,14 +263,20 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       const peer2Cookie = peer2Res.headers.get('set-cookie').split(';')[0];
       await fetch(`${baseUrl}/api/office/approve-device`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
         body: JSON.stringify({ deviceId: 'dev_revoked_peer', approved: true }),
       });
       assert.ok(state.approvedDevices.includes('dev_revoked_peer'));
 
       const revokeRes = await fetch(`${baseUrl}/api/office/revoke-device`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
         body: JSON.stringify({ deviceId: 'dev_revoked_peer' }),
       });
       assert.equal(revokeRes.status, 200);
