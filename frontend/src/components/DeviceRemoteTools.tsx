@@ -6,6 +6,7 @@ import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { FormField } from './ui/FormField';
 
 interface DeviceRemoteToolsProps {
   devices: ConnectedDevice[];
@@ -193,13 +194,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </div>
 
             <form onSubmit={handleOpenRemoteUrl} className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={remoteUrl}
-                onChange={(e) => setRemoteUrl(e.target.value)}
-                placeholder="https://example.com"
-                className="ab-input flex-1 text-xs h-9 px-3.5"
-              />
+              <FormField label={`URL to open on ${hostLabel}`} srOnly asFragment>
+                <input
+                  type="text"
+                  value={remoteUrl}
+                  onChange={(e) => setRemoteUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  className="ab-input flex-1 text-xs h-9 px-3.5"
+                />
+              </FormField>
               <button type="submit" disabled={!remoteUrl.trim()} className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0">
                 <span>Open</span>
                 <ExternalLink className="w-3.5 h-3.5" />

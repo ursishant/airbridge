@@ -41,6 +41,8 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { FormField } from './ui/FormField';
+import { IconButton } from './ui/IconButton';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
@@ -623,38 +625,46 @@ export const Header: React.FC<HeaderProps> = ({
                         <div className="min-w-0 flex-1">
                           {isEditingName ? (
                             <form onSubmit={handleSaveName} className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={tempName}
-                                onChange={(e) => setTempName(e.target.value)}
-                                className={`border rounded-lg px-2.5 py-1 text-xs focus:outline-none w-36 ${islandInput}`}
-                                autoFocus
-                              />
-                              <button type="submit" className={`p-1.5 rounded-lg ${islandPillActive}`} title="Save">
+                              <FormField label="Device name" srOnly asFragment>
+                                <input
+                                  type="text"
+                                  value={tempName}
+                                  onChange={(e) => setTempName(e.target.value)}
+                                  className={`border rounded-lg px-2.5 py-1 text-xs focus:outline-none w-36 ${islandInput}`}
+                                  autoFocus
+                                />
+                              </FormField>
+                              <IconButton
+                                type="submit"
+                                label="Save device name"
+                                title="Save"
+                                className={`p-1.5 rounded-lg ${islandPillActive}`}
+                              >
                                 <Check className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
+                              </IconButton>
+                              <IconButton
+                                label="Cancel rename"
+                                title="Cancel"
                                 onClick={() => setIsEditingName(false)}
                                 className={`p-1.5 rounded-lg ${islandSoftBg} ${islandMuted}`}
                               >
                                 <X className="w-3 h-3" />
-                              </button>
+                              </IconButton>
                             </form>
                           ) : (
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="font-display text-sm font-bold truncate">{deviceName}</span>
-                              <button
-                                type="button"
+                              <IconButton
+                                label="Rename device"
+                                title="Rename device"
                                 onClick={() => {
                                   setTempName(deviceName);
                                   setIsEditingName(true);
                                 }}
                                 className={`p-1 rounded-md transition-colors ${islandMuted} ${islandHoverBg}`}
-                                title="Rename device"
                               >
                                 <Pencil className="w-3 h-3" />
-                              </button>
+                              </IconButton>
                               {isHost && (
                                 <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${islandSoftBg} ${islandMuted}`}>
                                   HOST
@@ -855,14 +865,16 @@ export const Header: React.FC<HeaderProps> = ({
                         {isHost ? (
                           <>
                             <form onSubmit={handleSaveRoomName} className="flex items-center gap-2">
-                              <input
-                                type="text"
-                                value={tempRoomName}
-                                onChange={(e) => setTempRoomName(e.target.value)}
-                                maxLength={40}
-                                placeholder="Room name..."
-                                className={`flex-1 border rounded-xl px-3 h-8 text-xs focus:outline-none ${islandInput}`}
-                              />
+                              <FormField label="Room name" srOnly asFragment>
+                                <input
+                                  type="text"
+                                  value={tempRoomName}
+                                  onChange={(e) => setTempRoomName(e.target.value)}
+                                  maxLength={40}
+                                  placeholder="Room name..."
+                                  className={`flex-1 border rounded-xl px-3 h-8 text-xs focus:outline-none ${islandInput}`}
+                                />
+                              </FormField>
                               <button
                                 type="submit"
                                 disabled={savingRoom || !tempRoomName.trim()}
@@ -989,6 +1001,8 @@ export const Header: React.FC<HeaderProps> = ({
                             key={perm.key}
                             type="button"
                             disabled={!isHost || savingRoom}
+                            aria-label={`${perm.label}: ${perm.val ? 'Allowed' : 'Paused'}`}
+                            aria-pressed={perm.val}
                             onClick={() => onUpdateRoomSettings({ [perm.key]: !perm.val })}
                             className={`apple-press p-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
                               perm.val

@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
+import { FormField } from './ui/FormField';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
@@ -172,23 +173,25 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 <form onSubmit={handleSubmit} className="mt-5 space-y-4">
                   <div>
                     <div className="relative flex items-center">
-                      <div className="absolute left-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none">
+                      <div className="absolute left-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none" aria-hidden="true">
                         <M3KeyIcon className="w-4 h-4" />
                       </div>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        pattern="[0-9]*"
-                        maxLength={8}
-                        value={pinInput}
-                        onChange={(e) => {
-                          setPinInput(e.target.value.replace(/[^0-9]/g, ''));
-                          if (errorMsg) setErrorMsg('');
-                        }}
-                        placeholder="Enter 4-Digit PIN"
-                        autoFocus
-                        className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
-                      />
+                      <FormField label="Room PIN" srOnly asFragment>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={8}
+                          value={pinInput}
+                          onChange={(e) => {
+                            setPinInput(e.target.value.replace(/[^0-9]/g, ''));
+                            if (errorMsg) setErrorMsg('');
+                          }}
+                          placeholder="Enter 4-Digit PIN"
+                          autoFocus
+                          className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
+                        />
+                      </FormField>
                     </div>
 
                     {errorMsg && (

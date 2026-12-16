@@ -5,6 +5,8 @@ import { RefreshCw, X, Sparkles } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { M3CameraIcon, M3SendIcon } from './M3Icons';
 import { getAuthHeaders } from '../utils/device';
+import { FormField } from './ui/FormField';
+import { IconButton } from './ui/IconButton';
 
 interface CameraRapidSnapProps {
   isOpen: boolean;
@@ -134,21 +136,25 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                     alt="Snapped"
                     className="w-full h-auto max-h-72 object-contain mx-auto"
                   />
-                  <button
+                  <IconButton
+                    label="Clear photo and retake"
+                    title="Clear photo"
                     onClick={() => setPhotoData(null)}
                     className="apple-press absolute top-2 right-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm"
                   >
                     <RefreshCw className="w-4 h-4" />
-                  </button>
+                  </IconButton>
                 </div>
 
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Optional label (e.g. Receipt, Passport, Note)..."
-                  className="bento-input text-xs px-4 py-2.5 font-sans"
-                />
+                <FormField label="Photo label" srOnly>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Optional label (e.g. Receipt, Passport, Note)..."
+                    className="bento-input text-xs px-4 py-2.5 font-sans"
+                  />
+                </FormField>
 
                 <div className="flex items-center gap-3">
                   <button

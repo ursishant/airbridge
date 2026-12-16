@@ -17,6 +17,7 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
+import { FormField } from './ui/FormField';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -150,19 +151,20 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             {/* Wi-Fi IP Dropdown if multiple */}
             {serverInfo && serverInfo.allIps.length > 1 && (
               <div className="mt-3 flex items-center gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="shrink-0">Network IP:</span>
-                <select
-                  value={selectedIp || serverInfo.primaryIp}
-                  onChange={(e) => setSelectedIp(e.target.value)}
-                  className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
-                >
-                  {serverInfo.allIps.map((ip) => (
-                    <option key={ip.address} value={ip.address}>
-                      {ip.address} ({ip.interface}) {ip.isHotspot ? 'Hotspot' : ip.isWifi ? 'Wi-Fi' : ip.isEthernet ? 'USB/LAN' : ''}
-                    </option>
-                  ))}
-                </select>
+                <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
+                <FormField label="Network IP:" labelClassName="shrink-0" asFragment>
+                  <select
+                    value={selectedIp || serverInfo.primaryIp}
+                    onChange={(e) => setSelectedIp(e.target.value)}
+                    className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
+                  >
+                    {serverInfo.allIps.map((ip) => (
+                      <option key={ip.address} value={ip.address}>
+                        {ip.address} ({ip.interface}) {ip.isHotspot ? 'Hotspot' : ip.isWifi ? 'Wi-Fi' : ip.isEthernet ? 'USB/LAN' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
               </div>
             )}
 

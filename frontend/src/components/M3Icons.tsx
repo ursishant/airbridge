@@ -380,7 +380,10 @@ export const M3BatteryPill: React.FC<{ level: number; charging?: boolean; classN
 };
 
 /** M3 Send Message Icon */
-export const M3SendIcon: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+export const M3SendIcon: React.FC<React.SVGProps<SVGSVGElement>> = ({
+  className = "w-4 h-4",
+  ...props
+}) => (
   <svg 
     viewBox="0 0 24 24" 
     fill="none" 
@@ -389,6 +392,7 @@ export const M3SendIcon: React.FC<{ className?: string }> = ({ className = "w-4 
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...props}
   >
     <path d="M22 2L11 13" stroke="currentColor" />
     <path d="M22 2L15 22L11 13L2 9L22 2Z" stroke="currentColor" />

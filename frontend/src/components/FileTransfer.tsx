@@ -26,6 +26,8 @@ import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { FormField } from './ui/FormField';
+import { IconButton } from './ui/IconButton';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -362,13 +364,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
             >
-              <button
+              <IconButton
+                label="List view"
+                title="List view"
+                aria-pressed={viewMode === 'table'}
                 onClick={() => setViewMode('table')}
                 className="relative w-7 h-7 rounded-md flex items-center justify-center transition-colors"
                 style={{
                   color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-tertiary)',
                 }}
-                title="List view"
               >
                 {viewMode === 'table' && (
                   <motion.div
@@ -379,14 +383,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   />
                 )}
                 <List className="w-3.5 h-3.5 relative z-10" />
-              </button>
-              <button
+              </IconButton>
+              <IconButton
+                label="Grid view"
+                title="Grid view"
+                aria-pressed={viewMode === 'grid'}
                 onClick={() => setViewMode('grid')}
                 className="relative w-7 h-7 rounded-md flex items-center justify-center transition-colors"
                 style={{
                   color: viewMode === 'grid' ? 'var(--text-primary)' : 'var(--text-tertiary)',
                 }}
-                title="Grid view"
               >
                 {viewMode === 'grid' && (
                   <motion.div
@@ -397,7 +403,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   />
                 )}
                 <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
-              </button>
+              </IconButton>
             </div>
           )}
         </div>
@@ -447,14 +453,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <Search
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
               style={{ color: 'var(--text-tertiary)' }}
+              aria-hidden="true"
             />
-            <input
-              type="text"
-              placeholder="Search files..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="ab-input pl-9 pr-3 h-9 text-xs"
-            />
+            <FormField label="Search files" srOnly asFragment>
+              <input
+                type="text"
+                placeholder="Search files..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="ab-input pl-9 pr-3 h-9 text-xs"
+              />
+            </FormField>
           </div>
         </div>
       )}
@@ -581,16 +590,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 }}
               >
                 <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-                  <button
+                  <IconButton
+                    label={isSelected ? `Deselect ${file.name}` : `Select ${file.name}`}
+                    title={isSelected ? 'Deselect' : 'Select'}
+                    aria-pressed={isSelected}
                     onClick={() => toggleSelectFile(file.name)}
                     className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
                       isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
                     }`}
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-                    title={isSelected ? 'Deselect' : 'Select'}
                   >
                     {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
-                  </button>
+                  </IconButton>
 
                   <div
                     className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0"
@@ -637,22 +648,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                 <div className="flex items-center gap-1 shrink-0">
                   {isPreviewableFile(file.name, isDirectory) && (
-                    <button
+                    <IconButton
+                      label={`Preview ${file.name}`}
+                      title="Preview"
                       onClick={() => setPreviewFile(file)}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                       style={{ color: 'var(--text-secondary)' }}
-                      title="Preview"
                     >
                       <Eye className="w-4 h-4" />
-                    </button>
+                    </IconButton>
                   )}
 
                   <button
+                    type="button"
                     onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
                     disabled={isThisDownloading}
+                    aria-label={isDirectory ? `Download ${file.name} as ZIP` : `Save ${file.name}`}
                     className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
                   >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Download className="w-3.5 h-3.5" aria-hidden="true" />}
                     <span className={isThisDownloading ? 'inline' : 'hidden sm:inline'}>
                       {isThisDownloading && downloadProgress
                         ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
@@ -661,23 +675,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   </button>
 
                   {(isMac || isWindows || serverInfo?.isWindows) && (
-                    <button
+                    <IconButton
+                      label={isWindows || serverInfo?.isWindows ? `Reveal ${file.name} in Explorer` : `Reveal ${file.name} in Finder`}
+                      title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
                       onClick={() => handleOpenInFinder(file.name)}
                       className="apple-press hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors"
                       style={{ color: 'var(--text-secondary)' }}
-                      title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
                     >
                       <FolderOpen className="w-4 h-4" />
-                    </button>
+                    </IconButton>
                   )}
 
-                  <button
+                  <IconButton
+                    label={`Delete ${file.name}`}
+                    title={file.isDirectory ? 'Delete folder' : 'Delete file'}
                     onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                     className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
-                    title={file.isDirectory ? 'Delete folder' : 'Delete file'}
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </IconButton>
                 </div>
               </div>
             );
@@ -749,14 +765,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 )}
 
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <button
+                  <IconButton
+                    label={isSelected ? `Deselect ${file.name}` : `Select ${file.name}`}
+                    title={isSelected ? 'Deselect' : 'Select'}
+                    aria-pressed={isSelected}
                     onClick={() => toggleSelectFile(file.name)}
                     className="w-5 h-5 flex items-center justify-center shrink-0"
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-                    title={isSelected ? 'Deselect' : 'Select'}
                   >
                     {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
-                  </button>
+                  </IconButton>
 
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
@@ -788,22 +806,24 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                   <div className="flex items-center gap-1">
                     {isPreviewableFile(file.name, isDirectory) && (
-                      <button
+                      <IconButton
+                        label={`Preview ${file.name}`}
+                        title="Preview"
                         onClick={() => setPreviewFile(file)}
                         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
                         style={{ color: 'var(--text-secondary)' }}
-                        title="Preview"
                       >
                         <Eye className="w-4 h-4" />
-                      </button>
+                      </IconButton>
                     )}
-                    <button
+                    <IconButton
+                      label={`Delete ${file.name}`}
+                      title="Delete"
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
-                      title="Delete"
                     >
                       <Trash2 className="w-4 h-4" />
-                    </button>
+                    </IconButton>
                   </div>
                 </div>
               </div>

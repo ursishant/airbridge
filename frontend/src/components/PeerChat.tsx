@@ -8,6 +8,8 @@ import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { FormField } from './ui/FormField';
+import { IconButton } from './ui/IconButton';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
@@ -273,13 +275,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           <span>
                             {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
-                          <button
+                          <IconButton
+                            label={isCopied ? 'Copied message' : 'Copy message'}
+                            title="Copy"
                             onClick={() => handleCopy(msg.text, msg.id)}
                             className="apple-press p-0.5 rounded"
-                            title="Copy"
                           >
                             {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          </button>
+                          </IconButton>
                         </div>
                       </div>
                     </div>
@@ -294,27 +297,30 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         {/* Composer */}
         <div className="p-3 sm:p-4 shrink-0" style={{ borderTop: '1px solid var(--border)' }}>
           <form onSubmit={handleSend} className="flex items-center gap-2">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Message, link, or snippet..."
-              className="ab-input flex-1 h-10 px-3.5 text-sm"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
-              }}
-            />
-            <button
+            <FormField label="Chat message" srOnly asFragment>
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder="Message, link, or snippet..."
+                className="ab-input flex-1 h-10 px-3.5 text-sm"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+              />
+            </FormField>
+            <IconButton
               type="submit"
+              label="Send message"
+              title="Send"
               disabled={!inputText.trim()}
               className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
-              title="Send"
             >
               <M3SendIcon className="w-4 h-4" />
-            </button>
+            </IconButton>
           </form>
         </div>
       </div>

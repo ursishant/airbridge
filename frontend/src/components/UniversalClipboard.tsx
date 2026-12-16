@@ -8,6 +8,8 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { FormField } from './ui/FormField';
+import { IconButton } from './ui/IconButton';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
@@ -80,18 +82,20 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">
-          <textarea
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            placeholder="Paste text, links, code snippets, or Wi-Fi credentials to sync..."
-            rows={3}
-            className="ab-input p-3.5 text-sm resize-none"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                handleSubmit(e);
-              }
-            }}
-          />
+          <FormField label="Clipboard text to sync" srOnly>
+            <textarea
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder="Paste text, links, code snippets, or Wi-Fi credentials to sync..."
+              rows={3}
+              className="ab-input p-3.5 text-sm resize-none"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  handleSubmit(e);
+                }
+              }}
+            />
+          </FormField>
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs hidden sm:inline" style={{ color: 'var(--text-tertiary)' }}>
@@ -123,13 +127,14 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           </div>
 
           {items.length > 0 && onClearClipboard && (
-            <button
+            <IconButton
+              label="Clear clipboard history"
+              title="Clear history"
               onClick={() => setIsConfirmOpen(true)}
               className="apple-press p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
-              title="Clear history"
             >
               <Trash2 className="w-4 h-4" />
-            </button>
+            </IconButton>
           )}
         </div>
 

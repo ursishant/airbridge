@@ -26,6 +26,7 @@ import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { FormField } from './components/ui/FormField';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
@@ -789,37 +790,39 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="flex-1 min-w-0 flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={quickPasteDraft}
-                    onChange={(e) => setQuickPasteDraft(e.target.value)}
-                    onPaste={(e) => {
-                      const pasted = e.clipboardData?.getData('text');
-                      if (pasted && pasted.trim()) {
-                        e.preventDefault();
-                        if (sendClipboard(pasted)) {
-                          lastSyncedClipRef.current = pasted;
-                          setQuickPasteDraft('');
-                        } else {
-                          setQuickPasteDraft(pasted);
+                  <FormField label="Quick clipboard sync" srOnly asFragment>
+                    <input
+                      type="text"
+                      value={quickPasteDraft}
+                      onChange={(e) => setQuickPasteDraft(e.target.value)}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData?.getData('text');
+                        if (pasted && pasted.trim()) {
+                          e.preventDefault();
+                          if (sendClipboard(pasted)) {
+                            lastSyncedClipRef.current = pasted;
+                            setQuickPasteDraft('');
+                          } else {
+                            setQuickPasteDraft(pasted);
+                          }
                         }
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && quickPasteDraft.trim()) {
-                        if (sendClipboard(quickPasteDraft)) {
-                          lastSyncedClipRef.current = quickPasteDraft;
-                          setQuickPasteDraft('');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && quickPasteDraft.trim()) {
+                          if (sendClipboard(quickPasteDraft)) {
+                            lastSyncedClipRef.current = quickPasteDraft;
+                            setQuickPasteDraft('');
+                          }
                         }
+                      }}
+                      placeholder={
+                        clipboardItems[0]
+                          ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                          : 'Paste or type here to instant-sync to other device...'
                       }
-                    }}
-                    placeholder={
-                      clipboardItems[0]
-                        ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
-                        : 'Paste or type here to instant-sync to other device...'
-                    }
-                    className="ab-input h-9 text-xs flex-1 min-w-0"
-                  />
+                      className="ab-input h-9 text-xs flex-1 min-w-0"
+                    />
+                  </FormField>
                   {clipboardItems[0] && (
                     <button
                       type="button"

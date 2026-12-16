@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { FormField } from './ui/FormField';
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -257,15 +258,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Room Member Limit Selector */}
             {onUpdateRoomSettings && (
               <div className="bento-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                      Room People Limit
-                    </h4>
-                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      Maximum devices allowed in this room (0 = unlimited)
-                    </p>
-                  </div>
+                <FormField
+                  label="Room People Limit"
+                  description="Maximum devices allowed in this room (0 = unlimited)"
+                  className="flex items-center justify-between gap-2"
+                  labelClassName="font-display text-sm font-bold text-[#0F1115] dark:text-white block"
+                  descriptionClassName="text-xs text-[#64748B] dark:text-[#94A3B8]"
+                >
                   <input
                     type="number"
                     min={0}
@@ -280,7 +279,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     }}
                     className="bento-input w-16 text-center py-1 px-2 text-xs font-mono"
                   />
-                </div>
+                </FormField>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {[
                     { label: 'Unlimited', val: 0 },
