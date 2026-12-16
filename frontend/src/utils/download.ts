@@ -431,3 +431,142 @@ export async function downloadFileSafely(
     return false;
   }
 }
+
+export const WEB_SHARE_MAX_BYTES = 50 * 1024 * 1024; // 50MB cap to avoid mobile heap crashes
+
+const EXTENSION_MIME_TYPES: Record<string, string> = {
+  // Images
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  svg: 'image/svg+xml',
+  ico: 'image/x-icon',
+  // Video
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  m4v: 'video/x-m4v',
+  ogv: 'video/ogg',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  // Audio
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  // Documents & text
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  log: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  xml: 'application/xml',
+  html: 'text/html',
+  htm: 'text/html',
+  css: 'text/css',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  zip: 'application/zip',
+};
+
+export function getMimeTypeForFilename(filename: string): string {
+  const dotIdx = filename.lastIndexOf('.');
+  const ext = dotIdx > 0 ? filename.slice(dotIdx + 1).toLowerCase() : '';
+  return EXTENSION_MIME_TYPES[ext] || 'application/octet-stream';
+}
+
+export function canWebShareFiles(filename = 'photo.jpg'): boolean {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.share !== 'function' ||
+    typeof navigator.canShare !== 'function' ||
+    typeof File !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const probe = new File([], filename, { type: getMimeTypeForFilename(filename) });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+export type ShareFileResult = 'shared' | 'cancelled' | 'fallback' | 'failed';
+
+/**
+ * Shares a single file via the native Web Share API (e.g. Save to Photos / native apps on iOS & Android).
+ * Falls back smoothly to `downloadFileSafely` when Web Share is unavailable, exceeds the safe mobile
+ * memory threshold, or throws a non-AbortError (such as a gesture timeout error).
+ * Treats `AbortError` from a cancelled share sheet as a normal dismissal.
+ */
+export async function shareFileSafely(
+  path: string,
+  filename: string,
+  fileSize?: number,
+  onProgress?: (info: DownloadProgressInfo) => void,
+  onComplete?: (stats: DownloadStats) => void
+): Promise<ShareFileResult> {
+  const fallbackToDownload = async (): Promise<ShareFileResult> => {
+    const ok = await downloadFileSafely(path, filename, fileSize, onProgress, onComplete);
+    return ok ? 'fallback' : 'failed';
+  };
+
+  if (!canWebShareFiles(filename) || (fileSize !== undefined && fileSize > WEB_SHARE_MAX_BYTES)) {
+    return fallbackToDownload();
+  }
+
+  try {
+    const response = await fetch(serverUrl(path), {
+      headers: getAuthHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(`Share fetch failed with status ${response.status}`);
+    }
+
+    const contentLengthHeader = response.headers.get('Content-Length');
+    const contentLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+    if (Number.isFinite(contentLength) && contentLength > WEB_SHARE_MAX_BYTES) {
+      try {
+        await response.body?.cancel();
+      } catch {}
+      return fallbackToDownload();
+    }
+
+    const blob = await response.blob();
+    if (blob.size > WEB_SHARE_MAX_BYTES) {
+      return fallbackToDownload();
+    }
+
+    const mimeType = getMimeTypeForFilename(filename);
+    const fileToShare = new File([blob], filename, { type: mimeType });
+
+    if (!navigator.canShare({ files: [fileToShare] })) {
+      return fallbackToDownload();
+    }
+
+    await navigator.share({
+      files: [fileToShare],
+      title: filename,
+    });
+    return 'shared';
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    if (typeof err === 'object' && err !== null && (err as { name?: string }).name === 'AbortError') {
+      return 'cancelled';
+    }
+    console.warn('Web Share failed, falling back to standard download:', err);
+    return fallbackToDownload();
+  }
+}

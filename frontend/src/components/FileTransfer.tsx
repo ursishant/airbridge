@@ -1,8 +1,9 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
+  Share2,
   Trash2,
   Image as ImageIcon,
   Film,
@@ -24,7 +25,18 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { getAuthHeaders } from '../utils/device';
-import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
+import {
+  downloadFileSafely,
+  canWebShareFiles,
+  shareFileSafely,
+  type DownloadProgressInfo,
+} from '../utils/download';
+import {
+  IMAGE_EXTS,
+  getFileExtension,
+  isImageExtension,
+  useResolvedImagePreview,
+} from '../utils/media';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -52,6 +64,40 @@ interface FileTransferProps {
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
 
+const GridThumbnail: React.FC<{
+  file: FileItemWithFolder;
+  onPreview: () => void;
+  onBroken: (name: string) => void;
+}> = ({ file, onPreview, onBroken }) => {
+  const { src, loading, error, onNativeError } = useResolvedImagePreview(file);
+
+  useEffect(() => {
+    if (error) {
+      onBroken(file.name);
+    }
+  }, [error, file.name, onBroken]);
+
+  return (
+    <div
+      onClick={onPreview}
+      className="relative w-full h-28 mb-3 rounded-lg overflow-hidden cursor-pointer bg-black/5 dark:bg-black/20 flex items-center justify-center"
+      style={{ border: '1px solid var(--border)' }}
+    >
+      {loading ? (
+        <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
+      ) : src ? (
+        <img
+          src={src}
+          alt={file.name}
+          className="w-full h-full object-cover"
+          loading="lazy"
+          onError={onNativeError}
+        />
+      ) : null}
+    </div>
+  );
+};
+
 export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
   isWindows = false,
@@ -70,6 +116,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   });
   const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const [sharingName, setSharingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
   const [localDownloadTimings, setLocalDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
@@ -258,6 +305,44 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const markImageBroken = useCallback((name: string) => {
+    setBrokenImages((prev) => {
+      if (prev.has(name)) return prev;
+      const next = new Set(prev);
+      next.add(name);
+      return next;
+    });
+  }, []);
+
+  const handleShareFile = async (file: FileItemWithFolder) => {
+    if (file.isDirectory) return;
+    setSharingName(file.name);
+    try {
+      const result = await shareFileSafely(
+        file.path,
+        file.name,
+        file.size,
+        (info) => {
+          setDownloadingName(file.name);
+          setDownloadProgress(info);
+        }
+      );
+      if (result === 'shared') {
+        showToast(`Shared ${file.name}`);
+      } else if (result === 'fallback') {
+        showToast(`Saved ${file.name}`);
+      } else if (result === 'failed') {
+        showToast('Share error');
+      }
+    } catch {
+      showToast('Share error');
+    } finally {
+      setSharingName(null);
+      setDownloadingName((curr) => (curr === file.name ? null : curr));
+      setDownloadProgress(null);
+    }
+  };
+
   const formatBytes = (bytes: number) => {
     if (!bytes || bytes === 0) return '0 B';
     const k = 1024;
@@ -268,26 +353,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
-    const ext = name.split('.').pop()?.toLowerCase();
-    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
-      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext?.toUpperCase() || 'IMG', type: 'media' };
+    const ext = getFileExtension(name);
+    if (IMAGE_EXTS.has(ext)) {
+      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext.toUpperCase() || 'IMG', type: 'media' };
     }
-    if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
-      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'VID', type: 'media' };
+    if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext)) {
+      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext.toUpperCase() || 'VID', type: 'media' };
     }
-    if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
-      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext?.toUpperCase() || 'AUDIO', type: 'media' };
+    if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext)) {
+      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext.toUpperCase() || 'AUDIO', type: 'media' };
     }
-    if (['apk'].includes(ext || '')) {
+    if (['apk'].includes(ext)) {
       return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type: 'docs' };
     }
-    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
+    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext.toUpperCase() || 'FILE', type: 'docs' };
   };
 
   const isImageFile = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return false;
-    const ext = name.split('.').pop()?.toLowerCase();
-    return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '');
+    return isImageExtension(name);
   };
 
   const filteredFiles = useMemo(() => {
@@ -647,6 +731,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     </button>
                   )}
 
+                  {!isDirectory && canWebShareFiles(file.name) && (
+                    <button
+                      onClick={() => handleShareFile(file)}
+                      disabled={sharingName === file.name}
+                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors disabled:opacity-50"
+                      style={{ color: 'var(--text-secondary)' }}
+                      title="Share"
+                      aria-label={`Share ${file.name}`}
+                    >
+                      {sharingName === file.name ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Share2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+
                   <button
                     onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
                     disabled={isThisDownloading}
@@ -705,25 +806,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               >
                 {/* Uniform Visual Top Preview Area (Thumbnail or Folder/File Emblem) */}
                 {isImg ? (
-                  <div
-                    onClick={() => setPreviewFile(file)}
-                    className="relative w-full h-28 mb-3 rounded-lg overflow-hidden cursor-pointer bg-black/5 dark:bg-black/20"
-                    style={{ border: '1px solid var(--border)' }}
-                  >
-                    <img
-                      src={serverUrl(file.path)}
-                      alt={file.name}
-                      className="w-full h-full object-cover"
-                      loading="lazy"
-                      onError={() => {
-                        setBrokenImages((prev) => {
-                          const next = new Set(prev);
-                          next.add(file.name);
-                          return next;
-                        });
-                      }}
-                    />
-                  </div>
+                  <GridThumbnail
+                    file={file}
+                    onPreview={() => setPreviewFile(file)}
+                    onBroken={markImageBroken}
+                  />
                 ) : (
                   <div
                     onClick={() => {
@@ -773,18 +860,37 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 </div>
 
                 <div className="mt-3 pt-2.5 flex items-center justify-between gap-2" style={{ borderTop: '1px solid var(--border)' }}>
-                  <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                    disabled={isThisDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-3 text-xs"
-                  >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isThisDownloading && downloadProgress
-                        ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                      disabled={isThisDownloading}
+                      className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+                    >
+                      {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>
+                        {isThisDownloading && downloadProgress
+                          ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
+                          : (isDirectory ? 'ZIP' : 'Save')}
+                      </span>
+                    </button>
+
+                    {!isDirectory && canWebShareFiles(file.name) && (
+                      <button
+                        onClick={() => handleShareFile(file)}
+                        disabled={sharingName === file.name}
+                        className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs disabled:opacity-50"
+                        title="Share"
+                        aria-label={`Share ${file.name}`}
+                      >
+                        {sharingName === file.name ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Share2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Share</span>
+                      </button>
+                    )}
+                  </div>
 
                   <div className="flex items-center gap-1">
                     {isPreviewableFile(file.name, isDirectory) && (
@@ -817,6 +923,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         files={filteredFiles}
         onSelectFile={setPreviewFile}
         onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
+        onShare={handleShareFile}
+        isSharing={Boolean(previewFile && sharingName === previewFile.name)}
         onClose={() => setPreviewFile(null)}
         showToast={showToast}
       />

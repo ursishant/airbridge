@@ -1,9 +1,11 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
   Download,
+  Share2,
   ChevronLeft,
   ChevronRight,
   ZoomIn,
@@ -18,8 +20,15 @@ import {
   Loader2,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
-import { getDeviceId, getAuthHeaders } from '../utils/device';
+import { getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
+import { canWebShareFiles } from '../utils/download';
+import {
+  IMAGE_EXTS,
+  getFileExtension,
+  buildRawMediaUrl,
+  useResolvedImagePreview,
+} from '../utils/media';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -31,11 +40,12 @@ interface FilePreviewModalProps {
   files: PreviewableFileItem[];
   onSelectFile: (file: PreviewableFileItem) => void;
   onDownload: (file: PreviewableFileItem) => void;
+  onShare?: (file: PreviewableFileItem) => void;
+  isSharing?: boolean;
   onClose: () => void;
   showToast: (msg: string) => void;
 }
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif']);
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v', 'ogv']);
 const AUDIO_EXTS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg']);
 const CODE_EXTS = new Set([
@@ -46,7 +56,7 @@ const PDF_EXTS = new Set(['pdf']);
 
 export function isPreviewableFile(name: string, isDirectory?: boolean): boolean {
   if (isDirectory) return false;
-  const ext = name.split('.').pop()?.toLowerCase() || '';
+  const ext = getFileExtension(name);
   return (
     IMAGE_EXTS.has(ext) ||
     VIDEO_EXTS.has(ext) ||
@@ -57,7 +67,7 @@ export function isPreviewableFile(name: string, isDirectory?: boolean): boolean 
 }
 
 function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'pdf' | 'unknown' {
-  const ext = name.split('.').pop()?.toLowerCase() || '';
+  const ext = getFileExtension(name);
   if (IMAGE_EXTS.has(ext)) return 'image';
   if (VIDEO_EXTS.has(ext)) return 'video';
   if (AUDIO_EXTS.has(ext)) return 'audio';
@@ -66,26 +76,13 @@ function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'p
   return 'unknown';
 }
 
-function buildRawMediaUrl(filePath: string): string {
-  const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
-  try {
-    const pin = localStorage.getItem('airbridge_office_pin') || '';
-    const devId = getDeviceId();
-    const params = new URLSearchParams();
-    if (pin) params.set('pin', pin);
-    if (devId) params.set('deviceId', devId);
-    const qs = params.toString();
-    return qs ? `${rawPath}?${qs}` : rawPath;
-  } catch {
-    return rawPath;
-  }
-}
-
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   file,
   files,
   onSelectFile,
   onDownload,
+  onShare,
+  isSharing = false,
   onClose,
   showToast,
 }) => {
@@ -94,6 +91,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0);
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
   const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
@@ -101,6 +105,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
 
   const kind = file ? getPreviewKind(file.name) : 'unknown';
+  const imagePreview = useResolvedImagePreview(file && kind === 'image' ? file : null);
+  const showShareButton = Boolean(onShare && file && !file.isDirectory && canWebShareFiles(file.name));
 
   useEffect(() => {
     setZoomed(false);
@@ -168,7 +174,40 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
   const mediaUrl = file ? buildRawMediaUrl(file.path) : '';
 
-  return (
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (zoomed || e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!touchStartRef.current || zoomed || e.changedTouches.length === 0) {
+      touchStartRef.current = null;
+      return;
+    }
+    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      if (dx < 0 && nextFile) {
+        onSelectFile(nextFile);
+      } else if (dx > 0 && prevFile) {
+        onSelectFile(prevFile);
+      }
+    }
+  };
+
+  const handleTouchCancel = () => {
+    touchStartRef.current = null;
+  };
+
+  const modalContent = (
     <AnimatePresence>
       {file && (
         <motion.div
@@ -186,10 +225,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
+            className="w-full max-w-5xl flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
                 {kind === 'image' && <ImageIcon className="w-4 h-4" />}
                 {kind === 'video' && <Film className="w-4 h-4" />}
                 {kind === 'audio' && <Music className="w-4 h-4" />}
@@ -200,20 +239,22 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <p className="font-display text-xs sm:text-sm font-bold truncate text-white">
                   {file.name}
                 </p>
-                <p className="font-mono text-[10px] text-slate-400">
+                <p className="font-mono text-[10px] text-slate-400 truncate">
                   {formatBytes(file.size)}
                   {previewableList.length > 1 && ` • ${currentIdx + 1} of ${previewableList.length}`}
-                  {' • Use ← → arrows'}
+                  {previewableList.length > 1 &&
+                    (isTouchDevice ? ' • Swipe left or right' : ' • Use ← → arrows')}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {kind === 'image' && (
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {kind === 'image' && Boolean(imagePreview.src) && !imagePreview.loading && !imagePreview.error && (
                 <button
                   onClick={() => setZoomed((z) => !z)}
                   className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
                   title={zoomed ? 'Fit to screen' : 'Zoom in'}
+                  aria-label={zoomed ? 'Fit to screen' : 'Zoom in'}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
                 </button>
@@ -222,19 +263,34 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               {kind === 'code' && textContent && (
                 <button
                   onClick={handleCopySnippet}
-                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+                  className="apple-press flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
                 >
                   {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
                   <span className="hidden sm:inline">{copiedText ? 'Copied' : 'Copy'}</span>
                 </button>
               )}
 
+              {showShareButton && (
+                <button
+                  onClick={() => onShare?.(file)}
+                  disabled={isSharing}
+                  className="apple-press flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors disabled:opacity-60"
+                  aria-label="Share file"
+                  title="Share"
+                >
+                  {isSharing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Share2 className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">Share</span>
+                </button>
+              )}
+
               <button
                 onClick={() => onDownload(file)}
-                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                className="apple-press flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                aria-label="Download file"
+                title="Download"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
+                <span className="hidden sm:inline">Download</span>
               </button>
 
               <button
@@ -250,6 +306,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           {/* Main Stage + Prev/Next Chevrons */}
           <div
             onClick={(e) => e.stopPropagation()}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchCancel}
             className="relative w-full max-w-5xl flex-1 min-h-0 flex items-center justify-center"
           >
             {prevFile && (
@@ -257,6 +316,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 onClick={() => onSelectFile(prevFile)}
                 className="apple-press hidden sm:flex absolute left-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
                 title={`Previous: ${prevFile.name}`}
+                aria-label="Previous file"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -270,16 +330,45 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
-                  <img
-                    src={mediaUrl}
-                    alt={file.name}
-                    onClick={() => setZoomed((z) => !z)}
-                    className={`transition-transform duration-300 ${
-                      zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
-                    }`}
-                  />
-                </div>
+                imagePreview.loading ? (
+                  <div className="h-full min-h-[240px] flex flex-col items-center justify-center gap-3 text-slate-300 px-6 text-center">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#60A5FA]" />
+                    <span className="text-xs sm:text-sm font-medium">
+                      {imagePreview.convertingHeic ? 'Converting HEIC image...' : 'Loading image preview...'}
+                    </span>
+                  </div>
+                ) : imagePreview.error || !imagePreview.src ? (
+                  <div className="h-full min-h-[240px] flex flex-col items-center justify-center gap-3 text-slate-300 px-6 text-center">
+                    <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-slate-400">
+                      <ImageIcon className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-semibold text-white">Preview unavailable</p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {imagePreview.error || 'This image could not be decoded in your browser.'}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => onDownload(file)}
+                      className="apple-press flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download file</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
+                    <img
+                      src={imagePreview.src}
+                      alt={file.name}
+                      onClick={() => setZoomed((z) => !z)}
+                      onError={imagePreview.onNativeError}
+                      className={`transition-transform duration-300 ${
+                        zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                      }`}
+                    />
+                  </div>
+                )
               )}
 
               {kind === 'video' && (
@@ -341,13 +430,50 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 onClick={() => onSelectFile(nextFile)}
                 className="apple-press hidden sm:flex absolute right-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
                 title={`Next: ${nextFile.name}`}
+                aria-label="Next file"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
             )}
           </div>
+
+          {/* Compact Mobile Navigation Bar */}
+          {previewableList.length > 1 && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex sm:hidden items-center justify-between gap-3 w-full max-w-5xl mt-3 px-1"
+            >
+              <button
+                onClick={() => prevFile && onSelectFile(prevFile)}
+                disabled={!prevFile}
+                aria-label="Previous file"
+                className="apple-press flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#121621]/90 border border-white/10 text-xs font-semibold text-white disabled:opacity-35 transition-opacity"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Prev</span>
+              </button>
+              <span className="font-mono text-xs text-slate-300 tabular-nums">
+                {currentIdx + 1} / {previewableList.length}
+              </span>
+              <button
+                onClick={() => nextFile && onSelectFile(nextFile)}
+                disabled={!nextFile}
+                aria-label="Next file"
+                className="apple-press flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#121621]/90 border border-white/10 text-xs font-semibold text-white disabled:opacity-35 transition-opacity"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </motion.div>
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === 'undefined') {
+    return modalContent;
+  }
+
+  return createPortal(modalContent, document.body);
 };
