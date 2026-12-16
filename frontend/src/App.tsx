@@ -744,7 +744,7 @@ export const App: React.FC = () => {
               onOpenQR={() => setIsQrOpen(true)}
               onRingDevice={ringDevice}
               onDropFiles={handleGlobalUpload}
-              showToast={(message) => showToast(message, 'error')}
+              showToast={showToast}
               onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
               compactStage={uiPrefs.compactStage}
               uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
@@ -892,6 +892,7 @@ export const App: React.FC = () => {
               onSendMessage={sendChatMessage}
               onRingDevice={ringDevice}
               onClearChat={clearChat}
+              onOpenQR={() => setIsQrOpen(true)}
               showToast={showToast}
               isMac={isMac}
               isAndroid={isAndroid}
@@ -916,6 +917,7 @@ export const App: React.FC = () => {
               onPingMac={pingMac}
               onSendMessage={sendChatMessage}
               onOpenChat={() => handleTabChange('chat')}
+              onOpenQR={() => setIsQrOpen(true)}
               showToast={showToast}
             />
           </motion.div>

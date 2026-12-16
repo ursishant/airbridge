@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
-import { ExternalLink, Globe } from 'lucide-react';
+import { ExternalLink, Globe, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
@@ -16,6 +16,7 @@ interface DeviceRemoteToolsProps {
   onSendMessage: (text: string) => void;
   showToast: (msg: string) => void;
   onOpenChat?: () => void;
+  onOpenQR?: () => void;
 }
 
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
@@ -24,6 +25,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onRingPhone,
   onPingMac,
   showToast,
+  onOpenQR,
 }) => {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
@@ -57,7 +59,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     }
   };
 
+  const cleanDevices = deduplicateDevices(devices);
+  const mobilePeers = cleanDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
+  const hasMobilePeer = mobilePeers.length > 0;
+
   const triggerRingPhone = () => {
+    if (!hasMobilePeer) return;
     setIsRingingLocal(true);
     onRingPhone();
     showToast('Ringing paired phones...');
@@ -69,7 +76,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     showToast(`Chime played on ${hostLabel}`);
   };
 
-  const cleanDevices = deduplicateDevices(devices);
   const displayDevices =
     cleanDevices.length > 0
       ? cleanDevices
@@ -136,29 +142,49 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </h3>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
-          <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-3 min-w-0">
-              <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: 'var(--success)' }} />
+              <M3VibrateIcon
+                className="w-5 h-5 shrink-0"
+                style={{ color: hasMobilePeer ? 'var(--success)' : 'var(--text-tertiary)' }}
+              />
               <div className="min-w-0">
                 <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                   Find Phone
                 </p>
-                <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  Ring and vibrate connected mobile devices
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                  {hasMobilePeer
+                    ? 'Ring and vibrate connected mobile devices'
+                    : 'No phone connected yet. Pair an Android or iOS device to ring it.'}
                 </p>
               </div>
             </div>
 
-            <button
-              onClick={triggerRingPhone}
-              className={`shrink-0 ${
-                isRingingLocal
-                  ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
-                  : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
-              }`}
-            >
-              {isRingingLocal ? 'Ringing...' : 'Ring'}
-            </button>
+            <div className="flex items-center gap-2 shrink-0 justify-end">
+              {!hasMobilePeer && onOpenQR && (
+                <button
+                  type="button"
+                  onClick={onOpenQR}
+                  className="ab-btn ab-btn-ghost h-9 px-3.5 text-xs shrink-0"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>Pair phone</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!hasMobilePeer}
+                onClick={triggerRingPhone}
+                className={`shrink-0 ${
+                  isRingingLocal
+                    ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
+                    : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
+                }`}
+                title={hasMobilePeer ? 'Ring connected phones' : 'Pair an Android or iOS device first'}
+              >
+                {isRingingLocal ? 'Ringing...' : 'Ring'}
+              </button>
+            </div>
           </div>
 
           <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>

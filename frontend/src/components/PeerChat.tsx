@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
@@ -17,6 +17,7 @@ interface PeerChatProps {
   onSendMessage: (text: string) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
   onClearChat?: () => void;
+  onOpenQR?: () => void;
   showToast: (msg: string) => void;
   isMac: boolean;
   isAndroid: boolean;
@@ -32,6 +33,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   onSendMessage,
   onRingDevice,
   onClearChat,
+  onOpenQR,
   showToast,
   isMac,
   isWindows = false,
@@ -52,8 +54,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) || null;
 
   const isPeerOnline = !!peerDevice;
-  const peerOs = peerDevice?.os || (isMac || isWindows ? 'Android' : hostLabel);
-  const peerDisplayName = peerDevice ? peerDevice.name : isMac || isWindows ? 'Peer Device' : `${hostLabel} Host`;
+  const peerOs = peerDevice?.os || 'Browser';
+  const peerDisplayName = peerDevice ? peerDevice.name : 'No device connected';
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -112,7 +114,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 className="w-9 h-9 rounded-xl flex items-center justify-center"
                 style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
               >
-                <DeviceOsIcon os={peerOs} className="w-5 h-5" active={isPeerOnline} />
+                {isPeerOnline ? (
+                  <DeviceOsIcon os={peerOs} className="w-5 h-5" active />
+                ) : (
+                  <M3AirDropIcon className="w-4 h-4" filled style={{ color: 'var(--text-tertiary)' }} />
+                )}
               </div>
               <span
                 className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 ${
@@ -127,7 +133,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 {peerDisplayName}
               </h3>
               <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                {isPeerOnline ? 'Online · Direct LAN' : 'Waiting for peer'}
+                {isPeerOnline ? 'Online · Direct LAN' : 'Pair a device to start chatting'}
               </p>
             </div>
           </div>
@@ -135,18 +141,26 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             {isMac || isWindows ? (
               <button
-                onClick={() => onRingDevice('android')}
+                type="button"
+                disabled={!isPeerOnline}
+                onClick={() => {
+                  if (isPeerOnline) onRingDevice('android');
+                }}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                title="Ring paired phones"
+                title={isPeerOnline ? 'Ring paired phones' : 'Connect a device first'}
               >
                 <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
                 <span className="hidden sm:inline">Ring</span>
               </button>
             ) : (
               <button
-                onClick={() => onRingDevice('mac')}
+                type="button"
+                disabled={!isPeerOnline}
+                onClick={() => {
+                  if (isPeerOnline) onRingDevice('mac');
+                }}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                title={`Ping ${hostLabel}`}
+                title={isPeerOnline ? `Ping ${hostLabel}` : 'Connect a device first'}
               >
                 <Bell className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
                 <span className="hidden sm:inline">Ping</span>
@@ -168,29 +182,58 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         {/* Messages Stream */}
         <div className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3">
           {chatMessages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
-              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} />
-              <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                Direct LAN Chat
-              </p>
-              <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                Send notes, passwords, or links directly to {peerDisplayName}.
-              </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <button
-                  onClick={() => setInputText('Hello from ' + deviceName)}
-                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            !isPeerOnline ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
+                <div
+                  className="w-11 h-11 rounded-xl flex items-center justify-center mb-3"
+                  style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                 >
-                  Say Hello
-                </button>
-                <button
-                  onClick={() => setInputText('https://')}
-                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                >
-                  Share Link
-                </button>
+                  <QrCode className="w-5 h-5" style={{ color: 'var(--text-secondary)' }} />
+                </div>
+                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  No device connected
+                </p>
+                <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                  Pair a phone or another computer on the same Wi-Fi to send notes, passwords, or links directly.
+                </p>
+                {onOpenQR && (
+                  <button
+                    type="button"
+                    onClick={onOpenQR}
+                    className="ab-btn ab-btn-primary h-9 px-4 text-xs mt-4 rounded-full"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Pair device</span>
+                  </button>
+                )}
               </div>
-            </div>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
+                <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} />
+                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Direct LAN Chat
+                </p>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                  Send notes, passwords, or links directly to {peerDisplayName}.
+                </p>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setInputText('Hello from ' + deviceName)}
+                    className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  >
+                    Say Hello
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInputText('https://')}
+                    className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  >
+                    Share Link
+                  </button>
+                </div>
+              </div>
+            )
           ) : (
             <AnimatePresence initial={false}>
               {chatMessages.map((msg, idx) => {

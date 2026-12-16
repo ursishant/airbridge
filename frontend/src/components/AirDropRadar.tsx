@@ -1,9 +1,11 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload, Clock } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, Copy, Check } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
+import { copyToClipboard } from '../utils/clipboard';
+import { serverOrigin } from '../utils/serverUrl';
 import {
   M3PhotosIcon,
   M3CameraIcon,
@@ -40,7 +42,7 @@ interface AirDropRadarProps {
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
-  showToast: (message: string) => void;
+  showToast: (message: string, type?: 'info' | 'success' | 'error') => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
   uploadsDisabled?: boolean;
@@ -49,6 +51,7 @@ interface AirDropRadarProps {
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   devices,
   myDeviceId,
+  serverInfo,
   isUploading = false,
   uploadProgress = 0,
   uploadProgressInfo = null,
@@ -56,6 +59,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   selectedTargetIds = [],
   onToggleTargetDevice,
   onClearTargetDevices,
+  onOpenQR,
   onRingDevice,
   onDropFiles,
   showToast,
@@ -65,6 +69,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [copiedLanUrl, setCopiedLanUrl] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -72,6 +77,22 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
+  const lanUrl =
+    serverInfo?.primaryIp && serverInfo?.port
+      ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
+      : serverInfo?.url || (typeof window !== 'undefined' ? serverOrigin() : '');
+
+  const handleCopyLanUrl = async () => {
+    if (!lanUrl) return;
+    const ok = await copyToClipboard(lanUrl);
+    if (ok) {
+      setCopiedLanUrl(true);
+      showToast('LAN address copied', 'success');
+      window.setTimeout(() => setCopiedLanUrl(false), 1800);
+    } else {
+      showToast('Could not copy address', 'error');
+    }
+  };
 
   const handleDeviceClick = (device: ConnectedDevice) => {
     if (device.os === 'Android' || device.os === 'iOS') {
@@ -96,7 +117,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
     }
   };
 
@@ -114,7 +135,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
     }
   };
 
@@ -299,8 +320,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         </div>
       </div>
 
-      {/* Connected Peers Strip (only shown when nearby devices are online) */}
-      {otherDevices.length > 0 && (
+      {/* Connected Peers Strip or Inline Zero-Peer Pairing Card */}
+      {otherDevices.length > 0 ? (
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="ab-kicker flex items-center gap-1.5">
@@ -365,6 +386,62 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             })}
           </div>
         </div>
+      ) : (
+        <section
+          aria-label="Pair a device"
+          className="mt-5 ab-card p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            >
+              <QrCode className="w-5 h-5" style={{ color: 'var(--text-primary)' }} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                No devices connected yet
+              </h3>
+              <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                Open this link on your phone or another laptop on the same Wi-Fi
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto justify-start md:justify-end shrink-0">
+            {lanUrl && (
+              <div
+                className="inline-flex items-center gap-2 rounded-lg px-3 h-9 max-w-full"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                <span
+                  className="text-xs font-mono tabular-nums select-all truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {lanUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyLanUrl}
+                  className="apple-press p-1 rounded transition-colors shrink-0"
+                  style={{ color: copiedLanUrl ? 'var(--success)' : 'var(--text-secondary)' }}
+                  title={copiedLanUrl ? 'Copied' : 'Copy LAN address'}
+                  aria-label="Copy LAN address"
+                >
+                  {copiedLanUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenQR}
+              className="ab-btn ab-btn-primary text-xs h-9 px-4 rounded-full shrink-0"
+            >
+              Scan QR to pair
+            </button>
+          </div>
+        </section>
       )}
     </div>
   );
