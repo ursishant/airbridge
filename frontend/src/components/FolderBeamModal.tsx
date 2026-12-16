@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, ShieldCheck } from 'lucide-react';
 import type { TraversedFile } from '../utils/folderUpload';
+import { formatByteCount } from '../utils/formatDuration';
 import { M3FolderIcon, M3AirDropIcon } from './M3Icons';
 
 export interface FolderBeamModalProps {
@@ -19,14 +20,6 @@ function formatRecipientNames(names: string[]): string {
   if (names.length === 1) return names[0];
   if (names.length === 2) return `${names[0]} and ${names[1]}`;
   return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
 export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
@@ -135,7 +128,7 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                     {files.length.toLocaleString()} files
                   </p>
                   <p className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                    {formatBytes(totalBytes)}
+                    {formatByteCount(totalBytes)}
                   </p>
                 </div>
               </div>

@@ -14,6 +14,7 @@ interface CameraRapidSnapProps {
   recipientNames?: string[];
   hostLabel?: string;
   showToast: (msg: string) => void;
+  confettiEnabled: boolean;
 }
 
 function formatRecipientList(names: string[]): string {
@@ -31,6 +32,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   recipientNames = [],
   hostLabel = 'Host',
   showToast,
+  confettiEnabled,
 }) => {
   const [photoData, setPhotoData] = useState<string | null>(null);
   const [note, setNote] = useState('');
@@ -75,12 +77,14 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       });
 
       if (res.ok) {
-        confetti({
-          particleCount: 40,
-          spread: 60,
-          origin: { y: 0.7 },
-          colors: ['#10B981', '#3B82F6', '#60A5FA'],
-        });
+        if (confettiEnabled) {
+          confetti({
+            particleCount: 40,
+            spread: 60,
+            origin: { y: 0.7 },
+            colors: ['#10B981', '#3B82F6', '#60A5FA'],
+          });
+        }
         showToast(
           hasTargets
             ? `Photo beamed privately to ${recipientSummary}`
