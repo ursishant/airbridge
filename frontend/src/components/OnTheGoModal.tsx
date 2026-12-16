@@ -19,7 +19,7 @@ interface OnTheGoModalProps {
   isMac: boolean;
 }
 
-export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
+export const OnTheGoModal: React.FC<OnTheGoModalProps> = React.memo(({
   isOpen,
   onClose,
   deferredPrompt,
@@ -257,4 +257,6 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+OnTheGoModal.displayName = 'OnTheGoModal';

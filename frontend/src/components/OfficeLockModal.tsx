@@ -12,7 +12,7 @@ interface OfficeLockModalProps {
   serverInfo?: any;
 }
 
-export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
+export const OfficeLockModal: React.FC<OfficeLockModalProps> = React.memo(({
   isOpen,
   onVerifyPin,
   showToast,
@@ -219,4 +219,6 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+OfficeLockModal.displayName = 'OfficeLockModal';

@@ -20,7 +20,7 @@ function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
-export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
+export const FolderBeamModal: React.FC<FolderBeamModalProps> = React.memo(({
   isOpen,
   folderName,
   files,
@@ -159,4 +159,6 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+FolderBeamModal.displayName = 'FolderBeamModal';

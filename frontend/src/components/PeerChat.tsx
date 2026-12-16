@@ -24,7 +24,7 @@ interface PeerChatProps {
   serverInfo?: ServerInfo | null;
 }
 
-export const PeerChat: React.FC<PeerChatProps> = ({
+export const PeerChat: React.FC<PeerChatProps> = React.memo(({
   devices,
   myDeviceId,
   deviceName,
@@ -331,4 +331,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       />
     </div>
   );
-};
+});
+
+PeerChat.displayName = 'PeerChat';

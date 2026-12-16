@@ -42,7 +42,7 @@ interface CommandPaletteModalProps {
   onDownloadFile: (file: UploadedFileItem) => void;
 }
 
-export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
+export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = React.memo(({
   isOpen,
   onClose,
   theme,
@@ -280,4 +280,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+CommandPaletteModal.displayName = 'CommandPaletteModal';

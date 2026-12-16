@@ -34,6 +34,7 @@ const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked strea
 const MAX_CONCURRENT_BATCHES = 8; // 8 concurrent file/batch workers for LAN folder uploads
 const MAX_CONCURRENT_LARGE_FILES = 3; // Pipeline 3 large files simultaneously
 const UPLOAD_IDLE_TIMEOUT_MS = 60000;
+const PROGRESS_THROTTLE_MS = 100;
 
 class UploadHttpError extends Error {
   readonly status: number;
@@ -302,10 +303,14 @@ export async function uploadFilesSmartly(
   // Fast path: Single small file (< 16MB)
   if (items.length === 1 && items[0].file.size < LARGE_FILE_THRESHOLD) {
     let loadedBytes = 0;
+    let lastEmitAt = -Infinity;
     await uploadSmallBatch(items, sender, (loaded) => {
       loadedBytes = loaded;
+      const now = performance.now();
+      if (now - lastEmitAt < PROGRESS_THROTTLE_MS) return;
+      lastEmitAt = now;
       const percent = totalBytesAll > 0 ? Math.min(99, Math.round((loadedBytes / totalBytesAll) * 100)) : 50;
-      const elapsedSecs = (performance.now() - startTime) / 1000;
+      const elapsedSecs = (now - startTime) / 1000;
       const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
       const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
       const etaSecs = bytesPerSec > 0 && totalBytesAll > loadedBytes
@@ -373,12 +378,33 @@ export async function uploadFilesSmartly(
   const failedFiles: string[] = [];
   let firstFailure = '';
   const activeBytes = new Map<string, number>();
+  let activeBytesTotal = 0;
+  let lastEmitAt = -Infinity;
 
-  const updateProgress = (key: string, extraLoaded: number, label: string, index: number) => {
-    activeBytes.set(key, extraLoaded);
-    const totalSoFar = cumulativeLoadedBytes + Array.from(activeBytes.values()).reduce((sum, bytes) => sum + bytes, 0);
+  const setActiveBytes = (key: string, bytes: number) => {
+    const safeBytes = Math.max(0, bytes);
+    const prev = activeBytes.get(key) ?? 0;
+    activeBytes.set(key, safeBytes);
+    activeBytesTotal += safeBytes - prev;
+  };
+
+  const deleteActiveBytes = (key: string) => {
+    const prev = activeBytes.get(key);
+    if (prev !== undefined) {
+      activeBytes.delete(key);
+      activeBytesTotal -= prev;
+    }
+  };
+
+  const updateProgress = (key: string, extraLoaded: number, label: string, index: number, force = false) => {
+    setActiveBytes(key, extraLoaded);
+    const now = performance.now();
+    if (!force && now - lastEmitAt < PROGRESS_THROTTLE_MS) return;
+    lastEmitAt = now;
+
+    const totalSoFar = cumulativeLoadedBytes + activeBytesTotal;
     const percent = totalBytesAll > 0 ? Math.min(99, Math.round((totalSoFar / totalBytesAll) * 100)) : 50;
-    const elapsedSecs = (performance.now() - startTime) / 1000;
+    const elapsedSecs = (now - startTime) / 1000;
     const bytesPerSec = elapsedSecs > 0.05 ? totalSoFar / elapsedSecs : 0;
     const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
     const etaSecs = bytesPerSec > 0 && totalBytesAll > totalSoFar
@@ -413,15 +439,15 @@ export async function uploadFilesSmartly(
           console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
           failedFiles.push(item.relativePath || item.file.name);
           if (!firstFailure && err instanceof Error) firstFailure = err.message;
-          activeBytes.delete(key);
+          deleteActiveBytes(key);
           completedLargeCount++;
           continue;
         }
         cumulativeLoadedBytes += (item.file.size || 0);
-        activeBytes.delete(key);
+        deleteActiveBytes(key);
         completedLargeCount++;
-        updateProgress(key, 0, item.file.name, completedLargeCount);
-        activeBytes.delete(key);
+        updateProgress(key, 0, item.file.name, completedLargeCount, true);
+        deleteActiveBytes(key);
       }
     };
 
@@ -456,7 +482,7 @@ export async function uploadFilesSmartly(
             uploaded = true;
             break;
           } catch (err) {
-            activeBytes.delete(key);
+            deleteActiveBytes(key);
             console.warn(`Batch ${id + 1} attempt ${batchAttempts} failed:`, err);
             if (!isRetryableUploadError(err) || batchAttempts >= 3) {
               if (!firstFailure && err instanceof Error) firstFailure = err.message;
@@ -472,9 +498,9 @@ export async function uploadFilesSmartly(
           continue;
         }
         cumulativeLoadedBytes += batchSize;
-        activeBytes.delete(key);
-        updateProgress(key, 0, `Batch ${id + 1} completed`, largeFiles.length + id + 1);
-        activeBytes.delete(key);
+        deleteActiveBytes(key);
+        updateProgress(key, 0, `Batch ${id + 1} completed`, largeFiles.length + id + 1, true);
+        deleteActiveBytes(key);
       }
     };
 

@@ -28,7 +28,7 @@ interface DevicePairingQRProps {
   officePin?: string;
 }
 
-export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
+export const DevicePairingQR: React.FC<DevicePairingQRProps> = React.memo(({
   isOpen,
   onClose,
   serverInfo,
@@ -228,4 +228,6 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+DevicePairingQR.displayName = 'DevicePairingQR';

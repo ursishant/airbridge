@@ -18,7 +18,7 @@ interface DeviceRemoteToolsProps {
   onOpenChat?: () => void;
 }
 
-export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
+export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = React.memo(({
   devices,
   serverInfo,
   onRingPhone,
@@ -210,4 +210,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       </div>
     </div>
   );
-};
+});
+
+DeviceRemoteTools.displayName = 'DeviceRemoteTools';

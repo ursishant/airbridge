@@ -13,7 +13,7 @@ interface CameraRapidSnapProps {
   showToast: (msg: string) => void;
 }
 
-export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
+export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = React.memo(({
   isOpen,
   onClose,
   deviceName,
@@ -191,4 +191,6 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+CameraRapidSnap.displayName = 'CameraRapidSnap';

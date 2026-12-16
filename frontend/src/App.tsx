@@ -1,5 +1,5 @@
 import { serverUrl } from './utils/serverUrl';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
@@ -33,6 +33,8 @@ import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUplo
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
+
+const EMPTY_TRAVERSED_FILES: TraversedFile[] = [];
 
 export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
@@ -286,7 +288,7 @@ export const App: React.FC = () => {
     };
   }, [deviceName]);
 
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
+  const executeUpload = useCallback(async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
@@ -370,7 +372,7 @@ export const App: React.FC = () => {
       setUploadProgressInfo(null);
       showToast(err.message || 'Transfer failed', 'error');
     }
-  };
+  }, [selectedTargetIds, deviceName, uiPrefs.confettiEnabled, showToast]);
 
   const handleGlobalUpload = async (
     items: TraversedFile[] | FileList | File[],
@@ -430,7 +432,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  const handleInstallPwa = async () => {
+  const handleInstallPwa = useCallback(async () => {
     if (!deferredPrompt) {
       showToast('Tap browser menu (⋮) -> Add to Home Screen');
       return;
@@ -441,9 +443,9 @@ export const App: React.FC = () => {
       showToast('AirBridge installed');
       setDeferredPrompt(null);
     }
-  };
+  }, [deferredPrompt, showToast]);
 
-  const cleanDevices = deduplicateDevices(devices);
+  const cleanDevices = useMemo(() => deduplicateDevices(devices), [devices]);
 
   const [vaultFilesList, setVaultFilesList] = useState<UploadedFileItem[]>([]);
 
@@ -461,13 +463,39 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [recentUploadedFiles]);
 
-  const handleTabChange = (tab: TabType) => {
+  const handleTabChange = useCallback((tab: TabType) => {
     setActiveTab(tab);
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
     } catch (e) { }
-  };
+  }, []);
+
+  const handleRecordTiming = useCallback((name: string, timing: TransferTimingRecord) => {
+    setTransferTimings((prev) => ({ ...prev, [name]: timing }));
+  }, []);
+
+  const handleOpenQr = useCallback(() => setIsQrOpen(true), []);
+  const handleCloseQr = useCallback(() => setIsQrOpen(false), []);
+  const handleOpenOnTheGo = useCallback(() => setIsOnTheGoOpen(true), []);
+  const handleCloseOnTheGo = useCallback(() => setIsOnTheGoOpen(false), []);
+  const handleOpenOfficeSecurity = useCallback(() => setIsOfficeSecurityOpen(true), []);
+  const handleCloseOfficeSecurity = useCallback(() => setIsOfficeSecurityOpen(false), []);
+  const handleOpenCameraSnap = useCallback(() => setIsCameraSnapOpen(true), []);
+  const handleCloseCameraSnap = useCallback(() => setIsCameraSnapOpen(false), []);
+  const handleOpenCommand = useCallback(() => setIsCommandOpen(true), []);
+  const handleCloseCommand = useCallback(() => setIsCommandOpen(false), []);
+  const handleCloseFolderBeam = useCallback(() => setPendingFolderUpload(null), []);
+  const handleRingAndroid = useCallback(() => ringDevice('android'), [ringDevice]);
+  const handleOpenChat = useCallback(() => handleTabChange('chat'), [handleTabChange]);
+  const handleDownloadFile = useCallback((f: UploadedFileItem) => {
+    downloadFileSafely(f.path, f.name, f.size);
+  }, []);
+  const handleConfirmFolderUpload = useCallback((selectedFiles: TraversedFile[]) => {
+    const explicitTargets = pendingFolderUpload?.targetIds;
+    setPendingFolderUpload(null);
+    executeUpload(selectedFiles, explicitTargets);
+  }, [pendingFolderUpload, executeUpload]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -535,12 +563,12 @@ export const App: React.FC = () => {
         transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
-        onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-        onOpenCommandPalette={() => setIsCommandOpen(true)}
+        onOpenQR={handleOpenQr}
+        onOpenOnTheGo={handleOpenOnTheGo}
+        onOpenSecuritySettings={handleOpenOfficeSecurity}
+        onOpenCommandPalette={handleOpenCommand}
         onUpdateName={updateDeviceName}
-        onRingPhone={() => ringDevice('android')}
+        onRingPhone={handleRingAndroid}
         onPingMac={pingHost}
         onShowToast={showToast}
       />
@@ -730,7 +758,7 @@ export const App: React.FC = () => {
               isWindows={isWindows}
               officeSecurityEnabled={officeSecurityEnabled}
               officePin={officePin}
-              onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+              onOpenSecuritySettings={handleOpenOfficeSecurity}
               deviceName={deviceName}
               isUploading={isUploading}
               uploadProgress={uploadProgress}
@@ -741,11 +769,11 @@ export const App: React.FC = () => {
                 setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
               }
               onClearTargetDevices={() => setSelectedTargetIds([])}
-              onOpenQR={() => setIsQrOpen(true)}
+              onOpenQR={handleOpenQr}
               onRingDevice={ringDevice}
               onDropFiles={handleGlobalUpload}
               showToast={(message) => showToast(message, 'error')}
-              onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
+              onOpenCameraSnap={handleOpenCameraSnap}
               compactStage={uiPrefs.compactStage}
               uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
             />
@@ -849,9 +877,7 @@ export const App: React.FC = () => {
               serverInfo={serverInfo}
               recentFiles={recentUploadedFiles}
               transferTimings={transferTimings}
-              onRecordTiming={(name, timing) =>
-                setTransferTimings((prev) => ({ ...prev, [name]: timing }))
-              }
+              onRecordTiming={handleRecordTiming}
               showToast={showToast}
             />
           </motion.div>
@@ -912,10 +938,10 @@ export const App: React.FC = () => {
               devices={cleanDevices}
               chatMessages={chatMessages}
               serverInfo={serverInfo}
-              onRingPhone={() => ringDevice('android')}
+              onRingPhone={handleRingAndroid}
               onPingMac={pingMac}
               onSendMessage={sendChatMessage}
-              onOpenChat={() => handleTabChange('chat')}
+              onOpenChat={handleOpenChat}
               showToast={showToast}
             />
           </motion.div>
@@ -925,7 +951,7 @@ export const App: React.FC = () => {
       {/* Modals */}
       <DevicePairingQR
         isOpen={isQrOpen}
-        onClose={() => setIsQrOpen(false)}
+        onClose={handleCloseQr}
         serverInfo={serverInfo}
         devices={cleanDevices}
         myDeviceId={myDeviceId}
@@ -942,7 +968,7 @@ export const App: React.FC = () => {
 
       <OfficeSecuritySettingsModal
         isOpen={isOfficeSecurityOpen}
-        onClose={() => setIsOfficeSecurityOpen(false)}
+        onClose={handleCloseOfficeSecurity}
         officeSecurityEnabled={officeSecurityEnabled}
         officePin={officePin}
         serverUrl={serverInfo?.url}
@@ -956,14 +982,14 @@ export const App: React.FC = () => {
 
       <CameraRapidSnap
         isOpen={isCameraSnapOpen}
-        onClose={() => setIsCameraSnapOpen(false)}
+        onClose={handleCloseCameraSnap}
         deviceName={deviceName}
         showToast={showToast}
       />
 
       <OnTheGoModal
         isOpen={isOnTheGoOpen}
-        onClose={() => setIsOnTheGoOpen(false)}
+        onClose={handleCloseOnTheGo}
         deferredPrompt={deferredPrompt}
         onInstallPwa={handleInstallPwa}
         isAndroid={isAndroid}
@@ -979,27 +1005,23 @@ export const App: React.FC = () => {
       <FolderBeamModal
         isOpen={!!pendingFolderUpload}
         folderName={pendingFolderUpload?.folderName || ''}
-        files={pendingFolderUpload?.files || []}
-        onConfirm={(selectedFiles) => {
-          const explicitTargets = pendingFolderUpload?.targetIds;
-          setPendingFolderUpload(null);
-          executeUpload(selectedFiles, explicitTargets);
-        }}
-        onClose={() => setPendingFolderUpload(null)}
+        files={pendingFolderUpload?.files || EMPTY_TRAVERSED_FILES}
+        onConfirm={handleConfirmFolderUpload}
+        onClose={handleCloseFolderBeam}
       />
 
       <CommandPaletteModal
         isOpen={isCommandOpen}
-        onClose={() => setIsCommandOpen(false)}
+        onClose={handleCloseCommand}
         theme={theme}
         files={vaultFilesList}
         onNavigate={handleTabChange}
         onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-        onRingPhone={() => ringDevice('android')}
+        onOpenQR={handleOpenQr}
+        onOpenSecurity={handleOpenOfficeSecurity}
+        onRingPhone={handleRingAndroid}
         onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
+        onDownloadFile={handleDownloadFile}
       />
     </div>
     </MotionConfig>

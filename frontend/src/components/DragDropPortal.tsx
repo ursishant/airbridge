@@ -7,7 +7,7 @@ interface DragDropPortalProps {
   targetCount?: number;
 }
 
-export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targetCount = 0 }) => {
+export const DragDropPortal: React.FC<DragDropPortalProps> = React.memo(({ isDragging, targetCount = 0 }) => {
   return (
     <AnimatePresence>
       {isDragging && (
@@ -69,4 +69,6 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
       )}
     </AnimatePresence>
   );
-};
+});
+
+DragDropPortal.displayName = 'DragDropPortal';

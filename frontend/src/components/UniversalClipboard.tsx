@@ -20,7 +20,7 @@ interface UniversalClipboardProps {
   showToast: (msg: string) => void;
 }
 
-export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
+export const UniversalClipboard: React.FC<UniversalClipboardProps> = React.memo(({
   items,
   onSendClipboard,
   onClearClipboard,
@@ -228,4 +228,6 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       />
     </div>
   );
-};
+});
+
+UniversalClipboard.displayName = 'UniversalClipboard';

@@ -8,7 +8,7 @@ interface RingingModalProps {
   onDismiss: () => void;
 }
 
-export const RingingModal: React.FC<RingingModalProps> = ({
+export const RingingModal: React.FC<RingingModalProps> = React.memo(({
   isOpen,
   ringSource,
   onDismiss,
@@ -60,4 +60,6 @@ export const RingingModal: React.FC<RingingModalProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});
+
+RingingModal.displayName = 'RingingModal';

@@ -72,7 +72,7 @@ const LuxuryToggle: React.FC<LuxuryToggleProps> = ({
   );
 };
 
-export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
+export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = React.memo(({
   isOpen,
   onClose,
   officeSecurityEnabled,
@@ -542,4 +542,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       )}
     </AnimatePresence>
   );
-};
+});
+
+OfficeSecuritySettingsModal.displayName = 'OfficeSecuritySettingsModal';
