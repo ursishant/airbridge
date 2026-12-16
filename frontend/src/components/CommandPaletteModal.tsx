@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
@@ -57,7 +57,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [canScrollDown, setCanScrollDown] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const updateScrollCue = useCallback(() => {
+    const el = listRef.current;
+    if (!el) {
+      setCanScrollDown(false);
+      return;
+    }
+    setCanScrollDown(el.scrollHeight - el.scrollTop - el.clientHeight > 2);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -169,6 +180,24 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    const rafId = requestAnimationFrame(() => {
+      updateScrollCue();
+    });
+    window.addEventListener('resize', updateScrollCue);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateScrollCue);
+    };
+  }, [isOpen, items, updateScrollCue]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const activeEl = listRef.current?.children[activeIndex] as HTMLElement | undefined;
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [isOpen, activeIndex]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -224,57 +253,82 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               </span>
             </div>
 
-            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
-              {items.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
-                  No commands or Vault files match &ldquo;{query}&rdquo;
-                </div>
-              ) : (
-                items.map((item, idx) => {
-                  const isActive = idx === activeIndex;
-                  return (
-                    <button
-                      key={item.id}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => {
-                        item.onSelect();
-                        onClose();
-                      }}
-                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
-                        isActive
-                          ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11]'
-                          : 'hover:bg-[#F1F5F9] dark:hover:bg-white/[0.05] text-[#0F172A] dark:text-white'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
-                          }`}
-                        >
-                          {item.icon}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate">{item.label}</p>
-                          <p
-                            className={`text-[10px] truncate ${
-                              isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
+            <div className="relative">
+              <div
+                ref={listRef}
+                onScroll={updateScrollCue}
+                className="max-h-[288px] overflow-y-auto p-2 space-y-1"
+              >
+                {items.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    No commands or Vault files match &ldquo;{query}&rdquo;
+                  </div>
+                ) : (
+                  items.map((item, idx) => {
+                    const isActive = idx === activeIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          item.onSelect();
+                          onClose();
+                        }}
+                        className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                          isActive
+                            ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11]'
+                            : 'hover:bg-[#F1F5F9] dark:hover:bg-white/[0.05] text-[#0F172A] dark:text-white'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                              isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
                             }`}
                           >
-                            {item.category} • {item.subtitle}
-                          </p>
+                            {item.icon}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate">{item.label}</p>
+                            <p
+                              className={`text-[10px] truncate ${
+                                isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
+                              }`}
+                            >
+                              {item.category} • {item.subtitle}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      {isActive ? (
-                        <CornerDownLeft className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                      ) : (
-                        <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-30" />
-                      )}
-                    </button>
-                  );
-                })
+                        {isActive ? (
+                          <CornerDownLeft className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        ) : (
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-30" />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {canScrollDown && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-7"
+                  style={{ background: 'linear-gradient(to top, var(--surface) 15%, transparent)' }}
+                />
               )}
             </div>
+
+            {items.length > 0 && (
+              <div className="flex items-center justify-between px-4 py-2 border-t border-black/[0.06] dark:border-white/[0.08] text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                <span className="font-mono">↑↓ Navigate · ↵ Select</span>
+                {canScrollDown && (
+                  <span className="font-medium text-[#0F172A]/70 dark:text-white/70">
+                    Scroll for more ↓
+                  </span>
+                )}
+              </div>
+            )}
           </motion.div>
         </motion.div>
       )}

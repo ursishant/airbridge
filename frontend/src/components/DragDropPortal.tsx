@@ -16,12 +16,9 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className="fixed inset-0 z-50 pointer-events-none flex flex-col items-center justify-center"
-          style={{ background: 'rgba(255,255,255,0.92)' }}
+          className="fixed inset-0 z-50 pointer-events-none flex flex-col items-center justify-center backdrop-blur-sm"
+          style={{ background: 'var(--drop-backdrop)' }}
         >
-          {/* Dark mode override */}
-          <style>{`.dark .ab-drop-bg { background: rgba(17,17,19,0.94) !important; }`}</style>
-          <div className="ab-drop-bg fixed inset-0 -z-10 dark:bg-[#111113]/94 backdrop-blur-sm" />
 
           {/* Concentric rings */}
           <div className="relative flex items-center justify-center">
@@ -61,7 +58,7 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
               {targetCount > 0 ? 'Release to send privately' : 'Release to send'}
             </h2>
-            <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
               Direct LAN · folder trees preserved · unlimited size
             </p>
           </div>

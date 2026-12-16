@@ -178,7 +178,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 </span>
               </div>
 
-              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-32 overflow-y-auto">
                 {devices.map((device) => {
                   const isMe = device.id === myDeviceId;
                   return (

@@ -16,6 +16,7 @@
   --accent-soft: #EFF6FF;
   --success: #10B981;
   --danger: #EF4444;
+  --drop-backdrop: rgba(255, 255, 255, 0.92);
 }
 
 .dark {
@@ -31,6 +32,7 @@
   --accent-soft: rgba(96, 165, 250, 0.08);
   --success: #34D399;
   --danger: #F87171;
+  --drop-backdrop: rgba(17, 17, 19, 0.94);
 }
 
 @layer base {
