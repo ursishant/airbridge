@@ -26,6 +26,26 @@ function getAppDataDir() {
   return path.join(xdgConfig, 'airbridge');
 }
 
+/**
+ * Normalizes a targeted file key to a canonical POSIX vault-relative path
+ * (forward slashes, no leading/trailing slash, no parent-directory traversal).
+ * Returns '' for invalid or empty paths.
+ */
+function normalizeTargetedFileKey(filePath) {
+  if (!filePath || typeof filePath !== 'string') return '';
+  const posixRaw = filePath.replace(/\\/g, '/');
+  let normalized = path.posix.normalize(posixRaw);
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === '/') start++;
+  while (end > start && normalized[end - 1] === '/') end--;
+  normalized = normalized.slice(start, end);
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+    return '';
+  }
+  return normalized;
+}
+
 class StateStore {
   constructor(options = {}) {
     this.appDataDir = options.appDataDir || getAppDataDir();
@@ -84,18 +104,29 @@ class StateStore {
   }
 
   setTargetedFile(filename, meta) {
-    if (!filename || typeof filename !== 'string') return;
-    this.targetedFiles.set(filename, meta);
+    const key = normalizeTargetedFileKey(filename);
+    if (!key) return;
+    this.targetedFiles.set(key, meta);
   }
 
   getTargetedFile(filename) {
-    if (!filename || typeof filename !== 'string') return null;
-    return this.targetedFiles.get(filename) || null;
+    const key = normalizeTargetedFileKey(filename);
+    if (!key) return null;
+    return this.targetedFiles.get(key) || null;
   }
 
   removeTargetedFile(filename) {
-    if (!filename || typeof filename !== 'string') return false;
-    return this.targetedFiles.delete(filename);
+    const key = normalizeTargetedFileKey(filename);
+    if (!key) return false;
+    let removed = this.targetedFiles.delete(key);
+    const childPrefix = `${key}/`;
+    for (const existingKey of Array.from(this.targetedFiles.keys())) {
+      if (existingKey.startsWith(childPrefix)) {
+        this.targetedFiles.delete(existingKey);
+        removed = true;
+      }
+    }
+    return removed;
   }
 
   _applyMutation(op, payload) {
@@ -146,7 +177,8 @@ class StateStore {
       }
       case 'targeted_download': {
         if (!payload || typeof payload !== 'object') return;
-        const key = typeof payload.key === 'string' ? payload.key : payload.filename;
+        const rawKey = typeof payload.key === 'string' ? payload.key : payload.filename;
+        const key = normalizeTargetedFileKey(rawKey);
         if (!key) return;
         const existing = this.targetedFiles.get(key);
         if (existing && typeof existing === 'object') {
@@ -252,9 +284,17 @@ class StateStore {
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
       if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
-        this.targetedFiles = new Map(parsed.targetedFiles);
+        this.targetedFiles = new Map();
+        for (const entry of parsed.targetedFiles) {
+          if (Array.isArray(entry) && entry.length >= 2) {
+            this.setTargetedFile(entry[0], entry[1]);
+          }
+        }
       } else if (parsed.targetedFiles && typeof parsed.targetedFiles === 'object') {
-        this.targetedFiles = new Map(Object.entries(parsed.targetedFiles));
+        this.targetedFiles = new Map();
+        for (const [rawKey, meta] of Object.entries(parsed.targetedFiles)) {
+          this.setTargetedFile(rawKey, meta);
+        }
       }
       if (parsed.officeSecurity && typeof parsed.officeSecurity === 'object') {
         this.state.officeSecurity.enabled = Boolean(parsed.officeSecurity.enabled);
@@ -337,7 +377,9 @@ class StateStore {
   }
 
   recordTargetedDownload(key, downloadCount) {
-    return this.appendMutation('targeted_download', { key, downloadCount });
+    const normalizedKey = normalizeTargetedFileKey(key);
+    if (!normalizedKey) return Promise.resolve();
+    return this.appendMutation('targeted_download', { key: normalizedKey, downloadCount });
   }
 
   _enqueueWalFlush() {
@@ -610,4 +652,5 @@ class StateStore {
 module.exports = {
   StateStore,
   getAppDataDir,
+  normalizeTargetedFileKey,
 };
