@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -22,7 +22,8 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
-import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
+import type { ServerInfo } from '../hooks/useWebSocket';
+import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
@@ -41,17 +42,14 @@ export interface TransferTimingRecord {
   speedMBs?: number;
 }
 
-interface FileItemWithFolder extends UploadedFileItem {
-  isDirectory?: boolean;
-  fileCount?: number;
-}
-
 interface FileTransferProps {
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
-  recentFiles: UploadedFileItem[];
+  files: VaultFileItem[];
+  onOptimisticRemove: (names: string | string[]) => void;
+  onRefreshFiles: () => void;
   transferTimings?: Record<string, TransferTimingRecord>;
   onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
   showToast: (msg: string) => void;
@@ -64,19 +62,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
   isWindows = false,
   serverInfo,
-  recentFiles,
+  files: allFiles,
+  onOptimisticRemove,
+  onRefreshFiles,
   transferTimings = {},
   onRecordTiming,
   showToast,
 }) => {
-  const [allFiles, setAllFiles] = useState<FileItemWithFolder[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_cached_files');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
-  });
-  const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
+  const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
   const [downloadMode, setDownloadMode] = useState<DownloadStats['mode'] | null>(null);
@@ -98,43 +91,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
 
-  const fetchFiles = async () => {
-    try {
-      const headers = getAuthHeaders();
-      const res = await fetch(serverUrl('/api/files'), { headers });
-      if (res.ok) {
-        const data = await res.json();
-        const filesList = data.files || [];
-        setAllFiles(filesList);
-        try {
-          localStorage.setItem('airbridge_cached_files', JSON.stringify(filesList));
-        } catch (e) {}
-      }
-    } catch (e) {
-      console.error('Failed to fetch files:', e);
-    }
-  };
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchFiles();
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [recentFiles]);
-
-  useEffect(() => {
-    const handleFileDeleted = (e: Event) => {
-      const customEvent = e as CustomEvent<{ filename: string }>;
-      const deletedName = customEvent.detail?.filename;
-      if (deletedName) {
-        setAllFiles((prev) => prev.filter((f) => f.name !== deletedName));
-      }
-      fetchFiles();
-    };
-    window.addEventListener('airbridge_file_deleted', handleFileDeleted);
-    return () => window.removeEventListener('airbridge_file_deleted', handleFileDeleted);
-  }, []);
-
   const executeDelete = async (filename: string) => {
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
@@ -153,14 +109,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       if (res.ok) {
         showToast(`Removed ${filename}`);
-        setAllFiles((prev) => {
-          const updated = prev.filter((f) => f.name !== filename);
-          try {
-            localStorage.setItem('airbridge_cached_files', JSON.stringify(updated));
-          } catch (e) {}
-          return updated;
-        });
-        fetchFiles();
+        onOptimisticRemove(filename);
+        onRefreshFiles();
       } else {
         const data = await res.json().catch(() => ({}));
         showToast(data.error || 'Failed to delete file');
@@ -202,9 +152,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       if (res.ok) {
         const data = await res.json();
         showToast(`Deleted ${data.deletedCount || toDelete.length} item(s)`);
-        setAllFiles((prev) => prev.filter((f) => !selectedFiles.has(f.name)));
+        onOptimisticRemove(toDelete);
         setSelectedFiles(new Set());
-        fetchFiles();
+        onRefreshFiles();
       } else {
         showToast('Failed to bulk delete items');
       }
