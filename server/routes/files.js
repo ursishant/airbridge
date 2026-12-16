@@ -83,11 +83,46 @@ function createFilesRouter(options) {
     next();
   }
 
+  function isEffectiveHostRequest(req) {
+    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    return isHostRequest(req) && !isSimulatedPeer;
+  }
+
+  function resolveVaultPath(rawTarget, { rejectRawTraversal = false, validateParentDir = false } = {}) {
+    const root = path.resolve(UPLOADS_DIR);
+    const raw = String(rawTarget === undefined || rawTarget === null ? '' : rawTarget);
+
+    if (rejectRawTraversal && (raw.includes('..') || path.isAbsolute(raw))) {
+      return { ok: false, code: 'traversal', root };
+    }
+
+    const cleanRel = rejectRawTraversal
+      ? path.normalize(raw).replace(/\\/g, '/').replace(/^\/+/, '')
+      : path.normalize(raw).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const targetPath = path.resolve(root, cleanRel);
+    const rel = path.relative(root, targetPath);
+
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === root || !targetPath.startsWith(root + path.sep)) {
+      return { ok: false, code: 'traversal', root };
+    }
+    if (!isSafeVaultPath(root, targetPath)) {
+      return { ok: false, code: 'symlink', root };
+    }
+
+    const targetDir = path.dirname(targetPath);
+    if (validateParentDir) {
+      const dirRel = path.relative(root, targetDir);
+      if (targetDir !== root && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(root + path.sep))) {
+        return { ok: false, code: 'invalid_dir', root };
+      }
+    }
+
+    return { ok: true, root, cleanRel, targetPath, targetDir };
+  }
+
   function checkUploadAllowedMiddleware(req, res, next) {
     const state = stateStore.getState();
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    const isHost = isHostRequest(req) && !isSimulatedPeer;
-    if (!isHost && state.roomSettings && state.roomSettings.allowUploads === false) {
+    if (!isEffectiveHostRequest(req) && state.roomSettings && state.roomSettings.allowUploads === false) {
       return res.status(403).json({ error: 'File uploads are disabled by the room host' });
     }
     next();
@@ -248,8 +283,7 @@ function createFilesRouter(options) {
    * Checks download limits and expiration.
    */
   function isClientPermittedForFile(req, fileKey, fallbackName = null) {
-    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    if (isHostRequest(req) && !isSimulatedPeer) {
+    if (isEffectiveHostRequest(req)) {
       return { permitted: true };
     }
 
@@ -402,27 +436,18 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'Chunk index out of bounds' });
       }
 
-      const ROOT = path.resolve(UPLOADS_DIR);
-      const rawTarget = String(relativePath || filename);
-      const cleanRel = path.normalize(rawTarget).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-      const resolvedFinalPath = path.resolve(ROOT, cleanRel);
-      const rel = path.relative(ROOT, resolvedFinalPath);
-
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
+      const resolved = resolveVaultPath(relativePath || filename, { validateParentDir: true });
+      if (!resolved.ok) {
         cleanupChunk();
+        if (resolved.code === 'symlink') {
+          return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+        }
+        if (resolved.code === 'invalid_dir') {
+          return res.status(403).json({ error: 'Access denied: Invalid directory' });
+        }
         return res.status(403).json({ error: 'Access denied: Path traversal detected' });
       }
-
-      const targetDir = path.dirname(resolvedFinalPath);
-      if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-      }
-      const dirRel = path.relative(ROOT, targetDir);
-      if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: Invalid directory' });
-      }
+      const { root: ROOT, targetPath: resolvedFinalPath, targetDir } = resolved;
 
       fs.mkdirSync(targetDir, { recursive: true });
 
@@ -668,27 +693,18 @@ function createFilesRouter(options) {
           return res.status(507).json({ error: 'Insufficient disk space on host storage' });
         }
 
-        const ROOT = path.resolve(UPLOADS_DIR);
-        const rawTarget = String(relativePath || filename);
-        const cleanRel = path.normalize(rawTarget).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-        const resolvedFinalPath = path.resolve(ROOT, cleanRel);
-        const rel = path.relative(ROOT, resolvedFinalPath);
-
-        if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
+        const resolved = resolveVaultPath(relativePath || filename, { validateParentDir: true });
+        if (!resolved.ok) {
           cleanupTempChunk();
+          if (resolved.code === 'symlink') {
+            return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
+          }
+          if (resolved.code === 'invalid_dir') {
+            return res.status(403).json({ error: 'Access denied: Invalid directory' });
+          }
           return res.status(403).json({ error: 'Access denied: Path traversal detected' });
         }
-
-        const targetDir = path.dirname(resolvedFinalPath);
-        if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-        }
-        const dirRel = path.relative(ROOT, targetDir);
-        if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
-          cleanupTempChunk();
-          return res.status(403).json({ error: 'Access denied: Invalid directory' });
-        }
+        const { root: ROOT, cleanRel, targetPath: resolvedFinalPath, targetDir } = resolved;
 
         fs.mkdirSync(targetDir, { recursive: true });
 
@@ -924,7 +940,7 @@ function createFilesRouter(options) {
 
   // List files (filters targeted files and private folders for unauthorized peers without blocking event loop)
   router.get('/files', async (req, res) => {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isHost = isEffectiveHostRequest(req);
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
     const now = Date.now();
 
@@ -991,15 +1007,11 @@ function createFilesRouter(options) {
   async function handleServeFile(req, res, { inlineSafe = false } = {}) {
     try {
       const reqPath = decodeURIComponent(req.params[0] || '');
-      const ROOT = path.resolve(UPLOADS_DIR);
-      const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-      const filePath = path.resolve(ROOT, cleanPath);
-      const rel = path.relative(ROOT, filePath);
-
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
+      const resolved = resolveVaultPath(reqPath);
+      if (!resolved.ok) {
         return res.status(403).json({ error: 'Forbidden' });
       }
-      if (!isSafeVaultPath(ROOT, filePath)) return res.status(403).json({ error: 'Forbidden' });
+      const { cleanRel: cleanPath, targetPath: filePath } = resolved;
 
       let stat;
       try {
@@ -1180,7 +1192,7 @@ function createFilesRouter(options) {
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
   async function streamZipFiltered(req, res, dirPath, downloadFilename, nativeZipArgs, nativeCwd, enforceNonEmpty = false) {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isHost = isEffectiveHostRequest(req);
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
     let { permitted, excludedCount } = (isHost || !hasTargeted)
       ? { permitted: null, excludedCount: 0 }
@@ -1267,15 +1279,13 @@ function createFilesRouter(options) {
   // Download folder as ZIP (filters targeted files per recipient)
   router.get(/^\/download-folder\/(.*)/, (req, res) => {
     const folderRelPath = decodeURIComponent(req.params[0] || '');
-    const ROOT = path.resolve(UPLOADS_DIR);
-    const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-    const folderPath = path.resolve(ROOT, cleanRel);
-    const rel = path.relative(ROOT, folderPath);
-
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
-      return res.status(403).json({ error: 'Access denied: Invalid folder path' });
+    const resolved = resolveVaultPath(folderRelPath);
+    if (!resolved.ok) {
+      return res.status(403).json({
+        error: resolved.code === 'symlink' ? 'Forbidden' : 'Access denied: Invalid folder path',
+      });
     }
-    if (!isSafeVaultPath(ROOT, folderPath)) return res.status(403).json({ error: 'Forbidden' });
+    const { targetPath: folderPath } = resolved;
 
     if (!fs.existsSync(folderPath)) {
       return res.status(404).json({ error: 'Folder not found' });
@@ -1317,15 +1327,15 @@ function createFilesRouter(options) {
       throw new Error('Invalid filename');
     }
 
-    const ROOT = path.resolve(UPLOADS_DIR);
-    const cleanTarget = path.normalize(targetName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-    const targetPath = path.resolve(ROOT, cleanTarget);
-    const rel = path.relative(ROOT, targetPath);
-
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
-      throw new Error('Access denied: cannot delete outside root uploads folder');
+    const resolved = resolveVaultPath(targetName);
+    if (!resolved.ok) {
+      throw new Error(
+        resolved.code === 'symlink'
+          ? 'Access denied: symbolic links are not allowed'
+          : 'Access denied: cannot delete outside root uploads folder'
+      );
     }
-    if (!isSafeVaultPath(ROOT, targetPath)) throw new Error('Access denied: symbolic links are not allowed');
+    const { targetPath } = resolved;
 
     if (!fs.existsSync(targetPath)) {
       return false;
@@ -1333,6 +1343,19 @@ function createFilesRouter(options) {
 
     fs.rmSync(targetPath, { recursive: true, force: true });
     return true;
+  }
+
+  function canDeleteTarget(req, targetName) {
+    if (isEffectiveHostRequest(req)) return true;
+    const resolved = resolveVaultPath(targetName);
+    if (!resolved.ok) {
+      return resolved.code === 'traversal'; // Let deleteFileOrDirectory reject traversal normally
+    }
+    const { cleanRel, targetPath } = resolved;
+    if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
+      return collectPermittedArchiveEntries(targetPath, req).excludedCount === 0;
+    }
+    return isClientPermittedForFile(req, cleanRel, path.basename(targetPath)).permitted;
   }
 
   const handleDeleteFileRequest = (req, res) => {
@@ -1350,24 +1373,7 @@ function createFilesRouter(options) {
       return res.status(400).json({ error: 'Filename is required' });
     }
 
-    const canDeleteTarget = (targetName) => {
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      if (isHostRequest(req) && !isSimulatedPeer) return true;
-      const ROOT = path.resolve(UPLOADS_DIR);
-      const cleanTarget = path.normalize(targetName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-      const targetPath = path.resolve(ROOT, cleanTarget);
-      const rel = path.relative(ROOT, targetPath);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
-        return true; // Let deleteFileOrDirectory reject traversal normally
-      }
-      if (!isSafeVaultPath(ROOT, targetPath)) return false;
-      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
-        return collectPermittedArchiveEntries(targetPath, req).excludedCount === 0;
-      }
-      return isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
-    };
-
-    if (!canDeleteTarget(filename)) {
+    if (!canDeleteTarget(req, filename)) {
       return res.status(403).json({ error: 'Forbidden: cannot delete another recipient\'s targeted file' });
     }
 
@@ -1401,25 +1407,9 @@ function createFilesRouter(options) {
     for (const name of rawFiles) {
       if (typeof name !== 'string' || !name.trim()) continue;
       const safeName = name.trim();
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      if (!isHostRequest(req) || isSimulatedPeer) {
-        const ROOT = path.resolve(UPLOADS_DIR);
-        const cleanTarget = path.normalize(safeName).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-        const targetPath = path.resolve(ROOT, cleanTarget);
-        const rel = path.relative(ROOT, targetPath);
-        if (!isSafeVaultPath(ROOT, targetPath)) {
-          errors.push({ filename: safeName, error: 'Forbidden' });
-          continue;
-        }
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath.startsWith(ROOT + path.sep) && fs.existsSync(targetPath)) {
-          const allowed = fs.statSync(targetPath).isDirectory()
-            ? collectPermittedArchiveEntries(targetPath, req).excludedCount === 0
-            : isClientPermittedForFile(req, cleanTarget, path.basename(targetPath)).permitted;
-          if (!allowed) {
-            errors.push({ filename: safeName, error: 'Forbidden' });
-            continue;
-          }
-        }
+      if (!canDeleteTarget(req, safeName)) {
+        errors.push({ filename: safeName, error: 'Forbidden' });
+        continue;
       }
       try {
         const ok = deleteFileOrDirectory(safeName);
@@ -1498,18 +1488,13 @@ function createFilesRouter(options) {
       return openPathInSystemFileManager(ROOT, true, res);
     }
 
-    if (rawFilename.includes('..') || path.isAbsolute(rawFilename)) {
-      return res.status(403).json({ error: 'Access denied: Invalid path' });
+    const resolved = resolveVaultPath(rawFilename, { rejectRawTraversal: true });
+    if (!resolved.ok) {
+      return res.status(403).json({
+        error: resolved.code === 'symlink' ? 'Forbidden' : 'Access denied: Invalid path',
+      });
     }
-
-    const cleanFilename = path.normalize(rawFilename).replace(/\\/g, '/').replace(/^\/+/, '');
-    const targetPath = path.resolve(ROOT, cleanFilename);
-    const rel = path.relative(ROOT, targetPath);
-
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
-      return res.status(403).json({ error: 'Access denied: Invalid path' });
-    }
-    if (!isSafeVaultPath(ROOT, targetPath)) return res.status(403).json({ error: 'Forbidden' });
+    const { targetPath } = resolved;
 
     if (!fs.existsSync(targetPath)) {
       return res.status(404).json({ error: 'Target path does not exist' });
