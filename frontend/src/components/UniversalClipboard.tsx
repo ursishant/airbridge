@@ -8,6 +8,7 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { parseJsonResponse } from '../utils/apiResponse';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
@@ -60,10 +61,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url }),
       });
-      if (res.ok) {
+      const result = await parseJsonResponse(res, 'Failed to trigger browser');
+      if (result.ok) {
         showToast(`Opened on ${resolvedHostLabel}`);
+      } else {
+        showToast(result.error || 'Failed to trigger browser');
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to trigger browser');
     }
   };

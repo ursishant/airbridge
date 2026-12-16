@@ -1,4 +1,3 @@
-import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -16,10 +15,13 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
-import { getDeviceId, getAuthHeaders } from '../utils/device';
+import { getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
+import { buildRawMediaUrl } from '../utils/mediaUrl';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -66,20 +68,60 @@ function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'p
   return 'unknown';
 }
 
-function buildRawMediaUrl(filePath: string): string {
-  const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
-  try {
-    const pin = localStorage.getItem('airbridge_office_pin') || '';
-    const devId = getDeviceId();
-    const params = new URLSearchParams();
-    if (pin) params.set('pin', pin);
-    if (devId) params.set('deviceId', devId);
-    const qs = params.toString();
-    return qs ? `${rawPath}?${qs}` : rawPath;
-  } catch {
-    return rawPath;
-  }
+type MediaLoadStatus = 'loading' | 'loaded' | 'error';
+
+interface MediaStateWrapperProps {
+  status: MediaLoadStatus;
+  errorMessage: string;
+  loadingLabel?: string;
+  onRetry: () => void;
+  children: React.ReactNode;
 }
+
+const MediaStateWrapper: React.FC<MediaStateWrapperProps> = ({
+  status,
+  errorMessage,
+  loadingLabel = 'Loading preview...',
+  onRetry,
+  children,
+}) => {
+  if (status === 'error') {
+    return (
+      <div
+        role="alert"
+        className="w-full h-full min-h-[260px] flex flex-col items-center justify-center gap-3 p-6 text-center"
+      >
+        <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/25 flex items-center justify-center text-rose-400">
+          <AlertCircle className="w-5 h-5" />
+        </div>
+        <div className="space-y-1 max-w-sm">
+          <p className="font-display text-sm font-semibold text-white">Preview unavailable</p>
+          <p className="text-xs text-slate-400">{errorMessage}</p>
+        </div>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="apple-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Retry</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full flex items-center justify-center">
+      {children}
+      {status === 'loading' && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[#0B0E14]/80 text-slate-300 text-xs pointer-events-none">
+          <Loader2 className="w-4 h-4 animate-spin text-[#60A5FA]" />
+          <span>{loadingLabel}</span>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   file,
@@ -94,6 +136,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState<MediaLoadStatus>('loading');
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [pdfReady, setPdfReady] = useState(false);
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
   const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
@@ -101,19 +147,35 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
 
   const kind = file ? getPreviewKind(file.name) : 'unknown';
+  const filePath = file?.path ?? '';
+  const mediaUrl = filePath ? buildRawMediaUrl(filePath, retryNonce) : '';
+
+  const handleRetry = () => {
+    setMediaStatus('loading');
+    setMediaError(null);
+    setPdfReady(false);
+    setTextError(null);
+    setRetryNonce((n) => n + 1);
+  };
 
   useEffect(() => {
     setZoomed(false);
     setCopiedText(false);
+    setRetryNonce(0);
+    setMediaStatus('loading');
+    setMediaError(null);
+    setPdfReady(false);
+  }, [file?.name, kind]);
+
+  useEffect(() => {
     setTextContent(null);
     setTextError(null);
 
-    if (!file || kind !== 'code') return;
+    if (!filePath || kind !== 'code') return;
 
     let cancelled = false;
     setTextLoading(true);
-    const rawUrl = file.path.replace('/api/files/', '/api/files-raw/');
-    fetch(serverUrl(rawUrl), { headers: getAuthHeaders() })
+    fetch(buildRawMediaUrl(filePath, retryNonce), { headers: getAuthHeaders() })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
@@ -131,7 +193,36 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [file?.name, kind]);
+  }, [filePath, kind, retryNonce]);
+
+  useEffect(() => {
+    if (!filePath || kind !== 'pdf' || !mediaUrl) return;
+    let cancelled = false;
+    setMediaStatus('loading');
+    setMediaError(null);
+    setPdfReady(false);
+
+    fetch(mediaUrl, { method: 'HEAD', headers: getAuthHeaders() })
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          setMediaStatus('error');
+          setMediaError(`Unable to load PDF preview (HTTP ${res.status})`);
+          return;
+        }
+        setPdfReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMediaStatus('error');
+          setMediaError('Unable to load PDF preview');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath, kind, mediaUrl]);
 
   useEffect(() => {
     if (!file) return;
@@ -165,8 +256,6 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       setTimeout(() => setCopiedText(false), 2000);
     }
   };
-
-  const mediaUrl = file ? buildRawMediaUrl(file.path) : '';
 
   return (
     <AnimatePresence>
@@ -270,52 +359,117 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
-                  <img
-                    src={mediaUrl}
-                    alt={file.name}
-                    onClick={() => setZoomed((z) => !z)}
-                    className={`transition-transform duration-300 ${
-                      zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
-                    }`}
-                  />
-                </div>
+                <MediaStateWrapper
+                  status={mediaStatus}
+                  errorMessage={mediaError || 'Unable to load image preview'}
+                  loadingLabel="Loading image..."
+                  onRetry={handleRetry}
+                >
+                  <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
+                    <img
+                      key={`${file.name}-${retryNonce}`}
+                      src={mediaUrl}
+                      alt={file.name}
+                      onClick={() => setZoomed((z) => !z)}
+                      onLoad={() => setMediaStatus('loaded')}
+                      onError={() => {
+                        setMediaStatus('error');
+                        setMediaError('Unable to load image preview');
+                      }}
+                      className={`transition-all duration-300 ${
+                        mediaStatus === 'loaded' ? 'opacity-100' : 'opacity-0'
+                      } ${
+                        zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                      }`}
+                    />
+                  </div>
+                </MediaStateWrapper>
               )}
 
               {kind === 'video' && (
-                <video
-                  src={mediaUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="w-full h-full max-h-[76vh] bg-black outline-none"
-                />
+                <MediaStateWrapper
+                  status={mediaStatus}
+                  errorMessage={mediaError || 'Unable to load video preview'}
+                  loadingLabel="Loading video..."
+                  onRetry={handleRetry}
+                >
+                  <video
+                    key={`${file.name}-${retryNonce}`}
+                    src={mediaUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    onLoadedMetadata={() => setMediaStatus('loaded')}
+                    onLoadedData={() => setMediaStatus('loaded')}
+                    onCanPlay={() => setMediaStatus('loaded')}
+                    onError={() => {
+                      setMediaStatus('error');
+                      setMediaError('Unable to load video preview');
+                    }}
+                    className="w-full h-full max-h-[76vh] bg-black outline-none"
+                  />
+                </MediaStateWrapper>
               )}
 
               {kind === 'audio' && (
-                <div className="w-full max-w-md p-8 text-center space-y-6">
-                  <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
-                    <div className="flex items-end gap-1.5 h-10">
-                      <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-                      <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-                      <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+                <MediaStateWrapper
+                  status={mediaStatus}
+                  errorMessage={mediaError || 'Unable to load audio preview'}
+                  loadingLabel="Loading audio..."
+                  onRetry={handleRetry}
+                >
+                  <div className="w-full max-w-md p-8 text-center space-y-6">
+                    <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
+                      <div className="flex items-end gap-1.5 h-10">
+                        <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
+                        <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
+                        <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
+                        <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+                      </div>
                     </div>
+                    <div>
+                      <h4 className="font-display text-base font-bold text-white truncate">{file.name}</h4>
+                      <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
+                    </div>
+                    <audio
+                      key={`${file.name}-${retryNonce}`}
+                      src={mediaUrl}
+                      controls
+                      autoPlay
+                      onLoadedMetadata={() => setMediaStatus('loaded')}
+                      onLoadedData={() => setMediaStatus('loaded')}
+                      onCanPlay={() => setMediaStatus('loaded')}
+                      onError={() => {
+                        setMediaStatus('error');
+                        setMediaError('Unable to load audio preview');
+                      }}
+                      className="w-full"
+                    />
                   </div>
-                  <div>
-                    <h4 className="font-display text-base font-bold text-white truncate">{file.name}</h4>
-                    <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
-                  </div>
-                  <audio src={mediaUrl} controls autoPlay className="w-full" />
-                </div>
+                </MediaStateWrapper>
               )}
 
               {kind === 'pdf' && (
-                <iframe
-                  src={mediaUrl}
-                  title={file.name}
-                  className="w-full h-[76vh] bg-white border-0"
-                />
+                <MediaStateWrapper
+                  status={mediaStatus}
+                  errorMessage={mediaError || 'Unable to load PDF preview'}
+                  loadingLabel="Loading PDF..."
+                  onRetry={handleRetry}
+                >
+                  {pdfReady && (
+                    <iframe
+                      key={`${file.name}-${retryNonce}`}
+                      src={mediaUrl}
+                      title={file.name}
+                      onLoad={() => setMediaStatus('loaded')}
+                      onError={() => {
+                        setMediaStatus('error');
+                        setMediaError('Unable to load PDF preview');
+                      }}
+                      className="w-full h-[76vh] bg-white border-0"
+                    />
+                  )}
+                </MediaStateWrapper>
               )}
 
               {kind === 'code' && (
@@ -326,8 +480,25 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                       <span>Loading file preview...</span>
                     </div>
                   ) : textError ? (
-                    <div className="h-full flex items-center justify-center text-rose-400">
-                      Preview unavailable ({textError})
+                    <div
+                      role="alert"
+                      className="h-full flex flex-col items-center justify-center gap-3 text-center font-sans"
+                    >
+                      <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/25 flex items-center justify-center text-rose-400">
+                        <AlertCircle className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="font-display text-sm font-semibold text-white">Preview unavailable</p>
+                        <p className="text-xs text-rose-400">{textError}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRetry}
+                        className="apple-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Retry</span>
+                      </button>
                     </div>
                   ) : (
                     <pre className="whitespace-pre-wrap break-words">{textContent}</pre>

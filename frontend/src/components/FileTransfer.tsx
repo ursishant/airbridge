@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -18,6 +18,8 @@ import {
   Square,
   Eye,
   FolderOpen,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
@@ -26,6 +28,8 @@ import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { buildRawMediaUrl } from '../utils/mediaUrl';
+import { parseJsonResponse } from '../utils/apiResponse';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -80,30 +84,72 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
 
-  const fetchFiles = async () => {
+  const prevRecentFilesRef = useRef<UploadedFileItem[] | null>(null);
+  const fetchRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const fetchFiles = useCallback(async () => {
+    const requestId = ++fetchRequestIdRef.current;
+    setIsLoadingFiles(true);
+    setFilesError(null);
     try {
       const headers = getAuthHeaders();
       const res = await fetch(serverUrl('/api/files'), { headers });
-      if (res.ok) {
-        const data = await res.json();
-        const filesList = data.files || [];
-        setAllFiles(filesList);
-        try {
-          localStorage.setItem('airbridge_cached_files', JSON.stringify(filesList));
-        } catch (e) {}
+      const result = await parseJsonResponse<{ files?: FileItemWithFolder[] }>(
+        res,
+        `Failed to load shared files (HTTP ${res.status})`
+      );
+      if (!isMountedRef.current || requestId !== fetchRequestIdRef.current) return;
+      if (!result.ok) {
+        setFilesError(result.error || 'Failed to load shared files');
+        return;
       }
+      const filesList = Array.isArray(result.data?.files) ? result.data.files : [];
+      setAllFiles(filesList);
+      setBrokenImages(new Set());
+      setHasLoadedOnce(true);
+      setFilesError(null);
+      try {
+        localStorage.setItem('airbridge_cached_files', JSON.stringify(filesList));
+      } catch {}
     } catch (e) {
+      if (!isMountedRef.current || requestId !== fetchRequestIdRef.current) return;
       console.error('Failed to fetch files:', e);
+      setFilesError(
+        e instanceof Error && e.message && e.message !== 'Failed to fetch'
+          ? e.message
+          : 'Unable to reach AirBridge server'
+      );
+    } finally {
+      if (isMountedRef.current && requestId === fetchRequestIdRef.current) {
+        setIsLoadingFiles(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
+    if (prevRecentFilesRef.current === null || prevRecentFilesRef.current === recentFiles) {
+      prevRecentFilesRef.current = recentFiles;
+      fetchFiles();
+      return;
+    }
+    prevRecentFilesRef.current = recentFiles;
     const timer = setTimeout(() => {
       fetchFiles();
     }, 1000);
     return () => clearTimeout(timer);
-  }, [recentFiles]);
+  }, [recentFiles, fetchFiles]);
 
   useEffect(() => {
     const handleFileDeleted = (e: Event) => {
@@ -116,7 +162,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     };
     window.addEventListener('airbridge_file_deleted', handleFileDeleted);
     return () => window.removeEventListener('airbridge_file_deleted', handleFileDeleted);
-  }, []);
+  }, [fetchFiles]);
 
   const executeDelete = async (filename: string) => {
     try {
@@ -207,11 +253,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         headers,
         body: JSON.stringify({ filename }),
       });
-      if (res.ok) {
+      const result = await parseJsonResponse(res, 'Failed to open file manager');
+      if (result.ok) {
         const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
         showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
+      } else {
+        showToast(result.error || 'Failed to open file manager');
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to open file manager');
     }
   };
@@ -309,6 +358,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
   const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
+  const canRevealOnHost = Boolean(serverInfo?.isHost) && (isMac || isWindows || serverInfo?.isWindows);
+
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')
     .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~');
@@ -322,8 +373,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             Shared Vault
           </h3>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-            {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
-            {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}
+            {isLoadingFiles && allFiles.length === 0 ? (
+              'Loading...'
+            ) : filesError && allFiles.length === 0 ? (
+              'Unavailable'
+            ) : (
+              <>
+                {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
+                {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}
+              </>
+            )}
           </span>
           <span className="hidden md:inline text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
             · {vaultPathLabel}
@@ -331,7 +390,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          {(isMac || isWindows || serverInfo?.isWindows) && (
+          {canRevealOnHost && (
             <button
               onClick={() => handleOpenInFinder()}
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
@@ -551,14 +610,132 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       )}
 
+      {/* Inline Revalidation Error Banner when cached files are displayed */}
+      {filesError && allFiles.length > 0 && (
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--danger)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" style={{ color: 'var(--danger)' }} />
+            <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+              Could not refresh vault: {filesError}
+            </span>
+          </div>
+          <button
+            onClick={() => fetchFiles()}
+            disabled={isLoadingFiles}
+            className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs shrink-0"
+          >
+            {isLoadingFiles ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
       {/* File List or Grid */}
-      {filteredFiles.length === 0 ? (
+      {isLoadingFiles && allFiles.length === 0 ? (
+        viewMode === 'table' ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading shared files"
+            className="rounded-2xl overflow-hidden divide-y"
+            style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 animate-pulse"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                  <div className="w-6 h-6 rounded-md shrink-0" style={{ background: 'var(--surface-alt)' }} />
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg shrink-0" style={{ background: 'var(--surface-alt)' }} />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div
+                      className="h-3.5 sm:h-4 rounded-md"
+                      style={{ background: 'var(--surface-alt)', width: `${52 + (idx % 3) * 14}%` }}
+                    />
+                    <div
+                      className="h-3 rounded-md"
+                      style={{ background: 'var(--surface-alt)', width: `${28 + (idx % 2) * 12}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <div className="h-8 w-16 sm:w-20 rounded-lg" style={{ background: 'var(--surface-alt)' }} />
+                  <div className="w-8 h-8 rounded-lg" style={{ background: 'var(--surface-alt)' }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div
+            aria-busy="true"
+            aria-label="Loading shared files"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+          >
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="rounded-xl p-3.5 flex flex-col justify-between animate-pulse"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                <div className="w-full h-28 mb-3 rounded-lg" style={{ background: 'var(--surface)' }} />
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-5 h-5 rounded shrink-0" style={{ background: 'var(--surface)' }} />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="h-3.5 rounded-md w-3/4" style={{ background: 'var(--surface)' }} />
+                    <div className="h-3 rounded-md w-1/2" style={{ background: 'var(--surface)' }} />
+                  </div>
+                </div>
+                <div className="mt-3 pt-2.5 flex items-center justify-between gap-2" style={{ borderTop: '1px solid var(--border)' }}>
+                  <div className="h-8 w-20 rounded-lg" style={{ background: 'var(--surface)' }} />
+                  <div className="w-8 h-8 rounded-lg" style={{ background: 'var(--surface)' }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : filesError && allFiles.length === 0 ? (
+        <div
+          role="alert"
+          className="py-10 px-4 text-center rounded-2xl flex flex-col items-center justify-center gap-2.5"
+          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+        >
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center"
+            style={{ background: 'var(--surface-alt)', color: 'var(--danger)' }}
+          >
+            <AlertCircle className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Couldn&apos;t load shared files
+            </p>
+            <p className="text-xs mt-1 max-w-md" style={{ color: 'var(--text-secondary)' }}>
+              {filesError}
+            </p>
+          </div>
+          <button
+            onClick={() => fetchFiles()}
+            disabled={isLoadingFiles}
+            className="ab-btn ab-btn-primary h-8 px-3.5 text-xs mt-1"
+          >
+            {isLoadingFiles ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : filteredFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            {searchQuery ? 'No matching files' : 'No shared files yet'}
+            {searchQuery || (hasLoadedOnce && allFiles.length > 0) ? 'No matching files' : 'No shared files yet'}
           </p>
           <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-            Drop files or folders above to transfer across devices
+            {searchQuery || (hasLoadedOnce && allFiles.length > 0)
+              ? 'Try clearing your search or switching filter tabs'
+              : 'Drop files or folders above to transfer across devices'}
           </p>
         </div>
       ) : viewMode === 'table' ? (
@@ -660,7 +837,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     </span>
                   </button>
 
-                  {(isMac || isWindows || serverInfo?.isWindows) && (
+                  {canRevealOnHost && (
                     <button
                       onClick={() => handleOpenInFinder(file.name)}
                       className="apple-press hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors"
@@ -711,7 +888,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
-                      src={serverUrl(file.path)}
+                      src={buildRawMediaUrl(file.path)}
                       alt={file.name}
                       className="w-full h-full object-cover"
                       loading="lazy"
