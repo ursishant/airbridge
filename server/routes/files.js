@@ -994,6 +994,7 @@ function createFilesRouter(options) {
 
   async function handleServeFile(req, res, { inlineSafe = false } = {}) {
     try {
+      const authCtx = resolveRequestAuthContext(req);
       const reqPath = decodeURIComponent(req.params[0] || '');
       const ROOT = path.resolve(UPLOADS_DIR);
       const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
@@ -1015,7 +1016,6 @@ function createFilesRouter(options) {
         throw err;
       }
 
-      const authCtx = resolveRequestAuthContext(req);
       const filename = path.basename(filePath);
       const access = isClientPermittedForFile(authCtx, cleanPath, filename);
       if (!access.permitted) {

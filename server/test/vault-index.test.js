@@ -15,7 +15,7 @@ process.env.NODE_ENV = 'test';
 
 const { app, stateStore } = require('../index');
 const { issueSession } = require('../middleware/auth');
-const { VaultIndex } = require('../lib/vaultIndex');
+const { VaultIndex, normalizeRelPath } = require('../lib/vaultIndex');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -297,5 +297,20 @@ describe('VaultIndex & Async Fallback Integration Tests', () => {
       fs.rmSync(protectedDir, { recursive: true, force: true });
       fs.rmSync(allowedDir, { recursive: true, force: true });
     }
+  });
+
+  it('normalizes relative paths in linear time without polynomial regex backtracking', () => {
+    assert.equal(normalizeRelPath(''), '');
+    assert.equal(normalizeRelPath(null), '');
+    assert.equal(normalizeRelPath('///'), '');
+    assert.equal(normalizeRelPath('\\folder\\sub\\file.txt\\'), 'folder/sub/file.txt');
+    assert.equal(normalizeRelPath('///a/b/c///'), 'a/b/c');
+
+    const pathological = `a${'/'.repeat(50_000)}b`;
+    const t0 = performance.now();
+    const out = normalizeRelPath(pathological);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(out, pathological);
+    assert.ok(elapsedMs < 50, `Expected linear-time normalization (<50ms), took ${elapsedMs.toFixed(2)}ms`);
   });
 });

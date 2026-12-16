@@ -8,10 +8,12 @@ const DEFAULT_RECONCILE_DEBOUNCE_MS = 100;
 const DEFAULT_RECONCILE_INTERVAL_MS = 2000;
 
 function normalizeRelPath(relPath) {
-  return String(relPath || '')
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\/+$/, '');
+  const str = String(relPath || '').replaceAll('\\', '/');
+  let start = 0;
+  let end = str.length;
+  while (start < end && str.charCodeAt(start) === 47) start++;
+  while (end > start && str.charCodeAt(end - 1) === 47) end--;
+  return str.slice(start, end);
 }
 
 class VaultIndex {
@@ -557,4 +559,5 @@ class VaultIndex {
 
 module.exports = {
   VaultIndex,
+  normalizeRelPath,
 };
