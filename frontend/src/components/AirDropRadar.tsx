@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { FolderUp, Upload, Clock } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
@@ -177,7 +177,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         {/* Upload Progress Overlay */}
         <AnimatePresence>
           {isUploading && (
-            <motion.div
+            <m.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -225,7 +225,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   )}
                 </div>
               </div>
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 

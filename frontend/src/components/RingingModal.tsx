@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { Volume2, CheckCircle } from 'lucide-react';
 
 interface RingingModalProps {
@@ -16,7 +16,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <m.div 
           key="ringing-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -24,7 +24,7 @@ export const RingingModal: React.FC<RingingModalProps> = ({
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090C12]/65 backdrop-blur-xl"
         >
-          <motion.div 
+          <m.div 
             key="ringing-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -33,13 +33,13 @@ export const RingingModal: React.FC<RingingModalProps> = ({
             className="bento-modal max-w-sm border-2 border-red-500/45 p-7 text-center"
           >
             {/* Pulsing Alert Icon */}
-            <motion.div 
+            <m.div 
               animate={{ scale: [1, 1.08, 1] }}
               transition={{ repeat: Infinity, duration: 1.2, ease: "easeInOut" }}
               className="w-20 h-20 mx-auto rounded-3xl bg-red-500/15 text-red-500 flex items-center justify-center mb-4 shadow-sm"
             >
               <Volume2 className="w-10 h-10" />
-            </motion.div>
+            </m.div>
 
             <h3 className="font-display text-2xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
               Device Alert!
@@ -55,8 +55,8 @@ export const RingingModal: React.FC<RingingModalProps> = ({
               <CheckCircle className="w-4 h-4" />
               <span>I Found It! (Stop Sound)</span>
             </button>
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

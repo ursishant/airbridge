@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { 
   X, 
   Smartphone, 
@@ -30,7 +30,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <m.div 
           key="onthego-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -39,7 +39,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div 
+          <m.div 
             key="onthego-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -112,7 +112,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             {/* Sub Tab Views */}
             <AnimatePresence mode="wait">
               {activeSubTab === 'install' && (
-                <motion.div 
+                <m.div 
                   key="install-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -183,11 +183,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <p>2. Drag it into your <strong>/Applications</strong> folder or Dock for 1-click launch anytime.</p>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
 
               {activeSubTab === 'hotspot' && (
-                <motion.div 
+                <m.div 
                   key="hotspot-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -213,11 +213,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       </div>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
 
               {activeSubTab === 'usb' && (
-                <motion.div 
+                <m.div 
                   key="usb-view"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -241,7 +241,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       <p>3. macOS instantly establishes a direct hardware network link at up to 10 Gbps speeds!</p>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
@@ -252,8 +252,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             >
               Got it
             </button>
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

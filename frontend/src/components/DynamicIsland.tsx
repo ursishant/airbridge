@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { Upload, AlertCircle, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 
 export interface ToastInfo {
@@ -58,7 +58,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
 
   return (
     <div className="fixed top-3 inset-x-0 mx-auto w-fit z-50 pointer-events-auto px-4 max-w-full">
-      <motion.div
+      <m.div
         layout
         initial={{ opacity: 0, y: -10, scale: 0.95 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -73,7 +73,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       >
         <AnimatePresence mode="wait">
           {isTransferring ? (
-            <motion.div
+            <m.div
               key="transfer"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -99,9 +99,9 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                 </span>
               )}
               <span className="font-bold font-mono tabular-nums shrink-0">{transferProgress}%</span>
-            </motion.div>
+            </m.div>
           ) : toast ? (
-            <motion.div
+            <m.div
               key={`toast-${toast.message}`}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -110,10 +110,10 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
             >
               <span style={{ color: toastColor[toast.type] }}>{toastIcon[toast.type]}</span>
               <span className="font-display font-medium truncate">{toast.message}</span>
-            </motion.div>
+            </m.div>
           ) : null}
         </AnimatePresence>
-      </motion.div>
+      </m.div>
     </div>
   );
 };

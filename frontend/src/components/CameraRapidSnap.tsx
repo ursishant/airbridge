@@ -1,8 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { RefreshCw, X, Sparkles } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { M3CameraIcon, M3SendIcon } from './M3Icons';
 import { getAuthHeaders } from '../utils/device';
 
@@ -54,11 +53,13 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       });
 
       if (res.ok) {
-        confetti({
-          particleCount: 40,
-          spread: 60,
-          origin: { y: 0.7 },
-          colors: ['#10B981', '#3B82F6', '#60A5FA'],
+        void import('canvas-confetti').then(({ default: confetti }) => {
+          confetti({
+            particleCount: 40,
+            spread: 60,
+            origin: { y: 0.7 },
+            colors: ['#10B981', '#3B82F6', '#60A5FA'],
+          });
         });
         showToast('Photo beamed straight to your Host Vault');
         setPhotoData(null);
@@ -77,7 +78,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <m.div 
           key="snap-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -86,7 +87,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div 
+          <m.div 
             key="snap-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -186,8 +187,8 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                 </p>
               </div>
             )}
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

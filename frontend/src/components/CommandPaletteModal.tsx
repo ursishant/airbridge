@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import {
   Search,
   FolderOpen,
@@ -191,7 +191,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div
+        <m.div
           key="cmdk-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -200,7 +200,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onClick={onClose}
           className="fixed inset-0 z-50 bg-[#090C12]/65 backdrop-blur-xl flex items-start justify-center pt-[14vh] px-4"
         >
-          <motion.div
+          <m.div
             key="cmdk-dialog"
             initial={{ opacity: 0, scale: 0.96, y: -8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -275,8 +275,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 })
               )}
             </div>
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

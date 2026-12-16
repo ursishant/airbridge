@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
@@ -149,7 +149,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
               {items.map((item) => {
                 const isCopied = copiedId === item.id;
                 return (
-                  <motion.div
+                  <m.div
                     key={item.id}
                     initial={{ opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -208,7 +208,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                         </button>
                       )}
                     </div>
-                  </motion.div>
+                  </m.div>
                 );
               })}
             </AnimatePresence>

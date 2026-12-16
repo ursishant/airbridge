@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import {
   X,
   Download,
@@ -171,7 +171,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   return (
     <AnimatePresence>
       {file && (
-        <motion.div
+        <m.div
           key="quicklook-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -181,7 +181,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           className="fixed inset-0 z-50 bg-black/85 backdrop-blur-2xl flex flex-col items-center justify-center p-3 sm:p-6"
         >
           {/* Top HUD Bar */}
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
@@ -245,7 +245,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Main Stage + Prev/Next Chevrons */}
           <div
@@ -262,7 +262,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
 
-            <motion.div
+            <m.div
               key={file.name}
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -334,7 +334,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   )}
                 </div>
               )}
-            </motion.div>
+            </m.div>
 
             {nextFile && (
               <button
@@ -346,7 +346,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
           </div>
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

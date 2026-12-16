@@ -1,16 +1,11 @@
 import { serverUrl } from './utils/serverUrl';
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
-import confetti from 'canvas-confetti';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { m, LazyMotion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { DevicePairingQR } from './components/DevicePairingQR';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
-import { UniversalClipboard } from './components/UniversalClipboard';
-import { DeviceRemoteTools } from './components/DeviceRemoteTools';
-import { PeerChat } from './components/PeerChat';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
@@ -19,13 +14,6 @@ import {
 } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
-import { CameraRapidSnap } from './components/CameraRapidSnap';
-import { RingingModal } from './components/RingingModal';
-import { OnTheGoModal } from './components/OnTheGoModal';
-import { OfficeLockModal } from './components/OfficeLockModal';
-import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
-import { FolderBeamModal } from './components/FolderBeamModal';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
@@ -33,6 +21,50 @@ import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUplo
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
+
+const loadMotionFeatures = () => import('./motionFeatures').then((res) => res.default);
+
+const UniversalClipboard = lazy(() =>
+  import('./components/UniversalClipboard').then((mod) => ({ default: mod.UniversalClipboard }))
+);
+const DeviceRemoteTools = lazy(() =>
+  import('./components/DeviceRemoteTools').then((mod) => ({ default: mod.DeviceRemoteTools }))
+);
+const PeerChat = lazy(() =>
+  import('./components/PeerChat').then((mod) => ({ default: mod.PeerChat }))
+);
+const DevicePairingQR = lazy(() =>
+  import('./components/DevicePairingQR').then((mod) => ({ default: mod.DevicePairingQR }))
+);
+const CameraRapidSnap = lazy(() =>
+  import('./components/CameraRapidSnap').then((mod) => ({ default: mod.CameraRapidSnap }))
+);
+const RingingModal = lazy(() =>
+  import('./components/RingingModal').then((mod) => ({ default: mod.RingingModal }))
+);
+const OnTheGoModal = lazy(() =>
+  import('./components/OnTheGoModal').then((mod) => ({ default: mod.OnTheGoModal }))
+);
+const OfficeLockModal = lazy(() =>
+  import('./components/OfficeLockModal').then((mod) => ({ default: mod.OfficeLockModal }))
+);
+const OfficeSecuritySettingsModal = lazy(() =>
+  import('./components/OfficeSecuritySettingsModal').then((mod) => ({ default: mod.OfficeSecuritySettingsModal }))
+);
+const FolderBeamModal = lazy(() =>
+  import('./components/FolderBeamModal').then((mod) => ({ default: mod.FolderBeamModal }))
+);
+const CommandPaletteModal = lazy(() =>
+  import('./components/CommandPaletteModal').then((mod) => ({ default: mod.CommandPaletteModal }))
+);
+
+const TabLoadingFallback: React.FC = () => (
+  <div className="ab-card p-6 sm:p-8 space-y-4 animate-pulse" aria-busy="true">
+    <div className="h-5 w-40 rounded-lg bg-black/[0.06] dark:bg-white/[0.08]" />
+    <div className="h-24 w-full rounded-xl bg-black/[0.04] dark:bg-white/[0.05]" />
+    <div className="h-16 w-full rounded-xl bg-black/[0.04] dark:bg-white/[0.05]" />
+  </div>
+);
 
 export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
@@ -315,11 +347,13 @@ export const App: React.FC = () => {
       setUploadProgressInfo(null);
       if ('vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
-        confetti({
-          particleCount: 40,
-          spread: 50,
-          origin: { y: 0.25 },
-          colors: ['#3B82F6', '#10B981', '#60A5FA'],
+        void import('canvas-confetti').then(({ default: confetti }) => {
+          confetti({
+            particleCount: 40,
+            spread: 50,
+            origin: { y: 0.25 },
+            colors: ['#3B82F6', '#10B981', '#60A5FA'],
+          });
         });
       }
       const hasFolder = files.some((item) => item.relativePath.includes('/'));
@@ -498,6 +532,7 @@ export const App: React.FC = () => {
 
   return (
     <MotionConfig reducedMotion="user">
+    <LazyMotion features={loadMotionFeatures} strict>
     <div
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
       style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
@@ -574,7 +609,7 @@ export const App: React.FC = () => {
           {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
             const firstReq = serverInfo.pendingApprovalRequests![0];
             return (
-              <motion.div
+              <m.div
                 key="host-approval-banner"
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -634,7 +669,7 @@ export const App: React.FC = () => {
                     <span>Deny</span>
                   </button>
                 </div>
-              </motion.div>
+              </m.div>
             );
           })()}
         </AnimatePresence>
@@ -686,7 +721,7 @@ export const App: React.FC = () => {
                   }}
                 >
                   {active && (
-                    <motion.div
+                    <m.div
                       layoutId="mobileNavPill"
                       className="absolute inset-0 rounded-xl"
                       style={{ background: 'var(--text-primary)' }}
@@ -714,7 +749,7 @@ export const App: React.FC = () => {
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
-          <motion.div
+          <m.div
             key="files"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -854,154 +889,179 @@ export const App: React.FC = () => {
               }
               showToast={showToast}
             />
-          </motion.div>
+          </m.div>
         )}
 
         {activeTab === 'clipboard' && (
-          <motion.div
+          <m.div
             key="clipboard"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <UniversalClipboard
-              items={clipboardItems}
-              onSendClipboard={sendClipboard}
-              onClearClipboard={clearClipboard}
-              isAndroid={isAndroid}
-              isMac={isMac}
-              isWindows={isWindows}
-              hostLabel={getHostLabel(serverInfo)}
-              showToast={showToast}
-            />
-          </motion.div>
+            <Suspense fallback={<TabLoadingFallback />}>
+              <UniversalClipboard
+                items={clipboardItems}
+                onSendClipboard={sendClipboard}
+                onClearClipboard={clearClipboard}
+                isAndroid={isAndroid}
+                isMac={isMac}
+                isWindows={isWindows}
+                hostLabel={getHostLabel(serverInfo)}
+                showToast={showToast}
+              />
+            </Suspense>
+          </m.div>
         )}
 
         {activeTab === 'chat' && (
-          <motion.div
+          <m.div
             key="chat"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <PeerChat
-              devices={cleanDevices}
-              myDeviceId={myDeviceId}
-              deviceName={deviceName}
-              chatMessages={chatMessages}
-              onSendMessage={sendChatMessage}
-              onRingDevice={ringDevice}
-              onClearChat={clearChat}
-              showToast={showToast}
-              isMac={isMac}
-              isAndroid={isAndroid}
-              isWindows={isWindows}
-              serverInfo={serverInfo}
-            />
-          </motion.div>
+            <Suspense fallback={<TabLoadingFallback />}>
+              <PeerChat
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                deviceName={deviceName}
+                chatMessages={chatMessages}
+                onSendMessage={sendChatMessage}
+                onRingDevice={ringDevice}
+                onClearChat={clearChat}
+                showToast={showToast}
+                isMac={isMac}
+                isAndroid={isAndroid}
+                isWindows={isWindows}
+                serverInfo={serverInfo}
+              />
+            </Suspense>
+          </m.div>
         )}
 
         {activeTab === 'tools' && (
-          <motion.div
+          <m.div
             key="tools"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <DeviceRemoteTools
-              devices={cleanDevices}
-              chatMessages={chatMessages}
-              serverInfo={serverInfo}
-              onRingPhone={() => ringDevice('android')}
-              onPingMac={pingMac}
-              onSendMessage={sendChatMessage}
-              onOpenChat={() => handleTabChange('chat')}
-              showToast={showToast}
-            />
-          </motion.div>
+            <Suspense fallback={<TabLoadingFallback />}>
+              <DeviceRemoteTools
+                devices={cleanDevices}
+                chatMessages={chatMessages}
+                serverInfo={serverInfo}
+                onRingPhone={() => ringDevice('android')}
+                onPingMac={pingMac}
+                onSendMessage={sendChatMessage}
+                onOpenChat={() => handleTabChange('chat')}
+                showToast={showToast}
+              />
+            </Suspense>
+          </m.div>
         )}
       </main>
 
       {/* Modals */}
-      <DevicePairingQR
-        isOpen={isQrOpen}
-        onClose={() => setIsQrOpen(false)}
-        serverInfo={serverInfo}
-        devices={cleanDevices}
-        myDeviceId={myDeviceId}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-      />
+      <Suspense fallback={null}>
+        {isQrOpen && (
+          <DevicePairingQR
+            isOpen={isQrOpen}
+            onClose={() => setIsQrOpen(false)}
+            serverInfo={serverInfo}
+            devices={cleanDevices}
+            myDeviceId={myDeviceId}
+            officeSecurityEnabled={officeSecurityEnabled}
+            officePin={officePin}
+          />
+        )}
 
-      <OfficeLockModal
-        isOpen={isOfficeLocked}
-        onVerifyPin={verifyAndSetOfficePin}
-        showToast={showToast}
-        serverInfo={serverInfo}
-      />
+        {isOfficeLocked && (
+          <OfficeLockModal
+            isOpen={isOfficeLocked}
+            onVerifyPin={verifyAndSetOfficePin}
+            showToast={showToast}
+            serverInfo={serverInfo}
+          />
+        )}
 
-      <OfficeSecuritySettingsModal
-        isOpen={isOfficeSecurityOpen}
-        onClose={() => setIsOfficeSecurityOpen(false)}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-        serverUrl={serverInfo?.url}
-        serverInfo={serverInfo}
-        roomSettings={roomSettings}
-        onUpdateRoomSettings={updateRoomSettings}
-        onConfigureSecurity={configureOfficeSecurity}
-        onApproveDevice={handleApproveDevice}
-        showToast={showToast}
-      />
+        {isOfficeSecurityOpen && (
+          <OfficeSecuritySettingsModal
+            isOpen={isOfficeSecurityOpen}
+            onClose={() => setIsOfficeSecurityOpen(false)}
+            officeSecurityEnabled={officeSecurityEnabled}
+            officePin={officePin}
+            serverUrl={serverInfo?.url}
+            serverInfo={serverInfo}
+            roomSettings={roomSettings}
+            onUpdateRoomSettings={updateRoomSettings}
+            onConfigureSecurity={configureOfficeSecurity}
+            onApproveDevice={handleApproveDevice}
+            showToast={showToast}
+          />
+        )}
 
-      <CameraRapidSnap
-        isOpen={isCameraSnapOpen}
-        onClose={() => setIsCameraSnapOpen(false)}
-        deviceName={deviceName}
-        showToast={showToast}
-      />
+        {isCameraSnapOpen && (
+          <CameraRapidSnap
+            isOpen={isCameraSnapOpen}
+            onClose={() => setIsCameraSnapOpen(false)}
+            deviceName={deviceName}
+            showToast={showToast}
+          />
+        )}
 
-      <OnTheGoModal
-        isOpen={isOnTheGoOpen}
-        onClose={() => setIsOnTheGoOpen(false)}
-        deferredPrompt={deferredPrompt}
-        onInstallPwa={handleInstallPwa}
-        isAndroid={isAndroid}
-        isMac={isMac}
-      />
+        {isOnTheGoOpen && (
+          <OnTheGoModal
+            isOpen={isOnTheGoOpen}
+            onClose={() => setIsOnTheGoOpen(false)}
+            deferredPrompt={deferredPrompt}
+            onInstallPwa={handleInstallPwa}
+            isAndroid={isAndroid}
+            isMac={isMac}
+          />
+        )}
 
-      <RingingModal
-        isOpen={isRinging && uiPrefs.soundEnabled}
-        ringSource={ringSource}
-        onDismiss={dismissRing}
-      />
+        {isRinging && uiPrefs.soundEnabled && (
+          <RingingModal
+            isOpen={isRinging && uiPrefs.soundEnabled}
+            ringSource={ringSource}
+            onDismiss={dismissRing}
+          />
+        )}
 
-      <FolderBeamModal
-        isOpen={!!pendingFolderUpload}
-        folderName={pendingFolderUpload?.folderName || ''}
-        files={pendingFolderUpload?.files || []}
-        onConfirm={(selectedFiles) => {
-          const explicitTargets = pendingFolderUpload?.targetIds;
-          setPendingFolderUpload(null);
-          executeUpload(selectedFiles, explicitTargets);
-        }}
-        onClose={() => setPendingFolderUpload(null)}
-      />
+        {!!pendingFolderUpload && (
+          <FolderBeamModal
+            isOpen={!!pendingFolderUpload}
+            folderName={pendingFolderUpload?.folderName || ''}
+            files={pendingFolderUpload?.files || []}
+            onConfirm={(selectedFiles) => {
+              const explicitTargets = pendingFolderUpload?.targetIds;
+              setPendingFolderUpload(null);
+              executeUpload(selectedFiles, explicitTargets);
+            }}
+            onClose={() => setPendingFolderUpload(null)}
+          />
+        )}
 
-      <CommandPaletteModal
-        isOpen={isCommandOpen}
-        onClose={() => setIsCommandOpen(false)}
-        theme={theme}
-        files={vaultFilesList}
-        onNavigate={handleTabChange}
-        onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-        onRingPhone={() => ringDevice('android')}
-        onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
-      />
+        {isCommandOpen && (
+          <CommandPaletteModal
+            isOpen={isCommandOpen}
+            onClose={() => setIsCommandOpen(false)}
+            theme={theme}
+            files={vaultFilesList}
+            onNavigate={handleTabChange}
+            onToggleTheme={toggleTheme}
+            onOpenQR={() => setIsQrOpen(true)}
+            onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+            onRingPhone={() => ringDevice('android')}
+            onPingMac={pingMac}
+            onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
+          />
+        )}
+      </Suspense>
     </div>
+    </LazyMotion>
     </MotionConfig>
   );
 };

@@ -1,6 +1,6 @@
 import { serverOrigin } from '../utils/serverUrl';
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   X, 
@@ -64,7 +64,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div 
+        <m.div 
           key="qr-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -73,7 +73,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div 
+          <m.div 
             key="qr-modal"
             initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
             animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
@@ -223,8 +223,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             >
               Done
             </button>
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

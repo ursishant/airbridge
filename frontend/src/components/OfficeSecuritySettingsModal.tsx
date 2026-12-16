@@ -1,6 +1,6 @@
 import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
@@ -55,7 +55,7 @@ const LuxuryToggle: React.FC<LuxuryToggleProps> = ({
         checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
       } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
     >
-      <motion.span
+      <m.span
         animate={{
           x: checked ? (isPressed ? 17 : 20) : 0,
           width: isPressed ? 27 : 24,
@@ -190,7 +190,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.div
+        <m.div
           key="office-security-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -199,7 +199,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <motion.div
+          <m.div
             key="office-security-modal"
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -315,7 +315,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Strict Device Approval Gate (5-people group isolation) */}
             <AnimatePresence initial={false}>
               {localEnabled && (
-                <motion.div
+                <m.div
                   key="whitelist-gate-card"
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -344,14 +344,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       ariaLabel="Toggle Host Approval Whitelist"
                     />
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* Pending Requests Section (Live Host Gate) */}
             <AnimatePresence>
               {pendingRequests.length > 0 && onApproveDevice && (
-                <motion.div
+                <m.div
                   key="pending-requests-container"
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -371,7 +371,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <div className="space-y-2">
                       <AnimatePresence mode="popLayout">
                         {pendingRequests.map((req: any) => (
-                          <motion.div
+                          <m.div
                             key={req.id}
                             layout
                             initial={{ opacity: 0, scale: 0.96, y: -4 }}
@@ -430,19 +430,19 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 <span>Deny</span>
                               </button>
                             </div>
-                          </motion.div>
+                          </m.div>
                         ))}
                       </AnimatePresence>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* Approved Devices Count */}
             <AnimatePresence>
               {localEnabled && localRequireApproval && (
-                <motion.div
+                <m.div
                   key="approved-devices-count"
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -454,14 +454,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <span>Approved Colleagues:</span>
                     <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} devices</span>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* PIN Card / Public Mode (Smooth Cross-fade) */}
             <AnimatePresence mode="wait">
               {localEnabled ? (
-                <motion.div
+                <m.div
                   key="pin-card-section"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -510,9 +510,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
                     <span>{copiedLink ? 'Link Copied to Clipboard' : 'Copy Quick Join Link (Auto-PIN)'}</span>
                   </button>
-                </motion.div>
+                </m.div>
               ) : (
-                <motion.div
+                <m.div
                   key="public-mode-section"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -527,7 +527,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   <p className="text-[11px] leading-relaxed">
                     Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
                   </p>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
@@ -537,8 +537,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
               </p>
             </div>
-          </motion.div>
-        </motion.div>
+          </m.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

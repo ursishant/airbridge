@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
   Trash2,
@@ -371,7 +371,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 title="List view"
               >
                 {viewMode === 'table' && (
-                  <motion.div
+                  <m.div
                     layoutId="vaultViewModePill"
                     className="absolute inset-0 rounded-md"
                     style={{ background: 'var(--surface)' }}
@@ -389,7 +389,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 title="Grid view"
               >
                 {viewMode === 'grid' && (
-                  <motion.div
+                  <m.div
                     layoutId="vaultViewModePill"
                     className="absolute inset-0 rounded-md"
                     style={{ background: 'var(--surface)' }}
@@ -431,7 +431,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 >
                   {tab.label}
                   {active && (
-                    <motion.div
+                    <m.div
                       layoutId="vaultFilterUnderline"
                       className="absolute bottom-0 inset-x-0 h-0.5 rounded-full"
                       style={{ background: 'var(--text-primary)' }}
@@ -462,7 +462,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {/* Contextual Bulk Action Bar */}
       <AnimatePresence>
       {selectedFiles.size > 0 && (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
@@ -496,7 +496,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <span>Delete ({selectedFiles.size})</span>
             </button>
           </div>
-        </motion.div>
+        </m.div>
       )}
       </AnimatePresence>
 
