@@ -3,19 +3,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
-import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import { Header, type TabType } from './components/Header';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { DevicePairingQR } from './components/DevicePairingQR';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import { UniversalClipboard } from './components/UniversalClipboard';
-import { DeviceRemoteTools } from './components/DeviceRemoteTools';
 import { PeerChat } from './components/PeerChat';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
   M3ChatIcon,
-  M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
@@ -23,7 +21,11 @@ import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
 import { OnTheGoModal } from './components/OnTheGoModal';
 import { OfficeLockModal } from './components/OfficeLockModal';
-import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
+import {
+  OfficeSecuritySettingsModal,
+  ACCENT_PRESETS,
+  type UiPreferences,
+} from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
@@ -74,18 +76,16 @@ export const App: React.FC = () => {
     showToast,
   } = useWebSocket();
 
-  type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
-
   const getInitialTab = (): TabType => {
     try {
       const hash = window.location.hash.replace('#', '').toLowerCase();
-      if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
+      if (hash === 'clipboard' || hash === 'chat' || hash === 'files') {
         return hash as TabType;
       }
-      if (hash === 'airdrop') return 'files';
+      if (hash === 'airdrop' || hash === 'tools') return 'files';
 
-      const saved = localStorage.getItem('airbridge_active_tab') as TabType;
-      if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
+      const saved = localStorage.getItem('airbridge_active_tab');
+      if (saved === 'clipboard' || saved === 'chat' || saved === 'files') {
         return saved;
       }
     } catch (e) { }
@@ -473,9 +473,9 @@ export const App: React.FC = () => {
     const handleHashChange = () => {
       try {
         const hash = window.location.hash.replace('#', '').toLowerCase();
-        if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
+        if (hash === 'clipboard' || hash === 'chat' || hash === 'files') {
           setActiveTab(hash as TabType);
-        } else if (hash === 'airdrop') {
+        } else if (hash === 'airdrop' || hash === 'tools') {
           setActiveTab('files');
         }
       } catch (e) { }
@@ -518,16 +518,12 @@ export const App: React.FC = () => {
         officeSecurityEnabled={officeSecurityEnabled}
         officePin={officePin}
         roomSettings={roomSettings}
-        uiPrefs={uiPrefs}
-        onUpdateUiPrefs={updateUiPrefs}
-        onUpdateRoomSettings={updateRoomSettings}
         onKickDevice={kickDevice}
         theme={theme}
         activeTab={activeTab}
         onTabChange={handleTabChange}
         chatCount={chatMessages.length}
         clipboardCount={clipboardItems.length}
-        latestClipboard={clipboardItems[0] || null}
         isTransferring={isUploading}
         transferProgress={uploadProgress}
         transferFileName={uploadProgressInfo?.currentFileName}
@@ -559,7 +555,7 @@ export const App: React.FC = () => {
                   Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
                 </h4>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
+                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Room Settings.
                 </p>
               </div>
             </div>
@@ -660,7 +656,7 @@ export const App: React.FC = () => {
         {/* Mobile Bottom Navigation */}
         <div className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none">
           <div
-            className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
+            className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-3 p-1 rounded-2xl backdrop-blur-md shadow-lg"
             style={{
               background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
               border: '1px solid var(--border)',
@@ -669,9 +665,8 @@ export const App: React.FC = () => {
             {(
               [
                 { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-                { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
+                { id: 'clipboard', label: 'Clipboard', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
                 { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-                { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
               ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
             ).map((tab) => {
               const active = activeTab === tab.id;
@@ -900,26 +895,6 @@ export const App: React.FC = () => {
             />
           </motion.div>
         )}
-
-        {activeTab === 'tools' && (
-          <motion.div
-            key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <DeviceRemoteTools
-              devices={cleanDevices}
-              chatMessages={chatMessages}
-              serverInfo={serverInfo}
-              onRingPhone={() => ringDevice('android')}
-              onPingMac={pingMac}
-              onSendMessage={sendChatMessage}
-              onOpenChat={() => handleTabChange('chat')}
-              showToast={showToast}
-            />
-          </motion.div>
-        )}
       </main>
 
       {/* Modals */}
@@ -947,10 +922,15 @@ export const App: React.FC = () => {
         officePin={officePin}
         serverUrl={serverInfo?.url}
         serverInfo={serverInfo}
+        totalOnline={Math.max(cleanDevices.length, isConnected ? 1 : 0)}
         roomSettings={roomSettings}
         onUpdateRoomSettings={updateRoomSettings}
         onConfigureSecurity={configureOfficeSecurity}
         onApproveDevice={handleApproveDevice}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        uiPrefs={uiPrefs}
+        onUpdateUiPrefs={updateUiPrefs}
         showToast={showToast}
       />
 

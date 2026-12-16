@@ -5,7 +5,6 @@ import {
   FolderOpen,
   Clipboard,
   MessageSquare,
-  Wrench,
   QrCode,
   Shield,
   Sun,
@@ -94,14 +93,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         onSelect: () => onNavigate('chat'),
       },
       {
-        id: 'nav-tools',
-        label: 'Go to Hardware & Tools',
-        subtitle: 'Device vitals, remote browser & utilities',
-        category: 'Navigation',
-        icon: <Wrench className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8]" />,
-        onSelect: () => onNavigate('tools'),
-      },
-      {
         id: 'act-qr',
         label: 'Pair Device / Scan QR Code',
         subtitle: 'Open instant pairing badge',
@@ -111,8 +102,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'act-shield',
-        label: 'Configure Office Security & Whitelist',
-        subtitle: 'Manage Room PIN & approved peers',
+        label: 'Open Room Settings & Security',
+        subtitle: 'Manage room limit, permissions, PIN & appearance',
         category: 'Actions',
         icon: <Shield className="w-4 h-4 text-[#10B981]" />,
         onSelect: onOpenSecurity,
@@ -216,7 +207,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Jump to files, security, clipboard, or tools..."
+                placeholder="Jump to files, clipboard, chat, or room settings..."
                 className="flex-1 bg-transparent text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none"
               />
               <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-[#64748B] dark:text-[#94A3B8]">
