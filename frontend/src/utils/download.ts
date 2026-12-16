@@ -1,5 +1,6 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
 import { getDeviceId, getAuthHeaders } from './device';
+import { withTransferGuard } from './transferGuard';
 
 function getStoredOfficePin(): string {
   try {
@@ -369,7 +370,9 @@ export async function downloadFileSafely(
       isSingleFileUrl
     ) {
       try {
-        const result = await downloadFileParallel(url, filename, fileSize, onProgress);
+        const result = await withTransferGuard(() =>
+          downloadFileParallel(url, filename, fileSize, onProgress)
+        );
         if (result) {
           reportDone('parallel');
           return true;
@@ -395,7 +398,9 @@ export async function downloadFileSafely(
       const handle = await (window as any).showSaveFilePicker({
         suggestedName: filename,
       });
-      const ok = await downloadParallelToDisk(url, handle, fileSize, onProgress);
+      const ok = await withTransferGuard(() =>
+        downloadParallelToDisk(url, handle, fileSize, onProgress)
+      );
       if (ok) {
         reportDone('disk');
         return true;
@@ -414,7 +419,9 @@ export async function downloadFileSafely(
     isSingleFileUrl
   ) {
     try {
-      const result = await downloadFileParallel(url, filename, fileSize, onProgress);
+      const result = await withTransferGuard(() =>
+        downloadFileParallel(url, filename, fileSize, onProgress)
+      );
       if (result) {
         reportDone('parallel');
         return true;
