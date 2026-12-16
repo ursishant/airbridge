@@ -904,18 +904,7 @@ wss.on('connection', (ws, req) => {
           };
           connectedClients.set(ws, updatedDevice);
 
-          const existingIdx = s.knownDevices.findIndex(d =>
-            d.id === persistentId || (d.ip === updatedDevice.ip && d.os === updatedDevice.os)
-          );
-          if (existingIdx >= 0) {
-            s.knownDevices[existingIdx] = { ...s.knownDevices[existingIdx], ...updatedDevice };
-          } else {
-            s.knownDevices.push(updatedDevice);
-          }
-          if (s.knownDevices.length > 10) {
-            s.knownDevices = s.knownDevices.slice(-10);
-          }
-          await stateStore.save();
+          await stateStore.recordDeviceUpdate(updatedDevice);
           broadcastDevicesList();
           break;
         }
@@ -938,8 +927,7 @@ wss.on('connection', (ws, req) => {
             isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
           };
 
-          s.clipboardHistory = [clipItem, ...s.clipboardHistory.filter(c => c.id !== clipItem.id)].slice(0, 100);
-          await stateStore.save();
+          await stateStore.recordClipboardItem(clipItem);
 
           if (!ws.isHost && text.trim()) {
             lastSyncedOsClip = text;
@@ -999,11 +987,7 @@ wss.on('connection', (ws, req) => {
             timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
           };
 
-          s.chatHistory.push(chatMsg);
-          if (s.chatHistory.length > 500) {
-            s.chatHistory = s.chatHistory.slice(-500);
-          }
-          await stateStore.save();
+          await stateStore.recordChatMessage(chatMsg);
 
           broadcast({
             type: 'chat_message',
@@ -1017,8 +1001,7 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear chat history' }));
             break;
           }
-          s.chatHistory = [];
-          await stateStore.save();
+          await stateStore.recordChatClear();
           broadcast({ type: 'chat_cleared' });
           break;
         }
@@ -1028,8 +1011,7 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear clipboard history' }));
             break;
           }
-          s.clipboardHistory = [];
-          await stateStore.save();
+          await stateStore.recordClipboardClear();
           broadcast({ type: 'clipboard_cleared' });
           break;
         }
@@ -1102,8 +1084,7 @@ if (process.env.NODE_ENV !== 'test') {
       isUrl: /^https?:\/\//i.test(text.trim()),
       isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
     };
-    s.clipboardHistory = [clipItem, ...s.clipboardHistory.filter(c => c.id !== clipItem.id)].slice(0, 100);
-    await stateStore.save();
+    await stateStore.recordClipboardItem(clipItem);
     broadcast({ type: 'clipboard_sync', payload: clipItem });
   }, 900);
   if (typeof osClipInterval.unref === 'function') osClipInterval.unref();
@@ -1208,19 +1189,38 @@ app.use((err, req, res, next) => {
 });
 
 // Graceful shutdown helper
+let isShuttingDown = false;
 function gracefulShutdown(exitCode = 1) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
   console.log('[AirBridge Server] Initiating clean shutdown...');
-  try {
-    server.close(() => {
-      console.log('[AirBridge Server] HTTP server closed.');
-      process.exit(exitCode);
-    });
-    // Force exit if close hangs
-    setTimeout(() => {
-      process.exit(exitCode);
-    }, 3000).unref();
-  } catch (_) {
+  // Force exit if close or flush hangs
+  setTimeout(() => {
     process.exit(exitCode);
+  }, 3000).unref();
+
+  const flushAndExit = () => {
+    Promise.resolve()
+      .then(() => stateStore.flush())
+      .catch((err) => {
+        console.error('[AirBridge Server] Error flushing state store during shutdown:', err && err.message ? err.message : err);
+      })
+      .finally(() => {
+        process.exit(exitCode);
+      });
+  };
+
+  try {
+    if (server.listening) {
+      server.close(() => {
+        console.log('[AirBridge Server] HTTP server closed.');
+        flushAndExit();
+      });
+    } else {
+      flushAndExit();
+    }
+  } catch (_) {
+    flushAndExit();
   }
 }
 

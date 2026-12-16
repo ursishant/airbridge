@@ -168,7 +168,11 @@ function createFilesRouter(options) {
       expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
       ranges: [[range.start, range.end]],
     });
-    stateStore.save();
+    if (typeof stateStore.recordTargetedDownload === 'function') {
+      stateStore.recordTargetedDownload(access.targetKey, targetInfo.downloadCount);
+    } else {
+      stateStore.save();
+    }
     return true;
   }
 
