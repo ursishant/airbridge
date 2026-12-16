@@ -1,4 +1,3 @@
-import { serverUrl } from './utils/serverUrl';
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { m, LazyMotion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
@@ -14,13 +13,13 @@ import {
 } from './components/M3Icons';
 import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
-import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
+import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { useVaultFiles } from './hooks/useVaultFiles';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
-import { getAuthHeaders } from './utils/device';
 
 const loadMotionFeatures = () => import('./motionFeatures').then((res) => res.default);
 
@@ -479,21 +478,11 @@ export const App: React.FC = () => {
 
   const cleanDevices = deduplicateDevices(devices);
 
-  const [vaultFilesList, setVaultFilesList] = useState<UploadedFileItem[]>([]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetch(serverUrl('/api/files'), { headers: getAuthHeaders() })
-        .then((r) => r.json())
-        .then((d) => {
-          if (d.files && Array.isArray(d.files)) {
-            setVaultFilesList(d.files);
-          }
-        })
-        .catch(() => { });
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [recentUploadedFiles]);
+  const {
+    files: vaultFilesList,
+    removeFilesOptimistically,
+    refreshFiles: refreshVaultFiles,
+  } = useVaultFiles(recentUploadedFiles);
 
   const handleTabChange = (tab: TabType) => {
     setActiveTab(tab);
@@ -882,7 +871,9 @@ export const App: React.FC = () => {
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
-              recentFiles={recentUploadedFiles}
+              files={vaultFilesList}
+              onOptimisticRemove={removeFilesOptimistically}
+              onRefreshFiles={refreshVaultFiles}
               transferTimings={transferTimings}
               onRecordTiming={(name, timing) =>
                 setTransferTimings((prev) => ({ ...prev, [name]: timing }))
@@ -908,6 +899,7 @@ export const App: React.FC = () => {
                 isMac={isMac}
                 isWindows={isWindows}
                 hostLabel={getHostLabel(serverInfo)}
+                isHost={Boolean(serverInfo?.isHost)}
                 showToast={showToast}
               />
             </Suspense>
@@ -980,6 +972,7 @@ export const App: React.FC = () => {
         {isOfficeLocked && (
           <OfficeLockModal
             isOpen={isOfficeLocked}
+            isConnected={isConnected}
             onVerifyPin={verifyAndSetOfficePin}
             showToast={showToast}
             serverInfo={serverInfo}
