@@ -21,6 +21,7 @@ import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
+import { SoundEffects } from './components/SoundEffects';
 import { OnTheGoModal } from './components/OnTheGoModal';
 import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
@@ -138,6 +139,10 @@ export const App: React.FC = () => {
     root.setProperty('--accent', theme === 'dark' ? preset.darkHex : preset.hex);
     root.setProperty('--accent-soft', preset.soft);
   }, [uiPrefs.accentColor, theme]);
+
+  useEffect(() => {
+    SoundEffects.setMuted(!uiPrefs.soundEnabled);
+  }, [uiPrefs.soundEnabled]);
 
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
@@ -313,7 +318,7 @@ export const App: React.FC = () => {
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      if ('vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
+      if (uiPrefs.soundEnabled && 'vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
         confetti({
           particleCount: 40,
@@ -959,6 +964,7 @@ export const App: React.FC = () => {
         onClose={() => setIsCameraSnapOpen(false)}
         deviceName={deviceName}
         showToast={showToast}
+        confettiEnabled={uiPrefs.confettiEnabled}
       />
 
       <OnTheGoModal
@@ -971,7 +977,7 @@ export const App: React.FC = () => {
       />
 
       <RingingModal
-        isOpen={isRinging && uiPrefs.soundEnabled}
+        isOpen={isRinging}
         ringSource={ringSource}
         onDismiss={dismissRing}
       />
