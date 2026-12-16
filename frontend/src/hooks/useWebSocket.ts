@@ -81,6 +81,23 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export type ApprovalStatus = 'idle' | 'pending' | 'denied';
+
+export interface LockoutInfo {
+  locked: boolean;
+  waitSeconds: number;
+  remainingAttempts: number | null;
+}
+
+export interface VerifyPinResult {
+  success: boolean;
+  pendingApproval?: boolean;
+  message?: string;
+  locked?: boolean;
+  waitSeconds?: number;
+  remainingAttempts?: number;
+}
+
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
   if (!Array.isArray(list)) return [];
   const map = new Map<string, ConnectedDevice>();
@@ -106,16 +123,28 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
 export function useWebSocket() {
   const [isConnected, setIsConnected] = useState(false);
 
+  // One-shot QR PIN flag captured from ?pin= on initial load
+  const pendingQrPinRef = useRef<string | null>(null);
+
   // Office Room PIN & Security states
   const [officePin, setOfficePin] = useState<string>(() => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const urlPin = urlParams.get('pin');
       if (urlPin) {
-        localStorage.setItem('airbridge_office_pin', urlPin.trim());
-        const cleanUrl = window.location.pathname + (window.location.hash || '');
+        const trimmed = urlPin.trim();
+        if (trimmed) {
+          pendingQrPinRef.current = trimmed;
+          localStorage.setItem('airbridge_office_pin', trimmed);
+        }
+        urlParams.delete('pin');
+        const remainingSearch = urlParams.toString();
+        const cleanUrl =
+          window.location.pathname +
+          (remainingSearch ? `?${remainingSearch}` : '') +
+          (window.location.hash || '');
         window.history.replaceState({}, document.title, cleanUrl);
-        return urlPin.trim();
+        return trimmed;
       }
       return localStorage.getItem('airbridge_office_pin') || '';
     } catch (e) {
@@ -125,6 +154,13 @@ export function useWebSocket() {
 
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
   const [officeSecurityEnabled, setOfficeSecurityEnabled] = useState(false);
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>('idle');
+  const [lockoutInfo, setLockoutInfo] = useState<LockoutInfo>({
+    locked: false,
+    waitSeconds: 0,
+    remainingAttempts: null,
+  });
+  const verifyAndSetOfficePinRef = useRef<((pin: string) => Promise<VerifyPinResult>) | null>(null);
   const [roomSettings, setRoomSettings] = useState<RoomSettings>({
     roomName: 'AirBridge Room',
     maxParticipants: 0,
@@ -363,6 +399,8 @@ export function useWebSocket() {
               }
               if (!isEnabled) {
                 setIsOfficeLocked(false);
+                setApprovalStatus('idle');
+                setLockoutInfo({ locked: false, waitSeconds: 0, remainingAttempts: null });
               }
               setServerInfo((prev) => prev ? {
                 ...prev,
@@ -411,6 +449,7 @@ export function useWebSocket() {
               setOfficeSecurityEnabled(secEnabled);
               if (!secEnabled || data.isHost) {
                 setIsOfficeLocked(false);
+                setApprovalStatus('idle');
               }
               if (data.isHost && data.hostToken) {
                 try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
@@ -571,11 +610,13 @@ export function useWebSocket() {
                 });
                 if (data.deviceId === myDeviceId) {
                   if (data.approved) {
+                    setApprovalStatus('idle');
                     setIsOfficeLocked(false);
                     showToast('Host Approved Access! Workspace Unlocked');
                   } else {
+                    setApprovalStatus('denied');
                     setIsOfficeLocked(true);
-                    showToast('Host Denied Access to this Workspace');
+                    showToast('Host Denied Access to this Workspace', 'error');
                   }
                 }
               }
@@ -592,8 +633,9 @@ export function useWebSocket() {
                   };
                 });
                 if (data.deviceId === myDeviceId) {
+                  setApprovalStatus('idle');
                   setIsOfficeLocked(true);
-                  showToast('Access revoked by host');
+                  showToast('Access revoked by host', 'warning');
                 }
               }
               break;
@@ -684,8 +726,20 @@ export function useWebSocket() {
             setOfficeSecurityEnabled(isSec);
             if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
               setIsOfficeLocked(true);
+              if (info.officeSecurity.isPendingApproval) {
+                setApprovalStatus('pending');
+              } else {
+                setApprovalStatus((prev) => (prev === 'pending' ? 'denied' : prev));
+              }
+              if (pendingQrPinRef.current) {
+                const qrPin = pendingQrPinRef.current;
+                pendingQrPinRef.current = null;
+                verifyAndSetOfficePinRef.current?.(qrPin);
+              }
             } else {
+              pendingQrPinRef.current = null;
               setIsOfficeLocked(false);
+              setApprovalStatus('idle');
             }
             if (info.officeSecurity.pin) {
               setOfficePin(info.officeSecurity.pin);
@@ -694,8 +748,10 @@ export function useWebSocket() {
               } catch (e) {}
             }
           } else {
+            pendingQrPinRef.current = null;
             setIsOfficeLocked(false);
             setOfficeSecurityEnabled(false);
+            setApprovalStatus('idle');
           }
         })
         .catch((e) => console.log('Info fetch error:', e));
@@ -722,8 +778,23 @@ export function useWebSocket() {
     };
   }, []);
 
+  // 1-second live lockout countdown timer
+  const isLockoutCountdownActive = lockoutInfo.locked && lockoutInfo.waitSeconds > 0;
+  useEffect(() => {
+    if (!isLockoutCountdownActive) return;
+    const timer = setInterval(() => {
+      setLockoutInfo((prev) => {
+        if (!prev.locked || prev.waitSeconds <= 1) {
+          return { locked: false, waitSeconds: 0, remainingAttempts: null };
+        }
+        return { ...prev, waitSeconds: prev.waitSeconds - 1 };
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isLockoutCountdownActive]);
+
   // Office PIN Verification
-  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
+  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<VerifyPinResult> => {
     const cleanPin = pin.trim();
     const devId = myDeviceIdRef.current || getDeviceId();
     const devName = deviceNameRef.current || getDeviceName();
@@ -745,6 +816,7 @@ export function useWebSocket() {
       const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.success) {
+        setLockoutInfo({ locked: false, waitSeconds: 0, remainingAttempts: null });
         setOfficePin(cleanPin);
         officePinRef.current = cleanPin;
         try {
@@ -752,11 +824,13 @@ export function useWebSocket() {
         } catch (e) {}
 
         if (data.pendingApproval) {
+          setApprovalStatus('pending');
           setIsOfficeLocked(true);
           showToast('Request sent! Waiting for host approval...');
           return { success: true, pendingApproval: true, message: data.message };
         }
 
+        setApprovalStatus('idle');
         setIsOfficeLocked(false);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'authenticate', pin: cleanPin, deviceId: devId }));
@@ -767,13 +841,35 @@ export function useWebSocket() {
         return { success: true, pendingApproval: false };
       }
 
-      showToast(data.error || 'Incorrect Office PIN');
-      return { success: false, message: data.error };
+      const locked = Boolean(data.locked || res.status === 429);
+      const waitSeconds = typeof data.waitSeconds === 'number' ? data.waitSeconds : (locked ? 900 : 0);
+      const remainingAttempts =
+        typeof data.remainingAttempts === 'number'
+          ? data.remainingAttempts
+          : locked
+          ? 0
+          : undefined;
+
+      setLockoutInfo({
+        locked,
+        waitSeconds,
+        remainingAttempts: remainingAttempts ?? null,
+      });
+
+      showToast(data.error || 'Incorrect Office PIN', locked ? 'error' : 'warning');
+      return {
+        success: false,
+        message: data.error,
+        locked,
+        waitSeconds,
+        remainingAttempts,
+      };
     } catch (e) {
-      showToast('PIN Verification Failed');
+      showToast('PIN Verification Failed', 'error');
       return { success: false, message: 'Connection error' };
     }
   }, [connect, showToast]);
+  verifyAndSetOfficePinRef.current = verifyAndSetOfficePin;
 
   // Office Security Configuration (Enable/Disable/Change PIN & Toggle Device Approval)
   const configureOfficeSecurity = useCallback(async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
@@ -855,6 +951,38 @@ export function useWebSocket() {
       return false;
     } catch (_) {
       showToast('Error connecting to server');
+      return false;
+    }
+  }, [showToast]);
+
+  // Host Action: Revoke an approved colleague device
+  const revokeDevice = useCallback(async (deviceId: string): Promise<boolean> => {
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const hostToken = localStorage.getItem('airbridge_host_token');
+      if (hostToken) headers['x-airbridge-host-token'] = hostToken;
+
+      const res = await fetch(serverUrl('/api/office/revoke-device'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ deviceId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setServerInfo((prev) => {
+          if (!prev) return null;
+          return {
+            ...prev,
+            approvedDevices: (prev.approvedDevices || []).filter(id => id !== deviceId),
+          };
+        });
+        showToast('Device access revoked', 'info');
+        return true;
+      }
+      showToast(data.error || 'Failed to revoke device', 'error');
+      return false;
+    } catch (_) {
+      showToast('Error connecting to server', 'error');
       return false;
     }
   }, [showToast]);
@@ -1041,8 +1169,12 @@ export function useWebSocket() {
     officePin,
     isOfficeLocked,
     officeSecurityEnabled,
+    approvalStatus,
+    setApprovalStatus,
+    lockoutInfo,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
+    revokeDevice,
     clipboardItems,
     chatMessages,
     isRinging,

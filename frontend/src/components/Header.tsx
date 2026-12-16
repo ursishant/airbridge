@@ -420,7 +420,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Right: Security + Pair + Expand Dynamic Island */}
             <div className="flex items-center gap-1.5 shrink-0">
-              {onOpenSecuritySettings && officeSecurityEnabled && (
+              {isHost && onOpenSecuritySettings && officeSecurityEnabled && (
                 <button
                   type="button"
                   onClick={onOpenSecuritySettings}
@@ -668,7 +668,7 @@ export const Header: React.FC<HeaderProps> = ({
                           </p>
                         </div>
 
-                        {onOpenSecuritySettings && (
+                        {isHost && onOpenSecuritySettings && (
                           <button
                             type="button"
                             onClick={() => {

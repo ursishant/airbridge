@@ -1,15 +1,29 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
-import { Loader2, Users, ArrowLeft } from 'lucide-react';
+import { Loader2, Users, ArrowLeft, UserX, Clock } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
+import type { ApprovalStatus, LockoutInfo, VerifyPinResult } from '../hooks/useWebSocket';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
-  onVerifyPin: (pin: string) => Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean>;
+  onVerifyPin: (pin: string) => Promise<VerifyPinResult | boolean>;
   showToast: (msg: string) => void;
   serverInfo?: any;
+  approvalStatus: ApprovalStatus;
+  onApprovalStatusChange: (status: ApprovalStatus) => void;
+  lockoutInfo: LockoutInfo;
+}
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins > 0) {
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  }
+  return `${secs}s`;
 }
 
 export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
@@ -17,26 +31,35 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   onVerifyPin,
   showToast,
   serverInfo,
+  approvalStatus,
+  onApprovalStatusChange,
+  lockoutInfo,
 }) => {
   const [pinInput, setPinInput] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [isWaitingApproval, setIsWaitingApproval] = useState(false);
+  const prevLockedRef = useRef(lockoutInfo.locked);
 
-  // Auto-detect if server already reported pending approval or if security is disabled
-  useEffect(() => {
-    if (serverInfo?.officeSecurity && !serverInfo.officeSecurity.enabled) {
-      setIsWaitingApproval(false);
-      return;
-    }
-    if (serverInfo?.officeSecurity?.isPendingApproval) {
-      setIsWaitingApproval(true);
-    }
-  }, [serverInfo?.officeSecurity?.isPendingApproval, serverInfo?.officeSecurity?.enabled]);
+  const isLocked = lockoutInfo.locked && lockoutInfo.waitSeconds > 0;
 
-  // Polling for approval resolution while waiting
+  // Clear stale lockout error when countdown expires
   useEffect(() => {
-    if (!isOpen || !isWaitingApproval) return;
+    if (prevLockedRef.current && !isLocked) {
+      setErrorMsg('');
+    }
+    prevLockedRef.current = isLocked;
+  }, [isLocked]);
+
+  // Reset approval state if office security is disabled
+  useEffect(() => {
+    if (serverInfo?.officeSecurity && !serverInfo.officeSecurity.enabled && approvalStatus !== 'idle') {
+      onApprovalStatusChange('idle');
+    }
+  }, [serverInfo?.officeSecurity?.enabled, approvalStatus, onApprovalStatusChange]);
+
+  // Polling for approval resolution strictly while waiting (pending)
+  useEffect(() => {
+    if (!isOpen || approvalStatus !== 'pending') return;
 
     let isMounted = true;
     const interval = setInterval(async () => {
@@ -45,10 +68,13 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
         const res = await fetch(serverUrl('/api/office/approval-status'), { headers });
         if (res.ok) {
           const data = await res.json();
-          if (data.approved && isMounted) {
-            setIsWaitingApproval(false);
+          if (!isMounted) return;
+          if (data.approved) {
+            onApprovalStatusChange('idle');
             showToast('Host Approved Access! Workspace Unlocked');
             window.location.reload();
+          } else if (data.pending === false) {
+            onApprovalStatusChange('denied');
           }
         }
       } catch {}
@@ -58,10 +84,12 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       isMounted = false;
       clearInterval(interval);
     };
-  }, [isOpen, isWaitingApproval, showToast]);
+  }, [isOpen, approvalStatus, onApprovalStatusChange, showToast]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLocked) return;
+
     const clean = pinInput.trim();
     if (!clean) {
       setErrorMsg('Please enter the 4-digit Room PIN');
@@ -74,14 +102,17 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     try {
       const result = await onVerifyPin(clean);
       if (typeof result === 'object' && result.pendingApproval) {
-        setIsWaitingApproval(true);
+        onApprovalStatusChange('pending');
         setErrorMsg('');
       } else if (result === true || (typeof result === 'object' && result.success)) {
-        setIsWaitingApproval(false);
+        onApprovalStatusChange('idle');
         showToast('Office Room Access Granted');
         setPinInput('');
       } else {
-        const msg = typeof result === 'object' && result.message ? result.message : 'Invalid PIN. Check the code on the host screen.';
+        const msg =
+          typeof result === 'object' && result.message
+            ? result.message
+            : 'Invalid PIN. Check the code on the host screen.';
         setErrorMsg(msg);
       }
     } catch {
@@ -110,7 +141,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             className="bento-modal max-w-sm p-6 sm:p-7"
           >
-            {isWaitingApproval ? (
+            {approvalStatus === 'pending' ? (
               /* State 2: Waiting for Host Approval */
               <div className="flex flex-col items-center text-center space-y-4">
                 <div className="relative">
@@ -143,11 +174,50 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 </div>
 
                 <button
-                  onClick={() => setIsWaitingApproval(false)}
+                  type="button"
+                  onClick={() => onApprovalStatusChange('idle')}
                   className="apple-press flex items-center justify-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white transition-colors pt-2"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Re-enter PIN</span>
+                </button>
+              </div>
+            ) : approvalStatus === 'denied' ? (
+              /* State 3: Host Denied Access */
+              <div className="flex flex-col items-center text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 flex items-center justify-center">
+                  <UserX className="w-7 h-7" />
+                </div>
+
+                <div>
+                  <h3 className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
+                    Access Request Denied
+                  </h3>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1.5 leading-relaxed">
+                    The host declined your connection request. You can re-enter the Room PIN to request access again.
+                  </p>
+                </div>
+
+                <div className="w-full p-3 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] text-left">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#64748B] dark:text-[#94A3B8]">Your Device:</span>
+                    <span className="font-semibold text-[#0F172A] dark:text-white">{getDeviceName()}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-[#64748B] dark:text-[#94A3B8] mt-1">
+                    <span>Device ID:</span>
+                    <span className="font-mono">{getDeviceId()}</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg('');
+                    onApprovalStatusChange('idle');
+                  }}
+                  className="bento-btn-primary w-full py-3 text-xs shadow-md"
+                >
+                  Re-enter PIN or Request Again
                 </button>
               </div>
             ) : (
@@ -181,29 +251,55 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                         pattern="[0-9]*"
                         maxLength={8}
                         value={pinInput}
+                        disabled={isLocked || isVerifying}
                         onChange={(e) => {
                           setPinInput(e.target.value.replace(/[^0-9]/g, ''));
                           if (errorMsg) setErrorMsg('');
                         }}
                         placeholder="Enter 4-Digit PIN"
                         autoFocus
-                        className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
+                        className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                     </div>
 
-                    {errorMsg && (
-                      <p className="text-[11px] font-semibold text-[#EF4444] text-center mt-2">
-                        {errorMsg}
-                      </p>
+                    {isLocked ? (
+                      <div
+                        role="alert"
+                        className="mt-2.5 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Too many attempts. Try again in{' '}
+                          <span className="font-mono tabular-nums">{formatCountdown(lockoutInfo.waitSeconds)}</span>
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        {errorMsg && (
+                          <p role="alert" className="text-[11px] font-semibold text-[#EF4444] text-center mt-2">
+                            {errorMsg}
+                          </p>
+                        )}
+                        {lockoutInfo.remainingAttempts !== null && lockoutInfo.remainingAttempts > 0 && (
+                          <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 text-center mt-1">
+                            {lockoutInfo.remainingAttempts}{' '}
+                            {lockoutInfo.remainingAttempts === 1 ? 'attempt' : 'attempts'} remaining
+                          </p>
+                        )}
+                      </>
                     )}
                   </div>
 
                   <button
                     type="submit"
-                    disabled={isVerifying || !pinInput}
-                    className="bento-btn-primary w-full py-3 text-xs shadow-md"
+                    disabled={isVerifying || !pinInput || isLocked}
+                    className="bento-btn-primary w-full py-3 text-xs shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {isVerifying ? 'Verifying PIN...' : 'Unlock Workspace'}
+                    {isLocked
+                      ? `Locked (${formatCountdown(lockoutInfo.waitSeconds)})`
+                      : isVerifying
+                      ? 'Verifying PIN...'
+                      : 'Unlock Workspace'}
                   </button>
                 </form>
               </>

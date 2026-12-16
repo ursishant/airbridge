@@ -32,11 +32,12 @@ interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
   theme: 'dark' | 'light';
+  isHost?: boolean;
   files: UploadedFileItem[];
   onNavigate: (tab: TabType) => void;
   onToggleTheme: () => void;
   onOpenQR: () => void;
-  onOpenSecurity: () => void;
+  onOpenSecurity?: () => void;
   onRingPhone: () => void;
   onPingMac: () => void;
   onDownloadFile: (file: UploadedFileItem) => void;
@@ -46,6 +47,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
   theme,
+  isHost = false,
   files,
   onNavigate,
   onToggleTheme,
@@ -109,14 +111,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <QrCode className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
         onSelect: onOpenQR,
       },
-      {
-        id: 'act-shield',
-        label: 'Configure Office Security & Whitelist',
-        subtitle: 'Manage Room PIN & approved peers',
-        category: 'Actions',
-        icon: <Shield className="w-4 h-4 text-[#10B981]" />,
-        onSelect: onOpenSecurity,
-      },
+      ...(isHost && onOpenSecurity
+        ? [
+            {
+              id: 'act-shield',
+              label: 'Configure Office Security & Whitelist',
+              subtitle: 'Manage Room PIN & approved peers',
+              category: 'Actions' as const,
+              icon: <Shield className="w-4 h-4 text-[#10B981]" />,
+              onSelect: onOpenSecurity,
+            },
+          ]
+        : []),
       {
         id: 'act-theme',
         label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`,
@@ -161,7 +167,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         item.subtitle.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
-  }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
+  }, [files, query, theme, isHost, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {
     setActiveIndex(0);

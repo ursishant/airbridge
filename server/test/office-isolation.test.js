@@ -168,4 +168,161 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('reports pending: false after denial, returns waitSeconds on 5th failed PIN, and revokes approved devices', async () => {
+    const { resetPinAttempts } = require('../middleware/auth');
+    testServer = http.createServer(app);
+    await new Promise((resolve) => {
+      testServer.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = testServer.address().port;
+    baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = true;
+      state.officeSecurity.pin = '7890';
+      state.officeSecurity.requireApproval = true;
+      state.approvedDevices = [];
+      state.pendingApprovalRequests = [];
+      resetPinAttempts('127.0.0.1');
+
+      // 1. Peer submits valid PIN and enters pending approval
+      const reqRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({
+          pin: '7890',
+          deviceId: 'dev_denied_peer',
+          deviceName: 'Guest Tablet',
+        }),
+      });
+      assert.equal(reqRes.status, 200);
+      const reqData = await reqRes.json();
+      assert.equal(reqData.pendingApproval, true);
+      const deniedCookie = reqRes.headers.get('set-cookie').split(';')[0];
+
+      // Confirm pending is true before denial
+      const beforeDenyRes = await fetch(`${baseUrl}/api/office/approval-status`, {
+        headers: {
+          'x-airbridge-device-id': 'dev_denied_peer',
+          'x-airbridge-simulated-peer': 'true',
+          cookie: deniedCookie,
+        },
+      });
+      const beforeDeny = await beforeDenyRes.json();
+      assert.equal(beforeDeny.approved, false);
+      assert.equal(beforeDeny.pending, true);
+
+      // 2. Host denies the pending peer
+      const denyRes = await fetch(`${baseUrl}/api/office/approve-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'dev_denied_peer',
+          approved: false,
+        }),
+      });
+      assert.equal(denyRes.status, 200);
+
+      // Polling /approval-status now returns pending: false so client exits spinner
+      const afterDenyRes = await fetch(`${baseUrl}/api/office/approval-status`, {
+        headers: {
+          'x-airbridge-device-id': 'dev_denied_peer',
+          'x-airbridge-simulated-peer': 'true',
+          cookie: deniedCookie,
+        },
+      });
+      const afterDeny = await afterDenyRes.json();
+      assert.equal(afterDeny.approved, false);
+      assert.equal(afterDeny.pending, false);
+
+      // 3. Approve a peer, then revoke it via POST /api/office/revoke-device
+      const peer2Res = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({
+          pin: '7890',
+          deviceId: 'dev_revoked_peer',
+          deviceName: 'Colleague MacBook',
+        }),
+      });
+      const peer2Cookie = peer2Res.headers.get('set-cookie').split(';')[0];
+      await fetch(`${baseUrl}/api/office/approve-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'dev_revoked_peer', approved: true }),
+      });
+      assert.ok(state.approvedDevices.includes('dev_revoked_peer'));
+
+      const revokeRes = await fetch(`${baseUrl}/api/office/revoke-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'dev_revoked_peer' }),
+      });
+      assert.equal(revokeRes.status, 200);
+      assert.equal(state.approvedDevices.includes('dev_revoked_peer'), false);
+
+      const revokedFilesRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-device-id': 'dev_revoked_peer',
+          'x-airbridge-simulated-peer': 'true',
+          cookie: peer2Cookie,
+        },
+      });
+      assert.equal(revokedFilesRes.status, 401);
+
+      // 4. Five failed PIN attempts return remainingAttempts then waitSeconds on 5th attempt (429)
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const failRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({
+            pin: '0000',
+            deviceId: 'dev_brute_peer',
+          }),
+        });
+        assert.equal(failRes.status, 401);
+        const failData = await failRes.json();
+        assert.equal(failData.remainingAttempts, 5 - attempt);
+      }
+
+      const fifthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({
+          pin: '0000',
+          deviceId: 'dev_brute_peer',
+        }),
+      });
+      assert.equal(fifthRes.status, 429);
+      const fifthData = await fifthRes.json();
+      assert.equal(fifthData.locked, true);
+      assert.equal(fifthData.remainingAttempts, 0);
+      assert.equal(typeof fifthData.waitSeconds, 'number');
+      assert.ok(fifthData.waitSeconds > 0);
+
+      // Clean up state and lockout
+      resetPinAttempts('127.0.0.1');
+      state.officeSecurity.enabled = false;
+      state.officeSecurity.requireApproval = false;
+      state.approvedDevices = [];
+      state.pendingApprovalRequests = [];
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });

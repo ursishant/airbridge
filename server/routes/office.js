@@ -34,10 +34,17 @@ function createOfficeRouter(options) {
     const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
     const session = extractVerifiedSession(req);
     const isApproved = Boolean(deviceId && approvedList.includes(deviceId) && isCurrentSession(session) && isSessionApproved(session, state));
+    const pendingList = Array.isArray(state.pendingApprovalRequests) ? state.pendingApprovalRequests : [];
+    const isPending = Boolean(
+      !isApproved &&
+      deviceId &&
+      isCurrentSession(session) &&
+      pendingList.some(r => r.id === deviceId && (!r.sessionId || r.sessionId === session.sessionId))
+    );
 
     return res.json({
       approved: isApproved,
-      pending: !isApproved,
+      pending: isPending,
       deviceId,
     });
   });
@@ -166,9 +173,13 @@ function createOfficeRouter(options) {
 
     const updatedLockout = recordFailedPinAttempt(ip);
     if (updatedLockout.failedAttempts >= 5) {
+      const waitSeconds = updatedLockout.lockedUntil
+        ? Math.max(1, Math.ceil((updatedLockout.lockedUntil - Date.now()) / 1000))
+        : 15 * 60;
       return res.status(429).json({
-        error: 'Too many PIN verification attempts. Please wait 15 minutes.',
+        error: `Too many PIN verification attempts. Please wait ${waitSeconds} seconds.`,
         locked: true,
+        waitSeconds,
         remainingAttempts: 0,
       });
     }

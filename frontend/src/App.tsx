@@ -54,9 +54,13 @@ export const App: React.FC = () => {
     officePin,
     isOfficeLocked,
     officeSecurityEnabled,
+    approvalStatus,
+    setApprovalStatus,
+    lockoutInfo,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
     handleApproveDevice,
+    revokeDevice,
     clipboardItems,
     chatMessages,
     isRinging,
@@ -537,7 +541,7 @@ export const App: React.FC = () => {
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
         onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
-        onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+        onOpenSecuritySettings={serverInfo?.isHost ? () => setIsOfficeSecurityOpen(true) : undefined}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
         onRingPhone={() => ringDevice('android')}
@@ -730,7 +734,7 @@ export const App: React.FC = () => {
               isWindows={isWindows}
               officeSecurityEnabled={officeSecurityEnabled}
               officePin={officePin}
-              onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+              onOpenSecuritySettings={serverInfo?.isHost ? () => setIsOfficeSecurityOpen(true) : undefined}
               deviceName={deviceName}
               isUploading={isUploading}
               uploadProgress={uploadProgress}
@@ -938,19 +942,24 @@ export const App: React.FC = () => {
         onVerifyPin={verifyAndSetOfficePin}
         showToast={showToast}
         serverInfo={serverInfo}
+        approvalStatus={approvalStatus}
+        onApprovalStatusChange={setApprovalStatus}
+        lockoutInfo={lockoutInfo}
       />
 
       <OfficeSecuritySettingsModal
-        isOpen={isOfficeSecurityOpen}
+        isOpen={Boolean(serverInfo?.isHost) && isOfficeSecurityOpen}
         onClose={() => setIsOfficeSecurityOpen(false)}
         officeSecurityEnabled={officeSecurityEnabled}
         officePin={officePin}
         serverUrl={serverInfo?.url}
         serverInfo={serverInfo}
+        devices={cleanDevices}
         roomSettings={roomSettings}
         onUpdateRoomSettings={updateRoomSettings}
         onConfigureSecurity={configureOfficeSecurity}
         onApproveDevice={handleApproveDevice}
+        onRevokeDevice={revokeDevice}
         showToast={showToast}
       />
 
@@ -992,11 +1001,12 @@ export const App: React.FC = () => {
         isOpen={isCommandOpen}
         onClose={() => setIsCommandOpen(false)}
         theme={theme}
+        isHost={Boolean(serverInfo?.isHost)}
         files={vaultFilesList}
         onNavigate={handleTabChange}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+        onOpenSecurity={serverInfo?.isHost ? () => setIsOfficeSecurityOpen(true) : undefined}
         onRingPhone={() => ringDevice('android')}
         onPingMac={pingMac}
         onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
