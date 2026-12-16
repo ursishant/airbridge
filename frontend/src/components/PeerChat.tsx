@@ -22,6 +22,8 @@ interface PeerChatProps {
   isAndroid: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
+  initialDraft?: string;
+  onConsumeDraft?: () => void;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = ({
@@ -36,11 +38,20 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   isMac,
   isWindows = false,
   serverInfo,
+  initialDraft,
+  onConsumeDraft,
 }) => {
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setInputText(initialDraft);
+      onConsumeDraft?.();
+    }
+  }, [initialDraft, onConsumeDraft]);
 
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
 

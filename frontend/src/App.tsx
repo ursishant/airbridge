@@ -33,6 +33,11 @@ import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUplo
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
+import {
+  consumeStagedShares,
+  formatSharedText,
+  readAndClearShareQueryParams,
+} from './utils/shareTarget';
 
 export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
@@ -53,6 +58,7 @@ export const App: React.FC = () => {
     isWindows,
     officePin,
     isOfficeLocked,
+    isAuthenticated,
     officeSecurityEnabled,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
@@ -169,6 +175,11 @@ export const App: React.FC = () => {
     }
   });
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
+  const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
+  const [sharedChatDraft, setSharedChatDraft] = useState('');
+  const [initialShareState] = useState(() => readAndClearShareQueryParams());
+  const isConsumingShareRef = useRef(false);
+  const executeUploadRef = useRef<((files: TraversedFile[], explicitTargetIds?: string[]) => Promise<void>) | null>(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -372,6 +383,10 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    executeUploadRef.current = executeUpload;
+  });
+
   const handleGlobalUpload = async (
     items: TraversedFile[] | FileList | File[],
     isFromInput = false,
@@ -493,6 +508,82 @@ export const App: React.FC = () => {
       localStorage.setItem('airbridge_active_tab', activeTab);
     } catch (e) { }
   }, [activeTab]);
+
+  // Handle share_error query parameter on initial load
+  useEffect(() => {
+    if (initialShareState.shareError === 'storage_failed') {
+      showToast(
+        'Could not stage shared content (browser storage full or unavailable). Select files directly inside AirBridge.',
+        'error'
+      );
+    }
+  }, [initialShareState.shareError, showToast]);
+
+  // Notify user if they shared content while Office PIN lock is active
+  useEffect(() => {
+    if (initialShareState.shareTarget && isOfficeLocked) {
+      showToast('Enter Room PIN to complete your share', 'info');
+    }
+  }, [initialShareState.shareTarget, isOfficeLocked, showToast]);
+
+  // Consume staged IndexedDB share target payloads once the session is authenticated
+  useEffect(() => {
+    if (!isAuthenticated || isOfficeLocked || isConsumingShareRef.current) return;
+
+    isConsumingShareRef.current = true;
+
+    consumeStagedShares()
+      .then(async (records) => {
+        if (records.length === 0) return;
+
+        const stagedFiles: TraversedFile[] = [];
+        const textSnippets: string[] = [];
+
+        for (const rec of records) {
+          if (Array.isArray(rec.files) && rec.files.length > 0) {
+            for (const f of rec.files) {
+              if (f instanceof File) {
+                stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
+              }
+            }
+          }
+          const formatted = formatSharedText({
+            title: rec.title,
+            text: rec.text,
+            url: rec.url,
+          });
+          if (formatted) {
+            textSnippets.push(formatted);
+          }
+        }
+
+        if (textSnippets.length > 0) {
+          const combinedText = textSnippets.join('\n\n');
+          const canUseClipboard = Boolean(serverInfo?.isHost || roomSettings.allowClipboard !== false);
+          if (canUseClipboard) {
+            setSharedClipboardDraft(combinedText);
+            if (stagedFiles.length === 0) {
+              handleTabChange('clipboard');
+              showToast('Shared content ready to sync', 'info');
+            }
+          } else {
+            setSharedChatDraft(combinedText);
+            if (stagedFiles.length === 0) {
+              handleTabChange('chat');
+              showToast('Shared content ready to send', 'info');
+            }
+          }
+        }
+
+        if (stagedFiles.length > 0) {
+          handleTabChange('files');
+          await executeUploadRef.current?.(stagedFiles);
+        }
+      })
+      .finally(() => {
+        isConsumingShareRef.current = false;
+      });
+  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, showToast]);
 
   const isDark = theme === 'dark';
 
@@ -873,6 +964,8 @@ export const App: React.FC = () => {
               isWindows={isWindows}
               hostLabel={getHostLabel(serverInfo)}
               showToast={showToast}
+              initialDraft={sharedClipboardDraft}
+              onConsumeDraft={() => setSharedClipboardDraft('')}
             />
           </motion.div>
         )}
@@ -897,6 +990,8 @@ export const App: React.FC = () => {
               isAndroid={isAndroid}
               isWindows={isWindows}
               serverInfo={serverInfo}
+              initialDraft={sharedChatDraft}
+              onConsumeDraft={() => setSharedChatDraft('')}
             />
           </motion.div>
         )}
