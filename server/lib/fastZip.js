@@ -443,7 +443,6 @@ async function streamStoredZipResponse(entries, req, res) {
       activeReadStream = null;
     }
   };
-  req.on('aborted', onAbort);
   res.on('close', onAbort);
 
   let cursorOffset = 0n;
@@ -490,7 +489,6 @@ async function streamStoredZipResponse(entries, req, res) {
       res.end();
     }
   } finally {
-    req.off('aborted', onAbort);
     res.off('close', onAbort);
     if (activeReadStream) {
       try {
@@ -565,7 +563,6 @@ async function streamCompressedZipResponse(entries, req, res) {
     }
     activeStreams = [];
   };
-  req.on('aborted', onAbort);
   res.on('close', onAbort);
 
   const plan = [];
@@ -751,7 +748,6 @@ async function streamCompressedZipResponse(entries, req, res) {
       res.end();
     }
   } finally {
-    req.off('aborted', onAbort);
     res.off('close', onAbort);
     for (const s of activeStreams) {
       try {

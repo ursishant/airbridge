@@ -54,7 +54,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    ```
 5. Ensure the frontend typechecks, lints, and builds cleanly without errors:
    ```bash
-   npm --prefix frontend exec tsc -- --noEmit
+   npm run typecheck --prefix frontend
    npm run lint --prefix frontend
    npm run build --prefix frontend
    ```

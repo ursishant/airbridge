@@ -62,10 +62,14 @@ npm test
 
 ```bash
 cd frontend
-npx tsc --noEmit
+npm run typecheck
 npm run lint
 npm run build
 ```
+
+- `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json` and `tsconfig.node.json`).
+- `npm run lint`: Runs `oxlint` to check for lint issues.
+- `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
 
 ## Guardrails
 
