@@ -62,4 +62,37 @@ describe('State Persistence & Atomic Concurrency', () => {
     fs.rmSync(tempAppData, { recursive: true, force: true });
     fs.rmSync(tempUploads, { recursive: true, force: true });
   });
+
+  it('persists transferHistory and enforces the 200-entry cap across restarts', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-history-cap-'));
+    const store = new StateStore({ appDataDir: tempDir });
+
+    for (let i = 0; i < 230; i++) {
+      store.addTransferHistory({
+        id: `tr_${i}`,
+        direction: i % 2 === 0 ? 'upload' : 'download',
+        name: `file_${i}.txt`,
+        relativePath: `file_${i}.txt`,
+        isDirectory: false,
+        size: 100 + i,
+        peerName: 'Test Peer',
+        peerId: 'dev_1',
+        timestamp: Date.now() + i,
+      });
+    }
+
+    assert.equal(store.getState().transferHistory.length, 200);
+    assert.equal(store.getState().transferHistory[0].id, 'tr_229');
+    assert.equal(store.getState().transferHistory[199].id, 'tr_30');
+
+    await store.save();
+
+    // Simulate server restart by loading from disk in a new StateStore instance
+    const reloaded = new StateStore({ appDataDir: tempDir });
+    assert.equal(reloaded.getState().transferHistory.length, 200);
+    assert.equal(reloaded.getState().transferHistory[0].id, 'tr_229');
+    assert.equal(reloaded.getState().transferHistory[199].id, 'tr_30');
+
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
 });

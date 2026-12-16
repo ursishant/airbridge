@@ -18,13 +18,17 @@ import {
   Square,
   Eye,
   FolderOpen,
+  ArrowUpDown,
+  History,
+  FileArchive,
 } from 'lucide-react';
-import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
+import type { UploadedFileItem, ServerInfo, TransferHistoryEntry } from '../hooks/useWebSocket';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { TransferHistoryPanel } from './TransferHistoryPanel';
 import { getAuthHeaders } from '../utils/device';
-import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
+import { downloadFileSafely, downloadSelectedZipStreaming, type DownloadProgressInfo } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -44,6 +48,9 @@ interface FileTransferProps {
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
   recentFiles: UploadedFileItem[];
+  transferHistory?: TransferHistoryEntry[];
+  onRemoveHistoryEntry?: (id: string) => Promise<boolean>;
+  onClearHistory?: () => Promise<boolean>;
   transferTimings?: Record<string, TransferTimingRecord>;
   onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
   showToast: (msg: string) => void;
@@ -51,12 +58,25 @@ interface FileTransferProps {
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
+type VaultSortMode = 'date-desc' | 'date-asc' | 'name-asc' | 'name-desc' | 'size-desc' | 'size-asc';
+
+const VALID_SORT_MODES: readonly VaultSortMode[] = [
+  'date-desc',
+  'date-asc',
+  'name-asc',
+  'name-desc',
+  'size-desc',
+  'size-asc',
+];
 
 export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
   isWindows = false,
   serverInfo,
   recentFiles,
+  transferHistory = [],
+  onRemoveHistoryEntry,
+  onClearHistory,
   transferTimings = {},
   onRecordTiming,
   showToast,
@@ -75,6 +95,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<VaultSortMode>(() => {
+    try {
+      const saved = localStorage.getItem('airbridge_vault_sort') as VaultSortMode | null;
+      if (saved && VALID_SORT_MODES.includes(saved)) return saved;
+    } catch (_) {}
+    return 'date-desc';
+  });
+  const [showHistoryPanel, setShowHistoryPanel] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
@@ -290,15 +318,54 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '');
   };
 
+  const handleSortChange = (next: VaultSortMode) => {
+    setSortMode(next);
+    try {
+      localStorage.setItem('airbridge_vault_sort', next);
+    } catch (_) {}
+  };
+
+  const handleDownloadSelectedZip = () => {
+    if (selectedFiles.size === 0) return;
+    const names = Array.from(selectedFiles);
+    const archiveName = names.length === 1
+      ? `${names[0].replace(/\.zip$/i, '')}`
+      : `AirBridge_Selected_${names.length}_Items`;
+    const ok = downloadSelectedZipStreaming(names, archiveName);
+    if (ok) {
+      showToast(`Streaming ZIP for ${names.length} selected item${names.length === 1 ? '' : 's'}...`);
+    } else {
+      showToast('Failed to start selected ZIP download');
+    }
+  };
+
   const filteredFiles = useMemo(() => {
-    return allFiles.filter((f) => {
+    const filtered = allFiles.filter((f) => {
       if (activeCategory === 'folders' && !f.isDirectory) return false;
       if (activeCategory === 'media' && getFileBadge(f.name, f.isDirectory).type !== 'media') return false;
       if (activeCategory === 'docs' && getFileBadge(f.name, f.isDirectory).type !== 'docs') return false;
       if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
       return true;
     });
-  }, [allFiles, activeCategory, searchQuery]);
+
+    return [...filtered].sort((a, b) => {
+      switch (sortMode) {
+        case 'date-asc':
+          return (Number(a.modifiedAt) || 0) - (Number(b.modifiedAt) || 0);
+        case 'name-asc':
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        case 'name-desc':
+          return b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' });
+        case 'size-desc':
+          return (Number(b.size) || 0) - (Number(a.size) || 0);
+        case 'size-asc':
+          return (Number(a.size) || 0) - (Number(b.size) || 0);
+        case 'date-desc':
+        default:
+          return (Number(b.modifiedAt) || 0) - (Number(a.modifiedAt) || 0);
+      }
+    });
+  }, [allFiles, activeCategory, searchQuery, sortMode]);
 
   const totalVaultSize = useMemo(
     () => allFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
@@ -331,6 +398,29 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowHistoryPanel((prev) => !prev)}
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+            style={
+              showHistoryPanel
+                ? { background: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--accent)' }
+                : undefined
+            }
+            title="Toggle transfer history panel"
+          >
+            <History className="w-3.5 h-3.5 shrink-0" />
+            <span>History</span>
+            {transferHistory.length > 0 && (
+              <span
+                className="text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded-full"
+                style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
+              >
+                {transferHistory.length}
+              </span>
+            )}
+          </button>
+
           {(isMac || isWindows || serverInfo?.isWindows) && (
             <button
               onClick={() => handleOpenInFinder()}
@@ -403,7 +493,31 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       </div>
 
-      {/* Filter Tabs + Search (only shown when files exist) */}
+      {/* Transfer History Panel */}
+      <AnimatePresence>
+        {showHistoryPanel && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <TransferHistoryPanel
+              entries={transferHistory}
+              serverInfo={serverInfo}
+              isMac={isMac}
+              isWindows={isWindows}
+              onDownload={handleSafeDownload}
+              onReveal={(relPath) => handleOpenInFinder(relPath)}
+              onRemoveEntry={onRemoveHistoryEntry || (async () => false)}
+              onClearHistory={onClearHistory || (async () => false)}
+              onClose={() => setShowHistoryPanel(false)}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Filter Tabs + Sort + Search (only shown when files exist) */}
       {allFiles.length > 0 && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
@@ -443,18 +557,41 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             })}
           </div>
 
-          <div className="relative w-full sm:w-60 shrink-0">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
-              style={{ color: 'var(--text-tertiary)' }}
-            />
-            <input
-              type="text"
-              placeholder="Search files..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="ab-input pl-9 pr-3 h-9 text-xs"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            <div className="relative shrink-0">
+              <ArrowUpDown
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+                style={{ color: 'var(--text-tertiary)' }}
+              />
+              <select
+                aria-label="Sort vault files"
+                value={sortMode}
+                onChange={(e) => handleSortChange(e.target.value as VaultSortMode)}
+                className="ab-input pl-8 pr-6 h-9 text-xs cursor-pointer"
+                style={{ minWidth: '132px' }}
+              >
+                <option value="date-desc">Newest first</option>
+                <option value="date-asc">Oldest first</option>
+                <option value="name-asc">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+                <option value="size-desc">Largest first</option>
+                <option value="size-asc">Smallest first</option>
+              </select>
+            </div>
+
+            <div className="relative flex-1 sm:w-52">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+                style={{ color: 'var(--text-tertiary)' }}
+              />
+              <input
+                type="text"
+                placeholder="Search files..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="ab-input pl-9 pr-3 h-9 text-xs"
+              />
+            </div>
           </div>
         </div>
       )}
@@ -486,6 +623,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               style={{ color: 'var(--text-secondary)' }}
             >
               Clear
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadSelectedZip}
+              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white"
+              style={{ background: 'var(--accent)' }}
+            >
+              <FileArchive className="w-3.5 h-3.5" />
+              <span>Download ZIP ({selectedFiles.size})</span>
             </button>
             <button
               onClick={() => setShowBulkConfirm(true)}

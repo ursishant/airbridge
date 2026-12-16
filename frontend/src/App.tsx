@@ -59,6 +59,9 @@ export const App: React.FC = () => {
     handleApproveDevice,
     clipboardItems,
     chatMessages,
+    transferHistory,
+    removeTransferHistoryEntry,
+    clearTransferHistory,
     isRinging,
     ringSource,
     recentUploadedFiles,
@@ -848,6 +851,9 @@ export const App: React.FC = () => {
               isWindows={isWindows}
               serverInfo={serverInfo}
               recentFiles={recentUploadedFiles}
+              transferHistory={transferHistory}
+              onRemoveHistoryEntry={removeTransferHistoryEntry}
+              onClearHistory={clearTransferHistory}
               transferTimings={transferTimings}
               onRecordTiming={(name, timing) =>
                 setTransferTimings((prev) => ({ ...prev, [name]: timing }))

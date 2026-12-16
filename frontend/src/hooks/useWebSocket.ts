@@ -81,6 +81,25 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export interface TransferHistoryEntry {
+  id: string;
+  direction: 'upload' | 'download';
+  name: string;
+  relativePath: string;
+  isDirectory: boolean;
+  size: number;
+  fileCount?: number;
+  peerName: string;
+  peerId: string | null;
+  senderId?: string | null;
+  recipientIds?: string[];
+  timestamp: number;
+  durationMs?: number | null;
+  speedMBs?: number | null;
+  downloadPath?: string | null;
+  existsInVault?: boolean;
+}
+
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
   if (!Array.isArray(list)) return [];
   const map = new Map<string, ConnectedDevice>();
@@ -178,6 +197,7 @@ export function useWebSocket() {
   const [isRinging, setIsRinging] = useState(false);
   const [ringSource, setRingSource] = useState<string>('');
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
+  const [transferHistory, setTransferHistory] = useState<TransferHistoryEntry[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -456,6 +476,10 @@ export function useWebSocket() {
                   return merged;
                 });
               }
+              // Replace transfer history with authoritative server list
+              if (Array.isArray(data.transferHistory)) {
+                setTransferHistory(data.transferHistory);
+              }
               if (data.serverInfo) {
                 setServerInfo((prev) => ({
                   ...prev,
@@ -517,7 +541,46 @@ export function useWebSocket() {
               const deletedFilename = data.filename;
               if (deletedFilename) {
                 setRecentUploadedFiles((prev) => prev.filter((f) => f.name !== deletedFilename));
+                setTransferHistory((prev) =>
+                  prev.map((entry) =>
+                    entry.relativePath === deletedFilename ||
+                    entry.relativePath.startsWith(`${deletedFilename}/`) ||
+                    entry.name === deletedFilename
+                      ? { ...entry, existsInVault: false }
+                      : entry
+                  )
+                );
                 window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filename: deletedFilename } }));
+              }
+              break;
+            }
+
+            case 'transfer_history_added': {
+              const incoming: TransferHistoryEntry | undefined = data.entry;
+              if (incoming && incoming.id) {
+                setTransferHistory((prev) => {
+                  const filtered = prev.filter((item) => item.id !== incoming.id);
+                  return [incoming, ...filtered].slice(0, 200);
+                });
+              }
+              break;
+            }
+
+            case 'transfer_history_removed': {
+              const removedId = data.id;
+              if (removedId) {
+                setTransferHistory((prev) => prev.filter((item) => item.id !== removedId));
+              }
+              break;
+            }
+
+            case 'transfer_history_cleared': {
+              const removedIds: string[] = Array.isArray(data.removedIds) ? data.removedIds : [];
+              if (removedIds.length > 0) {
+                const removedSet = new Set(removedIds);
+                setTransferHistory((prev) => prev.filter((item) => !removedSet.has(item.id)));
+              } else {
+                setTransferHistory([]);
               }
               break;
             }
@@ -1016,6 +1079,66 @@ export function useWebSocket() {
     }
   }, [showToast]);
 
+  const refreshTransferHistory = useCallback(async () => {
+    try {
+      const res = await fetch(serverUrl('/api/transfer-history'), { headers: getAuthHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.history)) {
+          setTransferHistory(data.history);
+        }
+      }
+    } catch (_) {}
+  }, []);
+
+  const removeTransferHistoryEntry = useCallback(async (id: string): Promise<boolean> => {
+    if (!id) return false;
+    try {
+      const res = await fetch(serverUrl(`/api/transfer-history/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      });
+      if (res.ok) {
+        setTransferHistory((prev) => prev.filter((item) => item.id !== id));
+        showToast('Removed entry from transfer history');
+        return true;
+      }
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || 'Failed to remove history entry', 'error');
+      return false;
+    } catch (_) {
+      showToast('Failed to remove history entry', 'error');
+      return false;
+    }
+  }, [showToast]);
+
+  const clearTransferHistory = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch(serverUrl('/api/transfer-history/clear'), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const removedIds: string[] = Array.isArray(data.removedIds) ? data.removedIds : [];
+        if (removedIds.length > 0) {
+          const removedSet = new Set(removedIds);
+          setTransferHistory((prev) => prev.filter((item) => !removedSet.has(item.id)));
+        } else {
+          setTransferHistory([]);
+        }
+        showToast('Transfer history cleared');
+        return true;
+      }
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || 'Failed to clear transfer history', 'error');
+      return false;
+    } catch (_) {
+      showToast('Failed to clear transfer history', 'error');
+      return false;
+    }
+  }, [showToast]);
+
   const retryConnection = useCallback(() => {
     setRoomFullInfo(null);
     connect();
@@ -1045,6 +1168,10 @@ export function useWebSocket() {
     configureOfficeSecurity,
     clipboardItems,
     chatMessages,
+    transferHistory,
+    refreshTransferHistory,
+    removeTransferHistoryEntry,
+    clearTransferHistory,
     isRinging,
     ringSource,
     recentUploadedFiles,

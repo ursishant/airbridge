@@ -45,6 +45,7 @@ export function getHostToken(): string {
 export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'x-airbridge-device-id': getDeviceId(),
+    'x-airbridge-device-name': getDeviceName(),
     ...extra,
   };
   const pin = getOfficePin();

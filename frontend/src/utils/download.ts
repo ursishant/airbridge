@@ -1,5 +1,5 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
-import { getDeviceId, getAuthHeaders } from './device';
+import { getDeviceId, getDeviceName, getHostToken, getAuthHeaders } from './device';
 
 function getStoredOfficePin(): string {
   try {
@@ -341,12 +341,16 @@ export async function downloadFileSafely(
   const url = serverUrl(path);
   const pin = getStoredOfficePin();
   const devId = getDeviceId();
+  const devName = getDeviceName();
   let authedUrl = url;
   if (pin && !authedUrl.includes('pin=')) {
     authedUrl += (authedUrl.includes('?') ? '&' : '?') + `pin=${encodeURIComponent(pin)}`;
   }
   if (devId && !authedUrl.includes('deviceId=')) {
     authedUrl += (authedUrl.includes('?') ? '&' : '?') + `deviceId=${encodeURIComponent(devId)}`;
+  }
+  if (devName && !authedUrl.includes('deviceName=')) {
+    authedUrl += (authedUrl.includes('?') ? '&' : '?') + `deviceName=${encodeURIComponent(devName)}`;
   }
 
   // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies.
@@ -428,6 +432,55 @@ export async function downloadFileSafely(
     return ok;
   } catch (linkErr) {
     console.error('All download mechanisms failed:', linkErr);
+    return false;
+  }
+}
+
+/**
+ * Triggers a native browser streaming ZIP download for a selected subset of vault items
+ * via a hidden POST form submission so multi-gigabyte archives stream directly to disk
+ * without buffering the archive in JavaScript heap memory.
+ */
+export function downloadSelectedZipStreaming(filenames: string[], archiveName?: string): boolean {
+  if (!Array.isArray(filenames) || filenames.length === 0) return false;
+  try {
+    const pin = getStoredOfficePin();
+    const devId = getDeviceId();
+    const devName = getDeviceName();
+    const hostToken = getHostToken();
+
+    let actionUrl = serverUrl('/api/download-selected-zip');
+    if (hostToken) {
+      actionUrl += (actionUrl.includes('?') ? '&' : '?') + `hostToken=${encodeURIComponent(hostToken)}`;
+    }
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = actionUrl;
+    form.style.display = 'none';
+
+    const appendField = (name: string, value: string) => {
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    };
+
+    appendField('filenames', JSON.stringify(filenames));
+    if (archiveName) appendField('archiveName', archiveName);
+    if (pin) appendField('pin', pin);
+    if (devId) appendField('deviceId', devId);
+    if (devName) appendField('deviceName', devName);
+
+    document.body.appendChild(form);
+    form.submit();
+    setTimeout(() => {
+      try { document.body.removeChild(form); } catch (_) {}
+    }, 5000);
+    return true;
+  } catch (err) {
+    console.error('Failed to trigger selected ZIP download:', err);
     return false;
   }
 }

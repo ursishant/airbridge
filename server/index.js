@@ -522,6 +522,89 @@ function broadcastFilesUploaded(files, sender) {
   }
 }
 
+function isTransferHistoryVisible(entry, clientId, isHost) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (isHost) return true;
+
+  if (entry.relativePath && typeof entry.relativePath === 'string') {
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const cleanRel = path.normalize(entry.relativePath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const resolved = path.resolve(ROOT, cleanRel);
+    const rel = path.relative(ROOT, resolved);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolved.startsWith(ROOT + path.sep)) {
+      return false;
+    }
+    if (!isSafeVaultPath(ROOT, resolved)) {
+      return false;
+    }
+  }
+
+  const targetInfo = stateStore.getTargetedFile && entry.relativePath
+    ? (stateStore.getTargetedFile(entry.relativePath) || stateStore.getTargetedFile(entry.name))
+    : null;
+
+  const recipientIds = Array.isArray(entry.recipientIds) && entry.recipientIds.length > 0
+    ? entry.recipientIds
+    : (Array.isArray(targetInfo?.recipientIds) ? targetInfo.recipientIds : []);
+
+  if (recipientIds.length > 0) {
+    if (!clientId) return false;
+    if (entry.senderId && entry.senderId === clientId) return true;
+    if (entry.peerId && entry.peerId === clientId) return true;
+    if (targetInfo?.senderId && targetInfo.senderId === clientId) return true;
+    return recipientIds.includes(clientId);
+  }
+
+  return true;
+}
+
+function annotateTransferHistoryEntry(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  let existsInVault = false;
+  if (entry.relativePath && typeof entry.relativePath === 'string') {
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const cleanRel = path.normalize(entry.relativePath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
+    const resolved = path.resolve(ROOT, cleanRel);
+    const rel = path.relative(ROOT, resolved);
+    if (
+      rel &&
+      !rel.startsWith('..') &&
+      !path.isAbsolute(rel) &&
+      resolved.startsWith(ROOT + path.sep) &&
+      isSafeVaultPath(ROOT, resolved)
+    ) {
+      try {
+        existsInVault = fs.existsSync(resolved);
+      } catch (_) {
+        existsInVault = false;
+      }
+    }
+  }
+  return {
+    ...entry,
+    existsInVault,
+  };
+}
+
+function broadcastTransferHistoryAdded(entry) {
+  if (!entry || typeof entry !== 'object') return;
+  const state = stateStore.getState();
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const annotated = annotateTransferHistoryEntry(entry);
+
+  for (const clientWs of wss.clients) {
+    if (clientWs.readyState !== WebSocket.OPEN) continue;
+    if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+    const info = connectedClients.get(clientWs);
+    if (isTransferHistoryVisible(entry, info?.id || null, Boolean(clientWs.isHost))) {
+      clientWs.send(JSON.stringify({
+        type: 'transfer_history_added',
+        entry: annotated,
+      }));
+    }
+  }
+}
+
 function getUniqueDevices() {
   const deviceMap = new Map();
   const state = stateStore.getState();
@@ -786,6 +869,9 @@ wss.on('connection', (ws, req) => {
       devices: getUniqueDevices(),
       chatHistory: s.chatHistory.slice(-200),
       clipboardHistory: s.clipboardHistory.slice(-50),
+      transferHistory: (Array.isArray(s.transferHistory) ? s.transferHistory : [])
+        .filter((entry) => isTransferHistoryVisible(entry, clientId, Boolean(ws.isHost)))
+        .map(annotateTransferHistoryEntry),
       serverInfo: {
         downloadsDir: getSanitizedDownloadsDir(),
         hostname: getSanitizedHostname(),
@@ -1174,6 +1260,11 @@ app.use('/api', requireOfficeAuth, createFilesRouter({
   upload,
   chunkUpload,
   broadcastFilesUploaded,
+  broadcastTransferHistoryAdded,
+  isTransferHistoryVisible,
+  annotateTransferHistoryEntry,
+  connectedClients,
+  getSanitizedHostname,
   broadcast,
   isMac,
   isWindows,

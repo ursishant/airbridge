@@ -26,6 +26,8 @@ function getAppDataDir() {
   return path.join(xdgConfig, 'airbridge');
 }
 
+const MAX_TRANSFER_HISTORY = 200;
+
 class StateStore {
   constructor(options = {}) {
     this.appDataDir = options.appDataDir || getAppDataDir();
@@ -35,6 +37,7 @@ class StateStore {
     this.state = {
       chatHistory: [],
       clipboardHistory: [],
+      transferHistory: [],
       knownDevices: [],
       officeSecurity: {
         enabled: false,
@@ -72,6 +75,48 @@ class StateStore {
     return this.targetedFiles.delete(filename);
   }
 
+  addTransferHistory(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (!Array.isArray(this.state.transferHistory)) {
+      this.state.transferHistory = [];
+    }
+    this.state.transferHistory.unshift(entry);
+    if (this.state.transferHistory.length > MAX_TRANSFER_HISTORY) {
+      this.state.transferHistory = this.state.transferHistory.slice(0, MAX_TRANSFER_HISTORY);
+    }
+    return entry;
+  }
+
+  removeTransferHistory(id) {
+    if (!id || typeof id !== 'string' || !Array.isArray(this.state.transferHistory)) return false;
+    const before = this.state.transferHistory.length;
+    this.state.transferHistory = this.state.transferHistory.filter((item) => item && item.id !== id);
+    return this.state.transferHistory.length !== before;
+  }
+
+  clearTransferHistory(predicate = null) {
+    if (!Array.isArray(this.state.transferHistory)) {
+      this.state.transferHistory = [];
+      return [];
+    }
+    if (typeof predicate !== 'function') {
+      const removedIds = this.state.transferHistory.map((item) => item && item.id).filter(Boolean);
+      this.state.transferHistory = [];
+      return removedIds;
+    }
+    const removedIds = [];
+    const kept = [];
+    for (const item of this.state.transferHistory) {
+      if (item && predicate(item)) {
+        if (item.id) removedIds.push(item.id);
+      } else if (item) {
+        kept.push(item);
+      }
+    }
+    this.state.transferHistory = kept;
+    return removedIds;
+  }
+
   init() {
     try {
       if (!fs.existsSync(this.appDataDir)) {
@@ -104,6 +149,9 @@ class StateStore {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.chatHistory)) this.state.chatHistory = parsed.chatHistory;
       if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
+      if (Array.isArray(parsed.transferHistory)) {
+        this.state.transferHistory = parsed.transferHistory.slice(0, MAX_TRANSFER_HISTORY);
+      }
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
       if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
@@ -161,6 +209,9 @@ class StateStore {
         const serialized = JSON.stringify({
           chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
           clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
+          transferHistory: Array.isArray(this.state.transferHistory)
+            ? this.state.transferHistory.slice(0, MAX_TRANSFER_HISTORY)
+            : [],
           knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
           approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
           targetedFiles: Array.from(this.targetedFiles.entries()),
@@ -211,4 +262,5 @@ class StateStore {
 module.exports = {
   StateStore,
   getAppDataDir,
+  MAX_TRANSFER_HISTORY,
 };
