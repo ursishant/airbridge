@@ -103,7 +103,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
-- **Node.js**: v18.0 or newer.
+- **Node.js**: v20.0 or newer (tested in CI on Node.js 20 and 22).
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
 
 ---
@@ -187,6 +187,8 @@ gh attestation verify AirBridge-Extension-v<version>.zip --repo ursishant/airbri
 ```
 
 Run [install-host-macos.command](extension/install-host-macos.command) once on the Mac that will host AirBridge. The setup uses this project's Node.js installation, server dependencies, and compiled frontend and registers a local helper for Chrome, Edge, Brave, and Chromium. Keep the project folder on this Mac.
+
+For an extension installed from the Chrome Web Store, pass its assigned 32-letter ID to the helper: `bash extension/install-host-macos.command YOUR_EXTENSION_ID`. The ID is visible on the extension details page at `chrome://extensions`. Use a current project checkout so the local helper and server recognize that ID. Re-run this command if the extension ID changes.
 
 Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the [extension folder](extension). If AirBridge is already installed, reload the extension to enable its new native messaging permission.
 

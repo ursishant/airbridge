@@ -1,6 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useId } from 'react';
+import { motion } from 'framer-motion';
+import { AccessibleModal } from './AccessibleModal';
 import {
   X,
   Download,
@@ -90,6 +91,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
+  const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
@@ -137,9 +139,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   useEffect(() => {
     if (!file) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'ArrowLeft' && prevFile) {
+      if (e.key === 'ArrowLeft' && prevFile) {
         onSelectFile(prevFile);
       } else if (e.key === 'ArrowRight' && nextFile) {
         onSelectFile(nextFile);
@@ -147,7 +147,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [file, prevFile, nextFile, onSelectFile, onClose]);
+  }, [file, prevFile, nextFile, onSelectFile]);
 
   const handleCopySnippet = async () => {
     if (!textContent) return;
@@ -162,17 +162,23 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const mediaUrl = file ? buildRawMediaUrl(file.path) : '';
 
   return (
-    <AnimatePresence>
+    <AccessibleModal
+      isOpen={Boolean(file)}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      barePanel
+      wrapperClassName="fixed inset-0 z-50 flex flex-col items-center justify-center p-3 sm:p-6"
+      backdropClassName="!bg-black/85 !backdrop-blur-2xl"
+      className="w-full h-full flex flex-col items-center justify-center"
+      panelInitial={{ opacity: 0 }}
+      panelAnimate={{ opacity: 1 }}
+      panelExit={{ opacity: 0 }}
+      panelTransition={{ duration: 0.18 }}
+      backdropTransition={{ duration: 0.18 }}
+    >
       {file && (
-        <motion.div
-          key="quicklook-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-2xl flex flex-col items-center justify-center p-3 sm:p-6"
-        >
+        <>
           {/* Top HUD Bar */}
           <motion.div
             initial={{ opacity: 0, y: -10 }}
@@ -190,7 +196,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 {(kind === 'pdf' || kind === 'unknown') && <FileText className="w-4 h-4" />}
               </div>
               <div className="min-w-0">
-                <p className="font-display text-xs sm:text-sm font-bold truncate text-white">
+                <p id={titleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
                   {file.name}
                 </p>
                 <p className="font-mono text-[10px] text-slate-400">
@@ -204,8 +210,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               {kind === 'image' && (
                 <button
+                  type="button"
                   onClick={() => setZoomed((z) => !z)}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+                  aria-pressed={zoomed}
+                  aria-label={zoomed ? `Zoom out ${file.name}` : `Zoom in ${file.name}`}
+                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
                   title={zoomed ? 'Fit to screen' : 'Zoom in'}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
@@ -263,15 +272,24 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto cursor-zoom-out' : 'cursor-zoom-in'}`}>
-                  <img
-                    src={mediaUrl}
-                    alt={file.name}
+                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
+                  <button
+                    type="button"
                     onClick={() => setZoomed((z) => !z)}
-                    className={`transition-transform duration-300 ${
-                      zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                    aria-pressed={zoomed}
+                    aria-label={zoomed ? `Zoom out ${file.name}` : `Zoom in ${file.name}`}
+                    className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
+                      zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
                     }`}
-                  />
+                  >
+                    <img
+                      src={mediaUrl}
+                      alt={file.name}
+                      className={`transition-transform duration-300 ${
+                        zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                      }`}
+                    />
+                  </button>
                 </div>
               )}
 
@@ -281,7 +299,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   controls
                   autoPlay
                   playsInline
-                  className="w-full h-full max-h-[76vh] bg-black outline-none"
+                  className="ab-focus-inset w-full h-full max-h-[76vh] rounded-3xl bg-black"
                 />
               )}
 
@@ -339,8 +357,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
             )}
           </div>
-        </motion.div>
+        </>
       )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };

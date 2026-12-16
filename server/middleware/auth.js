@@ -30,11 +30,39 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref?.();
 
-function registerActiveDeviceIp(deviceId, ip) {
-  if (!deviceId || !ip) return;
+function normalizeIpAddress(ip) {
+  if (!ip) return '';
+  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+}
+
+function isDeviceIdBoundToOtherIp(deviceId, ip) {
+  if (!deviceId || !ip) return false;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
-  if (!cleanId || !cleanIp) return;
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanId || !cleanIp) return false;
+
+  const activeIps = activeDeviceIps.get(cleanId);
+  if (activeIps && activeIps.size > 0 && !activeIps.has(cleanIp)) {
+    return true;
+  }
+  const knownIps = knownDeviceIps.get(cleanId);
+  if (knownIps && knownIps.size > 0 && !knownIps.has(cleanIp)) {
+    return true;
+  }
+  return false;
+}
+
+function registerActiveDeviceIp(deviceId, ip, options = {}) {
+  if (!deviceId || !ip) return false;
+  const cleanId = String(deviceId).trim();
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanId || !cleanIp) return false;
+
+  const allowOverride = Boolean(options && options.allowHostOverride);
+  if (!allowOverride && isDeviceIdBoundToOtherIp(cleanId, cleanIp)) {
+    return false;
+  }
+
   let ips = activeDeviceIps.get(cleanId);
   if (!ips) {
     ips = new Set();
@@ -52,12 +80,13 @@ function registerActiveDeviceIp(deviceId, ip) {
     knownDeviceIps.set(cleanId, known);
   }
   known.add(cleanIp);
+  return true;
 }
 
 function unregisterActiveDeviceIp(deviceId, ip) {
   if (!deviceId || !ip) return;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  const cleanIp = normalizeIpAddress(ip);
   const ips = activeDeviceIps.get(cleanId);
   if (ips) {
     ips.delete(cleanIp);
@@ -65,6 +94,13 @@ function unregisterActiveDeviceIp(deviceId, ip) {
       activeDeviceIps.delete(cleanId);
     }
   }
+}
+
+/**
+ * Generates a cryptographically secure 4-digit Room PIN (1000-9999)
+ */
+function generateRoomPin() {
+  return String(crypto.randomInt(1000, 10000));
 }
 
 /**
@@ -93,8 +129,7 @@ function getNormalizedRemoteAddress(req) {
   } else if (req.connection && req.connection.remoteAddress) {
     remote = req.connection.remoteAddress;
   }
-  remote = String(remote || '').trim().toLowerCase();
-  return remote.replace(/^::ffff:/, '');
+  return normalizeIpAddress(remote);
 }
 
 /**
@@ -176,8 +211,13 @@ function getHostAddresses() {
   return ips;
 }
 
-// Chrome derives this stable ID from the public key in the extension manifest.
-const AIRBRIDGE_EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc';
+// The Web Store assigns an ID to the keyless upload. The installer sets it
+// in the local server's launch agent environment.
+const configuredExtensionId = process.env.AIRBRIDGE_EXTENSION_ID;
+const AIRBRIDGE_EXTENSION_ORIGIN = `chrome-extension://${
+  /^[a-p]{32}$/.test(configuredExtensionId || '')
+    ? configuredExtensionId : 'mmcdohjcjbkehiabglfbjoppdlclnndc'
+}`;
 
 function normalizePort(port) {
   if (port === null || port === undefined || port === '') return null;
@@ -606,7 +646,9 @@ module.exports = {
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  generateRoomPin,
   verifyPinTimingSafe,
+  isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   getClientDeviceId,

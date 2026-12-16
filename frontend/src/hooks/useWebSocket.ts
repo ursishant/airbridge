@@ -131,13 +131,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [officeSecurityEnabled, setOfficeSecurityEnabled] = useState(false);
-  const [roomSettings, setRoomSettings] = useState<RoomSettings>({
+  const defaultRoomSettings: RoomSettings = {
     roomName: 'AirBridge Room',
     maxParticipants: 0,
     allowUploads: true,
     allowChat: true,
     allowClipboard: true,
-  });
+  };
+  const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
+  const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
+  const roomSettingsRequestSeqRef = useRef(0);
+  const lastConfirmedRoomSettingsSeqRef = useRef(0);
+  const inFlightRoomSettingsRef = useRef(0);
+  const isClearingClipboardRef = useRef(false);
+  const isClearingChatRef = useRef(false);
   const [roomFullInfo, setRoomFullInfo] = useState<{ maxParticipants: number; currentCount: number; message: string } | null>(null);
   const officePinRef = useRef(officePin);
   officePinRef.current = officePin;
@@ -298,7 +305,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (!info) return;
         hasLoadedInfoRef.current = true;
         applyServerInfo(() => info);
-        if (info.roomSettings && typeof info.roomSettings === 'object') {
+        if (info.roomSettings && typeof info.roomSettings === 'object' && inFlightRoomSettingsRef.current === 0) {
+          confirmedRoomSettingsRef.current = info.roomSettings;
           setRoomSettings((prev) => {
             try {
               if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
@@ -464,7 +472,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'room_settings_updated': {
               if (data.roomSettings && typeof data.roomSettings === 'object') {
-                setRoomSettings(data.roomSettings);
+                confirmedRoomSettingsRef.current = data.roomSettings;
+                if (inFlightRoomSettingsRef.current === 0) {
+                  setRoomSettings(data.roomSettings);
+                }
                 setServerInfo((prev) => prev ? { ...prev, roomSettings: data.roomSettings } : prev);
               }
               break;
@@ -488,6 +499,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'init': {
               setRoomFullInfo(null);
               if (data.roomSettings && typeof data.roomSettings === 'object') {
+                confirmedRoomSettingsRef.current = data.roomSettings;
                 setRoomSettings(data.roomSettings);
               }
               const secEnabled = Boolean(data.officeSecurity?.enabled);
@@ -610,6 +622,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (deletedFilename) {
                 setRecentUploadedFiles((prev) => prev.filter((f) => f.name !== deletedFilename));
                 window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filename: deletedFilename } }));
+              }
+              break;
+            }
+
+            case 'files_deleted': {
+              const deletedFilenames: string[] = Array.isArray(data.filenames)
+                ? data.filenames.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                : [];
+              if (deletedFilenames.length > 0) {
+                const deletedSet = new Set(deletedFilenames);
+                setRecentUploadedFiles((prev) => prev.filter((f) => !deletedSet.has(f.name)));
+                window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filenames: deletedFilenames } }));
               }
               break;
             }
@@ -958,18 +982,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return true;
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
 
-  const clearClipboard = useCallback(() => {
-    clipboardClearEpochRef.current += 1;
-    clipboardItemsRef.current = [];
-    setClipboardItems([]);
-    void clearClipboardHistory();
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'clear_clipboard' }));
+  const clearClipboard = useCallback(async (): Promise<boolean> => {
+    if (isClearingClipboardRef.current) return false;
+    isClearingClipboardRef.current = true;
+    try {
+      const headers = getAuthHeaders();
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        clipboardClearEpochRef.current += 1;
+        clipboardItemsRef.current = [];
+        setClipboardItems([]);
+        void clearClipboardHistory();
+        return true;
+      }
+      showToast(data.error || 'Failed to clear clipboard history', 'error');
+      return false;
+    } catch (_) {
+      showToast('Failed to clear clipboard history', 'error');
+      return false;
+    } finally {
+      isClearingClipboardRef.current = false;
     }
-    const headers = getAuthHeaders();
-    if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-    fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers }).catch(() => {});
-  }, []);
+  }, [showToast]);
 
   const ringDevice = useCallback((target: 'android' | 'mac' | 'all') => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -1028,21 +1064,35 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return true;
   }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
-  const clearChat = useCallback(() => {
-    chatClearEpochRef.current += 1;
-    chatMessagesRef.current = [];
-    setChatMessages([]);
-    void clearChatHistory();
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'clear_chat' }));
+  const clearChat = useCallback(async (): Promise<boolean> => {
+    if (isClearingChatRef.current) return false;
+    isClearingChatRef.current = true;
+    try {
+      const headers = getAuthHeaders();
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        chatClearEpochRef.current += 1;
+        chatMessagesRef.current = [];
+        setChatMessages([]);
+        void clearChatHistory();
+        return true;
+      }
+      showToast(data.error || 'Failed to clear chat history', 'error');
+      return false;
+    } catch (_) {
+      showToast('Failed to clear chat history', 'error');
+      return false;
+    } finally {
+      isClearingChatRef.current = false;
     }
-    const headers = getAuthHeaders();
-    if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-    fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers }).catch(() => {});
-  }, []);
+  }, [showToast]);
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
   const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
+    const requestSeq = ++roomSettingsRequestSeqRef.current;
+    inFlightRoomSettingsRef.current += 1;
     // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
     setRoomSettings((prev) => ({ ...prev, ...patch }));
     try {
@@ -1054,15 +1104,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.roomSettings) {
-        setRoomSettings(data.roomSettings);
-        setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
+        if (requestSeq >= lastConfirmedRoomSettingsSeqRef.current) {
+          lastConfirmedRoomSettingsSeqRef.current = requestSeq;
+          confirmedRoomSettingsRef.current = data.roomSettings;
+        }
+        if (requestSeq === roomSettingsRequestSeqRef.current) {
+          setRoomSettings(data.roomSettings);
+          setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
+        }
         return true;
       }
-      showToast(data.error || 'Failed to update room settings', 'error');
+      if (requestSeq === roomSettingsRequestSeqRef.current) {
+        setRoomSettings(confirmedRoomSettingsRef.current);
+        setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
+        showToast(data.error || 'Failed to update room settings', 'error');
+      }
       return false;
     } catch (_) {
-      showToast('Failed to update room settings', 'error');
+      if (requestSeq === roomSettingsRequestSeqRef.current) {
+        setRoomSettings(confirmedRoomSettingsRef.current);
+        setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
+        showToast('Failed to update room settings', 'error');
+      }
       return false;
+    } finally {
+      inFlightRoomSettingsRef.current = Math.max(0, inFlightRoomSettingsRef.current - 1);
     }
   }, [showToast]);
 

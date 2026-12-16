@@ -6,7 +6,8 @@ const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
-const { isSafeVaultPath } = require('../lib/uploadPaths');
+const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
@@ -54,19 +55,11 @@ function createFilesRouter(options) {
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
-  // Active sequential /upload-chunk state to prevent out-of-order corruption
-  const sequentialChunkState = new Map();
 
   setInterval(() => {
     const now = Date.now();
     for (const [k, grant] of activeDownloadGrants.entries()) {
       if (grant.expiresAt <= now) activeDownloadGrants.delete(k);
-    }
-    for (const [id, st] of sequentialChunkState.entries()) {
-      if (now - st.lastActivity > 10 * 60 * 1000) {
-        try { if (st.partPath && fs.existsSync(st.partPath)) fs.unlinkSync(st.partPath); } catch (_) {}
-        sequentialChunkState.delete(id);
-      }
     }
   }, 60000).unref?.();
 
@@ -310,6 +303,54 @@ function createFilesRouter(options) {
     return { permitted, excludedCount };
   }
 
+  async function collectPermittedArchiveEntriesAsync(dirPath, req) {
+    const permitted = [];
+    let excludedCount = 0;
+    const ROOT = path.resolve(UPLOADS_DIR);
+
+    async function recurse(current) {
+      let items = [];
+      try {
+        items = await fs.promises.readdir(current);
+      } catch (_) {
+        return;
+      }
+      for (const item of items) {
+        if (item.startsWith('.') || item === 'Thumbs.db') continue;
+        const full = path.join(current, item);
+        let st;
+        try {
+          st = await fs.promises.lstat(full);
+        } catch (_) {
+          continue;
+        }
+        if (st.isDirectory()) {
+          await recurse(full);
+        } else if (st.isFile()) {
+          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
+          const access = isClientPermittedForFile(req, relFromUploads);
+          if (access.permitted) {
+            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
+            permitted.push({
+              fullPath: full,
+              archiveName: relInsideArchive,
+              relFromUploads,
+              filename: item,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              access,
+            });
+          } else {
+            excludedCount++;
+          }
+        }
+      }
+    }
+
+    await recurse(dirPath);
+    return { permitted, excludedCount };
+  }
+
   /**
    * Checks whether the requesting client is allowed to see or download this file.
    * Host is ALWAYS allowed.
@@ -382,207 +423,6 @@ function createFilesRouter(options) {
       success: true,
       files: uploadedFiles,
     });
-  });
-
-  // Resumable Chunked Upload for large files (sequential)
-  router.post('/upload-chunk', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, chunkUpload.single('chunk'), async (req, res) => {
-    const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
-    const chunkFileName = path.basename(req.file ? req.file.path : '');
-    const safeChunkPath = path.resolve(safeChunksDir, chunkFileName);
-    const isChunkValid = chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep);
-
-    const cleanupChunk = () => {
-      if (isChunkValid && fs.existsSync(safeChunkPath)) {
-        try { fs.unlinkSync(safeChunkPath); } catch (e) { }
-      }
-    };
-
-    try {
-      const {
-        fileId,
-        chunkIndex,
-        totalChunks,
-        filename,
-        relativePath,
-        sender,
-        expectedSha256,
-      } = req.body;
-
-      if (!req.file || !fileId || chunkIndex === undefined || totalChunks === undefined || !filename) {
-        cleanupChunk();
-        return res.status(400).json({ error: 'Missing chunk upload parameters' });
-      }
-
-      const cIndex = Number(chunkIndex);
-      const tChunks = Number(totalChunks);
-      const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
-
-      if (safeFileId.length < 4 || safeFileId.length > 128) {
-        cleanupChunk();
-        return res.status(400).json({ error: 'Invalid fileId format' });
-      }
-      if (!Number.isInteger(tChunks) || tChunks < 1 || tChunks > MAX_TOTAL_CHUNKS) {
-        cleanupChunk();
-        return res.status(400).json({ error: 'Invalid totalChunks value' });
-      }
-      if (!Number.isInteger(cIndex) || cIndex < 0 || cIndex >= tChunks) {
-        cleanupChunk();
-        return res.status(400).json({ error: 'Chunk index out of bounds' });
-      }
-
-      const ROOT = path.resolve(UPLOADS_DIR);
-      const rawTarget = String(relativePath || filename);
-      const cleanRel = path.normalize(rawTarget).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
-      const resolvedFinalPath = path.resolve(ROOT, cleanRel);
-      const rel = path.relative(ROOT, resolvedFinalPath);
-
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: Path traversal detected' });
-      }
-
-      const targetDir = path.dirname(resolvedFinalPath);
-      if (!isSafeVaultPath(ROOT, resolvedFinalPath)) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-      }
-      const dirRel = path.relative(ROOT, targetDir);
-      if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: Invalid directory' });
-      }
-
-      fs.mkdirSync(targetDir, { recursive: true });
-
-      const baseName = path.basename(resolvedFinalPath);
-      const resolvedTempPath = path.resolve(targetDir, `.${baseName}.${safeFileId}.part`);
-
-      if (!isSafeVaultPath(ROOT, resolvedTempPath)) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: symbolic links are not allowed' });
-      }
-
-      if (!resolvedTempPath.startsWith(ROOT + path.sep)) {
-        cleanupChunk();
-        return res.status(403).json({ error: 'Access denied: Invalid temp path' });
-      }
-
-      let seqState = sequentialChunkState.get(safeFileId);
-      if (cIndex === 0) {
-        if (fs.existsSync(resolvedTempPath)) {
-          try { fs.unlinkSync(resolvedTempPath); } catch (e) { }
-        }
-        seqState = {
-          nextIndex: 0,
-          filename: String(filename),
-          partPath: resolvedTempPath,
-          targetedMeta: parseTargetedOptions(req.body),
-          lastActivity: Date.now(),
-        };
-        sequentialChunkState.set(safeFileId, seqState);
-      } else {
-        if (!seqState || seqState.filename !== String(filename)) {
-          cleanupChunk();
-          return res.status(409).json({ error: 'Upload session not initialized or filename mismatch' });
-        }
-        if (seqState.nextIndex !== cIndex) {
-          cleanupChunk();
-          return res.status(409).json({
-            error: `Out-of-order chunk: expected ${seqState.nextIndex}, got ${cIndex}`,
-          });
-        }
-        if (!seqState.targetedMeta) {
-          seqState.targetedMeta = parseTargetedOptions(req.body);
-        }
-      }
-
-      if (!hasSufficientDiskSpace(req.file.size || 0)) {
-        cleanupChunk();
-        return res.status(507).json({ error: 'Insufficient disk space on host storage' });
-      }
-
-      if (isChunkValid) {
-        await new Promise((resolve, reject) => {
-          const readStream = fs.createReadStream(safeChunkPath);
-          const writeStream = fs.createWriteStream(resolvedTempPath, { flags: 'a' });
-          readStream.on('error', reject);
-          writeStream.on('error', reject);
-          writeStream.on('finish', () => {
-            cleanupChunk();
-            resolve();
-          });
-          readStream.pipe(writeStream);
-        });
-      }
-
-      seqState.nextIndex = cIndex + 1;
-      seqState.lastActivity = Date.now();
-
-      if (cIndex === tChunks - 1) {
-        const finalMeta = seqState.targetedMeta || parseTargetedOptions(req.body);
-        sequentialChunkState.delete(safeFileId);
-
-        let finalDest = resolvedFinalPath;
-        if (fs.existsSync(finalDest)) {
-          const ext = path.extname(baseName);
-          const base = path.basename(baseName, ext);
-          finalDest = path.join(targetDir, `${base}_${Date.now()}${ext}`);
-        }
-
-        fs.renameSync(resolvedTempPath, finalDest);
-
-        if (expectedSha256 && typeof expectedSha256 === 'string') {
-          const actualSha256 = await computeFileSha256(finalDest);
-          if (actualSha256.toLowerCase() !== expectedSha256.trim().toLowerCase()) {
-            try { fs.unlinkSync(finalDest); } catch (_) { }
-            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
-          }
-        }
-
-        const stats = fs.statSync(finalDest);
-        const relFromUploads = path.relative(UPLOADS_DIR, finalDest).replace(/\\/g, '/');
-        const isInsideFolder = relFromUploads.includes('/');
-        const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
-        const storedName = path.basename(finalDest);
-
-        if (finalMeta && stateStore.setTargetedFile) {
-          stateStore.setTargetedFile(relFromUploads, finalMeta);
-          stateStore.save();
-        }
-
-        const fileInfo = {
-          name: storedName,
-          originalName: filename,
-          relativePath: relFromUploads,
-          folder: topFolder,
-          size: stats.size,
-          mimetype: req.file.mimetype || 'application/octet-stream',
-          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-          fullPath: finalDest,
-          uploadedAt: Date.now(),
-          targeted: Boolean(finalMeta && finalMeta.recipientIds.length > 0),
-        };
-
-        invalidateCache(topFolder ? [topFolder] : []);
-        broadcastFilesUploaded([fileInfo], sender || 'Unknown Device');
-
-        return res.json({
-          success: true,
-          completed: true,
-          file: fileInfo,
-        });
-      }
-
-      res.json({
-        success: true,
-        completed: false,
-        chunkIndex: cIndex,
-      });
-    } catch (err) {
-      cleanupChunk();
-      console.error('Error in /api/upload-chunk:', err);
-      res.status(500).json({ error: err.message });
-    }
   });
 
   // Parallel Chunk Upload
@@ -1466,7 +1306,7 @@ function createFilesRouter(options) {
     return { ROOT, cleanTarget, targetPath, rel, relFromUploads };
   }
 
-  function deleteFileOrDirectory(targetName) {
+  async function deleteFileOrDirectory(targetName) {
     if (!targetName || typeof targetName !== 'string') {
       throw new Error('Invalid filename');
     }
@@ -1476,23 +1316,27 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
       throw new Error('Access denied: cannot delete outside root uploads folder');
     }
-    if (!isSafeVaultPath(ROOT, targetPath)) throw new Error('Access denied: symbolic links are not allowed');
-
-    if (!fs.existsSync(targetPath)) {
-      return { deleted: false, topFolder: null };
+    if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
+      throw new Error('Access denied: symbolic links are not allowed');
     }
 
-    let isDirectory = false;
+    let st;
     try {
-      isDirectory = fs.lstatSync(targetPath).isDirectory();
-    } catch (_) {}
+      st = await fs.promises.lstat(targetPath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { deleted: false, topFolder: null };
+      }
+      throw err;
+    }
 
+    const isDirectory = st.isDirectory();
     const topFolder = getTopFolderFromRelativePath(rel, isDirectory);
-    fs.rmSync(targetPath, { recursive: true, force: true });
+    await fs.promises.rm(targetPath, { recursive: true, force: true });
     return { deleted: true, topFolder };
   }
 
-  const handleDeleteFileRequest = (req, res) => {
+  const handleDeleteFileRequest = async (req, res) => {
     let filename = '';
     if (req.body && req.body.filename) {
       filename = req.body.filename;
@@ -1509,25 +1353,32 @@ function createFilesRouter(options) {
 
     const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(filename);
 
-    const canDeleteTarget = () => {
+    const canDeleteTarget = async () => {
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       if (isHostRequest(req) && !isSimulatedPeer) return true;
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
         return true; // Let deleteFileOrDirectory reject traversal normally
       }
-      if (!isSafeVaultPath(ROOT, targetPath)) return false;
-      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
-        return collectPermittedArchiveEntries(targetPath, req).excludedCount === 0;
+      if (!(await isSafeVaultPathAsync(ROOT, targetPath))) return false;
+      let st = null;
+      try {
+        st = await fs.promises.lstat(targetPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') return false;
+      }
+      if (st && st.isSymbolicLink()) return false;
+      if (st && st.isDirectory()) {
+        return (await collectPermittedArchiveEntriesAsync(targetPath, req)).excludedCount === 0;
       }
       return isClientPermittedForFile(req, relFromUploads).permitted;
     };
 
-    if (!canDeleteTarget()) {
+    if (!(await canDeleteTarget())) {
       return res.status(403).json({ error: 'Forbidden: cannot delete another recipient\'s targeted file' });
     }
 
     try {
-      const { deleted, topFolder } = deleteFileOrDirectory(filename);
+      const { deleted, topFolder } = await deleteFileOrDirectory(filename);
       if (deleted) {
         invalidateCache(topFolder ? [topFolder] : []);
         if (stateStore.removeTargetedFile) {
@@ -1544,7 +1395,7 @@ function createFilesRouter(options) {
   };
 
   // Bulk / Batch Delete Endpoint
-  const handleBulkDeleteFilesRequest = (req, res) => {
+  const handleBulkDeleteFilesRequest = async (req, res) => {
     const rawFiles = req.body && req.body.filenames;
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
       return res.status(400).json({ error: 'Array of filenames is required' });
@@ -1560,22 +1411,37 @@ function createFilesRouter(options) {
       const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(safeName);
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       if (!isHostRequest(req) || isSimulatedPeer) {
-        if (!isSafeVaultPath(ROOT, targetPath)) {
+        if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
           errors.push({ filename: safeName, error: 'Forbidden' });
           continue;
         }
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath !== ROOT && targetPath.startsWith(ROOT + path.sep) && fs.existsSync(targetPath)) {
-          const allowed = fs.statSync(targetPath).isDirectory()
-            ? collectPermittedArchiveEntries(targetPath, req).excludedCount === 0
-            : isClientPermittedForFile(req, relFromUploads).permitted;
-          if (!allowed) {
-            errors.push({ filename: safeName, error: 'Forbidden' });
-            continue;
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath !== ROOT && targetPath.startsWith(ROOT + path.sep)) {
+          let st = null;
+          try {
+            st = await fs.promises.lstat(targetPath);
+          } catch (err) {
+            if (err && err.code !== 'ENOENT') {
+              errors.push({ filename: safeName, error: 'Forbidden' });
+              continue;
+            }
+          }
+          if (st) {
+            if (st.isSymbolicLink()) {
+              errors.push({ filename: safeName, error: 'Forbidden' });
+              continue;
+            }
+            const allowed = st.isDirectory()
+              ? (await collectPermittedArchiveEntriesAsync(targetPath, req)).excludedCount === 0
+              : isClientPermittedForFile(req, relFromUploads).permitted;
+            if (!allowed) {
+              errors.push({ filename: safeName, error: 'Forbidden' });
+              continue;
+            }
           }
         }
       }
       try {
-        const { deleted: ok, topFolder } = deleteFileOrDirectory(safeName);
+        const { deleted: ok, topFolder } = await deleteFileOrDirectory(safeName);
         if (ok) {
           deleted.push(safeName);
           if (topFolder) {
@@ -1584,7 +1450,6 @@ function createFilesRouter(options) {
           if (stateStore.removeTargetedFile) {
             stateStore.removeTargetedFile(relFromUploads);
           }
-          broadcast({ type: 'file_deleted', filename: safeName });
         } else {
           errors.push({ filename: name, error: 'Not found' });
         }
@@ -1596,6 +1461,7 @@ function createFilesRouter(options) {
     if (deleted.length > 0) {
       invalidateCache(Array.from(affectedFolders));
       stateStore.save();
+      broadcast({ type: 'files_deleted', filenames: deleted });
     }
 
     return res.json({

@@ -5,7 +5,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
 ## Development Setup
 
 ### Prerequisites
-- Node.js 18 or newer
+- Node.js 20 or newer (tested in CI on Node.js 20 and 22)
 - npm 9 or newer
 - macOS for native host testing
 
@@ -44,8 +44,13 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    ```bash
    node -c server/index.js
    ```
-5. Commit messages must be clear, conventional, and free of emojis.
-6. Submit a pull request targeting `main` with a clear explanation of changes.
+5. If modifying GitHub Actions workflows, run workflow linters locally:
+   ```bash
+   actionlint
+   zizmor --strict-collection --collect=workflows .
+   ```
+6. Commit messages must be clear, conventional, and free of emojis.
+7. Submit a pull request targeting `main` with a clear explanation of changes.
 
 ## Release & Extension Packaging
 
