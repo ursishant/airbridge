@@ -14,6 +14,8 @@
   --text-tertiary: #9CA3AF;
   --accent: #3B82F6;
   --accent-soft: #EFF6FF;
+  --accent-contrast: #09090B;
+  --modal-backdrop: rgba(15, 23, 42, 0.45);
   --success: #10B981;
   --danger: #EF4444;
 }
@@ -29,6 +31,8 @@
   --text-tertiary: #71717A;
   --accent: #60A5FA;
   --accent-soft: rgba(96, 165, 250, 0.08);
+  --accent-contrast: #09090B;
+  --modal-backdrop: rgba(9, 12, 18, 0.72);
   --success: #34D399;
   --danger: #F87171;
 }
@@ -146,7 +150,7 @@ button, [role="button"], a {
   /* ── Modal backdrop ── */
   .ab-modal-backdrop {
     @apply fixed inset-0;
-    background: rgba(0, 0, 0, 0.4);
+    background: var(--modal-backdrop);
     backdrop-filter: blur(4px);
   }
   .ab-modal {

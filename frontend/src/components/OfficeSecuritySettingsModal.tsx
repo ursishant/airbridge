@@ -1,7 +1,8 @@
 import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
+import { M3ShieldLockIcon } from './M3Icons';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
 
@@ -51,7 +52,7 @@ const LuxuryToggle: React.FC<LuxuryToggleProps> = ({
         e.stopPropagation();
         if (!disabled) onChange();
       }}
-      className={`relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-250 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#0071E3] ${
+      className={`relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-250 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--accent)] ${
         checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
       } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
     >
@@ -220,7 +221,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Header */}
             <div className="flex items-center gap-3 mb-5">
               <div className="w-12 h-12 rounded-2xl bg-[#10B981]/15 text-[#10B981] flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-6 h-6" />
+                <M3ShieldLockIcon className="w-6 h-6" filled />
               </div>
               <div>
                 <h3 className="font-display text-lg font-black tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
@@ -329,7 +330,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   >
                     <div>
                       <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white flex items-center gap-1.5">
-                        <Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
+                        <Users className="w-4 h-4 text-[var(--accent)]" />
                         <span>Host Approval Whitelist</span>
                       </h4>
                       <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
@@ -340,7 +341,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <LuxuryToggle
                       checked={localRequireApproval}
                       onChange={handleToggleRequireApproval}
-                      activeColor="bg-[#0071E3]"
+                      activeColor="bg-[var(--accent)]"
                       ariaLabel="Toggle Host Approval Whitelist"
                     />
                   </div>
@@ -359,9 +360,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                   className="mb-4 overflow-hidden"
                 >
-                  <div className="p-4 rounded-2xl bg-[#0071E3]/10 dark:bg-[#0071E3]/15 border border-[#0071E3]/30 space-y-3">
+                  <div className="p-4 rounded-2xl bg-[var(--accent-soft)] border border-[var(--border)] space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#0071E3] dark:text-[#38BDF8]">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
                         Pending Connection Requests ({pendingRequests.length})
                       </span>
                       <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
@@ -477,7 +478,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       <button
                         onClick={handleGenerateNewPin}
                         disabled={isGeneratingPin}
-                        className="apple-press text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline cursor-pointer"
+                        className="apple-press text-[11px] font-semibold text-[var(--accent)] flex items-center gap-1 hover:underline cursor-pointer"
                       >
                         <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
                         <span>Generate New</span>
@@ -507,7 +508,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     onClick={handleCopyLink}
                     className="bento-btn-secondary w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
-                    {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
+                    {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[var(--accent)]" />}
                     <span>{copiedLink ? 'Link Copied to Clipboard' : 'Copy Quick Join Link (Auto-PIN)'}</span>
                   </button>
                 </motion.div>

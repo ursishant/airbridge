@@ -4,14 +4,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   X, 
-  Battery, 
-  BatteryCharging, 
   Wifi, 
   ShieldCheck
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
   M3AirDropIcon, 
+  M3BatteryPill,
   M3CopyIcon, 
   M3CheckIcon 
 } from './M3Icons';
@@ -120,12 +119,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             </div>
 
             {/* Direct Link & Copy */}
-            <div className="mt-4 p-3 bg-[#F8FAFC] dark:bg-[#0E1117] rounded-xl border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2">
+            <div className="mt-4 p-3 bg-[var(--surface-alt)] rounded-xl border border-[var(--border)] flex items-center justify-between gap-2">
               <div className="overflow-hidden">
                 <span className="bento-kicker block">
                   Direct Browser Link
                 </span>
-                <span className="text-xs font-mono text-[#2563EB] dark:text-[#60A5FA] font-medium truncate block tabular-nums mt-0.5">
+                <span className="text-xs font-mono text-[var(--accent)] font-medium truncate block tabular-nums mt-0.5">
                   {currentUrl}
                 </span>
               </div>
@@ -184,10 +183,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   return (
                     <div
                       key={device.id}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0F19] border border-black/[0.04] dark:border-white/[0.06] text-xs"
+                      className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-7 h-7 rounded-lg bg-white dark:bg-[#161E2E] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-center shrink-0">
+                        <div className="w-7 h-7 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center shrink-0">
                           <DeviceOsIcon os={device.os || device.name} className="w-4 h-4" active />
                         </div>
                         <div className="min-w-0 flex items-center gap-1.5">
@@ -201,14 +200,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       </div>
 
                       {device.battery && (
-                        <div className="flex items-center gap-1 text-[#64748B] dark:text-[#94A3B8] text-[11px] font-mono tabular-nums shrink-0">
-                          {device.battery.charging ? (
-                            <BatteryCharging className="w-3.5 h-3.5 text-[#10B981]" />
-                          ) : (
-                            <Battery className="w-3.5 h-3.5" />
-                          )}
-                          <span>{device.battery.level}%</span>
-                        </div>
+                        <M3BatteryPill
+                          level={device.battery.level}
+                          charging={device.battery.charging}
+                          className="shrink-0"
+                        />
                       )}
                     </div>
                   );

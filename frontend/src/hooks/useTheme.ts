@@ -11,9 +11,8 @@ export function useTheme() {
 
       const saved = localStorage.getItem('airbridge_theme');
       if (saved === 'dark' || saved === 'light') return saved;
-      // Default to dark for high-end aesthetic like the reference
       const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      return prefersDark ? 'dark' : 'dark';
+      return prefersDark ? 'dark' : 'light';
     } catch {
       return 'dark';
     }
@@ -32,7 +31,7 @@ export function useTheme() {
     // Update meta theme-color for mobile status bars
     const metaThemeColor = document.querySelector('meta[name="theme-color"]');
     if (metaThemeColor) {
-      metaThemeColor.setAttribute('content', targetTheme === 'dark' ? '#0A0B0E' : '#F2F4F7');
+      metaThemeColor.setAttribute('content', targetTheme === 'dark' ? '#111113' : '#FFFFFF');
     }
 
     try {

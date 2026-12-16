@@ -74,7 +74,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: 'Go to Files & Transfer',
         subtitle: 'File dropzone and shared Vault',
         category: 'Navigation',
-        icon: <FolderOpen className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+        icon: <FolderOpen className="w-4 h-4 text-[var(--accent)]" />,
         onSelect: () => onNavigate('files'),
       },
       {
@@ -90,7 +90,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: 'Go to Peer Chat',
         subtitle: 'Instant local room messaging & links',
         category: 'Navigation',
-        icon: <MessageSquare className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+        icon: <MessageSquare className="w-4 h-4 text-[var(--accent)]" />,
         onSelect: () => onNavigate('chat'),
       },
       {
@@ -106,7 +106,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: 'Pair Device / Scan QR Code',
         subtitle: 'Open instant pairing badge',
         category: 'Actions',
-        icon: <QrCode className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+        icon: <QrCode className="w-4 h-4 text-[var(--accent)]" />,
         onSelect: onOpenQR,
       },
       {
@@ -138,7 +138,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: 'Ping Host Computer',
         subtitle: 'Trigger acoustic chime on host',
         category: 'Actions',
-        icon: <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+        icon: <Zap className="w-4 h-4 text-[var(--accent)]" />,
         onSelect: onPingMac,
       },
     ];
@@ -148,7 +148,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       label: f.name,
       subtitle: 'Download from Shared Vault',
       category: 'Vault Files',
-      icon: <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+      icon: <Download className="w-4 h-4 text-[var(--accent)]" />,
       onSelect: () => onDownloadFile(f),
     }));
 
@@ -198,7 +198,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.14 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 bg-[#090C12]/65 backdrop-blur-xl flex items-start justify-center pt-[14vh] px-4"
+          className="fixed inset-0 z-50 bg-[var(--modal-backdrop)] backdrop-blur-xl flex items-start justify-center pt-[14vh] px-4"
         >
           <motion.div
             key="cmdk-dialog"
@@ -240,33 +240,31 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         item.onSelect();
                         onClose();
                       }}
-                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left border transition-colors ${
                         isActive
-                          ? 'bg-[#111827] text-white dark:bg-[#F8FAFC] dark:text-[#0B0D11]'
-                          : 'hover:bg-[#F1F5F9] dark:hover:bg-white/[0.05] text-[#0F172A] dark:text-white'
+                          ? 'bg-[var(--accent-soft)] text-[var(--text-primary)] border-[var(--accent)]'
+                          : 'border-transparent hover:bg-[var(--surface-alt)] text-[var(--text-primary)]'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                            isActive
+                              ? 'bg-[var(--surface)] border-[var(--border)]'
+                              : 'bg-[var(--surface-alt)] border-transparent'
                           }`}
                         >
                           {item.icon}
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold truncate">{item.label}</p>
-                          <p
-                            className={`text-[10px] truncate ${
-                              isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-[#64748B] dark:text-[#94A3B8]'
-                            }`}
-                          >
+                          <p className="text-[10px] truncate text-[var(--text-secondary)]">
                             {item.category} • {item.subtitle}
                           </p>
                         </div>
                       </div>
                       {isActive ? (
-                        <CornerDownLeft className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        <CornerDownLeft className="w-3.5 h-3.5 shrink-0 text-[var(--accent)]" />
                       ) : (
                         <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-30" />
                       )}

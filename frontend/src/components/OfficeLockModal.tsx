@@ -100,7 +100,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090C12]/75 backdrop-blur-xl"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--modal-backdrop)] backdrop-blur-xl"
         >
           <motion.div
             key="office-lock-card"
@@ -114,11 +114,11 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
               /* State 2: Waiting for Host Approval */
               <div className="flex flex-col items-center text-center space-y-4">
                 <div className="relative">
-                  <div className="w-14 h-14 rounded-2xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center">
                     <Users className="w-7 h-7" />
                   </div>
-                  <div className="absolute -bottom-1 -right-1 bg-white dark:bg-[#12151C] p-1 rounded-full">
-                    <Loader2 className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] animate-spin" />
+                  <div className="absolute -bottom-1 -right-1 bg-[var(--surface)] p-1 rounded-full">
+                    <Loader2 className="w-4 h-4 text-[var(--accent)] animate-spin" />
                   </div>
                 </div>
 
@@ -154,7 +154,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
               /* State 1: PIN Input Form */
               <>
                 <div className="flex flex-col items-center text-center space-y-3">
-                  <div className="w-12 h-12 rounded-xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] border border-[#2563EB]/20 flex items-center justify-center">
+                  <div className="w-12 h-12 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--border)] flex items-center justify-center">
                     <M3ShieldLockIcon className="w-6 h-6" filled />
                   </div>
 
