@@ -17,12 +17,15 @@ interface PeerChatProps {
   onSendMessage: (text: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: 'android' | 'mac') => void;
-  onClearChat?: () => void;
+  onClearChat?: () => Promise<boolean> | void;
+  isHost?: boolean;
   showToast: (msg: string) => void;
   isMac: boolean;
   isAndroid: boolean;
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
+  initialDraft?: string;
+  onConsumeDraft?: () => void;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = React.memo(({
@@ -34,18 +37,35 @@ export const PeerChat: React.FC<PeerChatProps> = React.memo(({
   onPasteFiles,
   onRingDevice,
   onClearChat,
+  isHost: isHostProp,
   showToast,
   isMac,
   isWindows = false,
   serverInfo,
+  initialDraft,
+  onConsumeDraft,
 }) => {
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    if (initialDraft) {
+      setInputText(initialDraft);
+      onConsumeDraft?.();
+    }
+  }, [initialDraft, onConsumeDraft]);
+
+  const isHost = Boolean(isHostProp ?? serverInfo?.isHost);
+  const canClearChat = isHost;
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
-  const isHost = Boolean(serverInfo?.isHost);
+
+  useEffect(() => {
+    if (!canClearChat && isClearConfirmOpen) {
+      setIsClearConfirmOpen(false);
+    }
+  }, [canClearChat, isClearConfirmOpen]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -129,9 +149,9 @@ export const PeerChat: React.FC<PeerChatProps> = React.memo(({
             </div>
 
             <div className="min-w-0">
-              <h3 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              <h1 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                 {peerDisplayName}
-              </h3>
+              </h1>
               <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
                 {isPeerOnline ? 'Online · Direct LAN' : 'Waiting for peer'}
               </p>
@@ -159,11 +179,11 @@ export const PeerChat: React.FC<PeerChatProps> = React.memo(({
               </button>
             )}
 
-            {chatMessages.length > 0 && onClearChat && (
+            {canClearChat && chatMessages.length > 0 && onClearChat && (
               <button
                 onClick={() => setIsClearConfirmOpen(true)}
                 className="apple-press p-2 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
-                title="Clear messages"
+                title="Clear messages for everyone in the room"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -172,10 +192,16 @@ export const PeerChat: React.FC<PeerChatProps> = React.memo(({
         </div>
 
         {/* Messages Stream */}
-        <div className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3">
+        <div
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions text"
+          aria-label="Peer chat messages"
+          className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3"
+        >
           {chatMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
-              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} />
+              <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
               <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                 Direct LAN Chat
               </p>
@@ -281,7 +307,7 @@ export const PeerChat: React.FC<PeerChatProps> = React.memo(({
                           </span>
                           <button
                             onClick={() => handleCopy(msg.text, msg.id)}
-                            className="apple-press p-0.5 rounded"
+                            className="apple-press min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded"
                             title="Copy"
                           >
                             {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
@@ -333,12 +359,13 @@ export const PeerChat: React.FC<PeerChatProps> = React.memo(({
       </div>
 
       <ConfirmModal
-        isOpen={isClearConfirmOpen}
+        isOpen={canClearChat && isClearConfirmOpen}
         title="Clear Chat?"
-        message="Erase all conversation messages on this device?"
+        message="This will permanently clear all chat history for all connected devices in the room."
         confirmLabel="Clear Chat"
         onConfirm={() => {
-          if (onClearChat) onClearChat();
+          setIsClearConfirmOpen(false);
+          if (canClearChat && onClearChat) void onClearChat();
         }}
         onClose={() => setIsClearConfirmOpen(false)}
       />

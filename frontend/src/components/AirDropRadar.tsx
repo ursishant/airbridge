@@ -11,6 +11,7 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
+import { InteractiveSurface } from './InteractiveSurface';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 
 interface AirDropRadarProps {
@@ -178,6 +179,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         <AnimatePresence>
           {isUploading && (
             <motion.div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(Math.min(100, Math.max(0, uploadProgress)))}
+              aria-valuetext={`${Math.round(uploadProgress)}%${uploadProgressInfo?.currentFileName ? ` — ${uploadProgressInfo.currentFileName}` : ''}${uploadProgressInfo?.totalFiles && uploadProgressInfo.totalFiles > 1 ? `, file ${uploadProgressInfo.fileIndex} of ${uploadProgressInfo.totalFiles}` : ''}`}
+              aria-label={uploadProgressInfo?.currentFileName ? `Uploading ${uploadProgressInfo.currentFileName}` : 'File upload progress'}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -185,7 +192,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               style={{ background: 'var(--surface)' }}
             >
               <div className="relative w-16 h-16">
-                <svg className="w-16 h-16 -rotate-90">
+                <svg className="w-16 h-16 -rotate-90" aria-hidden="true">
                   <circle cx="32" cy="32" r="28" stroke="var(--border)" strokeWidth="3" fill="none" />
                   <circle
                     cx="32"
@@ -237,9 +244,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             <M3AirDropIcon className="w-6 h-6 sm:w-7 sm:h-7" filled style={{ color: 'var(--accent)' }} />
           </div>
 
-          <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
             {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to send' : 'Drop files here'}
-          </h2>
+          </h1>
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
               ? 'You can still browse and download shared files below'
@@ -312,18 +319,18 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               )}
             </span>
             {selectedTargetIds.length > 0 && (
-              <button onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+              <button type="button" onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
                 Clear
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+          <div className="flex items-center gap-2 overflow-x-auto py-1 px-0.5 scrollbar-none">
             {otherDevices.map((dev) => {
               const isTargeted = selectedTargetIds.includes(dev.id);
               const isDropHover = hoveredTargetPeerId === dev.id;
               return (
-                <div
+                <InteractiveSurface
                   key={dev.id}
                   onClick={() => {
                     if (onToggleTargetDevice) {
@@ -343,7 +350,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                     setHoveredTargetPeerId((c) => (c === dev.id ? null : c));
                   }}
                   onDrop={(e) => handlePeerDrop(e, dev.id)}
-                  className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl shrink-0 cursor-pointer transition-all duration-150"
+                  aria-pressed={onToggleTargetDevice ? isTargeted : undefined}
+                  className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl shrink-0 transition-all duration-150"
                   style={{
                     background: isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)',
                     border: `1px solid ${isDropHover || isTargeted ? 'var(--accent)' : 'var(--border)'}`,
@@ -351,16 +359,16 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   title={`Click to target ${dev.name}`}
                 >
                   <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
+                  <span className="min-w-0 block">
+                    <span className="block text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
                       {dev.name}
-                    </p>
-                    <p className="text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                    </span>
+                    <span className="block text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
                       {isDropHover ? 'Drop here' : dev.os}
-                    </p>
-                  </div>
+                    </span>
+                  </span>
                   {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ml-0.5" />}
-                </div>
+                </InteractiveSurface>
               );
             })}
           </div>

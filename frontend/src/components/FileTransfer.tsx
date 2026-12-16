@@ -24,9 +24,11 @@ import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { InteractiveSurface } from './InteractiveSurface';
+import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
-import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -75,6 +77,7 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
   onRecordTiming,
   showToast,
 }) => {
+  const { createProgressTracker } = useAnnouncer();
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
@@ -181,8 +184,10 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
   };
 
   const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
+    const progressTracker = createProgressTracker('download', filename);
     setDownloadingName(filename);
     setDownloadProgress(null);
+    progressTracker.start();
     showToast(`Downloading ${filename}...`);
     try {
       let statsSummary: { durationMs: number; avgSpeedMBs?: number; mode: string } | null = null;
@@ -192,6 +197,7 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
         fileSize,
         (info) => {
           setDownloadProgress(info);
+          progressTracker.update(info.percent);
         },
         (stats) => {
           statsSummary = stats;
@@ -210,24 +216,21 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
         onRecordTiming?.(filename, rec);
         const timeStr = formatDurationMs(s.durationMs);
         const speedStr = s.avgSpeedMBs ? ` (${s.avgSpeedMBs} MB/s)` : '';
-        showToast(`Saved ${filename} in ${timeStr}${speedStr}`);
+        const completeMessage = `Saved ${filename} in ${timeStr}${speedStr}`;
+        progressTracker.complete(completeMessage);
+        showToast(completeMessage);
       } else {
-        showToast(success ? `Saved ${filename}` : 'Download started');
+        const completeMessage = success ? `Saved ${filename}` : 'Download started';
+        progressTracker.complete(completeMessage);
+        showToast(completeMessage);
       }
     } catch (e) {
+      progressTracker.fail('Download error');
       showToast('Download error');
     } finally {
       setDownloadingName(null);
       setDownloadProgress(null);
     }
-  };
-
-  const formatBytes = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
@@ -292,12 +295,12 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
       {/* Header Row: shows item count + total size cleanly on mobile & desktop */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 min-w-0">
-          <h3 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Shared Vault
-          </h3>
+          </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
-            {allFiles.length > 0 ? ` · ${formatBytes(totalVaultSize)}` : ''}
+            {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
           <span className="hidden md:inline text-xs font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
             · {vaultPathLabel}
@@ -327,7 +330,7 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
               ) : (
                 <Download className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>Download All ({formatBytes(totalVaultSize)})</span>
+              <span>Download All ({formatByteCount(totalVaultSize)})</span>
             </button>
           )}
 
@@ -482,7 +485,7 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" aria-hidden="true" />
               <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
                 Downloading {downloadingName}
               </span>
@@ -493,7 +496,20 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
                 : 'Starting...'}
             </span>
           </div>
-          <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-subtle)' }}>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.min(100, Math.max(0, downloadProgress?.percent ?? 0)))}
+            aria-valuetext={
+              downloadProgress
+                ? `${Math.round(downloadProgress.percent)}%${downloadProgress.speedMBs ? `, ${downloadProgress.speedMBs} MB/s` : ''}`
+                : 'Starting download'
+            }
+            aria-label={`Downloading ${downloadingName}`}
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--bg-subtle)' }}
+          >
             <div
               className="h-full bg-indigo-500 transition-all duration-150"
               style={{ width: `${downloadProgress?.percent ?? 0}%` }}
@@ -539,6 +555,7 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
         <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const canPreview = isPreviewableFile(file.name, isDirectory);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const isThisDownloading = downloadingName === downloadKey;
@@ -577,24 +594,23 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
                     )}
                   </div>
 
-                  <div
-                    onClick={() => {
-                      if (isPreviewableFile(file.name, isDirectory)) setPreviewFile(file);
-                    }}
-                    className={`min-w-0 flex-1 ${isPreviewableFile(file.name, isDirectory) ? 'cursor-pointer' : ''}`}
+                  <InteractiveSurface
+                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
+                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    className="min-w-0 flex-1 rounded-lg"
                   >
-                    <p className="font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                       {file.name}
-                    </p>
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                       <span>{badge.label}</span>
                       <span>·</span>
                       {isDirectory ? (
                         <span className="truncate">
-                          {file.fileCount || 0} items · {formatBytes(file.size)}
+                          {file.fileCount || 0} items · {formatByteCount(file.size)}
                         </span>
                       ) : (
-                        <span>{formatBytes(file.size)}</span>
+                        <span>{formatByteCount(file.size)}</span>
                       )}
                       {timing && (
                         <>
@@ -605,8 +621,8 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
                           </span>
                         </>
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </InteractiveSurface>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -661,6 +677,7 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const canPreview = isPreviewableFile(file.name, isDirectory);
             const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
@@ -679,9 +696,10 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
               >
                 {/* Uniform Visual Top Preview Area (Thumbnail or Folder/File Emblem) */}
                 {isImg ? (
-                  <div
-                    onClick={() => setPreviewFile(file)}
-                    className="relative w-full h-28 mb-3 rounded-lg overflow-hidden cursor-pointer bg-black/5 dark:bg-black/20"
+                  <InteractiveSurface
+                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
+                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    className="relative block w-full h-28 mb-3 rounded-lg overflow-hidden bg-black/5 dark:bg-black/20"
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
@@ -697,15 +715,12 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
                         });
                       }}
                     />
-                  </div>
+                  </InteractiveSurface>
                 ) : (
-                  <div
-                    onClick={() => {
-                      if (isPreviewableFile(file.name, isDirectory)) setPreviewFile(file);
-                    }}
-                    className={`relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5 ${
-                      isPreviewableFile(file.name, isDirectory) ? 'cursor-pointer' : ''
-                    }`}
+                  <InteractiveSurface
+                    onClick={canPreview ? () => setPreviewFile(file) : undefined}
+                    aria-label={canPreview ? `Preview ${file.name}` : undefined}
+                    className="relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5"
                     style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
                   >
                     {isDirectory ? (
@@ -717,15 +732,15 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
                       className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full"
                       style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
                     >
-                      {formatBytes(file.size)}
+                      {formatByteCount(file.size)}
                     </span>
-                  </div>
+                  </InteractiveSurface>
                 )}
 
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     onClick={() => toggleSelectFile(file.name)}
-                    className="w-5 h-5 flex items-center justify-center shrink-0"
+                    className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
                     title={isSelected ? 'Deselect' : 'Select'}
                   >
@@ -739,8 +754,8 @@ export const FileTransfer: React.FC<FileTransferProps> = React.memo(({
                     <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
                       {badge.label} ·{' '}
                       {isDirectory
-                        ? `${file.fileCount || 0} items · ${formatBytes(file.size)}`
-                        : formatBytes(file.size)}
+                        ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
+                        : formatByteCount(file.size)}
                       {cardTiming ? ` · ${cardTiming.kind === 'upload' ? 'Up' : 'Down'} ${formatDurationMs(cardTiming.durationMs)}` : ''}
                     </p>
                   </div>
