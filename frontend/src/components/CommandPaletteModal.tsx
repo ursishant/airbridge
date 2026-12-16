@@ -143,24 +143,45 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
     ];
 
-    const fileCommands: CommandItem[] = files.slice(0, 12).map((f) => ({
-      id: `file-${f.name}`,
+    const q = query.trim().toLowerCase();
+    const toFileCommand = (f: UploadedFileItem): CommandItem => ({
+      id: `file-${f.path || f.name}`,
       label: f.name,
       subtitle: 'Download from Shared Vault',
       category: 'Vault Files',
       icon: <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
       onSelect: () => onDownloadFile(f),
-    }));
+    });
 
-    const all = [...base, ...fileCommands];
-    const q = query.trim().toLowerCase();
-    if (!q) return all.slice(0, 10);
-    return all.filter(
+    if (!q) {
+      const defaultFiles = files.slice(0, Math.max(0, 10 - base.length)).map(toFileCommand);
+      return [...base, ...defaultFiles].slice(0, 10);
+    }
+
+    const matchedBase = base.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
+
+    const matchedFiles = files
+      .filter((f) => {
+        const name = f.name.toLowerCase();
+        const originalName = (f.originalName || '').toLowerCase();
+        const note = (f.note || '').toLowerCase();
+        return (
+          name.includes(q) ||
+          originalName.includes(q) ||
+          note.includes(q) ||
+          'download from shared vault'.includes(q) ||
+          'vault files'.includes(q)
+        );
+      })
+      .slice(0, 12)
+      .map(toFileCommand);
+
+    return [...matchedBase, ...matchedFiles];
   }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {

@@ -21,7 +21,6 @@ import { getHostLabel } from './components/DeviceOsIcon';
 import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
-import { OnTheGoModal } from './components/OnTheGoModal';
 import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
@@ -51,6 +50,7 @@ export const App: React.FC = () => {
     isAndroid,
     isMac,
     isWindows,
+    isIOS,
     officePin,
     isOfficeLocked,
     officeSecurityEnabled,
@@ -95,7 +95,6 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
-  const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
@@ -395,13 +394,8 @@ export const App: React.FC = () => {
 
     if (normalized.length === 0) return;
 
-    if (isFromInput) {
-      await executeUpload(normalized, explicitTargetIds);
-      return;
-    }
-
     const hasDirectoryStructure = normalized.some((item) => item.relativePath.includes('/'));
-    if (hasDirectoryStructure || normalized.length > 15) {
+    if (hasDirectoryStructure || (!isFromInput && normalized.length > 15)) {
       let rootFolderName = 'Beam Folder';
       const sample = normalized.find((item) => item.relativePath.includes('/'));
       if (sample) {
@@ -444,6 +438,19 @@ export const App: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
+  const hostLabel = getHostLabel(serverInfo);
+
+  const resolveRecipientNames = (targetIds?: string[]) => {
+    const effectiveIds = targetIds && targetIds.length > 0 ? targetIds : selectedTargetIds;
+    if (effectiveIds.length === 0) return [];
+    return effectiveIds.map((id) => {
+      const match = cleanDevices.find((d) => d.id === id);
+      return match?.name || 'Selected peer';
+    });
+  };
+
+  const selectedRecipientNames = resolveRecipientNames(selectedTargetIds);
+  const pendingFolderRecipientNames = resolveRecipientNames(pendingFolderUpload?.targetIds);
 
   const [vaultFilesList, setVaultFilesList] = useState<UploadedFileItem[]>([]);
 
@@ -536,7 +543,6 @@ export const App: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
@@ -728,6 +734,7 @@ export const App: React.FC = () => {
               isMac={isMac}
               isAndroid={isAndroid}
               isWindows={isWindows}
+              isIOS={isIOS}
               officeSecurityEnabled={officeSecurityEnabled}
               officePin={officePin}
               onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
@@ -958,16 +965,10 @@ export const App: React.FC = () => {
         isOpen={isCameraSnapOpen}
         onClose={() => setIsCameraSnapOpen(false)}
         deviceName={deviceName}
+        selectedTargetIds={selectedTargetIds}
+        recipientNames={selectedRecipientNames}
+        hostLabel={hostLabel}
         showToast={showToast}
-      />
-
-      <OnTheGoModal
-        isOpen={isOnTheGoOpen}
-        onClose={() => setIsOnTheGoOpen(false)}
-        deferredPrompt={deferredPrompt}
-        onInstallPwa={handleInstallPwa}
-        isAndroid={isAndroid}
-        isMac={isMac}
       />
 
       <RingingModal
@@ -980,6 +981,8 @@ export const App: React.FC = () => {
         isOpen={!!pendingFolderUpload}
         folderName={pendingFolderUpload?.folderName || ''}
         files={pendingFolderUpload?.files || []}
+        recipientNames={pendingFolderRecipientNames}
+        hostLabel={hostLabel}
         onConfirm={(selectedFiles) => {
           const explicitTargets = pendingFolderUpload?.targetIds;
           setPendingFolderUpload(null);

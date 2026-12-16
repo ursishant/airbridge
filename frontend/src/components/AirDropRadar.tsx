@@ -20,6 +20,7 @@ interface AirDropRadarProps {
   isMac: boolean;
   isAndroid: boolean;
   isWindows?: boolean;
+  isIOS?: boolean;
   deviceName: string;
   isUploading?: boolean;
   uploadProgress?: number;
@@ -49,6 +50,8 @@ interface AirDropRadarProps {
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   devices,
   myDeviceId,
+  isAndroid,
+  isIOS = false,
   isUploading = false,
   uploadProgress = 0,
   uploadProgressInfo = null,
@@ -70,6 +73,16 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isIpadTouch =
+    typeof navigator !== 'undefined' &&
+    /macintosh/i.test(navigator.userAgent) &&
+    navigator.maxTouchPoints > 1;
+  const isMobilePlatform =
+    isAndroid ||
+    isIOS ||
+    isIpadTouch ||
+    (typeof navigator !== 'undefined' && /iphone|ipad|ipod|android/i.test(navigator.userAgent));
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
 
@@ -126,7 +139,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
   const handleFolderInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      onDropFiles(extractFilesFromList(e.target.files), true);
+      onDropFiles(extractFilesFromList(e.target.files), false);
     }
   };
 
@@ -161,8 +174,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         className="hidden"
         onChange={handleFolderInputChange}
       />
-      <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" className="hidden" onChange={handleFileInputChange} />
-      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFileInputChange} />
+      {isMobilePlatform && (
+        <>
+          <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" className="hidden" onChange={handleFileInputChange} />
+          <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFileInputChange} />
+        </>
+      )}
 
       {/* Center Stage Drop Zone */}
       <div
@@ -256,20 +273,24 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
                 <span>Folder</span>
               </button>
-              <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
-                <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
-                <span>Photos</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenCameraSnap ? onOpenCameraSnap() : cameraInputRef.current?.click();
-                }}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-4"
-              >
-                <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                <span>Camera</span>
-              </button>
+              {isMobilePlatform && (
+                <>
+                  <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
+                    <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+                    <span>Photos</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenCameraSnap ? onOpenCameraSnap() : cameraInputRef.current?.click();
+                    }}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                  >
+                    <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <span>Camera</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
 

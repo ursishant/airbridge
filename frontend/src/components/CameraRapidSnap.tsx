@@ -10,19 +10,37 @@ interface CameraRapidSnapProps {
   isOpen: boolean;
   onClose: () => void;
   deviceName: string;
+  selectedTargetIds?: string[];
+  recipientNames?: string[];
+  hostLabel?: string;
   showToast: (msg: string) => void;
+}
+
+function formatRecipientList(names: string[]): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
 }
 
 export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   isOpen,
   onClose,
   deviceName,
+  selectedTargetIds = [],
+  recipientNames = [],
+  hostLabel = 'Host',
   showToast,
 }) => {
   const [photoData, setPhotoData] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [isSending, setIsSending] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasTargets = selectedTargetIds.length > 0;
+  const recipientSummary = formatRecipientList(
+    recipientNames.length > 0 ? recipientNames : selectedTargetIds.map(() => 'Selected peer')
+  );
 
   const handleCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -35,17 +53,20 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
     }
   };
 
-  const handleSendToMac = async () => {
+  const handleSendSnap = async () => {
     if (!photoData) return;
 
     setIsSending(true);
     try {
       const blob = await (await fetch(photoData)).blob();
       const formData = new FormData();
-      const filename = `AndroidSnap_${Date.now()}.jpg`;
+      const filename = `Snap_${Date.now()}.jpg`;
       formData.append('file', blob, filename);
       formData.append('sender', deviceName);
       if (note) formData.append('note', note);
+      if (hasTargets) {
+        formData.append('recipients', JSON.stringify(selectedTargetIds));
+      }
 
       const res = await fetch(serverUrl('/api/upload-snap'), {
         method: 'POST',
@@ -60,7 +81,11 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
           origin: { y: 0.7 },
           colors: ['#10B981', '#3B82F6', '#60A5FA'],
         });
-        showToast('Photo beamed straight to your Host Vault');
+        showToast(
+          hasTargets
+            ? `Photo beamed privately to ${recipientSummary}`
+            : `Photo beamed straight to your ${hostLabel} Vault`
+        );
         setPhotoData(null);
         setNote('');
         onClose();
@@ -112,7 +137,9 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                 Continuity Snap
               </h3>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
-                Snap documents, whiteboards, or receipts and beam them straight to your desktop Vault.
+                {hasTargets
+                  ? `Snap documents, whiteboards, or receipts and send them privately to ${recipientSummary}.`
+                  : `Snap documents, whiteboards, or receipts and beam them straight to your ${hostLabel} Vault.`}
               </p>
             </div>
 
@@ -159,7 +186,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                   </button>
 
                   <button
-                    onClick={handleSendToMac}
+                    onClick={handleSendSnap}
                     disabled={isSending}
                     className="bento-btn-primary flex-[2] py-2.5 px-5 text-xs sm:text-sm"
                   >
@@ -168,7 +195,11 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                     ) : (
                       <M3SendIcon className="w-4 h-4" />
                     )}
-                    <span>Beam to Vault</span>
+                    <span>
+                      {hasTargets
+                        ? `Send to ${selectedTargetIds.length === 1 ? recipientSummary : `${selectedTargetIds.length} peers`}`
+                        : 'Beam to Vault'}
+                    </span>
                   </button>
                 </div>
               </div>

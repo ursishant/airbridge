@@ -8,8 +8,17 @@ export interface FolderBeamModalProps {
   isOpen: boolean;
   folderName: string;
   files: TraversedFile[];
+  recipientNames?: string[];
+  hostLabel?: string;
   onConfirm: (selectedFiles: TraversedFile[]) => void;
   onClose: () => void;
+}
+
+function formatRecipientNames(names: string[]): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
 }
 
 function formatBytes(bytes: number): string {
@@ -24,9 +33,13 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
   isOpen,
   folderName,
   files,
+  recipientNames = [],
+  hostLabel = 'Host',
   onConfirm,
   onClose,
 }) => {
+  const hasRecipients = recipientNames.length > 0;
+  const formattedRecipients = formatRecipientNames(recipientNames);
   const totalBytes = React.useMemo(() => {
     return files.reduce((acc, curr) => acc + (curr.file?.size || 0), 0);
   }, [files]);
@@ -89,7 +102,9 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
                   Ready to send?
                 </h3>
                 <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Your folder is ready to share across your local network.
+                  {hasRecipients
+                    ? 'Only the selected recipients will be able to access this folder.'
+                    : 'Your folder is ready to share across your local network.'}
                 </p>
               </div>
             </div>
@@ -131,7 +146,9 @@ export const FolderBeamModal: React.FC<FolderBeamModalProps> = ({
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--success)' }} />
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  Sent directly to your AirBridge host
+                  {hasRecipients
+                    ? `Sent privately to ${formattedRecipients}`
+                    : `Sent directly to your ${hostLabel} Vault`}
                 </span>
               </div>
             </div>

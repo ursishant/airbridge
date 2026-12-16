@@ -90,7 +90,6 @@ interface HeaderProps {
   activeToast?: ToastInfo | string | null;
   onToggleTheme: () => void;
   onOpenQR: () => void;
-  onOpenOnTheGo: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
   onUpdateName: (name: string) => void;
