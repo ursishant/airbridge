@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const os = require('os');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
 
 // Per-boot cryptographically secure random secret for host-only endpoints
 const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
@@ -496,18 +497,16 @@ function createRequireOfficeAuth(getState) {
  * Host is ALWAYS allowed (unless simulating a peer).
  * If file is targeted, enforces expiration, recipient whitelist, and download limits.
  */
-function isClientPermittedForFile(req, stateStore, fileKey, fallbackName = null, hasActiveDownloadGrant = null) {
+function isClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant = null) {
   const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
   if (isHostRequest(req) && !isSimulatedPeer) {
     return { permitted: true };
   }
 
-  let resolvedKey = fileKey;
-  let targetInfo = stateStore && stateStore.getTargetedFile ? stateStore.getTargetedFile(fileKey) : null;
-  if (!targetInfo && fallbackName && stateStore && stateStore.getTargetedFile) {
-    targetInfo = stateStore.getTargetedFile(fallbackName);
-    if (targetInfo) resolvedKey = fallbackName;
-  }
+  const resolvedKey = normalizeTargetedFileKey(fileKey);
+  const targetInfo = (resolvedKey && stateStore && stateStore.getTargetedFile)
+    ? stateStore.getTargetedFile(resolvedKey)
+    : null;
 
   if (!targetInfo) {
     // Normal untargeted file: accessible to anyone authorized in room
