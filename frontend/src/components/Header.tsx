@@ -155,6 +155,9 @@ export const Header: React.FC<HeaderProps> = ({
       if (res.ok) {
         onShowToast?.(`Opened on ${hostLabel}`, 'success');
         setRemoteUrl('');
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        onShowToast?.(data?.error || `Only ${hostLabel} can open URLs in the host browser`, 'error');
       } else {
         onShowToast?.('Failed to open URL', 'error');
       }
@@ -372,7 +375,7 @@ export const Header: React.FC<HeaderProps> = ({
                       ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/25'
                       : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandMuted}`
                   }`}
-                  aria-label="Security"
+                  aria-label={officeSecurityEnabled ? `Room PIN Active: ${officePin}` : 'Room & Security Settings'}
                   title={officeSecurityEnabled ? `Room PIN Active: ${officePin}` : 'Room & Security Settings'}
                 >
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
@@ -669,27 +672,29 @@ export const Header: React.FC<HeaderProps> = ({
                     )}
 
                     {/* Compact Open URL on Host Form */}
-                    <form onSubmit={handleOpenRemoteUrl} className="flex items-center gap-2">
-                      <label htmlFor="room-popover-remote-url" className="sr-only">
-                        Open URL on {hostLabel}
-                      </label>
-                      <input
-                        id="room-popover-remote-url"
-                        type="text"
-                        value={remoteUrl}
-                        onChange={(e) => setRemoteUrl(e.target.value)}
-                        placeholder={`Open URL on ${hostLabel} (https://example.com)`}
-                        aria-label={`Open URL on ${hostLabel}`}
-                        className={`flex-1 min-w-0 border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-sky-500/30 ${islandInput}`}
-                      />
-                      <button
-                        type="submit"
-                        disabled={openingUrl || !remoteUrl.trim()}
-                        className={`apple-press px-3.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 disabled:opacity-40 ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
-                      >
-                        {openingUrl ? '...' : 'Open'}
-                      </button>
-                    </form>
+                    {isHost && (
+                      <form onSubmit={handleOpenRemoteUrl} className="flex items-center gap-2">
+                        <label htmlFor="room-popover-remote-url" className="sr-only">
+                          Open URL on {hostLabel}
+                        </label>
+                        <input
+                          id="room-popover-remote-url"
+                          type="text"
+                          value={remoteUrl}
+                          onChange={(e) => setRemoteUrl(e.target.value)}
+                          placeholder={`Open URL on ${hostLabel} (https://example.com)`}
+                          aria-label={`Open URL on ${hostLabel}`}
+                          className={`flex-1 min-w-0 border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-sky-500/30 ${islandInput}`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={openingUrl || !remoteUrl.trim()}
+                          className={`apple-press px-3.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 disabled:opacity-40 ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
+                        >
+                          {openingUrl ? '...' : 'Open'}
+                        </button>
+                      </form>
+                    )}
                   </div>
                 </div>
               </motion.section>
