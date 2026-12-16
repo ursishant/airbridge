@@ -16,17 +16,25 @@ This repository contains four main areas:
 
 Run these commands from the repository root to match every check executed by `.github/workflows/ci.yml`.
 
-### 1. Server Tests & Audit
+### 1. Server Tests & Audit (`server/`)
+
+Before opening a pull request or after making changes to `server/`, run:
 
 ```bash
-cd server && npm ci --ignore-scripts && npm test
+cd server && npm ci --ignore-scripts && node -c index.js && npm test
 ```
 
-### 2. Frontend Lint, Typecheck & Build
+### 2. Frontend Lint, Typecheck & Build (`frontend/`)
+
+Before opening a pull request or after making changes to `frontend/`, run:
 
 ```bash
-cd frontend && npm ci --ignore-scripts && npx tsc --noEmit && npm run lint && npm run build
+cd frontend && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm run build
 ```
+
+- `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json` and `tsconfig.node.json`).
+- `npm run lint`: Runs `oxlint` to check for lint issues.
+- `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
 
 ### 3. Extension & Native Host Checks
 
