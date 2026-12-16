@@ -181,6 +181,9 @@ export function useWebSocket() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<any>(null);
+  const hasConnectedOnceRef = useRef(false);
+  const hasLoadedInfoRef = useRef(false);
+  const infoInFlightRef = useRef<Promise<void> | null>(null);
 
   // Auto-detect this device
   const ua = navigator.userAgent;
@@ -258,6 +261,72 @@ export function useWebSocket() {
     }, 4500);
   }, []);
 
+  const applyServerInfo = useCallback((updater: (prev: ServerInfo | null) => ServerInfo | null) => {
+    setServerInfo((prev) => {
+      const next = updater(prev);
+      if (prev === next) return prev;
+      if (prev && next) {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(next)) {
+            return prev;
+          }
+        } catch {}
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshInfo = useCallback(() => {
+    if (infoInFlightRef.current) return infoInFlightRef.current;
+
+    const req = fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (!info) return;
+        hasLoadedInfoRef.current = true;
+        applyServerInfo(() => info);
+        if (info.roomSettings && typeof info.roomSettings === 'object') {
+          setRoomSettings((prev) => {
+            try {
+              if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
+            } catch {}
+            return info.roomSettings;
+          });
+        }
+        if (info.isHost) {
+          setIsOfficeLocked(false);
+          if (info.hostToken) {
+            try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch {}
+          }
+        }
+        if (info.officeSecurity) {
+          const isSec = Boolean(info.officeSecurity.enabled);
+          setOfficeSecurityEnabled(isSec);
+          if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
+            setIsOfficeLocked(true);
+          } else {
+            setIsOfficeLocked(false);
+          }
+          if (info.officeSecurity.pin) {
+            setOfficePin(info.officeSecurity.pin);
+            try {
+              localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
+            } catch {}
+          }
+        } else {
+          setIsOfficeLocked(false);
+          setOfficeSecurityEnabled(false);
+        }
+      })
+      .catch((e) => console.log('Info fetch error:', e))
+      .finally(() => {
+        infoInFlightRef.current = null;
+      });
+
+    infoInFlightRef.current = req;
+    return req;
+  }, [applyServerInfo]);
+
   const connect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -309,17 +378,12 @@ export function useWebSocket() {
           } catch {}
         }
 
-        // Refresh /api/info on every WS open/reconnect so hostToken stays valid across server restarts
-        fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
-          .then((res) => (res.ok ? res.json() : null))
-          .then((info) => {
-            if (!info) return;
-            setServerInfo((prev) => ({ ...prev, ...info }));
-            if (info.isHost && info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch {}
-            }
-          })
-          .catch(() => {});
+        // Refresh /api/info on reconnect (or if initial fetch failed) so hostToken stays valid across server restarts
+        const isReconnect = hasConnectedOnceRef.current;
+        hasConnectedOnceRef.current = true;
+        if (isReconnect || !hasLoadedInfoRef.current) {
+          void refreshInfo();
+        }
 
         // Identify this client with persistent device ID
         ws.send(JSON.stringify({
@@ -461,7 +525,7 @@ export function useWebSocket() {
                 });
               }
               if (data.serverInfo) {
-                setServerInfo((prev) => ({
+                applyServerInfo((prev) => ({
                   ...prev,
                   ...data.serverInfo,
                   isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
@@ -663,7 +727,7 @@ export function useWebSocket() {
         reconnectTimeoutRef.current = setTimeout(() => connectRef.current(), 3000);
       }
     }
-  }, [isAndroid, isMac, isWindows, myOs, myDeviceId, showToast]);
+  }, [isAndroid, isMac, isWindows, myOs, myDeviceId, showToast, refreshInfo, applyServerInfo]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -671,64 +735,35 @@ export function useWebSocket() {
 
   useEffect(() => {
     connect();
+    void refreshInfo();
 
-    const refreshInfo = () => {
-      // Fetch server info with auth headers (including deviceId, pin, and host token)
-      fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
-        .then((res) => res.json())
-        .then((info) => {
-          setServerInfo(info);
-          if (info.roomSettings && typeof info.roomSettings === 'object') {
-            setRoomSettings(info.roomSettings);
-          }
-          if (info.isHost) {
-            setIsOfficeLocked(false);
-            if (info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch {}
-            }
-          }
-          if (info.officeSecurity) {
-            const isSec = Boolean(info.officeSecurity.enabled);
-            setOfficeSecurityEnabled(isSec);
-            if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
-              setIsOfficeLocked(true);
-            } else {
-              setIsOfficeLocked(false);
-            }
-            if (info.officeSecurity.pin) {
-              setOfficePin(info.officeSecurity.pin);
-              try {
-                localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
-              } catch {}
-            }
-          } else {
-            setIsOfficeLocked(false);
-            setOfficeSecurityEnabled(false);
-          }
-        })
-        .catch((e) => console.log('Info fetch error:', e));
-    };
-
-    refreshInfo();
+    const isWsOpen = () => wsRef.current?.readyState === WebSocket.OPEN;
 
     // Auto-refresh IPs when switching to a Phone Hotspot / USB tethering / offline LAN
-    const onNetOrFocus = () => refreshInfo();
-    window.addEventListener('online', onNetOrFocus);
-    window.addEventListener('focus', onNetOrFocus);
+    const onOnline = () => {
+      void refreshInfo();
+    };
+    const onFocus = () => {
+      if (!isWsOpen()) {
+        void refreshInfo();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onFocus);
     const infoPoll = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshInfo();
+      if (document.visibilityState === 'visible' && !isWsOpen()) {
+        void refreshInfo();
       }
     }, 10000);
 
     return () => {
-      window.removeEventListener('online', onNetOrFocus);
-      window.removeEventListener('focus', onNetOrFocus);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onFocus);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) wsRef.current.close();
     };
-  }, [connect]);
+  }, [connect, refreshInfo]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {

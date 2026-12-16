@@ -1,4 +1,3 @@
-import { serverUrl } from './utils/serverUrl';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
@@ -19,7 +18,11 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './utils/deviceOs';
-import { copyToClipboard } from './utils/clipboard';
+import {
+  copyToClipboard,
+  extractFilesFromClipboardData,
+  isEditableElement,
+} from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
 import { OnTheGoModal } from './components/OnTheGoModal';
@@ -27,13 +30,13 @@ import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
+import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { useVaultFiles } from './hooks/useVaultFiles';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
-import { getAuthHeaders } from './utils/device';
 
 export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
@@ -422,6 +425,65 @@ export const App: React.FC = () => {
     };
   }, [handleGlobalUpload, showToast]);
 
+  const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
+    const pastedFiles = extractFilesFromClipboardData(clipboardData);
+    if (pastedFiles.length === 0) return false;
+
+    if (isOfficeLocked) {
+      showToast('Room is locked. Unlock to paste and upload files.', 'error');
+      return true;
+    }
+    if (!isConnected) {
+      showToast('Not connected to the room', 'error');
+      return true;
+    }
+    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+      showToast('File uploads are disabled by the room host', 'error');
+      return true;
+    }
+
+    void handleGlobalUpload(pastedFiles);
+    return true;
+  };
+
+  const globalPasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  useEffect(() => {
+    globalPasteHandlerRef.current = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+
+      if (handleClipboardFilePaste(e.clipboardData)) {
+        e.preventDefault();
+        return;
+      }
+
+      if (isEditableElement(e.target)) {
+        return;
+      }
+
+      if (isOfficeLocked || !isConnected) return;
+      if (!serverInfo?.isHost && roomSettings.allowClipboard === false) return;
+
+      const text = e.clipboardData?.getData('text/plain') || e.clipboardData?.getData('text');
+      if (text && text.trim()) {
+        e.preventDefault();
+        if (sendClipboard(text)) {
+          lastSyncedClipRef.current = text;
+        }
+      }
+    };
+  });
+
+  // Window-level Paste detection for screenshots, files, and non-input text sync
+  useEffect(() => {
+    const onWindowPaste = (e: ClipboardEvent) => {
+      globalPasteHandlerRef.current(e);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => {
+      window.removeEventListener('paste', onWindowPaste);
+    };
+  }, []);
+
   useEffect(() => {
     const handler = (e: Event) => {
       e.preventDefault();
@@ -446,21 +508,11 @@ export const App: React.FC = () => {
 
   const cleanDevices = deduplicateDevices(devices);
 
-  const [vaultFilesList, setVaultFilesList] = useState<UploadedFileItem[]>([]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetch(serverUrl('/api/files'), { headers: getAuthHeaders() })
-        .then((r) => r.json())
-        .then((d) => {
-          if (d.files && Array.isArray(d.files)) {
-            setVaultFilesList(d.files);
-          }
-        })
-        .catch(() => { });
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [recentUploadedFiles]);
+  const {
+    files: vaultFilesList,
+    removeFilesOptimistically,
+    refreshFiles: refreshVaultFiles,
+  } = useVaultFiles(recentUploadedFiles);
 
   const handleTabChange = (tab: TabType) => {
     setActiveTab(tab);
@@ -795,9 +847,17 @@ export const App: React.FC = () => {
                     value={quickPasteDraft}
                     onChange={(e) => setQuickPasteDraft(e.target.value)}
                     onPaste={(e) => {
+                      if (handleClipboardFilePaste(e.clipboardData)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
+                        return;
+                      }
                       const pasted = e.clipboardData?.getData('text');
                       if (pasted && pasted.trim()) {
                         e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopPropagation();
                         if (sendClipboard(pasted)) {
                           lastSyncedClipRef.current = pasted;
                           setQuickPasteDraft('');
@@ -817,7 +877,7 @@ export const App: React.FC = () => {
                     placeholder={
                       clipboardItems[0]
                         ? `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
-                        : 'Paste or type here to instant-sync to other device...'
+                        : 'Paste text, screenshots, or files to instant-sync...'
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
                   />
@@ -848,7 +908,9 @@ export const App: React.FC = () => {
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
-              recentFiles={recentUploadedFiles}
+              files={vaultFilesList}
+              onOptimisticRemove={removeFilesOptimistically}
+              onRefreshFiles={refreshVaultFiles}
               transferTimings={transferTimings}
               onRecordTiming={(name, timing) =>
                 setTransferTimings((prev) => ({ ...prev, [name]: timing }))
@@ -868,11 +930,13 @@ export const App: React.FC = () => {
             <UniversalClipboard
               items={clipboardItems}
               onSendClipboard={sendClipboard}
+              onPasteFiles={handleClipboardFilePaste}
               onClearClipboard={clearClipboard}
               isAndroid={isAndroid}
               isMac={isMac}
               isWindows={isWindows}
               hostLabel={getHostLabel(serverInfo)}
+              isHost={Boolean(serverInfo?.isHost)}
               showToast={showToast}
             />
           </motion.div>
@@ -891,6 +955,7 @@ export const App: React.FC = () => {
               deviceName={deviceName}
               chatMessages={chatMessages}
               onSendMessage={sendChatMessage}
+              onPasteFiles={handleClipboardFilePaste}
               onRingDevice={ringDevice}
               onClearChat={clearChat}
               showToast={showToast}
@@ -936,6 +1001,7 @@ export const App: React.FC = () => {
 
       <OfficeLockModal
         isOpen={isOfficeLocked}
+        isConnected={isConnected}
         onVerifyPin={verifyAndSetOfficePin}
         showToast={showToast}
         serverInfo={serverInfo}
