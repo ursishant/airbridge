@@ -51,6 +51,20 @@ interface FileTransferProps {
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
+type FileCategory = 'folder' | 'media' | 'docs';
+
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'mkv', 'webm', 'avi']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac']);
+
+function getFileCategory(name: string, isDirectory?: boolean): FileCategory {
+  if (isDirectory) return 'folder';
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (IMAGE_EXTENSIONS.has(ext) || VIDEO_EXTENSIONS.has(ext) || AUDIO_EXTENSIONS.has(ext)) {
+    return 'media';
+  }
+  return 'docs';
+}
 
 export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
@@ -267,34 +281,35 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
-    if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
-    const ext = name.split('.').pop()?.toLowerCase();
-    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '')) {
-      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext?.toUpperCase() || 'IMG', type: 'media' };
+    const type = getFileCategory(name, isDirectory);
+    if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type };
+    const ext = name.split('.').pop()?.toLowerCase() || '';
+    if (IMAGE_EXTENSIONS.has(ext)) {
+      return { icon: <ImageIcon className="w-4 h-4 text-purple-500" />, label: ext.toUpperCase() || 'IMG', type };
     }
-    if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext || '')) {
-      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'VID', type: 'media' };
+    if (VIDEO_EXTENSIONS.has(ext)) {
+      return { icon: <Film className="w-4 h-4 text-blue-500" />, label: ext.toUpperCase() || 'VID', type };
     }
-    if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext || '')) {
-      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext?.toUpperCase() || 'AUDIO', type: 'media' };
+    if (AUDIO_EXTENSIONS.has(ext)) {
+      return { icon: <Music className="w-4 h-4 text-amber-500" />, label: ext.toUpperCase() || 'AUDIO', type };
     }
-    if (['apk'].includes(ext || '')) {
-      return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type: 'docs' };
+    if (ext === 'apk') {
+      return { icon: <Package className="w-4 h-4 text-emerald-500" />, label: 'APK', type };
     }
-    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
+    return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext.toUpperCase() || 'FILE', type };
   };
 
   const isImageFile = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return false;
-    const ext = name.split('.').pop()?.toLowerCase();
-    return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '');
+    const ext = name.split('.').pop()?.toLowerCase() || '';
+    return IMAGE_EXTENSIONS.has(ext);
   };
 
   const filteredFiles = useMemo(() => {
     return allFiles.filter((f) => {
       if (activeCategory === 'folders' && !f.isDirectory) return false;
-      if (activeCategory === 'media' && getFileBadge(f.name, f.isDirectory).type !== 'media') return false;
-      if (activeCategory === 'docs' && getFileBadge(f.name, f.isDirectory).type !== 'docs') return false;
+      if (activeCategory === 'media' && getFileCategory(f.name, f.isDirectory) !== 'media') return false;
+      if (activeCategory === 'docs' && getFileCategory(f.name, f.isDirectory) !== 'docs') return false;
       if (searchQuery.trim() && !f.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
       return true;
     });
@@ -305,9 +320,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [allFiles]
   );
 
-  const folderCount = allFiles.filter((f) => f.isDirectory).length;
-  const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
-  const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
+  const { folderCount, mediaCount, docCount } = useMemo(() => {
+    let folders = 0;
+    let media = 0;
+    let docs = 0;
+    for (const f of allFiles) {
+      const category = getFileCategory(f.name, f.isDirectory);
+      if (category === 'folder') folders++;
+      else if (category === 'media') media++;
+      else docs++;
+    }
+    return { folderCount: folders, mediaCount: media, docCount: docs };
+  }, [allFiles]);
 
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')

@@ -41,6 +41,7 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { useUploadProgress } from '../stores/uploadProgressStore';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
@@ -82,11 +83,6 @@ interface HeaderProps {
   chatCount?: number;
   clipboardCount?: number;
   latestClipboard?: ClipboardItem | null;
-  isTransferring?: boolean;
-  transferProgress?: number;
-  transferFileName?: string;
-  transferSpeedMBs?: number;
-  transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
   onToggleTheme: () => void;
   onOpenQR: () => void;
@@ -98,6 +94,123 @@ interface HeaderProps {
   onPingMac: () => void;
   onShowToast?: (msg: string, type?: ToastInfo['type']) => void;
 }
+
+interface DynamicIslandLiveActivityProps {
+  activeToast: ToastInfo | string | null;
+  isExpanded: boolean;
+  isDark: boolean;
+  islandBorder: string;
+  islandMuted: string;
+}
+
+const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps> = ({
+  activeToast,
+  isExpanded,
+  isDark,
+  islandBorder,
+  islandMuted,
+}) => {
+  const {
+    isUploading: isTransferring,
+    uploadProgress: transferProgress,
+    uploadProgressInfo,
+  } = useUploadProgress();
+
+  const transferFileName = uploadProgressInfo?.currentFileName;
+  const transferSpeedMBs = uploadProgressInfo?.speedMBs;
+  const transferElapsedSecs = uploadProgressInfo?.elapsedSecs;
+
+  const toast: ToastInfo | null =
+    typeof activeToast === 'string'
+      ? {
+          message: activeToast,
+          type: /fail|error|denied|reject|timed out|abort|full/i.test(activeToast)
+            ? 'error'
+            : /success|beamed|synced|uploaded|unlocked|installed|received|copied|saved/i.test(activeToast)
+            ? 'success'
+            : /warning|incorrect|disconnected|caution|removed/i.test(activeToast)
+            ? 'warning'
+            : 'info',
+        }
+      : activeToast;
+
+  const toastIcon = {
+    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />,
+    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
+    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />,
+    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />,
+  };
+
+  const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
+
+  return (
+    <AnimatePresence initial={false}>
+      {hasLiveActivity && (
+        <motion.div
+          key="island-live-activity"
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: 'auto' }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={{ duration: 0.18 }}
+          className={`overflow-hidden border-t ${islandBorder}`}
+        >
+          {isTransferring ? (
+            <div className="px-4 py-2 space-y-1">
+              <div className="flex items-center justify-between gap-2.5 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
+                    <svg className="w-4 h-4 -rotate-90">
+                      <circle
+                        cx="8"
+                        cy="8"
+                        r="6"
+                        stroke={isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.12)'}
+                        strokeWidth="2"
+                        fill="none"
+                      />
+                      <circle
+                        cx="8"
+                        cy="8"
+                        r="6"
+                        stroke="var(--accent)"
+                        strokeWidth="2"
+                        fill="none"
+                        strokeDasharray={37.7}
+                        strokeDashoffset={37.7 - (37.7 * transferProgress) / 100}
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <Upload className="w-2 h-2 absolute" />
+                  </div>
+                  <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
+                    {transferFileName || 'Sending files...'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 font-mono text-[11px] shrink-0 tabular-nums">
+                  {transferElapsedSecs !== undefined && transferElapsedSecs > 0 && (
+                    <span className={islandMuted}>{formatSecondsCompact(transferElapsedSecs)}</span>
+                  )}
+                  {transferSpeedMBs !== undefined && transferSpeedMBs > 0 && (
+                    <span className="text-emerald-500">{transferSpeedMBs} MB/s</span>
+                  )}
+                  <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+                    {transferProgress}%
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : toast ? (
+            <div className="px-4 py-2 flex items-center justify-center gap-2 text-xs">
+              {toastIcon[toast.type]}
+              <span className="font-medium truncate">{toast.message}</span>
+            </div>
+          ) : null}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
@@ -118,11 +231,6 @@ export const Header: React.FC<HeaderProps> = ({
   chatCount = 0,
   clipboardCount = 0,
   latestClipboard = null,
-  isTransferring = false,
-  transferProgress = 0,
-  transferFileName,
-  transferSpeedMBs,
-  transferElapsedSecs,
   activeToast = null,
   onToggleTheme,
   onOpenQR,
@@ -230,27 +338,6 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const toast: ToastInfo | null =
-    typeof activeToast === 'string'
-      ? {
-          message: activeToast,
-          type: /fail|error|denied|reject|timed out|abort|full/i.test(activeToast)
-            ? 'error'
-            : /success|beamed|synced|uploaded|unlocked|installed|received|copied|saved/i.test(activeToast)
-            ? 'success'
-            : /warning|incorrect|disconnected|caution|removed/i.test(activeToast)
-            ? 'warning'
-            : 'info',
-        }
-      : activeToast;
-
-  const toastIcon = {
-    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />,
-    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
-    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />,
-    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />,
-  };
-
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
     {
@@ -263,7 +350,6 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
 
-  const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
 
@@ -456,71 +542,13 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* ─── Live Activity Strip ─── */}
-          <AnimatePresence initial={false}>
-            {hasLiveActivity && (
-              <motion.div
-                key="island-live-activity"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18 }}
-                className={`overflow-hidden border-t ${islandBorder}`}
-              >
-                {isTransferring ? (
-                  <div className="px-4 py-2 space-y-1">
-                    <div className="flex items-center justify-between gap-2.5 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
-                          <svg className="w-4 h-4 -rotate-90">
-                            <circle
-                              cx="8"
-                              cy="8"
-                              r="6"
-                              stroke={isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.12)'}
-                              strokeWidth="2"
-                              fill="none"
-                            />
-                            <circle
-                              cx="8"
-                              cy="8"
-                              r="6"
-                              stroke="var(--accent)"
-                              strokeWidth="2"
-                              fill="none"
-                              strokeDasharray={37.7}
-                              strokeDashoffset={37.7 - (37.7 * transferProgress) / 100}
-                              strokeLinecap="round"
-                            />
-                          </svg>
-                          <Upload className="w-2 h-2 absolute" />
-                        </div>
-                        <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
-                          {transferFileName || 'Sending files...'}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 font-mono text-[11px] shrink-0 tabular-nums">
-                        {transferElapsedSecs !== undefined && transferElapsedSecs > 0 && (
-                          <span className={islandMuted}>{formatSecondsCompact(transferElapsedSecs)}</span>
-                        )}
-                        {transferSpeedMBs !== undefined && transferSpeedMBs > 0 && (
-                          <span className="text-emerald-500">{transferSpeedMBs} MB/s</span>
-                        )}
-                        <span className="font-semibold" style={{ color: 'var(--accent)' }}>
-                          {transferProgress}%
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                ) : toast ? (
-                  <div className="px-4 py-2 flex items-center justify-center gap-2 text-xs">
-                    {toastIcon[toast.type]}
-                    <span className="font-medium truncate">{toast.message}</span>
-                  </div>
-                ) : null}
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <DynamicIslandLiveActivity
+            activeToast={activeToast}
+            isExpanded={isExpanded}
+            isDark={isDark}
+            islandBorder={islandBorder}
+            islandMuted={islandMuted}
+          />
 
           {/* ─── Expanded Dynamic Island Panel ─── */}
           <AnimatePresence initial={false}>

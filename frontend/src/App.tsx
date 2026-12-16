@@ -29,7 +29,8 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
-import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
+import { uploadFilesSmartly } from './utils/chunkedUpload';
+import { uploadProgressStore } from './stores/uploadProgressStore';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
@@ -141,9 +142,6 @@ export const App: React.FC = () => {
 
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -290,9 +288,7 @@ export const App: React.FC = () => {
     if (!files || files.length === 0) return;
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-    setIsUploading(true);
-    setUploadProgress(5);
-    setUploadProgressInfo({
+    uploadProgressStore.startUpload({
       percent: 5,
       currentFileName: files[0].file.name,
       fileIndex: 1,
@@ -304,15 +300,12 @@ export const App: React.FC = () => {
         files,
         deviceName,
         (progressInfo) => {
-          setUploadProgress(progressInfo.percent);
-          setUploadProgressInfo(progressInfo);
+          uploadProgressStore.updateUploadProgress(progressInfo);
         },
         targetIds.length > 0 ? { recipients: targetIds } : undefined
       );
 
-      setIsUploading(false);
-      setUploadProgress(0);
-      setUploadProgressInfo(null);
+      uploadProgressStore.finishUpload();
       if ('vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
         confetti({
@@ -365,9 +358,7 @@ export const App: React.FC = () => {
         'success'
       );
     } catch (err: any) {
-      setIsUploading(false);
-      setUploadProgress(0);
-      setUploadProgressInfo(null);
+      uploadProgressStore.finishUpload();
       showToast(err.message || 'Transfer failed', 'error');
     }
   };
@@ -528,11 +519,6 @@ export const App: React.FC = () => {
         chatCount={chatMessages.length}
         clipboardCount={clipboardItems.length}
         latestClipboard={clipboardItems[0] || null}
-        isTransferring={isUploading}
-        transferProgress={uploadProgress}
-        transferFileName={uploadProgressInfo?.currentFileName}
-        transferSpeedMBs={uploadProgressInfo?.speedMBs}
-        transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
@@ -732,9 +718,6 @@ export const App: React.FC = () => {
               officePin={officePin}
               onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
               deviceName={deviceName}
-              isUploading={isUploading}
-              uploadProgress={uploadProgress}
-              uploadProgressInfo={uploadProgressInfo}
               lastUploadSummary={lastUploadSummary}
               selectedTargetIds={selectedTargetIds}
               onToggleTargetDevice={(id) =>
