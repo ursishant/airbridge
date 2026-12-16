@@ -46,6 +46,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       ? `${baseUrl}/?pin=${encodeURIComponent(officePin)}`
       : baseUrl;
 
+  const qrLabel = currentUrl
+    ? `QR code to connect to AirBridge at ${currentUrl}`
+    : 'QR code to connect to AirBridge';
+
   const handleCopy = async () => {
     const success = await copyToClipboard(currentUrl);
     if (success) {
@@ -105,7 +109,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
             {/* QR Code Container */}
             <div className="flex flex-col items-center justify-center p-3.5 bg-white rounded-xl border border-[#E2E8F0] mx-auto w-fit">
-              <QRCodeSVG value={currentUrl} size={180} level="H" includeMargin={true} />
+              <QRCodeSVG
+                value={currentUrl}
+                size={180}
+                level="H"
+                includeMargin={true}
+                title={qrLabel}
+                aria-label={qrLabel}
+              />
             </div>
 
             {/* Direct Link & Copy */}

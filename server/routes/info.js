@@ -2,6 +2,7 @@ const express = require('express');
 const {
   isHostRequest,
   isHostAddress,
+  isAllowedBrowserOrigin,
   isAuthorizedRequest,
   getClientDeviceId,
   extractVerifiedSession,
@@ -63,6 +64,14 @@ function createInfoRouter(options) {
     }
 
     const httpsPort = typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const isEncrypted = Boolean(req.socket && req.socket.encrypted);
+    const localPort = req.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort = !isEncrypted && localPort ? localPort : PORT;
+    const activeHttpsPort = isEncrypted && localPort ? localPort : httpsPort;
+    const isAllowedOrigin = isAllowedBrowserOrigin(req, {
+      httpPort: activeHttpPort,
+      httpsPort: activeHttpsPort,
+    });
     res.json({
       primaryIp: net.primaryIp,
       allIps: net.allIps,
@@ -77,7 +86,7 @@ function createInfoRouter(options) {
       isMac,
       isLinux,
       isHost,
-      hostToken: isHost ? BOOT_HOST_SECRET : undefined,
+      hostToken: isHost && isAllowedOrigin ? BOOT_HOST_SECRET : undefined,
       downloadsDir: getSanitizedDownloadsDir(),
       connectedCount: getUniqueDevices().length,
       roomSettings: state.roomSettings || {

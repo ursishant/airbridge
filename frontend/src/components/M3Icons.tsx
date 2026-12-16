@@ -13,6 +13,30 @@ interface IconProps {
   className?: string;
   filled?: boolean;
   style?: React.CSSProperties;
+  'aria-label'?: string;
+  'aria-hidden'?: boolean | 'true' | 'false';
+}
+
+interface DeviceIconProps extends IconProps {
+  active?: boolean;
+}
+
+function getIconA11yProps(
+  ariaLabel?: string,
+  ariaHidden?: boolean | 'true' | 'false'
+): React.SVGProps<SVGSVGElement> {
+  if (ariaLabel?.trim()) {
+    return {
+      role: 'img',
+      'aria-label': ariaLabel,
+      ...(ariaHidden !== undefined ? { 'aria-hidden': ariaHidden } : {}),
+      focusable: 'false',
+    };
+  }
+  return {
+    'aria-hidden': ariaHidden ?? true,
+    focusable: 'false',
+  };
 }
 
 /** M3 AirDrop / Beam Icon: Concentric rounded broadcast arcs with focal pill emitter */
@@ -20,6 +44,8 @@ export const M3AirDropIcon: React.FC<IconProps> = ({
   className = 'w-6 h-6',
   filled = false,
   style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
   <svg
     viewBox="0 0 24 24"
@@ -30,6 +56,7 @@ export const M3AirDropIcon: React.FC<IconProps> = ({
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     {/* Focal point emitter */}
     <circle cx="12" cy="18" r={filled ? '2' : '1.75'} fill="currentColor" stroke="none" />
@@ -58,6 +85,8 @@ export const M3ClipboardIcon: React.FC<IconProps> = ({
   className = 'w-6 h-6',
   filled = false,
   style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
   <svg
     viewBox="0 0 24 24"
@@ -68,6 +97,7 @@ export const M3ClipboardIcon: React.FC<IconProps> = ({
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     {/* Main Clipboard Body (rounded rect) */}
     <rect
@@ -93,15 +123,23 @@ export const M3ClipboardIcon: React.FC<IconProps> = ({
 );
 
 /** M3 Messages / Chat Icon: Organic squircle bubble with conversation matrix */
-export const M3ChatIcon: React.FC<IconProps> = ({ className = 'w-6 h-6', filled = false }) => (
+export const M3ChatIcon: React.FC<IconProps> = ({
+  className = 'w-6 h-6',
+  filled = false,
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M20 11C20 6.58 16.42 3 12 3C7.58 3 4 6.58 4 11C4 13.06 4.78 14.93 6.06 16.36C6.18 16.5 6.24 16.68 6.21 16.86L5.5 20.5L9.36 19.46C9.52 19.42 9.69 19.44 9.83 19.53C10.51 19.83 11.24 20 12 20C16.42 20 20 16.42 20 11Z"
@@ -117,15 +155,23 @@ export const M3ChatIcon: React.FC<IconProps> = ({ className = 'w-6 h-6', filled 
 );
 
 /** M3 Bento Tools & Utilities Icon: Precision slider toggles & spark glyph */
-export const M3ToolsIcon: React.FC<IconProps> = ({ className = 'w-6 h-6', filled = false }) => (
+export const M3ToolsIcon: React.FC<IconProps> = ({
+  className = 'w-6 h-6',
+  filled = false,
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     {/* Slider track 1 */}
     <path d="M4 7H12" stroke="currentColor" />
@@ -140,15 +186,22 @@ export const M3ToolsIcon: React.FC<IconProps> = ({ className = 'w-6 h-6', filled
 );
 
 /** M3 Sun Icon for Light Theme */
-export const M3SunIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+export const M3SunIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <circle cx="12" cy="12" r="4.5" stroke="currentColor" fill="currentColor" fillOpacity="0.2" />
     <path d="M12 2V4" stroke="currentColor" />
@@ -163,15 +216,22 @@ export const M3SunIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h
 );
 
 /** M3 Moon Icon for Dark Theme */
-export const M3MoonIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+export const M3MoonIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M21 12.79A9 9 0 1 1 11.21 3A7 7 0 0 0 21 12.79Z"
@@ -183,11 +243,21 @@ export const M3MoonIcon: React.FC<{ className?: string }> = ({ className = 'w-5 
 );
 
 /** M3 Laptop / MacBook Hardware Glyph */
-export const M3MacBookIcon: React.FC<{ className?: string; active?: boolean }> = ({
+export const M3MacBookIcon: React.FC<DeviceIconProps> = ({
   className = 'w-8 h-8',
   active = true,
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
-  <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+  <svg
+    viewBox="0 0 48 48"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
     {/* Screen Outer Lid */}
     <rect
       x="7"
@@ -235,11 +305,21 @@ export const M3MacBookIcon: React.FC<{ className?: string; active?: boolean }> =
 );
 
 /** M3 Smartphone / Android Hardware Glyph */
-export const M3PhoneIcon: React.FC<{ className?: string; active?: boolean }> = ({
+export const M3PhoneIcon: React.FC<DeviceIconProps> = ({
   className = 'w-8 h-8',
   active = true,
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
-  <svg viewBox="0 0 36 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+  <svg
+    viewBox="0 0 36 48"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
     {/* Phone Chassis */}
     <rect
       x="6"
@@ -276,15 +356,22 @@ export const M3PhoneIcon: React.FC<{ className?: string; active?: boolean }> = (
 );
 
 /** M3 Folder Icon */
-export const M3FolderIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+export const M3FolderIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M3 6.5C3 5.4 3.9 4.5 5 4.5H9.2C9.7 4.5 10.2 4.7 10.6 5.1L12 6.5H19C20.1 6.5 21 7.4 21 8.5V17.5C21 18.6 20.1 19.5 19 19.5H5C3.9 19.5 3 18.6 3 17.5V6.5Z"
@@ -296,7 +383,12 @@ export const M3FolderIcon: React.FC<{ className?: string }> = ({ className = 'w-
 );
 
 /** M3 Photos / Media Rosette */
-export const M3PhotosIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style }) => (
+export const M3PhotosIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -306,6 +398,7 @@ export const M3PhotosIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" />
     <circle cx="8.5" cy="8.5" r="1.75" fill="currentColor" stroke="none" />
@@ -315,7 +408,12 @@ export const M3PhotosIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style
 );
 
 /** M3 Camera Icon */
-export const M3CameraIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style }) => (
+export const M3CameraIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -325,6 +423,7 @@ export const M3CameraIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M4 8C4 6.9 4.9 6 6 6H7.8C8.3 6 8.8 5.7 9.1 5.3L9.7 4.5C10.1 4 10.8 3.7 11.5 3.7H12.5C13.2 3.7 13.9 4 14.3 4.5L14.9 5.3C15.2 5.7 15.7 6 16.2 6H18C19.1 6 20 6.9 20 8V17C20 18.1 19.1 19 18 19H6C4.9 19 4 18.1 4 17V8Z"
@@ -337,7 +436,12 @@ export const M3CameraIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style
 );
 
 /** M3 Document / File Icon */
-export const M3DocumentIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', style }) => (
+export const M3DocumentIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -347,6 +451,7 @@ export const M3DocumentIcon: React.FC<IconProps> = ({ className = 'w-5 h-5', sty
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M6 2H14L19 7V20C19 21.1 18.1 22 17 22H6C4.9 22 4 21.1 4 20V4C4 2.9 4.9 2 6 2Z"
@@ -384,24 +489,39 @@ export const M3BatteryPill: React.FC<{ level: number; charging?: boolean; classN
       </div>
       <span>{level}%</span>
       {charging && (
-        <svg className="w-2.5 h-2.5 fill-[#F59E0B] text-[#F59E0B]" viewBox="0 0 24 24">
-          <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
-        </svg>
+        <>
+          <svg
+            className="w-2.5 h-2.5 fill-[#F59E0B] text-[#F59E0B]"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+          <span className="sr-only"> (charging)</span>
+        </>
       )}
     </div>
   );
 };
 
 /** M3 Send Message Icon */
-export const M3SendIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+export const M3SendIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path d="M22 2L11 13" stroke="currentColor" />
     <path d="M22 2L15 22L11 13L2 9L22 2Z" stroke="currentColor" />
@@ -409,7 +529,12 @@ export const M3SendIcon: React.FC<{ className?: string }> = ({ className = 'w-4 
 );
 
 /** M3 Checkmark Icon */
-export const M3CheckIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style }) => (
+export const M3CheckIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -419,21 +544,29 @@ export const M3CheckIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style 
     strokeWidth="2.5"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path d="M20 6L9 17L4 12" stroke="currentColor" />
   </svg>
 );
 
 /** M3 Copy Icon */
-export const M3CopyIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+export const M3CopyIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <rect x="9" y="9" width="13" height="13" rx="2.5" stroke="currentColor" />
     <path
@@ -444,24 +577,12 @@ export const M3CopyIcon: React.FC<{ className?: string }> = ({ className = 'w-4 
 );
 
 /** M3 Trash Icon */
-export const M3TrashIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M3 6H21" stroke="currentColor" />
-    <path d="M19 6V20C19 21.1 18.1 22 17 22H7C5.9 22 5 21.1 5 20V6" stroke="currentColor" />
-    <path d="M8 6V4C8 2.9 8.9 2 10 2H14C15.1 2 16 2.9 16 4V6" stroke="currentColor" />
-  </svg>
-);
-
-/** M3 QR Code Icon */
-export const M3QrCodeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style }) => (
+export const M3TrashIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -471,6 +592,31 @@ export const M3QrCodeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
+    <path d="M3 6H21" stroke="currentColor" />
+    <path d="M19 6V20C19 21.1 18.1 22 17 22H7C5.9 22 5 21.1 5 20V6" stroke="currentColor" />
+    <path d="M8 6V4C8 2.9 8.9 2 10 2H14C15.1 2 16 2.9 16 4V6" stroke="currentColor" />
+  </svg>
+);
+
+/** M3 QR Code Icon */
+export const M3QrCodeIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <rect x="3" y="3" width="7" height="7" rx="1.5" stroke="currentColor" />
     <rect x="14" y="3" width="7" height="7" rx="1.5" stroke="currentColor" />
@@ -483,7 +629,12 @@ export const M3QrCodeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style
 );
 
 /** M3 Volume / Sound Icon */
-export const M3VolumeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style }) => (
+export const M3VolumeIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -493,6 +644,7 @@ export const M3VolumeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M11 5L6 9H2V15H6L11 19V5Z"
@@ -512,15 +664,22 @@ export const M3VolumeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style
 );
 
 /** M3 Volume Mute / Silent Icon */
-export const M3VolumeMuteIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+export const M3VolumeMuteIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M11 5L6 9H2V15H6L11 19V5Z"
@@ -534,7 +693,12 @@ export const M3VolumeMuteIcon: React.FC<{ className?: string }> = ({ className =
 );
 
 /** M3 Phone Vibrate / Ring Icon */
-export const M3VibrateIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', style }) => (
+export const M3VibrateIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
@@ -544,6 +708,7 @@ export const M3VibrateIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', styl
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <rect x="7" y="4" width="10" height="16" rx="2" stroke="currentColor" />
     <path d="M2 8L2 16" stroke="currentColor" />
@@ -553,15 +718,22 @@ export const M3VibrateIcon: React.FC<IconProps> = ({ className = 'w-4 h-4', styl
 );
 
 /** M3 Sparkles / AI / Magic Icon */
-export const M3SparklesIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+export const M3SparklesIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M12 2L14.2 8.3L20.5 10.5L14.2 12.7L12 19L9.8 12.7L3.5 10.5L9.8 8.3L12 2Z"
@@ -577,8 +749,20 @@ export const M3SparklesIcon: React.FC<{ className?: string }> = ({ className = '
 );
 
 /** M3 Windows 4-Tile Fluent Emblem */
-export const M3WindowsIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+export const M3WindowsIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
     <rect x="3" y="3" width="8.2" height="8.2" rx="1.5" fill="#0078D4" />
     <rect x="12.8" y="3" width="8.2" height="8.2" rx="1.5" fill="#0078D4" />
     <rect x="3" y="12.8" width="8.2" height="8.2" rx="1.5" fill="#0078D4" />
@@ -587,11 +771,21 @@ export const M3WindowsIcon: React.FC<{ className?: string }> = ({ className = 'w
 );
 
 /** M3 Windows PC Hardware Glyph */
-export const M3WindowsPcIcon: React.FC<{ className?: string; active?: boolean }> = ({
+export const M3WindowsPcIcon: React.FC<DeviceIconProps> = ({
   className = 'w-10 h-10',
   active = true,
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
-  <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+  <svg
+    viewBox="0 0 48 48"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
     {/* Monitor Frame */}
     <rect
       x="5"
@@ -637,23 +831,40 @@ export const M3WindowsPcIcon: React.FC<{ className?: string; active?: boolean }>
 );
 
 /** M3 Apple Monogram Hardware Glyph */
-export const M3AppleIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+export const M3AppleIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="currentColor"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.47c.61-.75 1.04-1.8 1.01-2.47-.94.04-2.02.63-2.66 1.38-.57.66-.99 1.74-.93 2.76 1.05.08 2.05-.56 2.58-1.67z" />
   </svg>
 );
 
 /** M3 iOS iPhone Glyph */
-export const M3IosPhoneIcon: React.FC<{ className?: string; active?: boolean }> = ({
+export const M3IosPhoneIcon: React.FC<DeviceIconProps> = ({
   className = 'w-6 h-7',
   active = true,
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
-  <svg viewBox="0 0 36 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+  <svg
+    viewBox="0 0 36 48"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
     <rect
       x="6"
       y="3"
@@ -686,8 +897,20 @@ export const M3IosPhoneIcon: React.FC<{ className?: string; active?: boolean }> 
 );
 
 /** M3 Linux PC Glyph */
-export const M3LinuxIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+export const M3LinuxIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    style={style}
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
+  >
     <rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" strokeWidth="2" />
     <path
       d="M7 8L10 10.5L7 13"
@@ -714,6 +937,8 @@ export const M3ShieldLockIcon: React.FC<IconProps> = ({
   className = 'w-5 h-5',
   filled = false,
   style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
   <svg
     viewBox="0 0 24 24"
@@ -724,6 +949,7 @@ export const M3ShieldLockIcon: React.FC<IconProps> = ({
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <path
       d="M12 2L4 5V11C4 16.5 7.4 21.6 12 23C16.6 21.6 20 16.5 20 11V5L12 2Z"
@@ -737,15 +963,22 @@ export const M3ShieldLockIcon: React.FC<IconProps> = ({
 );
 
 /** M3 Key / Passcode Icon */
-export const M3KeyIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+export const M3KeyIcon: React.FC<IconProps> = ({
+  className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
+}) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <circle cx="8" cy="15" r="4" stroke="currentColor" />
     <path d="M10.85 12.15L19 4" stroke="currentColor" />
@@ -755,17 +988,22 @@ export const M3KeyIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h
 );
 
 /** M3 Office Building Icon */
-export const M3OfficeBuildingIcon: React.FC<{ className?: string }> = ({
+export const M3OfficeBuildingIcon: React.FC<IconProps> = ({
   className = 'w-5 h-5',
+  style,
+  'aria-label': ariaLabel,
+  'aria-hidden': ariaHidden,
 }) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     className={className}
+    style={style}
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    {...getIconA11yProps(ariaLabel, ariaHidden)}
   >
     <rect x="4" y="3" width="16" height="18" rx="2" stroke="currentColor" />
     <path d="M9 7H11" stroke="currentColor" />
