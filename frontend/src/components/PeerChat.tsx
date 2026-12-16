@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
@@ -8,6 +8,180 @@ import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+
+const TIME_FORMATTER = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+const URL_REGEX = /(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9-]+\.(com|org|net|io|dev|app|edu|gov|co|ai)[^\s]*)/i;
+
+function extractUrl(text: string): string | null {
+  const match = text.match(URL_REGEX);
+  return match ? match[0] : null;
+}
+
+function formatMessageTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? 'Invalid Date' : TIME_FORMATTER.format(date);
+}
+
+interface PeerChatMessageRowProps {
+  msg: ChatMessage;
+  isMine: boolean;
+  peerOs: string;
+  isCopied: boolean;
+  isUrlCopied: boolean;
+  canOpenRemoteUrl: boolean;
+  onCopy: (text: string, id: string) => void;
+  onOpenRemoteUrl: (url: string) => void;
+}
+
+const PeerChatMessageRow = React.memo<PeerChatMessageRowProps>(
+  ({ msg, isMine, peerOs, isCopied, isUrlCopied, canOpenRemoteUrl, onCopy, onOpenRemoteUrl }) => {
+    const detectedUrl = useMemo(() => extractUrl(msg.text), [msg.text]);
+    const formattedTime = useMemo(() => formatMessageTime(msg.timestamp), [msg.timestamp]);
+
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.14 }}
+        className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
+      >
+        {!isMine && (
+          <div
+            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <DeviceOsIcon os={msg.from || peerOs} className="w-4 h-4" active />
+          </div>
+        )}
+
+        <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
+          {!isMine && (
+            <span className="text-[10px] font-medium mb-1 pl-1" style={{ color: 'var(--text-tertiary)' }}>
+              {msg.from}
+            </span>
+          )}
+
+          <div
+            className={`rounded-2xl px-3.5 py-2.5 ${isMine ? 'rounded-br-sm' : 'rounded-bl-sm'}`}
+            style={
+              isMine
+                ? { background: 'var(--text-primary)', color: 'var(--surface)' }
+                : { background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-primary)' }
+            }
+          >
+            <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
+              {msg.text}
+            </p>
+
+            {detectedUrl && (
+              <div
+                className="mt-2 p-2 rounded-lg flex items-center justify-between gap-2 text-xs"
+                style={{
+                  background: isMine ? 'rgba(255,255,255,0.12)' : 'var(--surface)',
+                  border: isMine ? '1px solid rgba(255,255,255,0.18)' : '1px solid var(--border)',
+                }}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Globe className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                  <span className="text-[11px] font-mono truncate">
+                    {detectedUrl.replace(/^https?:\/\//i, '')}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onCopy(detectedUrl, `url-${msg.id}`)}
+                    className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-black/15 dark:bg-white/15"
+                  >
+                    {isUrlCopied ? 'Copied' : 'Copy'}
+                  </button>
+                  {canOpenRemoteUrl && (
+                    <button
+                      onClick={() => onOpenRemoteUrl(detectedUrl)}
+                      className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500 text-white"
+                    >
+                      Open
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono opacity-60">
+              <span>{formattedTime}</span>
+              <button
+                onClick={() => onCopy(msg.text, msg.id)}
+                className="apple-press p-0.5 rounded"
+                title="Copy"
+              >
+                {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      </motion.div>
+    );
+  }
+);
+PeerChatMessageRow.displayName = 'PeerChatMessageRow';
+
+interface ChatComposerHandle {
+  setDraft: (text: string) => void;
+}
+
+interface ChatComposerProps {
+  onSendMessage: (text: string) => boolean;
+}
+
+const ChatComposer = React.memo(
+  forwardRef<ChatComposerHandle, ChatComposerProps>(({ onSendMessage }, ref) => {
+    const [inputText, setInputText] = useState('');
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setDraft: (text: string) => setInputText(text),
+      }),
+      []
+    );
+
+    const handleSend = (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (!inputText.trim()) return;
+      if (onSendMessage(inputText.trim())) setInputText('');
+    };
+
+    return (
+      <div className="p-3 sm:p-4 shrink-0" style={{ borderTop: '1px solid var(--border)' }}>
+        <form onSubmit={handleSend} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder="Message, link, or snippet..."
+            className="ab-input flex-1 h-10 px-3.5 text-sm"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
+          />
+          <button
+            type="submit"
+            disabled={!inputText.trim()}
+            className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
+            title="Send"
+          >
+            <M3SendIcon className="w-4 h-4" />
+          </button>
+        </form>
+      </div>
+    );
+  })
+);
+ChatComposer.displayName = 'ChatComposer';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
@@ -37,10 +211,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   isWindows = false,
   serverInfo,
 }) => {
-  const [inputText, setInputText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
 
@@ -48,55 +223,63 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const normalizedDeviceName = deviceName.toLowerCase();
+  const canOpenRemoteUrl = !isMac && !isWindows;
+
   const peerDevice =
-    devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== deviceName.toLowerCase()) || null;
+    devices.find((d) => d.id !== myDeviceId && d.name.toLowerCase() !== normalizedDeviceName) || null;
 
   const isPeerOnline = !!peerDevice;
   const peerOs = peerDevice?.os || (isMac || isWindows ? 'Android' : hostLabel);
   const peerDisplayName = peerDevice ? peerDevice.name : isMac || isWindows ? 'Peer Device' : `${hostLabel} Host`;
 
-  const handleSend = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!inputText.trim()) return;
-    if (onSendMessage(inputText.trim())) setInputText('');
-  };
-
-  const handleCopy = async (text: string, id: string) => {
-    const success = await copyToClipboard(text);
-    if (success) {
-      setCopiedId(id);
-      showToast('Copied');
-      setTimeout(() => setCopiedId(null), 2000);
-    } else {
-      showToast('Copy failed');
-    }
-  };
-
-  const handleOpenRemoteUrl = async (url: string) => {
-    let formatted = url;
-    if (!/^https?:\/\//i.test(formatted)) {
-      formatted = 'https://' + formatted;
-    }
-    try {
-      const res = await fetch(serverUrl('/api/open-url'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ url: formatted }),
-      });
-      if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
+  const handleCopy = useCallback(
+    async (text: string, id: string) => {
+      const success = await copyToClipboard(text);
+      if (success) {
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        setCopiedId(id);
+        showToast('Copied');
+        copyTimerRef.current = setTimeout(() => {
+          setCopiedId((current) => (current === id ? null : current));
+          copyTimerRef.current = null;
+        }, 2000);
       } else {
-        showToast(`Failed to open on ${hostLabel}`);
+        showToast('Copy failed');
       }
-    } catch (e) {
-      showToast('Network error');
-    }
-  };
+    },
+    [showToast]
+  );
 
-  const extractUrl = (text: string) => {
-    const match = text.match(/(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9-]+\.(com|org|net|io|dev|app|edu|gov|co|ai)[^\s]*)/i);
-    return match ? match[0] : null;
-  };
+  const handleOpenRemoteUrl = useCallback(
+    async (url: string) => {
+      let formatted = url;
+      if (!/^https?:\/\//i.test(formatted)) {
+        formatted = 'https://' + formatted;
+      }
+      try {
+        const res = await fetch(serverUrl('/api/open-url'), {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ url: formatted }),
+        });
+        if (res.ok) {
+          showToast(`Opened on ${hostLabel}`);
+        } else {
+          showToast(`Failed to open on ${hostLabel}`);
+        }
+      } catch {
+        showToast('Network error');
+      }
+    },
+    [hostLabel, showToast]
+  );
 
   return (
     <div className="max-w-3xl mx-auto w-full">
@@ -178,13 +361,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <button
-                  onClick={() => setInputText('Hello from ' + deviceName)}
+                  onClick={() => composerRef.current?.setDraft('Hello from ' + deviceName)}
                   className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
                 >
                   Say Hello
                 </button>
                 <button
-                  onClick={() => setInputText('https://')}
+                  onClick={() => composerRef.current?.setDraft('https://')}
                   className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
                 >
                   Share Link
@@ -193,130 +376,26 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </div>
           ) : (
             <AnimatePresence initial={false}>
-              {chatMessages.map((msg, idx) => {
-                const isMine = msg.fromId === myDeviceId || msg.from.toLowerCase() === deviceName.toLowerCase();
-                const detectedUrl = extractUrl(msg.text);
-                const isCopied = copiedId === msg.id;
-
-                return (
-                  <motion.div
-                    key={msg.id || idx}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.14 }}
-                    className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
-                  >
-                    {!isMine && (
-                      <div
-                        className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
-                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                      >
-                        <DeviceOsIcon os={msg.from || peerOs} className="w-4 h-4" active />
-                      </div>
-                    )}
-
-                    <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
-                      {!isMine && (
-                        <span className="text-[10px] font-medium mb-1 pl-1" style={{ color: 'var(--text-tertiary)' }}>
-                          {msg.from}
-                        </span>
-                      )}
-
-                      <div
-                        className={`rounded-2xl px-3.5 py-2.5 ${isMine ? 'rounded-br-sm' : 'rounded-bl-sm'}`}
-                        style={
-                          isMine
-                            ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                            : { background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-primary)' }
-                        }
-                      >
-                        <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
-                          {msg.text}
-                        </p>
-
-                        {detectedUrl && (
-                          <div
-                            className="mt-2 p-2 rounded-lg flex items-center justify-between gap-2 text-xs"
-                            style={{
-                              background: isMine ? 'rgba(255,255,255,0.12)' : 'var(--surface)',
-                              border: isMine ? '1px solid rgba(255,255,255,0.18)' : '1px solid var(--border)',
-                            }}
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <Globe className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                              <span className="text-[11px] font-mono truncate">
-                                {detectedUrl.replace(/^https?:\/\//i, '')}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleCopy(detectedUrl, `url-${msg.id}`)}
-                                className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-black/15 dark:bg-white/15"
-                              >
-                                {copiedId === `url-${msg.id}` ? 'Copied' : 'Copy'}
-                              </button>
-                              {!isMac && !isWindows && (
-                                <button
-                                  onClick={() => handleOpenRemoteUrl(detectedUrl)}
-                                  className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500 text-white"
-                                >
-                                  Open
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono opacity-60">
-                          <span>
-                            {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                          <button
-                            onClick={() => handleCopy(msg.text, msg.id)}
-                            className="apple-press p-0.5 rounded"
-                            title="Copy"
-                          >
-                            {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              })}
+              {chatMessages.map((msg, idx) => (
+                <PeerChatMessageRow
+                  key={msg.id || idx}
+                  msg={msg}
+                  isMine={msg.fromId === myDeviceId || msg.from.toLowerCase() === normalizedDeviceName}
+                  peerOs={peerOs}
+                  isCopied={copiedId === msg.id}
+                  isUrlCopied={copiedId === `url-${msg.id}`}
+                  canOpenRemoteUrl={canOpenRemoteUrl}
+                  onCopy={handleCopy}
+                  onOpenRemoteUrl={handleOpenRemoteUrl}
+                />
+              ))}
             </AnimatePresence>
           )}
           <div ref={messagesEndRef} />
         </div>
 
         {/* Composer */}
-        <div className="p-3 sm:p-4 shrink-0" style={{ borderTop: '1px solid var(--border)' }}>
-          <form onSubmit={handleSend} className="flex items-center gap-2">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Message, link, or snippet..."
-              className="ab-input flex-1 h-10 px-3.5 text-sm"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
-              }}
-            />
-            <button
-              type="submit"
-              disabled={!inputText.trim()}
-              className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
-              title="Send"
-            >
-              <M3SendIcon className="w-4 h-4" />
-            </button>
-          </form>
-        </div>
+        <ChatComposer ref={composerRef} onSendMessage={onSendMessage} />
       </div>
 
       <ConfirmModal
