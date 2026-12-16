@@ -11,11 +11,27 @@ export interface UploadProgressInfo {
   etaSecs?: number;
 }
 
+export interface FailedUploadItem {
+  item: TraversedFile;
+  fileName: string;
+  relativePath: string;
+  reason: string;
+}
+
+export type UploadOutcomeStatus = 'completed' | 'partial' | 'cancelled' | 'failed';
+
 export interface UploadResult {
   ok: boolean;
+  status: UploadOutcomeStatus;
+  cancelled: boolean;
   durationMs: number;
   totalBytes: number;
+  uploadedBytes: number;
   avgSpeedMBs: number;
+  totalFiles: number;
+  succeededCount: number;
+  failedItems: FailedUploadItem[];
+  error?: string;
 }
 
 /**
@@ -40,13 +56,49 @@ class UploadHttpError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
+function createAbortError(message = 'Upload cancelled'): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException(message, 'AbortError');
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isUploadAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function uploadError(xhr: XMLHttpRequest, fallback: string): UploadHttpError {
   let detail = '';
-  try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch (_) {}
+  try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch { /* ignore non-JSON body */ }
   return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`);
 }
 
 function isRetryableUploadError(err: unknown): boolean {
+  if (isUploadAbortError(err)) return false;
   return !(err instanceof UploadHttpError) || err.status === 408 || err.status === 429 || err.status >= 500;
 }
 
@@ -70,6 +122,7 @@ export interface UploadOptions {
   recipients?: string[];
   maxDownloads?: number;
   expiresMinutes?: number;
+  signal?: AbortSignal;
 }
 
 function appendUploadOptions(formData: FormData, options?: UploadOptions) {
@@ -86,7 +139,7 @@ function appendUploadOptions(formData: FormData, options?: UploadOptions) {
 }
 
 /**
- * Uploads a single chunk via XHR with automatic retry logic.
+ * Uploads a single chunk via XHR with automatic retry logic and AbortSignal cancellation.
  */
 function uploadOneChunk(
   file: File,
@@ -97,8 +150,10 @@ function uploadOneChunk(
   totalChunks: number,
   chunkSize: number,
   onChunkProgress: (loaded: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  signalArg?: AbortSignal
 ): Promise<any> {
+  const signal = signalArg ?? options?.signal;
   const start = chunkIndex * chunkSize;
   const end = Math.min(file.size, start + chunkSize);
   const chunkBlob = file.slice(start, end);
@@ -107,7 +162,13 @@ function uploadOneChunk(
 
   const tryOnce = (): Promise<any> =>
     new Promise<any>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(createAbortError());
+        return;
+      }
+
       attempts++;
+      let settled = false;
       const formData = new FormData();
       formData.append('fileId', fileId);
       formData.append('chunkIndex', String(chunkIndex));
@@ -121,8 +182,32 @@ function uploadOneChunk(
       formData.append('chunk', chunkBlob, file.name);
 
       const xhr = new XMLHttpRequest();
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        xhr.abort();
+        reject(createAbortError());
+      };
+
+      const finishResolve = (val: any) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(val);
+      };
+
+      const finishReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        reject(err);
+      };
+
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       xhr.open('POST', serverUrl('/api/upload-parallel'));
-      const markActivity = watchUploadActivity(xhr, reject);
+      const markActivity = watchUploadActivity(xhr, finishReject);
 
       xhr.upload.onprogress = (e) => {
         markActivity();
@@ -134,17 +219,24 @@ function uploadOneChunk(
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
           try {
-            resolve(JSON.parse(xhr.responseText));
+            finishResolve(JSON.parse(xhr.responseText));
           } catch {
-            resolve({ success: true });
+            finishResolve({ success: true });
           }
         } else {
-          reject(uploadError(xhr, 'Chunk upload failed'));
+          finishReject(uploadError(xhr, 'Chunk upload failed'));
         }
       };
 
-      xhr.onerror = () => reject(new Error('Network error during chunk upload'));
-      xhr.ontimeout = () => reject(new Error('Chunk upload timed out'));
+      xhr.onerror = () => finishReject(new Error('Network error during chunk upload'));
+      xhr.ontimeout = () => finishReject(new Error('Chunk upload timed out'));
+      xhr.onabort = () => {
+        if (signal?.aborted) {
+          finishReject(createAbortError());
+        } else {
+          finishReject(new Error('Chunk upload aborted'));
+        }
+      };
 
       Object.entries(getAuthHeaders()).forEach(([key, val]) => {
         xhr.setRequestHeader(key, val);
@@ -154,16 +246,22 @@ function uploadOneChunk(
     });
 
   const attempt = async (): Promise<any> => {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     try {
       return await tryOnce();
     } catch (err) {
       onChunkProgress(0);
+      if (signal?.aborted || isUploadAbortError(err)) {
+        throw createAbortError();
+      }
       console.warn(`Retry chunk ${chunkIndex + 1}/${totalChunks} (attempt ${attempts}):`, err);
       if (!isRetryableUploadError(err)) throw err;
       if (attempts >= 3) {
         throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err instanceof Error ? err.message : 'network error'}`);
       }
-      await new Promise((r) => setTimeout(r, Math.min(3000, 200 * Math.pow(1.4, attempts))));
+      await sleepWithSignal(Math.min(3000, 200 * Math.pow(1.4, attempts)), signal);
       return attempt();
     }
   };
@@ -178,8 +276,12 @@ async function uploadSingleFileChunked(
   item: TraversedFile,
   sender: string,
   onChunkProgress: (totalLoadedBytes: number, totalChunks: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  signalArg?: AbortSignal
 ): Promise<any> {
+  const signal = signalArg ?? options?.signal;
+  if (signal?.aborted) throw createAbortError();
+
   const file = item.file;
   const chunkSize = getOptimalChunkSize(file.size);
   const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
@@ -192,6 +294,7 @@ async function uploadSingleFileChunked(
 
   const worker = async (): Promise<void> => {
     while (cursor < totalChunks) {
+      if (signal?.aborted) throw createAbortError();
       const idx = cursor++;
       const res = await uploadOneChunk(
         file,
@@ -206,7 +309,8 @@ async function uploadSingleFileChunked(
           chunkLoaded[idx] = loaded;
           onChunkProgress(loadedBytes, totalChunks);
         },
-        options
+        options,
+        signal
       );
       const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
       loadedBytes += thisChunkSize - chunkLoaded[idx];
@@ -221,6 +325,7 @@ async function uploadSingleFileChunked(
     workers.push(worker());
   }
   const workerResults = await Promise.allSettled(workers);
+  if (signal?.aborted) throw createAbortError();
   const failedWorker = workerResults.find((result) => result.status === 'rejected');
   if (failedWorker?.status === 'rejected') throw failedWorker.reason;
 
@@ -238,9 +343,17 @@ function uploadSmallBatch(
   batch: TraversedFile[],
   sender: string,
   onProgress: (loaded: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  signalArg?: AbortSignal
 ): Promise<void> {
+  const signal = signalArg ?? options?.signal;
   return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    let settled = false;
     const formData = new FormData();
     const paths = batch.map((item) => item.relativePath);
     formData.append('paths', JSON.stringify(paths));
@@ -251,8 +364,32 @@ function uploadSmallBatch(
     });
 
     const xhr = new XMLHttpRequest();
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      xhr.abort();
+      reject(createAbortError());
+    };
+
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      reject(err);
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     xhr.open('POST', serverUrl('/api/upload'));
-    const markActivity = watchUploadActivity(xhr, reject);
+    const markActivity = watchUploadActivity(xhr, finishReject);
 
     xhr.upload.onprogress = (e) => {
       markActivity();
@@ -263,14 +400,21 @@ function uploadSmallBatch(
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
+        finishResolve();
       } else {
-        reject(uploadError(xhr, 'Batch upload failed'));
+        finishReject(uploadError(xhr, 'Batch upload failed'));
       }
     };
 
-    xhr.onerror = () => reject(new Error('Network error during batch upload'));
-    xhr.ontimeout = () => reject(new Error('Batch upload timed out'));
+    xhr.onerror = () => finishReject(new Error('Network error during batch upload'));
+    xhr.ontimeout = () => finishReject(new Error('Batch upload timed out'));
+    xhr.onabort = () => {
+      if (signal?.aborted) {
+        finishReject(createAbortError());
+      } else {
+        finishReject(new Error('Batch upload aborted'));
+      }
+    };
 
     Object.entries(getAuthHeaders()).forEach(([key, val]) => {
       xhr.setRequestHeader(key, val);
@@ -280,47 +424,123 @@ function uploadSmallBatch(
   });
 }
 
+function buildFailureSummary(failedItems: FailedUploadItem[]): string {
+  const names = failedItems.slice(0, 3).map((entry) => entry.relativePath || entry.fileName).join(', ');
+  const firstReason = failedItems[0]?.reason ? `${failedItems[0].reason}. ` : '';
+  return `Failed to upload ${failedItems.length} file(s): ${names}${failedItems.length > 3 ? ', …' : ''}. ${firstReason}`.trim();
+}
+
 /**
  * High-End Parallel Multi-File Uploader.
  * - Massive files (>= 16MB) use adaptive 8-32MB parallel chunk streaming.
  * - Small/medium files are batched and uploaded concurrently across multiple workers.
- * - Zero CPU thrashing, zero unnecessary disk reads, saturates full Wi-Fi bandwidth.
+ * - Supports immediate AbortSignal cancellation and structured partial-failure recovery payloads.
  */
 export async function uploadFilesSmartly(
   items: TraversedFile[],
   sender: string,
   onProgress: (info: UploadProgressInfo) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  signalArg?: AbortSignal
 ): Promise<UploadResult> {
+  const signal = signalArg ?? options?.signal;
+
   if (!items || items.length === 0) {
-    return { ok: false, durationMs: 0, totalBytes: 0, avgSpeedMBs: 0 };
+    return {
+      ok: false,
+      status: 'failed',
+      cancelled: false,
+      durationMs: 0,
+      totalBytes: 0,
+      uploadedBytes: 0,
+      avgSpeedMBs: 0,
+      totalFiles: 0,
+      succeededCount: 0,
+      failedItems: [],
+      error: 'No files selected',
+    };
   }
 
   const totalBytesAll = items.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
   const startTime = performance.now();
 
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      status: 'cancelled',
+      cancelled: true,
+      durationMs: 0,
+      totalBytes: totalBytesAll,
+      uploadedBytes: 0,
+      avgSpeedMBs: 0,
+      totalFiles: items.length,
+      succeededCount: 0,
+      failedItems: [],
+    };
+  }
+
   // Fast path: Single small file (< 16MB)
   if (items.length === 1 && items[0].file.size < LARGE_FILE_THRESHOLD) {
     let loadedBytes = 0;
-    await uploadSmallBatch(items, sender, (loaded) => {
-      loadedBytes = loaded;
-      const percent = totalBytesAll > 0 ? Math.min(99, Math.round((loadedBytes / totalBytesAll) * 100)) : 50;
-      const elapsedSecs = (performance.now() - startTime) / 1000;
-      const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
-      const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
-      const etaSecs = bytesPerSec > 0 && totalBytesAll > loadedBytes
-        ? (totalBytesAll - loadedBytes) / bytesPerSec
-        : undefined;
-      onProgress({
-        percent,
-        currentFileName: items[0].file.name,
-        fileIndex: 1,
+    try {
+      await uploadSmallBatch(items, sender, (loaded) => {
+        loadedBytes = loaded;
+        const percent = totalBytesAll > 0 ? Math.min(99, Math.round((loadedBytes / totalBytesAll) * 100)) : 50;
+        const elapsedSecs = (performance.now() - startTime) / 1000;
+        const bytesPerSec = elapsedSecs > 0.05 ? loadedBytes / elapsedSecs : 0;
+        const speedMBs = bytesPerSec > 0 ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1)) : 0;
+        const etaSecs = bytesPerSec > 0 && totalBytesAll > loadedBytes
+          ? (totalBytesAll - loadedBytes) / bytesPerSec
+          : undefined;
+        onProgress({
+          percent,
+          currentFileName: items[0].file.name,
+          fileIndex: 1,
+          totalFiles: 1,
+          speedMBs,
+          elapsedSecs,
+          etaSecs,
+        });
+      }, options, signal);
+    } catch (err) {
+      const durationMs = Math.max(1, performance.now() - startTime);
+      if (signal?.aborted || isUploadAbortError(err)) {
+        return {
+          ok: false,
+          status: 'cancelled',
+          cancelled: true,
+          durationMs,
+          totalBytes: totalBytesAll,
+          uploadedBytes: 0,
+          avgSpeedMBs: 0,
+          totalFiles: 1,
+          succeededCount: 0,
+          failedItems: [],
+        };
+      }
+      const reason = err instanceof Error ? err.message : 'Upload failed';
+      const failedItems: FailedUploadItem[] = [
+        {
+          item: items[0],
+          fileName: items[0].file.name,
+          relativePath: items[0].relativePath || items[0].file.name,
+          reason,
+        },
+      ];
+      return {
+        ok: false,
+        status: 'failed',
+        cancelled: false,
+        durationMs,
+        totalBytes: totalBytesAll,
+        uploadedBytes: 0,
+        avgSpeedMBs: 0,
         totalFiles: 1,
-        speedMBs,
-        elapsedSecs,
-        etaSecs,
-      });
-    }, options);
+        succeededCount: 0,
+        failedItems,
+        error: reason,
+      };
+    }
 
     const durationMs = Math.max(1, performance.now() - startTime);
     const elapsedSecs = durationMs / 1000;
@@ -334,7 +554,18 @@ export async function uploadFilesSmartly(
       elapsedSecs,
       etaSecs: 0,
     });
-    return { ok: true, durationMs, totalBytes: totalBytesAll, avgSpeedMBs };
+    return {
+      ok: true,
+      status: 'completed',
+      cancelled: false,
+      durationMs,
+      totalBytes: totalBytesAll,
+      uploadedBytes: totalBytesAll,
+      avgSpeedMBs,
+      totalFiles: 1,
+      succeededCount: 1,
+      failedItems: [],
+    };
   }
 
   // Partition files: large files stream chunked; small files are batched together
@@ -370,11 +601,12 @@ export async function uploadFilesSmartly(
 
   // Track progress atomically across all work items
   let cumulativeLoadedBytes = 0;
-  const failedFiles: string[] = [];
-  let firstFailure = '';
+  let succeededCount = 0;
+  const failedItems: FailedUploadItem[] = [];
   const activeBytes = new Map<string, number>();
 
   const updateProgress = (key: string, extraLoaded: number, label: string, index: number) => {
+    if (signal?.aborted) return;
     activeBytes.set(key, extraLoaded);
     const totalSoFar = cumulativeLoadedBytes + Array.from(activeBytes.values()).reduce((sum, bytes) => sum + bytes, 0);
     const percent = totalBytesAll > 0 ? Math.min(99, Math.round((totalSoFar / totalBytesAll) * 100)) : 50;
@@ -397,27 +629,36 @@ export async function uploadFilesSmartly(
   };
 
   // 1. Process Large Files with Parallel Chunking (pipeline multiple large files simultaneously)
-  if (largeFiles.length > 0) {
+  if (largeFiles.length > 0 && !signal?.aborted) {
     const largeQueue = largeFiles.map((item) => ({ item }));
     let completedLargeCount = 0;
 
     const largeWorker = async (): Promise<void> => {
       while (largeQueue.length > 0) {
+        if (signal?.aborted) break;
         const { item } = largeQueue.shift()!;
         const key = `large:${item.relativePath}`;
         try {
           await uploadSingleFileChunked(item, sender, (loadedBytes, totalChunks) => {
             updateProgress(key, Math.min(item.file.size, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1);
-          }, options);
+          }, options, signal);
         } catch (err) {
-          console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
-          failedFiles.push(item.relativePath || item.file.name);
-          if (!firstFailure && err instanceof Error) firstFailure = err.message;
           activeBytes.delete(key);
+          if (signal?.aborted || isUploadAbortError(err)) {
+            break;
+          }
+          console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
+          failedItems.push({
+            item,
+            fileName: item.file.name,
+            relativePath: item.relativePath || item.file.name,
+            reason: err instanceof Error ? err.message : 'Upload failed',
+          });
           completedLargeCount++;
           continue;
         }
         cumulativeLoadedBytes += (item.file.size || 0);
+        succeededCount++;
         activeBytes.delete(key);
         completedLargeCount++;
         updateProgress(key, 0, item.file.name, completedLargeCount);
@@ -434,10 +675,11 @@ export async function uploadFilesSmartly(
   }
 
   // 2. Process Small File Batches in Parallel with Retry Guards
-  if (batches.length > 0) {
+  if (batches.length > 0 && !signal?.aborted) {
     const batchQueue = batches.map((b, idx) => ({ batch: b, id: idx }));
     const batchWorker = async (): Promise<void> => {
       while (batchQueue.length > 0) {
+        if (signal?.aborted) break;
         const { batch, id } = batchQueue.shift()!;
         const batchSize = batch.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
         const key = `batch:${id}`;
@@ -445,33 +687,55 @@ export async function uploadFilesSmartly(
 
         let batchAttempts = 0;
         let uploaded = false;
-        while (batchAttempts < 5) {
+        let lastBatchError = '';
+        while (batchAttempts < 3) {
+          if (signal?.aborted) break;
           try {
             batchAttempts++;
             await uploadSmallBatch(batch, sender, (loaded) => {
               batchLoaded = loaded;
               const display = batch.length === 1 ? batch[0].file.name : `Batch ${id + 1} (${batch.length} files)`;
               updateProgress(key, Math.min(batchSize, batchLoaded), display, largeFiles.length + id + 1);
-            }, options);
+            }, options, signal);
             uploaded = true;
             break;
           } catch (err) {
             activeBytes.delete(key);
+            if (signal?.aborted || isUploadAbortError(err)) {
+              break;
+            }
+            lastBatchError = err instanceof Error ? err.message : 'Batch upload failed';
             console.warn(`Batch ${id + 1} attempt ${batchAttempts} failed:`, err);
             if (!isRetryableUploadError(err) || batchAttempts >= 3) {
-              if (!firstFailure && err instanceof Error) firstFailure = err.message;
               console.error(`Batch ${id + 1} failed, continuing next batch:`, err);
               break;
             }
-            await new Promise((r) => setTimeout(r, 1200));
+            try {
+              await sleepWithSignal(1200, signal);
+            } catch (sleepErr) {
+              if (signal?.aborted || isUploadAbortError(sleepErr)) {
+                break;
+              }
+            }
           }
         }
 
+        if (signal?.aborted) break;
+
         if (!uploaded) {
-          failedFiles.push(...batch.map((item) => item.relativePath || item.file.name));
+          const reason = lastBatchError || 'Batch upload failed';
+          for (const item of batch) {
+            failedItems.push({
+              item,
+              fileName: item.file.name,
+              relativePath: item.relativePath || item.file.name,
+              reason,
+            });
+          }
           continue;
         }
         cumulativeLoadedBytes += batchSize;
+        succeededCount += batch.length;
         activeBytes.delete(key);
         updateProgress(key, 0, `Batch ${id + 1} completed`, largeFiles.length + id + 1);
         activeBytes.delete(key);
@@ -486,14 +750,43 @@ export async function uploadFilesSmartly(
     await Promise.all(workers);
   }
 
-  if (failedFiles.length > 0) {
-    const names = failedFiles.slice(0, 3).join(', ');
-    throw new Error(`Failed to upload ${failedFiles.length} file(s): ${names}${failedFiles.length > 3 ? ', …' : ''}. ${firstFailure ? `${firstFailure}. ` : ''}Other files may have uploaded.`);
-  }
-
   const durationMs = Math.max(1, performance.now() - startTime);
   const elapsedSecs = durationMs / 1000;
-  const avgSpeedMBs = totalBytesAll > 0 ? parseFloat((totalBytesAll / (1024 * 1024 * elapsedSecs)).toFixed(1)) : 0;
+  const avgSpeedMBs = cumulativeLoadedBytes > 0
+    ? parseFloat((cumulativeLoadedBytes / (1024 * 1024 * elapsedSecs)).toFixed(1))
+    : 0;
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      status: 'cancelled',
+      cancelled: true,
+      durationMs,
+      totalBytes: totalBytesAll,
+      uploadedBytes: cumulativeLoadedBytes,
+      avgSpeedMBs,
+      totalFiles: items.length,
+      succeededCount,
+      failedItems,
+    };
+  }
+
+  if (failedItems.length > 0) {
+    const status: UploadOutcomeStatus = succeededCount > 0 ? 'partial' : 'failed';
+    return {
+      ok: false,
+      status,
+      cancelled: false,
+      durationMs,
+      totalBytes: totalBytesAll,
+      uploadedBytes: cumulativeLoadedBytes,
+      avgSpeedMBs,
+      totalFiles: items.length,
+      succeededCount,
+      failedItems,
+      error: buildFailureSummary(failedItems),
+    };
+  }
 
   onProgress({
     percent: 100,
@@ -505,5 +798,16 @@ export async function uploadFilesSmartly(
     etaSecs: 0,
   });
 
-  return { ok: true, durationMs, totalBytes: totalBytesAll, avgSpeedMBs };
+  return {
+    ok: true,
+    status: 'completed',
+    cancelled: false,
+    durationMs,
+    totalBytes: totalBytesAll,
+    uploadedBytes: totalBytesAll,
+    avgSpeedMBs,
+    totalFiles: items.length,
+    succeededCount,
+    failedItems: [],
+  };
 }

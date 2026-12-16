@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -18,13 +18,21 @@ import {
   Square,
   Eye,
   FolderOpen,
+  X,
 } from 'lucide-react';
 import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
 import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
 import { getAuthHeaders } from '../utils/device';
-import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
+import { downloadFileSafely } from '../utils/download';
+import {
+  startDownloadEntry,
+  updateDownloadEntryProgress,
+  removeDownloadEntry,
+  getDownloadResultToast,
+  type ActiveDownloadsMap,
+} from '../utils/downloadState';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -46,7 +54,7 @@ interface FileTransferProps {
   recentFiles: UploadedFileItem[];
   transferTimings?: Record<string, TransferTimingRecord>;
   onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   companionDeck?: React.ReactNode;
 }
 
@@ -69,8 +77,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     return [];
   });
   const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
-  const [downloadingName, setDownloadingName] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
+  const [activeDownloads, setActiveDownloads] = useState<ActiveDownloadsMap>({});
+  const downloadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const [localDownloadTimings, setLocalDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
@@ -216,45 +224,57 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const handleCancelDownload = (downloadKey: string) => {
+    downloadControllersRef.current.get(downloadKey)?.abort();
+  };
+
   const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
-    setDownloadingName(filename);
-    setDownloadProgress(null);
-    showToast(`Downloading ${filename}...`);
+    const downloadKey = filename;
+    if (downloadControllersRef.current.has(downloadKey)) {
+      return;
+    }
+
+    const controller = new AbortController();
+    downloadControllersRef.current.set(downloadKey, controller);
+    setActiveDownloads((prev) => startDownloadEntry(prev, downloadKey, filename));
+
     try {
-      let statsSummary: { durationMs: number; avgSpeedMBs?: number; mode: string } | null = null;
-      const success = await downloadFileSafely(
+      const result = await downloadFileSafely(
         url,
         filename,
         fileSize,
         (info) => {
-          setDownloadProgress(info);
+          setActiveDownloads((prev) => updateDownloadEntryProgress(prev, downloadKey, info));
         },
-        (stats) => {
-          statsSummary = stats;
-        }
+        undefined,
+        controller.signal
       );
 
-      if (success && statsSummary && (statsSummary as any).mode !== 'native') {
-        const s = statsSummary as { durationMs: number; avgSpeedMBs?: number };
+      if (result.status === 'saved' && result.stats && result.stats.mode !== 'native') {
         const rec: TransferTimingRecord = {
           kind: 'download',
-          durationMs: s.durationMs,
-          speedMBs: s.avgSpeedMBs,
+          durationMs: result.stats.durationMs,
+          speedMBs: result.stats.avgSpeedMBs,
         };
         const rawKey = filename.endsWith('.zip') ? filename.slice(0, -4) : filename;
         setLocalDownloadTimings((prev) => ({ ...prev, [filename]: rec, [rawKey]: rec }));
         onRecordTiming?.(filename, rec);
-        const timeStr = formatDurationMs(s.durationMs);
-        const speedStr = s.avgSpeedMBs ? ` (${s.avgSpeedMBs} MB/s)` : '';
-        showToast(`Saved ${filename} in ${timeStr}${speedStr}`);
-      } else {
-        showToast(success ? `Saved ${filename}` : 'Download started');
       }
-    } catch (e) {
-      showToast('Download error');
+
+      const feedback = getDownloadResultToast(filename, result);
+      showToast(feedback.message, feedback.type);
+    } catch (err) {
+      if (controller.signal.aborted) {
+        showToast(`Download cancelled: ${filename}`, 'info');
+      } else {
+        const message = err instanceof Error ? err.message : 'Download error';
+        showToast(`Download failed (${filename}): ${message}`, 'error');
+      }
     } finally {
-      setDownloadingName(null);
-      setDownloadProgress(null);
+      if (downloadControllersRef.current.get(downloadKey) === controller) {
+        downloadControllersRef.current.delete(downloadKey);
+      }
+      setActiveDownloads((prev) => removeDownloadEntry(prev, downloadKey));
     }
   };
 
@@ -345,10 +365,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {allFiles.length > 0 && (
             <button
               onClick={() => handleSafeDownload('/api/download-zip', 'AirBridge_Files.zip')}
-              disabled={downloadingName === 'AirBridge_Files.zip'}
+              disabled={Boolean(activeDownloads['AirBridge_Files.zip'])}
               className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
             >
-              {downloadingName === 'AirBridge_Files.zip' ? (
+              {activeDownloads['AirBridge_Files.zip'] ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : (
                 <Download className="w-3.5 h-3.5 shrink-0" />
@@ -500,31 +520,53 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
       </AnimatePresence>
 
-      {/* Active Download Progress Banner (always visible on mobile & desktop) */}
-      {downloadingName && (
-        <div
-          className="mb-3 p-3 rounded-xl flex flex-col gap-2"
-          style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)' }}
-        >
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" />
-              <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                Downloading {downloadingName}
-              </span>
-            </div>
-            <span className="font-mono flex-shrink-0" style={{ color: 'var(--text-secondary)' }}>
-              {downloadProgress
-                ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}${downloadProgress.etaSecs !== undefined && downloadProgress.etaSecs > 0 ? ` · ~${formatSecondsCompact(downloadProgress.etaSecs)} left` : ''}`
-                : 'Starting...'}
-            </span>
-          </div>
-          <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-subtle)' }}>
-            <div
-              className="h-full bg-indigo-500 transition-all duration-150"
-              style={{ width: `${downloadProgress?.percent ?? 0}%` }}
-            />
-          </div>
+      {/* Active Download Progress Banner (per-file concurrent tracking) */}
+      {Object.keys(activeDownloads).length > 0 && (
+        <div className="mb-3 space-y-2">
+          {Object.values(activeDownloads).map((entry) => {
+            const progress = entry.progress;
+            return (
+              <div
+                key={entry.key}
+                className="p-3 rounded-xl flex flex-col gap-2"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" style={{ color: 'var(--accent)' }} />
+                    <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                      Downloading {entry.filename}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <span className="font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      {progress
+                        ? `${progress.percent}%${progress.speedMBs ? ` · ${progress.speedMBs} MB/s` : ''}${progress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(progress.elapsedSecs)}` : ''}${progress.etaSecs !== undefined && progress.etaSecs > 0 ? ` · ~${formatSecondsCompact(progress.etaSecs)} left` : ''}`
+                        : 'Starting...'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelDownload(entry.key)}
+                      aria-label={`Cancel download ${entry.filename}`}
+                      className="ab-btn ab-btn-ghost h-7 px-2 text-[11px]"
+                    >
+                      <X className="w-3 h-3 shrink-0" />
+                      <span>Cancel</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border)' }}>
+                  <div
+                    className="h-full transition-all duration-150"
+                    style={{
+                      width: `${progress?.percent ?? 0}%`,
+                      background: 'var(--accent)',
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -567,7 +609,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const isDirectory = !!file.isDirectory;
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
-            const isThisDownloading = downloadingName === downloadKey;
+            const activeDownload = activeDownloads[downloadKey];
+            const isThisDownloading = Boolean(activeDownload);
+            const itemProgress = activeDownload?.progress ?? null;
             const isSelected = selectedFiles.has(file.name);
             const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[file.name];
 
@@ -647,18 +691,44 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     </button>
                   )}
 
-                  <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                    disabled={isThisDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
-                  >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span className={isThisDownloading ? 'inline' : 'hidden sm:inline'}>
-                      {isThisDownloading && downloadProgress
-                        ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
-                    </span>
-                  </button>
+                  {isThisDownloading ? (
+                    <div className="flex items-center gap-1">
+                      <span
+                        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[10px] text-xs font-mono tabular-nums font-semibold"
+                        style={{
+                          background: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>
+                          {itemProgress
+                            ? `${itemProgress.percent}%${itemProgress.speedMBs ? ` · ${itemProgress.speedMBs} MB/s` : ''}`
+                            : '...'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDownload(downloadKey)}
+                        aria-label={`Cancel download ${file.name}`}
+                        title={`Cancel download ${file.name}`}
+                        className="ab-btn ab-btn-ghost h-8 px-2 text-xs"
+                      >
+                        <X className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden sm:inline">Cancel</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleSafeDownload(file.path, downloadKey, file.size)}
+                      className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{isDirectory ? 'ZIP' : 'Save'}</span>
+                    </button>
+                  )}
 
                   {(isMac || isWindows || serverInfo?.isWindows) && (
                     <button
@@ -690,7 +760,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
-            const isThisDownloading = downloadingName === downloadKey;
+            const activeDownload = activeDownloads[downloadKey];
+            const isThisDownloading = Boolean(activeDownload);
+            const itemProgress = activeDownload?.progress ?? null;
             const isSelected = selectedFiles.has(file.name);
             const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[file.name];
 
@@ -773,18 +845,44 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 </div>
 
                 <div className="mt-3 pt-2.5 flex items-center justify-between gap-2" style={{ borderTop: '1px solid var(--border)' }}>
-                  <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                    disabled={isThisDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-3 text-xs"
-                  >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isThisDownloading && downloadProgress
-                        ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
-                    </span>
-                  </button>
+                  {isThisDownloading ? (
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[10px] text-xs font-mono tabular-nums font-semibold truncate"
+                        style={{
+                          background: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span className="truncate">
+                          {itemProgress
+                            ? `${itemProgress.percent}%${itemProgress.speedMBs ? ` · ${itemProgress.speedMBs} MB/s` : ''}`
+                            : 'Starting...'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelDownload(downloadKey)}
+                        aria-label={`Cancel download ${file.name}`}
+                        title={`Cancel download ${file.name}`}
+                        className="ab-btn ab-btn-ghost h-8 px-2 text-xs shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5 shrink-0" />
+                        <span>Cancel</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleSafeDownload(file.path, downloadKey, file.size)}
+                      className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isDirectory ? 'ZIP' : 'Save'}</span>
+                    </button>
+                  )}
 
                   <div className="flex items-center gap-1">
                     {isPreviewableFile(file.name, isDirectory) && (

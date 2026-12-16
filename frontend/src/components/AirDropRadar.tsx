@@ -1,8 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload, Clock } from 'lucide-react';
+import { FolderUp, Upload, Clock, X, RotateCcw, AlertTriangle } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
-import type { UploadProgressInfo } from '../utils/chunkedUpload';
+import type { UploadProgressInfo, FailedUploadItem } from '../utils/chunkedUpload';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
@@ -12,6 +12,13 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+
+export interface FailedUploadRecovery {
+  items: FailedUploadItem[];
+  succeededCount: number;
+  totalFiles: number;
+  targetIds?: string[];
+}
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -24,6 +31,10 @@ interface AirDropRadarProps {
   isUploading?: boolean;
   uploadProgress?: number;
   uploadProgressInfo?: UploadProgressInfo | null;
+  onCancelUpload?: () => void;
+  failedUploadRecovery?: FailedUploadRecovery | null;
+  onRetryFailedUploads?: () => void;
+  onDismissFailedUploads?: () => void;
   lastUploadSummary?: {
     label: string;
     totalBytes: number;
@@ -52,6 +63,10 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   isUploading = false,
   uploadProgress = 0,
   uploadProgressInfo = null,
+  onCancelUpload,
+  failedUploadRecovery = null,
+  onRetryFailedUploads,
+  onDismissFailedUploads,
   lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
@@ -121,12 +136,14 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       onDropFiles(extractFilesFromList(e.target.files), true);
+      e.target.value = '';
     }
   };
 
   const handleFolderInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       onDropFiles(extractFilesFromList(e.target.files), true);
+      e.target.value = '';
     }
   };
 
@@ -225,6 +242,17 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   )}
                 </div>
               </div>
+              {onCancelUpload && (
+                <button
+                  type="button"
+                  onClick={onCancelUpload}
+                  aria-label="Cancel upload"
+                  className="ab-btn ab-btn-ghost text-xs h-8 px-3.5 mt-1"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>Cancel</span>
+                </button>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -298,6 +326,98 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           )}
         </div>
       </div>
+
+      {/* Inline Failed Upload Recovery Banner */}
+      <AnimatePresence>
+        {!isUploading && failedUploadRecovery && failedUploadRecovery.items.length > 0 && (
+          <motion.div
+            key="failed-upload-recovery"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            role="alert"
+            className="mt-4 ab-card p-3.5 sm:p-4 space-y-3"
+            style={{ borderColor: 'var(--danger)' }}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div
+                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                  style={{ background: 'rgba(239, 68, 68, 0.12)', color: 'var(--danger)' }}
+                >
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-display text-xs sm:text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {failedUploadRecovery.succeededCount > 0
+                      ? `${failedUploadRecovery.succeededCount} of ${failedUploadRecovery.totalFiles} files uploaded · ${failedUploadRecovery.items.length} failed`
+                      : `${failedUploadRecovery.items.length} ${failedUploadRecovery.items.length === 1 ? 'file' : 'files'} failed to upload`}
+                  </p>
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    Failed files are preserved in memory so you can retry only the failed items.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                {onRetryFailedUploads && (
+                  <button
+                    type="button"
+                    onClick={onRetryFailedUploads}
+                    className="ab-btn ab-btn-primary text-xs h-8 px-3.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Retry failed</span>
+                  </button>
+                )}
+                {onDismissFailedUploads && (
+                  <button
+                    type="button"
+                    onClick={onDismissFailedUploads}
+                    className="ab-btn ab-btn-ghost text-xs h-8 px-3"
+                  >
+                    <X className="w-3.5 h-3.5 shrink-0" />
+                    <span>Dismiss</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <ul
+              className="max-h-36 overflow-y-auto divide-y rounded-xl"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              {failedUploadRecovery.items.map((entry, idx) => (
+                <li
+                  key={`${entry.relativePath || entry.fileName}-${idx}`}
+                  className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <span
+                    className="font-medium truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                    title={entry.relativePath || entry.fileName}
+                  >
+                    {entry.relativePath || entry.fileName}
+                  </span>
+                  <span
+                    className="text-[11px] font-mono truncate sm:max-w-[55%]"
+                    style={{ color: 'var(--danger)' }}
+                    title={entry.reason}
+                  >
+                    {entry.reason}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Connected Peers Strip (only shown when nearby devices are online) */}
       {otherDevices.length > 0 && (

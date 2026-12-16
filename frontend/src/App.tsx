@@ -5,7 +5,7 @@ import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
 import { DragDropPortal } from './components/DragDropPortal';
-import { AirDropRadar } from './components/AirDropRadar';
+import { AirDropRadar, type FailedUploadRecovery } from './components/AirDropRadar';
 import { DevicePairingQR } from './components/DevicePairingQR';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import { UniversalClipboard } from './components/UniversalClipboard';
@@ -29,8 +29,9 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices, type UploadedFileItem } from './hooks/useWebSocket';
 import { useTheme } from './hooks/useTheme';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
-import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
+import { uploadFilesSmartly, isUploadAbortError, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
+import { getDownloadResultToast } from './utils/downloadState';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
 
@@ -144,6 +145,8 @@ export const App: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
+  const [failedUploadRecovery, setFailedUploadRecovery] = useState<FailedUploadRecovery | null>(null);
+  const uploadAbortControllerRef = useRef<AbortController | null>(null);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -286,10 +289,21 @@ export const App: React.FC = () => {
     };
   }, [deviceName]);
 
+  const handleCancelUpload = () => {
+    uploadAbortControllerRef.current?.abort();
+  };
+
+  const handleDismissFailedUploads = () => {
+    setFailedUploadRecovery(null);
+  };
+
   const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    const controller = new AbortController();
+    uploadAbortControllerRef.current = controller;
+    setFailedUploadRecovery(null);
     setIsUploading(true);
     setUploadProgress(5);
     setUploadProgressInfo({
@@ -307,12 +321,41 @@ export const App: React.FC = () => {
           setUploadProgress(progressInfo.percent);
           setUploadProgressInfo(progressInfo);
         },
-        targetIds.length > 0 ? { recipients: targetIds } : undefined
+        {
+          ...(targetIds.length > 0 ? { recipients: targetIds } : {}),
+          signal: controller.signal,
+        }
       );
 
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
+
+      if (result.status === 'cancelled' || result.cancelled) {
+        showToast('Upload cancelled', 'info');
+        return;
+      }
+
+      if (result.status === 'partial' || result.status === 'failed') {
+        if (result.failedItems.length > 0) {
+          setFailedUploadRecovery({
+            items: result.failedItems,
+            succeededCount: result.succeededCount,
+            totalFiles: result.totalFiles,
+            targetIds: targetIds.length > 0 ? targetIds : undefined,
+          });
+        }
+        if (result.status === 'partial') {
+          showToast(
+            `Uploaded ${result.succeededCount} of ${result.totalFiles} files · ${result.failedItems.length} failed`,
+            'warning'
+          );
+        } else {
+          showToast(result.error || 'Transfer failed', 'error');
+        }
+        return;
+      }
+
       if ('vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
         confetti({
@@ -364,12 +407,28 @@ export const App: React.FC = () => {
           : `Beamed ${label}${privateSuffix}${timingSuffix}`,
         'success'
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      showToast(err.message || 'Transfer failed', 'error');
+      if (controller.signal.aborted || isUploadAbortError(err)) {
+        showToast('Upload cancelled', 'info');
+      } else {
+        showToast(err instanceof Error ? err.message : 'Transfer failed', 'error');
+      }
+    } finally {
+      if (uploadAbortControllerRef.current === controller) {
+        uploadAbortControllerRef.current = null;
+      }
     }
+  };
+
+  const handleRetryFailedUploads = () => {
+    if (!failedUploadRecovery || failedUploadRecovery.items.length === 0) return;
+    const retryFiles = failedUploadRecovery.items.map((entry) => entry.item);
+    const retryTargets = failedUploadRecovery.targetIds;
+    setFailedUploadRecovery(null);
+    void executeUpload(retryFiles, retryTargets);
   };
 
   const handleGlobalUpload = async (
@@ -735,6 +794,10 @@ export const App: React.FC = () => {
               isUploading={isUploading}
               uploadProgress={uploadProgress}
               uploadProgressInfo={uploadProgressInfo}
+              onCancelUpload={handleCancelUpload}
+              failedUploadRecovery={failedUploadRecovery}
+              onRetryFailedUploads={handleRetryFailedUploads}
+              onDismissFailedUploads={handleDismissFailedUploads}
               lastUploadSummary={lastUploadSummary}
               selectedTargetIds={selectedTargetIds}
               onToggleTargetDevice={(id) =>
@@ -999,7 +1062,11 @@ export const App: React.FC = () => {
         onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
         onRingPhone={() => ringDevice('android')}
         onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
+        onDownloadFile={async (f) => {
+          const result = await downloadFileSafely(f.path, f.name, f.size);
+          const feedback = getDownloadResultToast(f.name, result);
+          showToast(feedback.message, feedback.type);
+        }}
       />
     </div>
     </MotionConfig>
