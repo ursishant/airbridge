@@ -1,9 +1,10 @@
 import { serverOrigin } from '../utils/serverUrl';
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
+import { Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { BentoModal } from './BentoModal';
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -188,35 +189,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="office-security-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div
-            key="office-security-modal"
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 6 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-7"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Close Button */}
-            <button
-              onClick={onClose}
-              className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
+    <BentoModal
+      isOpen={isOpen}
+      onClose={onClose}
+      modalKey="office-security"
+      panelClassName="max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-7"
+    >
             {/* Header */}
             <div className="flex items-center gap-3 mb-5">
               <div className="w-12 h-12 rounded-2xl bg-[#10B981]/15 text-[#10B981] flex items-center justify-center shrink-0">
@@ -537,9 +515,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
               </p>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </BentoModal>
   );
 };

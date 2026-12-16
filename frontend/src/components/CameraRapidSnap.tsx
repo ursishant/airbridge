@@ -1,8 +1,8 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { RefreshCw, X, Sparkles } from 'lucide-react';
+import { RefreshCw, Sparkles } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import { BentoModal } from './BentoModal';
 import { M3CameraIcon, M3SendIcon } from './M3Icons';
 import { getAuthHeaders } from '../utils/device';
 
@@ -75,35 +75,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   };
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div 
-          key="snap-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div 
-            key="snap-modal"
-            initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
-            animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-md p-6 sm:p-7 transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Close Button */}
-            <button
-              onClick={onClose}
-              className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
+    <BentoModal isOpen={isOpen} onClose={onClose} modalKey="snap">
             <div className="text-center mb-5">
               <div className="inline-flex p-3.5 rounded-2xl bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/25 mb-2.5 shadow-sm">
                 <M3CameraIcon className="w-7 h-7" />
@@ -186,9 +158,6 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
                 </p>
               </div>
             )}
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </BentoModal>
   );
 };

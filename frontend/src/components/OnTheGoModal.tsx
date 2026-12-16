@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-  X, 
   Smartphone, 
   Laptop, 
   Cable, 
@@ -9,6 +8,7 @@ import {
   Plane,
   Radio
 } from 'lucide-react';
+import { BentoModal } from './BentoModal';
 
 interface OnTheGoModalProps {
   isOpen: boolean;
@@ -28,35 +28,12 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<'install' | 'hotspot' | 'usb'>('install');
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div 
-          key="onthego-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div 
-            key="onthego-modal"
-            initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
-            animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-xl p-6 sm:p-7 max-h-[90vh] overflow-y-auto transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Close Button */}
-            <button
-              onClick={onClose}
-              className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
+    <BentoModal
+      isOpen={isOpen}
+      onClose={onClose}
+      modalKey="onthego"
+      panelClassName="max-w-xl p-6 sm:p-7 max-h-[90vh] overflow-y-auto transition-colors"
+    >
             {/* Modal Header */}
             <div className="text-center mb-6">
               <div className="inline-flex p-3 rounded-2xl bg-[#0071E3]/15 text-[#0071E3] dark:text-[#38BDF8] mb-2 shadow-sm">
@@ -252,9 +229,6 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             >
               Got it
             </button>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </BentoModal>
   );
 };
