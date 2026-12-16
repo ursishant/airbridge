@@ -38,27 +38,13 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
-import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { getHostLabel } from '../utils/deviceOs';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatSecondsCompact } from '../utils/formatDuration';
+import { ACCENT_PRESETS, type TabType, type AccentPreset, type UiPreferences } from '../utils/uiPreferences';
 
-export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
-export type AccentPreset = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
-
-export interface UiPreferences {
-  accentColor: AccentPreset;
-  confettiEnabled: boolean;
-  soundEnabled: boolean;
-  compactStage: boolean;
-}
-
-export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {
-  blue: { label: 'Sky Blue', hex: '#3B82F6', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
-  emerald: { label: 'Emerald', hex: '#10B981', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
-  violet: { label: 'Violet', hex: '#8B5CF6', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
-  amber: { label: 'Amber', hex: '#F59E0B', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
-  rose: { label: 'Rose', hex: '#F43F5E', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
-};
+export type { TabType, AccentPreset, UiPreferences };
 
 interface HeaderProps {
   isConnected: boolean;
@@ -137,8 +123,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [islandTab, setIslandTab] = useState<'overview' | 'room' | 'customize'>('overview');
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(deviceName);
-  const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
-  const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
+  const [roomNameDraft, setRoomNameDraft] = useState<string | null>(null);
+  const [maxLimitDraft, setMaxLimitDraft] = useState<string | null>(null);
   const [showIslandQr, setShowIslandQr] = useState(false);
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -150,11 +136,8 @@ export const Header: React.FC<HeaderProps> = ({
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
-
-  useEffect(() => {
-    setTempRoomName(roomSettings.roomName || 'AirBridge Room');
-    setTempMaxLimit(String(roomSettings.maxParticipants || 0));
-  }, [roomSettings.roomName, roomSettings.maxParticipants]);
+  const tempRoomName = roomNameDraft ?? (roomSettings.roomName || 'AirBridge Room');
+  const tempMaxLimit = maxLimitDraft ?? String(roomSettings.maxParticipants || 0);
 
   const rawPairingUrl = serverInfo
     ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
@@ -189,7 +172,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handleApplyRoomLimit = async (nextLimit: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextLimit)));
-    setTempMaxLimit(String(clamped));
+    setMaxLimitDraft(null);
     setSavingRoom(true);
     try {
       await onUpdateRoomSettings({ maxParticipants: clamped });
@@ -205,6 +188,7 @@ export const Header: React.FC<HeaderProps> = ({
     setSavingRoom(true);
     try {
       await onUpdateRoomSettings({ roomName: clean });
+      setRoomNameDraft(null);
     } finally {
       setSavingRoom(false);
     }
@@ -858,7 +842,7 @@ export const Header: React.FC<HeaderProps> = ({
                               <input
                                 type="text"
                                 value={tempRoomName}
-                                onChange={(e) => setTempRoomName(e.target.value)}
+                                onChange={(e) => setRoomNameDraft(e.target.value)}
                                 maxLength={40}
                                 placeholder="Room name..."
                                 className={`flex-1 border rounded-xl px-3 h-8 text-xs focus:outline-none ${islandInput}`}
@@ -900,10 +884,14 @@ export const Header: React.FC<HeaderProps> = ({
                                       min={0}
                                       max={100}
                                       value={tempMaxLimit}
-                                      onChange={(e) => setTempMaxLimit(e.target.value)}
+                                      onChange={(e) => setMaxLimitDraft(e.target.value)}
                                       onBlur={() => {
                                         const n = parseInt(tempMaxLimit, 10);
-                                        if (!isNaN(n) && n !== maxLimit) handleApplyRoomLimit(n);
+                                        if (!isNaN(n) && n !== maxLimit) {
+                                          handleApplyRoomLimit(n);
+                                        } else {
+                                          setMaxLimitDraft(null);
+                                        }
                                       }}
                                       onKeyDown={(e) => {
                                         if (e.key === 'Enter') {

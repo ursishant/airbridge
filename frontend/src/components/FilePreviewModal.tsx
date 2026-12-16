@@ -20,6 +20,7 @@ import {
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import { getDeviceId, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
+import { isPreviewableFile, getPreviewKind } from '../utils/filePreview';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -33,37 +34,6 @@ interface FilePreviewModalProps {
   onDownload: (file: PreviewableFileItem) => void;
   onClose: () => void;
   showToast: (msg: string) => void;
-}
-
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif']);
-const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v', 'ogv']);
-const AUDIO_EXTS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg']);
-const CODE_EXTS = new Set([
-  'txt', 'md', 'json', 'js', 'ts', 'tsx', 'jsx', 'py', 'css', 'scss',
-  'yml', 'yaml', 'csv', 'log', 'sh', 'sql', 'env', 'ini', 'toml', 'rs', 'go', 'java', 'cpp', 'c', 'h',
-]);
-const PDF_EXTS = new Set(['pdf']);
-
-export function isPreviewableFile(name: string, isDirectory?: boolean): boolean {
-  if (isDirectory) return false;
-  const ext = name.split('.').pop()?.toLowerCase() || '';
-  return (
-    IMAGE_EXTS.has(ext) ||
-    VIDEO_EXTS.has(ext) ||
-    AUDIO_EXTS.has(ext) ||
-    CODE_EXTS.has(ext) ||
-    PDF_EXTS.has(ext)
-  );
-}
-
-function getPreviewKind(name: string): 'image' | 'video' | 'audio' | 'code' | 'pdf' | 'unknown' {
-  const ext = name.split('.').pop()?.toLowerCase() || '';
-  if (IMAGE_EXTS.has(ext)) return 'image';
-  if (VIDEO_EXTS.has(ext)) return 'video';
-  if (AUDIO_EXTS.has(ext)) return 'audio';
-  if (PDF_EXTS.has(ext)) return 'pdf';
-  if (CODE_EXTS.has(ext)) return 'code';
-  return 'unknown';
 }
 
 function buildRawMediaUrl(filePath: string): string {
@@ -89,11 +59,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
-  const [zoomed, setZoomed] = useState(false);
-  const [textContent, setTextContent] = useState<string | null>(null);
-  const [textLoading, setTextLoading] = useState(false);
-  const [textError, setTextError] = useState<string | null>(null);
-  const [copiedText, setCopiedText] = useState(false);
+  const [zoomedFileKey, setZoomedFileKey] = useState<string | null>(null);
+  const [copiedFileKey, setCopiedFileKey] = useState<string | null>(null);
+  const [textPreview, setTextPreview] = useState<{
+    key: string;
+    content: string | null;
+    error: string | null;
+  } | null>(null);
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
   const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
@@ -101,37 +73,46 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
 
   const kind = file ? getPreviewKind(file.name) : 'unknown';
+  const fileKey = file ? `${file.name}:${file.path}` : null;
+  const zoomed = Boolean(fileKey && zoomedFileKey === fileKey);
+  const copiedText = Boolean(fileKey && copiedFileKey === fileKey);
+  const isCurrentTextLoaded = Boolean(fileKey && textPreview?.key === fileKey);
+  const textContent = isCurrentTextLoaded ? textPreview!.content : null;
+  const textError = isCurrentTextLoaded ? textPreview!.error : null;
+  const textLoading = Boolean(file && kind === 'code' && !isCurrentTextLoaded);
 
   useEffect(() => {
-    setZoomed(false);
-    setCopiedText(false);
-    setTextContent(null);
-    setTextError(null);
-
     if (!file || kind !== 'code') return;
 
     let cancelled = false;
-    setTextLoading(true);
+    const currentKey = `${file.name}:${file.path}`;
     const rawUrl = file.path.replace('/api/files/', '/api/files-raw/');
     fetch(serverUrl(rawUrl), { headers: getAuthHeaders() })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
         if (!cancelled) {
-          setTextContent(text.length > 250000 ? text.slice(0, 250000) + '\n\n... [Preview truncated at 250 KB]' : text);
+          setTextPreview({
+            key: currentKey,
+            content: text.length > 250000 ? text.slice(0, 250000) + '\n\n... [Preview truncated at 250 KB]' : text,
+            error: null,
+          });
         }
       })
       .catch((err) => {
-        if (!cancelled) setTextError(err?.message || 'Unable to load preview');
-      })
-      .finally(() => {
-        if (!cancelled) setTextLoading(false);
+        if (!cancelled) {
+          setTextPreview({
+            key: currentKey,
+            content: null,
+            error: err?.message || 'Unable to load preview',
+          });
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [file?.name, kind]);
+  }, [file, kind]);
 
   useEffect(() => {
     if (!file) return;
@@ -157,12 +138,12 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   };
 
   const handleCopySnippet = async () => {
-    if (!textContent) return;
+    if (!textContent || !fileKey) return;
     const ok = await copyToClipboard(textContent);
     if (ok) {
-      setCopiedText(true);
+      setCopiedFileKey(fileKey);
       showToast('Copied file contents to clipboard');
-      setTimeout(() => setCopiedText(false), 2000);
+      setTimeout(() => setCopiedFileKey((curr) => (curr === fileKey ? null : curr)), 2000);
     }
   };
 
@@ -211,7 +192,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               {kind === 'image' && (
                 <button
-                  onClick={() => setZoomed((z) => !z)}
+                  onClick={() => setZoomedFileKey((curr) => (curr === fileKey ? null : fileKey))}
                   className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
                   title={zoomed ? 'Fit to screen' : 'Zoom in'}
                 >
@@ -274,7 +255,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   <img
                     src={mediaUrl}
                     alt={file.name}
-                    onClick={() => setZoomed((z) => !z)}
+                    onClick={() => setZoomedFileKey((curr) => (curr === fileKey ? null : fileKey))}
                     className={`transition-transform duration-300 ${
                       zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
                     }`}

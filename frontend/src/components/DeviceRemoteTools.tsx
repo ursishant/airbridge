@@ -5,7 +5,8 @@ import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSo
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
-import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { getHostLabel } from '../utils/deviceOs';
 
 interface DeviceRemoteToolsProps {
   devices: ConnectedDevice[];
@@ -52,7 +53,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       } else {
         showToast('Failed to open URL');
       }
-    } catch (e) {
+    } catch {
       showToast('Error sending URL');
     }
   };
@@ -79,7 +80,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             name: `${hostLabel} Host`,
             os: hostLabel as any,
             ip: serverInfo?.primaryIp || '127.0.0.1',
-            connectedAt: Date.now(),
+            connectedAt: 0,
             battery: null,
           },
         ];

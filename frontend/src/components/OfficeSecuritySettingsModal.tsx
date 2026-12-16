@@ -1,5 +1,5 @@
 import { serverOrigin } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
@@ -89,68 +89,52 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [copiedLink, setCopiedLink] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
-  const [customPin, setCustomPin] = useState(officePin || '');
-  const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
+  const [pendingPin, setPendingPin] = useState<string | null>(null);
+  const [limitDraft, setLimitDraft] = useState<string | null>(null);
 
-  useEffect(() => {
-    setCustomLimit(String(roomSettings?.maxParticipants || 0));
-  }, [roomSettings?.maxParticipants]);
+  const customPin = pendingPin ?? (officePin || '');
+  const customLimit = limitDraft ?? String(roomSettings?.maxParticipants || 0);
 
   const requireApproval = Boolean(serverInfo?.officeSecurity?.requireApproval);
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
   const approvedDevices = serverInfo?.approvedDevices || [];
 
   // Instant optimistic state for zero-latency toggle animations
-  const [localEnabled, setLocalEnabled] = useState(officeSecurityEnabled);
-  const [localRequireApproval, setLocalRequireApproval] = useState(requireApproval);
+  const [optimisticEnabled, setOptimisticEnabled] = useState<boolean | null>(null);
+  const [optimisticRequireApproval, setOptimisticRequireApproval] = useState<boolean | null>(null);
 
-  useEffect(() => {
-    setLocalEnabled(officeSecurityEnabled);
-  }, [officeSecurityEnabled]);
-
-  useEffect(() => {
-    setLocalRequireApproval(requireApproval);
-  }, [requireApproval]);
-
-  useEffect(() => {
-    if (officePin) {
-      setCustomPin(officePin);
-    }
-  }, [officePin]);
+  const localEnabled = optimisticEnabled ?? officeSecurityEnabled;
+  const localRequireApproval = optimisticRequireApproval ?? requireApproval;
 
   const quickJoinUrl = serverUrl 
-    ? `${serverUrl}/?pin=${encodeURIComponent(officePin || customPin)}`
+    ? `${serverUrl}/?pin=${encodeURIComponent(customPin)}`
     : typeof window !== 'undefined'
-    ? `${serverOrigin()}/?pin=${encodeURIComponent(officePin || customPin)}`
+    ? `${serverOrigin()}/?pin=${encodeURIComponent(customPin)}`
     : '';
 
   const handleToggle = async () => {
     const next = !localEnabled;
-    setLocalEnabled(next); // Instant 0ms visual flip
+    setOptimisticEnabled(next); // Instant 0ms visual flip
     try {
-      const pinToSet = officePin || customPin;
-      const ok = await onConfigureSecurity(next, pinToSet, localRequireApproval);
-      if (!ok) {
-        setLocalEnabled(!next);
-      }
-    } catch (err) {
-      setLocalEnabled(!next);
+      const pinToSet = customPin;
+      await onConfigureSecurity(next, pinToSet, localRequireApproval);
+    } catch {
       showToast('Failed to toggle office security');
+    } finally {
+      setOptimisticEnabled(null);
     }
   };
 
   const handleToggleRequireApproval = async () => {
     const next = !localRequireApproval;
-    setLocalRequireApproval(next); // Instant 0ms visual flip
+    setOptimisticRequireApproval(next); // Instant 0ms visual flip
     try {
-      const pinToSet = officePin || customPin;
-      const ok = await onConfigureSecurity(localEnabled, pinToSet, next);
-      if (!ok) {
-        setLocalRequireApproval(!next);
-      }
-    } catch (_) {
-      setLocalRequireApproval(!next);
+      const pinToSet = customPin;
+      await onConfigureSecurity(localEnabled, pinToSet, next);
+    } catch {
       showToast('Failed to update approval mode');
+    } finally {
+      setOptimisticRequireApproval(null);
     }
   };
 
@@ -159,9 +143,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setIsGeneratingPin(true);
     try {
       const randomPin = Math.floor(1000 + Math.random() * 9000).toString();
-      setCustomPin(randomPin);
+      setPendingPin(randomPin);
       await onConfigureSecurity(true, randomPin, localRequireApproval);
     } finally {
+      setPendingPin(null);
       setIsGeneratingPin(false);
     }
   };
@@ -271,12 +256,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     min={0}
                     max={100}
                     value={customLimit}
-                    onChange={(e) => setCustomLimit(e.target.value)}
+                    onChange={(e) => setLimitDraft(e.target.value)}
                     onBlur={() => {
                       const n = parseInt(customLimit, 10);
                       if (!isNaN(n) && n >= 0 && n <= 100 && n !== (roomSettings?.maxParticipants || 0)) {
                         onUpdateRoomSettings({ maxParticipants: n });
                       }
+                      setLimitDraft(null);
                     }}
                     className="bento-input w-16 text-center py-1 px-2 text-xs font-mono"
                   />
@@ -295,7 +281,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         key={p.val}
                         type="button"
                         onClick={() => {
-                          setCustomLimit(String(p.val));
+                          setLimitDraft(null);
                           onUpdateRoomSettings({ maxParticipants: p.val });
                         }}
                         className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors ${

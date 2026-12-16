@@ -4,7 +4,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Volume2, Bell, Globe, Trash2, Check, Copy } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
-import { DeviceOsIcon, getHostLabel } from './DeviceOsIcon';
+import { DeviceOsIcon } from './DeviceOsIcon';
+import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
@@ -88,7 +89,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       } else {
         showToast(`Failed to open on ${hostLabel}`);
       }
-    } catch (e) {
+    } catch {
       showToast('Network error');
     }
   };

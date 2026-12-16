@@ -22,7 +22,8 @@ import {
 import type { UploadedFileItem, ServerInfo } from '../hooks/useWebSocket';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
-import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { FilePreviewModal } from './FilePreviewModal';
+import { isPreviewableFile } from '../utils/filePreview';
 import { getAuthHeaders } from '../utils/device';
 import { downloadFileSafely, type DownloadProgressInfo } from '../utils/download';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
@@ -65,7 +66,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     try {
       const cached = localStorage.getItem('airbridge_cached_files');
       if (cached) return JSON.parse(cached);
-    } catch (e) {}
+    } catch {}
     return [];
   });
   const [previewFile, setPreviewFile] = useState<FileItemWithFolder | null>(null);
@@ -91,7 +92,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         setAllFiles(filesList);
         try {
           localStorage.setItem('airbridge_cached_files', JSON.stringify(filesList));
-        } catch (e) {}
+        } catch {}
       }
     } catch (e) {
       console.error('Failed to fetch files:', e);
@@ -140,7 +141,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           const updated = prev.filter((f) => f.name !== filename);
           try {
             localStorage.setItem('airbridge_cached_files', JSON.stringify(updated));
-          } catch (e) {}
+          } catch {}
           return updated;
         });
         fetchFiles();
@@ -148,7 +149,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         const data = await res.json().catch(() => ({}));
         showToast(data.error || 'Failed to delete file');
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to delete file');
     }
   };
@@ -191,7 +192,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       } else {
         showToast('Failed to bulk delete items');
       }
-    } catch (e) {
+    } catch {
       showToast('Error during bulk deletion');
     } finally {
       setIsBulkDeleting(false);
@@ -211,7 +212,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
         showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
       }
-    } catch (e) {
+    } catch {
       showToast('Failed to open file manager');
     }
   };
@@ -250,7 +251,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       } else {
         showToast(success ? `Saved ${filename}` : 'Download started');
       }
-    } catch (e) {
+    } catch {
       showToast('Download error');
     } finally {
       setDownloadingName(null);

@@ -1,9 +1,10 @@
 import { serverUrl } from './utils/serverUrl';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
-import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import { Header } from './components/Header';
+import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { DevicePairingQR } from './components/DevicePairingQR';
@@ -17,7 +18,7 @@ import {
   M3ChatIcon,
   M3ToolsIcon,
 } from './components/M3Icons';
-import { getHostLabel } from './components/DeviceOsIcon';
+import { getHostLabel } from './utils/deviceOs';
 import { copyToClipboard } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
@@ -88,7 +89,7 @@ export const App: React.FC = () => {
       if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
         return saved;
       }
-    } catch (e) { }
+    } catch { }
     return 'files';
   };
 
@@ -113,7 +114,7 @@ export const App: React.FC = () => {
           compactStage: Boolean(parsed.compactStage),
         };
       }
-    } catch (_) {}
+    } catch {}
     return {
       accentColor: 'blue',
       confettiEnabled: true,
@@ -127,7 +128,7 @@ export const App: React.FC = () => {
       const next = { ...prev, ...patch };
       try {
         localStorage.setItem('airbridge_ui_prefs', JSON.stringify(next));
-      } catch (_) {}
+      } catch {}
       return next;
     });
   };
@@ -164,7 +165,7 @@ export const App: React.FC = () => {
   const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
     try {
       return localStorage.getItem('airbridge_auto_clip') !== 'false';
-    } catch (_) {
+    } catch {
       return true;
     }
   });
@@ -177,7 +178,7 @@ export const App: React.FC = () => {
       const next = !prev;
       try {
         localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
-      } catch (_) {}
+      } catch {}
       showToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
       return next;
     });
@@ -200,7 +201,7 @@ export const App: React.FC = () => {
         if (text && text.trim() && text !== lastSyncedClipRef.current) {
           if (sendClipboard(text)) lastSyncedClipRef.current = text;
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const onFocusOrVisible = () => {
@@ -225,68 +226,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
-  // Window-level Drag & Drop detection
-  useEffect(() => {
-    let dragCounter = 0;
-
-    const handleDragEnter = (e: DragEvent) => {
-      e.preventDefault();
-      dragCounter++;
-      if (e.dataTransfer?.types?.includes('Files')) {
-        setIsGlobalDragging(true);
-      }
-    };
-
-    const handleDragLeave = (e: DragEvent) => {
-      e.preventDefault();
-      dragCounter--;
-      if (dragCounter === 0) {
-        setIsGlobalDragging(false);
-      }
-    };
-
-    const handleDragOver = (e: DragEvent) => {
-      e.preventDefault();
-    };
-
-    const clearGlobalDragging = () => {
-      dragCounter = 0;
-      setIsGlobalDragging(false);
-    };
-
-    const handleDrop = async (e: DragEvent) => {
-      e.preventDefault();
-      if (!e.dataTransfer) return;
-      try {
-        const scanned = await scanDataTransferItems(e.dataTransfer.items);
-        if (scanned.length > 0) {
-          handleGlobalUpload(scanned);
-          return;
-        }
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
-        }
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
-      }
-    };
-
-    window.addEventListener('dragenter', handleDragEnter);
-    window.addEventListener('dragleave', handleDragLeave);
-    window.addEventListener('dragover', handleDragOver);
-    window.addEventListener('drop', clearGlobalDragging, true);
-    window.addEventListener('drop', handleDrop);
-
-    return () => {
-      window.removeEventListener('dragenter', handleDragEnter);
-      window.removeEventListener('dragleave', handleDragLeave);
-      window.removeEventListener('dragover', handleDragOver);
-      window.removeEventListener('drop', clearGlobalDragging, true);
-      window.removeEventListener('drop', handleDrop);
-    };
-  }, [deviceName]);
-
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
+  const executeUpload = useCallback(async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
@@ -370,9 +310,9 @@ export const App: React.FC = () => {
       setUploadProgressInfo(null);
       showToast(err.message || 'Transfer failed', 'error');
     }
-  };
+  }, [deviceName, selectedTargetIds, uiPrefs.confettiEnabled, showToast]);
 
-  const handleGlobalUpload = async (
+  const handleGlobalUpload = useCallback(async (
     items: TraversedFile[] | FileList | File[],
     isFromInput = false,
     explicitTargetIds?: string[]
@@ -419,7 +359,68 @@ export const App: React.FC = () => {
     }
 
     await executeUpload(normalized, explicitTargetIds);
-  };
+  }, [executeUpload]);
+
+  // Window-level Drag & Drop detection
+  useEffect(() => {
+    let dragCounter = 0;
+
+    const handleDragEnter = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter++;
+      if (e.dataTransfer?.types?.includes('Files')) {
+        setIsGlobalDragging(true);
+      }
+    };
+
+    const handleDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounter--;
+      if (dragCounter === 0) {
+        setIsGlobalDragging(false);
+      }
+    };
+
+    const handleDragOver = (e: DragEvent) => {
+      e.preventDefault();
+    };
+
+    const clearGlobalDragging = () => {
+      dragCounter = 0;
+      setIsGlobalDragging(false);
+    };
+
+    const handleDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      if (!e.dataTransfer) return;
+      try {
+        const scanned = await scanDataTransferItems(e.dataTransfer.items);
+        if (scanned.length > 0) {
+          handleGlobalUpload(scanned);
+          return;
+        }
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
+      }
+    };
+
+    window.addEventListener('dragenter', handleDragEnter);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('drop', clearGlobalDragging, true);
+    window.addEventListener('drop', handleDrop);
+
+    return () => {
+      window.removeEventListener('dragenter', handleDragEnter);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('drop', clearGlobalDragging, true);
+      window.removeEventListener('drop', handleDrop);
+    };
+  }, [handleGlobalUpload, showToast]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -466,7 +467,7 @@ export const App: React.FC = () => {
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
-    } catch (e) { }
+    } catch { }
   };
 
   useEffect(() => {
@@ -478,7 +479,7 @@ export const App: React.FC = () => {
         } else if (hash === 'airdrop') {
           setActiveTab('files');
         }
-      } catch (e) { }
+      } catch { }
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -486,12 +487,12 @@ export const App: React.FC = () => {
       window.history.replaceState(null, '', `#${activeTab}`);
     }
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
-    } catch (e) { }
+    } catch { }
   }, [activeTab]);
 
   const isDark = theme === 'dark';

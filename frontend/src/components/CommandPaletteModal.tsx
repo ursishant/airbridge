@@ -42,8 +42,7 @@ interface CommandPaletteModalProps {
   onDownloadFile: (file: UploadedFileItem) => void;
 }
 
-export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
-  isOpen,
+const CommandPaletteDialog: React.FC<Omit<CommandPaletteModalProps, 'isOpen'>> = ({
   onClose,
   theme,
   files,
@@ -60,12 +59,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setQuery('');
-      setActiveIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 40);
-    }
-  }, [isOpen]);
+    const timer = setTimeout(() => inputRef.current?.focus(), 40);
+    return () => clearTimeout(timer);
+  }, []);
 
   const items = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
@@ -164,11 +160,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
-  useEffect(() => {
-    if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -186,11 +177,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, items, activeIndex, onClose]);
+  }, [items, activeIndex, onClose]);
 
   return (
-    <AnimatePresence>
-      {isOpen && (
         <motion.div
           key="cmdk-backdrop"
           initial={{ opacity: 0 }}
@@ -215,7 +204,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 ref={inputRef}
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIndex(0);
+                }}
                 placeholder="Jump to files, security, clipboard, or tools..."
                 className="flex-1 bg-transparent text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none"
               />
@@ -277,7 +269,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             </div>
           </motion.div>
         </motion.div>
-      )}
-    </AnimatePresence>
   );
 };
+
+export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen, ...props }) => (
+  <AnimatePresence>
+    {isOpen && <CommandPaletteDialog key="cmdk-dialog-shell" {...props} />}
+  </AnimatePresence>
+);

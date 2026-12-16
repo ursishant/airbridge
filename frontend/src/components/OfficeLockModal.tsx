@@ -21,18 +21,15 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   const [pinInput, setPinInput] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [isWaitingApproval, setIsWaitingApproval] = useState(false);
+  const [approvalOverride, setApprovalOverride] = useState<boolean | null>(null);
 
-  // Auto-detect if server already reported pending approval or if security is disabled
-  useEffect(() => {
-    if (serverInfo?.officeSecurity && !serverInfo.officeSecurity.enabled) {
-      setIsWaitingApproval(false);
-      return;
-    }
-    if (serverInfo?.officeSecurity?.isPendingApproval) {
-      setIsWaitingApproval(true);
-    }
-  }, [serverInfo?.officeSecurity?.isPendingApproval, serverInfo?.officeSecurity?.enabled]);
+  const securityDisabled = Boolean(serverInfo?.officeSecurity && !serverInfo.officeSecurity.enabled);
+  const serverPendingApproval = Boolean(serverInfo?.officeSecurity?.isPendingApproval);
+  const isWaitingApproval = securityDisabled
+    ? false
+    : approvalOverride !== null
+    ? approvalOverride
+    : serverPendingApproval;
 
   // Polling for approval resolution while waiting
   useEffect(() => {
@@ -46,7 +43,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
         if (res.ok) {
           const data = await res.json();
           if (data.approved && isMounted) {
-            setIsWaitingApproval(false);
+            setApprovalOverride(false);
             showToast('Host Approved Access! Workspace Unlocked');
             window.location.reload();
           }
@@ -74,10 +71,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     try {
       const result = await onVerifyPin(clean);
       if (typeof result === 'object' && result.pendingApproval) {
-        setIsWaitingApproval(true);
+        setApprovalOverride(true);
         setErrorMsg('');
       } else if (result === true || (typeof result === 'object' && result.success)) {
-        setIsWaitingApproval(false);
+        setApprovalOverride(false);
         showToast('Office Room Access Granted');
         setPinInput('');
       } else {
@@ -143,7 +140,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 </div>
 
                 <button
-                  onClick={() => setIsWaitingApproval(false)}
+                  onClick={() => setApprovalOverride(false)}
                   className="apple-press flex items-center justify-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white transition-colors pt-2"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />

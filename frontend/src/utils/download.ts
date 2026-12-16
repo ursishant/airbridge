@@ -4,7 +4,7 @@ import { getDeviceId, getAuthHeaders } from './device';
 function getStoredOfficePin(): string {
   try {
     return localStorage.getItem('airbridge_office_pin') || '';
-  } catch (e) {
+  } catch {
     return '';
   }
 }
@@ -233,7 +233,7 @@ async function downloadParallelToDisk(
     if (onProgress) onProgress({ percent: 100 });
     return true;
   } catch (err) {
-    try { await writable.abort?.(); } catch (_) {}
+    try { await writable.abort?.(); } catch {}
     throw err;
   }
 }
@@ -290,7 +290,7 @@ async function downloadFileParallel(
   link.click();
 
   setTimeout(() => {
-    try { document.body.removeChild(link); } catch (e) {}
+    try { document.body.removeChild(link); } catch {}
     window.URL.revokeObjectURL(blobUrl);
   }, 4000);
 
@@ -306,7 +306,7 @@ function triggerNativeDownload(fullOrRelUrl: string, filename: string): boolean 
   document.body.appendChild(link);
   link.click();
   setTimeout(() => {
-    try { document.body.removeChild(link); } catch (e) {}
+    try { document.body.removeChild(link); } catch {}
   }, 5000);
   return true;
 }

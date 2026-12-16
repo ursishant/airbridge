@@ -118,7 +118,7 @@ export function useWebSocket() {
         return urlPin.trim();
       }
       return localStorage.getItem('airbridge_office_pin') || '';
-    } catch (e) {
+    } catch {
       return '';
     }
   });
@@ -134,7 +134,6 @@ export function useWebSocket() {
   });
   const [roomFullInfo, setRoomFullInfo] = useState<{ maxParticipants: number; currentCount: number; message: string } | null>(null);
   const officePinRef = useRef(officePin);
-  officePinRef.current = officePin;
   
   // Persistent device ID - stable for the entire browser session
   const [myDeviceId] = useState<string>(() => getDeviceId());
@@ -151,7 +150,7 @@ export function useWebSocket() {
         }
         return clean;
       }
-    } catch (e) {}
+    } catch {}
     return [];
   });
 
@@ -162,7 +161,7 @@ export function useWebSocket() {
     try {
       const cached = localStorage.getItem('airbridge_clipboard_history');
       if (cached) return JSON.parse(cached);
-    } catch (e) {}
+    } catch {}
     return [];
   });
 
@@ -171,7 +170,7 @@ export function useWebSocket() {
     try {
       const cached = localStorage.getItem('airbridge_chat_history');
       if (cached) return JSON.parse(cached);
-    } catch (e) {}
+    } catch {}
     return [];
   });
 
@@ -215,28 +214,33 @@ export function useWebSocket() {
   );
 
   const deviceNameRef = useRef(deviceName);
-  deviceNameRef.current = deviceName;
   const myDeviceIdRef = useRef(myDeviceId);
-  myDeviceIdRef.current = myDeviceId;
+  const connectRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    officePinRef.current = officePin;
+    deviceNameRef.current = deviceName;
+    myDeviceIdRef.current = myDeviceId;
+  }, [officePin, deviceName, myDeviceId]);
 
   // Sync state to localStorage
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_chat_history', JSON.stringify(chatMessages));
-    } catch (e) {}
+    } catch {}
   }, [chatMessages]);
 
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_clipboard_history', JSON.stringify(clipboardItems));
-    } catch (e) {}
+    } catch {}
   }, [clipboardItems]);
 
   useEffect(() => {
     if (devices.length > 0) {
       try {
         localStorage.setItem('airbridge_cached_devices', JSON.stringify(devices));
-      } catch (e) {}
+      } catch {}
     }
   }, [devices]);
 
@@ -289,7 +293,7 @@ export function useWebSocket() {
               charging: b.charging,
             };
           }
-        } catch (e) {}
+        } catch {}
 
         // /api/battery reports the HOST machine, so only fetch it when this page
         // is opened on the host itself, never from a remote LAN browser.
@@ -302,7 +306,7 @@ export function useWebSocket() {
               const data = await res.json();
               if (data.battery) batteryInfo = data.battery;
             }
-          } catch (e) {}
+          } catch {}
         }
 
         // Refresh /api/info on every WS open/reconnect so hostToken stays valid across server restarts
@@ -312,7 +316,7 @@ export function useWebSocket() {
             if (!info) return;
             setServerInfo((prev) => ({ ...prev, ...info }));
             if (info.isHost && info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch {}
             }
           })
           .catch(() => {});
@@ -359,7 +363,7 @@ export function useWebSocket() {
                 setOfficePin(data.officeSecurity.pin);
                 try {
                   localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-                } catch (e) {}
+                } catch {}
               }
               if (!isEnabled) {
                 setIsOfficeLocked(false);
@@ -413,14 +417,14 @@ export function useWebSocket() {
                 setIsOfficeLocked(false);
               }
               if (data.isHost && data.hostToken) {
-                try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
+                try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch {}
               }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {
                   setOfficePin(data.officeSecurity.pin);
                   try {
                     localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-                  } catch (e) {}
+                  } catch {}
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
@@ -428,7 +432,7 @@ export function useWebSocket() {
                 setDevices(uniqueDevs);
                 try {
                   localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
-                } catch (e) {}
+                } catch {}
               }
               // Merge server chat history with local messages
               if (data.chatHistory && Array.isArray(data.chatHistory)) {
@@ -439,7 +443,7 @@ export function useWebSocket() {
                   const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
                   try {
                     localStorage.setItem('airbridge_chat_history', JSON.stringify(merged));
-                  } catch (e) {}
+                  } catch {}
                   return merged;
                 });
               }
@@ -452,7 +456,7 @@ export function useWebSocket() {
                   const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
                   try {
                     localStorage.setItem('airbridge_clipboard_history', JSON.stringify(merged));
-                  } catch (e) {}
+                  } catch {}
                   return merged;
                 });
               }
@@ -472,7 +476,7 @@ export function useWebSocket() {
                 setDevices(uniqueDevs);
                 try {
                   localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
-                } catch (e) {}
+                } catch {}
               }
               break;
             }
@@ -482,7 +486,7 @@ export function useWebSocket() {
               const autoSync = (() => {
                 try {
                   return localStorage.getItem('airbridge_auto_clip') !== 'false';
-                } catch (_) {
+                } catch {
                   return true;
                 }
               })();
@@ -497,7 +501,7 @@ export function useWebSocket() {
                 const next = [incoming, ...prev.slice(0, 49)];
                 try {
                   localStorage.setItem('airbridge_clipboard_history', JSON.stringify(next));
-                } catch (e) {}
+                } catch {}
                 return next;
               });
               break;
@@ -507,7 +511,7 @@ export function useWebSocket() {
               const files: UploadedFileItem[] = data.files || [];
               setRecentUploadedFiles((prev) => [...files, ...prev]);
               // Zero sound on file uploading / receiving
-              if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
+              if (data.sender && data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase()) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
               }
               break;
@@ -608,7 +612,7 @@ export function useWebSocket() {
                 const next = [...prev, incoming];
                 try {
                   localStorage.setItem('airbridge_chat_history', JSON.stringify(next));
-                } catch (e) {}
+                } catch {}
                 return next;
               });
               break;
@@ -618,7 +622,7 @@ export function useWebSocket() {
               setChatMessages([]);
               try {
                 localStorage.removeItem('airbridge_chat_history');
-              } catch (e) {}
+              } catch {}
               showToast('Chat history cleared');
               break;
             }
@@ -627,7 +631,7 @@ export function useWebSocket() {
               setClipboardItems([]);
               try {
                 localStorage.removeItem('airbridge_clipboard_history');
-              } catch (e) {}
+              } catch {}
               showToast('Clipboard cleared');
               break;
             }
@@ -647,19 +651,23 @@ export function useWebSocket() {
           return;
         }
         if (!reconnectTimeoutRef.current) {
-          reconnectTimeoutRef.current = setTimeout(connect, 3000);
+          reconnectTimeoutRef.current = setTimeout(() => connectRef.current(), 3000);
         }
       };
 
       ws.onerror = () => {
         ws.close();
       };
-    } catch (e) {
+    } catch {
       if (!reconnectTimeoutRef.current) {
-        reconnectTimeoutRef.current = setTimeout(connect, 3000);
+        reconnectTimeoutRef.current = setTimeout(() => connectRef.current(), 3000);
       }
     }
-  }, [isAndroid, isMac, showToast]);
+  }, [isAndroid, isMac, isWindows, myOs, myDeviceId, showToast]);
+
+  useEffect(() => {
+    connectRef.current = connect;
+  }, [connect]);
 
   useEffect(() => {
     connect();
@@ -676,7 +684,7 @@ export function useWebSocket() {
           if (info.isHost) {
             setIsOfficeLocked(false);
             if (info.hostToken) {
-              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch (_) {}
+              try { localStorage.setItem('airbridge_host_token', info.hostToken); } catch {}
             }
           }
           if (info.officeSecurity) {
@@ -691,7 +699,7 @@ export function useWebSocket() {
               setOfficePin(info.officeSecurity.pin);
               try {
                 localStorage.setItem('airbridge_office_pin', info.officeSecurity.pin);
-              } catch (e) {}
+              } catch {}
             }
           } else {
             setIsOfficeLocked(false);
@@ -720,7 +728,7 @@ export function useWebSocket() {
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) wsRef.current.close();
     };
-  }, []);
+  }, [connect]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
@@ -749,7 +757,7 @@ export function useWebSocket() {
         officePinRef.current = cleanPin;
         try {
           localStorage.setItem('airbridge_office_pin', cleanPin);
-        } catch (e) {}
+        } catch {}
 
         if (data.pendingApproval) {
           setIsOfficeLocked(true);
@@ -769,7 +777,7 @@ export function useWebSocket() {
 
       showToast(data.error || 'Incorrect Office PIN');
       return { success: false, message: data.error };
-    } catch (e) {
+    } catch {
       showToast('PIN Verification Failed');
       return { success: false, message: 'Connection error' };
     }
@@ -793,7 +801,7 @@ export function useWebSocket() {
           officePinRef.current = data.officeSecurity.pin;
           try {
             localStorage.setItem('airbridge_office_pin', data.officeSecurity.pin);
-          } catch (e) {}
+          } catch {}
         }
         setServerInfo((prev) => {
           if (!prev) return null;
@@ -817,7 +825,7 @@ export function useWebSocket() {
         return true;
       }
       return false;
-    } catch (e) {
+    } catch {
       return false;
     }
   }, [showToast]);
@@ -853,7 +861,7 @@ export function useWebSocket() {
       }
       showToast(data.error || 'Failed to approve device');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Error connecting to server');
       return false;
     }
@@ -890,7 +898,7 @@ export function useWebSocket() {
     setClipboardItems([]);
     try {
       localStorage.removeItem('airbridge_clipboard_history');
-    } catch (e) {}
+    } catch {}
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'clear_clipboard' }));
     }
@@ -960,7 +968,7 @@ export function useWebSocket() {
     setChatMessages([]);
     try {
       localStorage.removeItem('airbridge_chat_history');
-    } catch (e) {}
+    } catch {}
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'clear_chat' }));
     }
@@ -988,7 +996,7 @@ export function useWebSocket() {
       }
       showToast(data.error || 'Failed to update room settings', 'error');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Failed to update room settings', 'error');
       return false;
     }
@@ -1010,7 +1018,7 @@ export function useWebSocket() {
       const data = await res.json().catch(() => ({}));
       showToast(data.error || 'Failed to remove participant', 'error');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Failed to remove participant', 'error');
       return false;
     }
