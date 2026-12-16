@@ -1,5 +1,6 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
 import { getDeviceId, getAuthHeaders } from './device';
+import { withTransferGuard } from './transferGuard';
 
 function getStoredOfficePin(): string {
   try {
@@ -279,10 +280,16 @@ function createProgressReporter(
   };
 }
 
-function buildRanges(fileSize: number) {
+interface DownloadRange {
+  index: number;
+  start: number;
+  end: number;
+}
+
+function buildRanges(fileSize: number): DownloadRange[] {
   const chunkSize = getOptimalDownloadChunkSize(fileSize);
   const totalRanges = Math.ceil(fileSize / chunkSize);
-  const ranges: Array<{ index: number; start: number; end: number }> = [];
+  const ranges: DownloadRange[] = [];
   for (let i = 0; i < totalRanges; i++) {
     const start = i * chunkSize;
     const end = Math.min(fileSize - 1, start + chunkSize - 1);
@@ -291,17 +298,18 @@ function buildRanges(fileSize: number) {
   return ranges;
 }
 
-/**
- * Parallel 6-channel downloader streaming directly into a FileSystemWritableFileStream on disk.
- * Keeps peak JS heap bounded to ~6 active slices even for multi-10GB files.
- */
-async function downloadParallelToDisk(
+async function runParallelRangeDownloads(
   url: string,
-  handle: any,
   fileSize: number,
+  onRangeComplete: (
+    range: DownloadRange,
+    parts: Uint8Array[],
+    totalLength: number,
+    signal: AbortSignal
+  ) => Promise<void> | void,
   onProgress?: (info: DownloadProgressInfo) => void,
   signal?: AbortSignal
-): Promise<boolean> {
+): Promise<void> {
   if (signal?.aborted) throw createAbortError();
 
   const authHeaders: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
@@ -310,19 +318,6 @@ async function downloadParallelToDisk(
   const rangeLoaded = new Float64Array(ranges.length);
   const emitProgress = createProgressReporter(rangeLoaded, fileSize, onProgress);
   const { controller: localController, cleanup } = createLinkedController(signal);
-
-  const writable = await handle.createWritable();
-  let writeChain: Promise<void> = Promise.resolve();
-  const queueDiskWrite = (position: number, data: ArrayBuffer) => {
-    const view = new Uint8Array(data);
-    writeChain = writeChain.then(() => {
-      if (localController.signal.aborted) {
-        throw createAbortError();
-      }
-      return writable.write({ type: 'write', position, data: view });
-    });
-    return writeChain;
-  };
 
   let cursor = 0;
   let firstError: unknown = null;
@@ -345,7 +340,7 @@ async function downloadParallelToDisk(
         );
         if (localController.signal.aborted) break;
         emitProgress(range.index, range.end - range.start + 1);
-        await queueDiskWrite(range.start, concatUint8Arrays(parts, totalLength));
+        await onRangeComplete(range, parts, totalLength, localController.signal);
       } catch (err) {
         if (!firstError) {
           firstError = err;
@@ -360,19 +355,60 @@ async function downloadParallelToDisk(
     const workerCount = Math.min(MAX_PARALLEL_RANGES, ranges.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     if (signal?.aborted) throw createAbortError();
+  } catch (err) {
+    localController.abort();
+    if (signal?.aborted) throw createAbortError();
+    throw firstError ?? err;
+  } finally {
+    cleanup();
+  }
+}
+
+/**
+ * Parallel 6-channel downloader streaming directly into a FileSystemWritableFileStream on disk.
+ * Keeps peak JS heap bounded to ~6 active slices even for multi-10GB files.
+ */
+async function downloadParallelToDisk(
+  url: string,
+  handle: any,
+  fileSize: number,
+  onProgress?: (info: DownloadProgressInfo) => void,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (signal?.aborted) throw createAbortError();
+
+  const writable = await handle.createWritable();
+  let writeChain: Promise<void> = Promise.resolve();
+  const queueDiskWrite = (position: number, data: ArrayBuffer, writeSignal: AbortSignal) => {
+    const view = new Uint8Array(data);
+    writeChain = writeChain.then(() => {
+      if (writeSignal.aborted) {
+        throw createAbortError();
+      }
+      return writable.write({ type: 'write', position, data: view });
+    });
+    return writeChain;
+  };
+
+  try {
+    await runParallelRangeDownloads(
+      url,
+      fileSize,
+      (range, parts, totalLength, writeSignal) =>
+        queueDiskWrite(range.start, concatUint8Arrays(parts, totalLength), writeSignal),
+      onProgress,
+      signal
+    );
     await writeChain;
     if (signal?.aborted) throw createAbortError();
     await writable.close();
     if (onProgress) onProgress({ percent: 100 });
     return true;
   } catch (err) {
-    localController.abort();
     await writeChain.catch(() => {});
     try { await writable.abort?.(); } catch { /* ignore abort cleanup failure */ }
     if (signal?.aborted) throw createAbortError();
-    throw firstError ?? err;
-  } finally {
-    cleanup();
+    throw err;
   }
 }
 
@@ -389,79 +425,37 @@ async function downloadFileParallel(
 ): Promise<boolean> {
   if (signal?.aborted) throw createAbortError();
 
-  const authHeaders: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
-  const rangedUrl = toCompressedRangeUrl(url);
-  const ranges = buildRanges(fileSize);
-  const rangeLoaded = new Float64Array(ranges.length);
-  const emitProgress = createProgressReporter(rangeLoaded, fileSize, onProgress);
-  const { controller: localController, cleanup } = createLinkedController(signal);
+  const rangeBlobs: Blob[] = [];
 
-  const rangeBlobs: Blob[] = new Array(ranges.length);
-  let cursor = 0;
-  let firstError: unknown = null;
+  await runParallelRangeDownloads(
+    url,
+    fileSize,
+    (range, parts) => {
+      rangeBlobs[range.index] = new Blob(parts as unknown as BlobPart[]);
+    },
+    onProgress,
+    signal
+  );
 
-  const worker = async (): Promise<void> => {
-    while (true) {
-      if (localController.signal.aborted) break;
-      const idx = cursor++;
-      if (idx >= ranges.length) break;
-      const range = ranges[idx];
-      try {
-        const { parts } = await fetchRangePartsStreamed(
-          rangedUrl,
-          range.start,
-          range.end,
-          authHeaders,
-          (loaded) => {
-            if (!localController.signal.aborted) emitProgress(range.index, loaded);
-          },
-          localController.signal
-        );
-        if (localController.signal.aborted) break;
-        rangeBlobs[range.index] = new Blob(parts as unknown as BlobPart[]);
-        emitProgress(range.index, range.end - range.start + 1);
-      } catch (err) {
-        if (!firstError) {
-          firstError = err;
-          localController.abort();
-        }
-        throw err;
-      }
-    }
-  };
-
-  try {
-    const workerCount = Math.min(MAX_PARALLEL_RANGES, ranges.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    if (signal?.aborted) throw createAbortError();
-  } catch (err) {
-    localController.abort();
-    if (signal?.aborted) throw createAbortError();
-    throw firstError ?? err;
-  } finally {
-    cleanup();
-  }
+  if (signal?.aborted) throw createAbortError();
 
   const blob = new Blob(rangeBlobs, { type: 'application/octet-stream' });
   const blobUrl = window.URL.createObjectURL(blob);
 
-  const link = document.createElement('a');
-  link.href = blobUrl;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-
-  setTimeout(() => {
-    try { document.body.removeChild(link); } catch { /* ignore cleanup */ }
+  triggerNativeDownload(blobUrl, filename, 4000, () => {
     window.URL.revokeObjectURL(blobUrl);
-  }, 4000);
+  });
 
   if (onProgress) onProgress({ percent: 100 });
   return true;
 }
 
-function triggerNativeDownload(fullOrRelUrl: string, filename: string): boolean {
+function triggerNativeDownload(
+  fullOrRelUrl: string,
+  filename: string,
+  cleanupDelayMs = 5000,
+  onCleanup?: () => void
+): boolean {
   const link = document.createElement('a');
   link.href = fullOrRelUrl;
   link.download = filename;
@@ -470,7 +464,8 @@ function triggerNativeDownload(fullOrRelUrl: string, filename: string): boolean 
   link.click();
   setTimeout(() => {
     try { document.body.removeChild(link); } catch { /* ignore cleanup */ }
-  }, 5000);
+    onCleanup?.();
+  }, cleanupDelayMs);
   return true;
 }
 
@@ -542,7 +537,9 @@ export async function downloadFileSafely(
       isSingleFileUrl
     ) {
       try {
-        const result = await downloadFileParallel(url, filename, fileSize, onProgress, signal);
+        const result = await withTransferGuard(() =>
+          downloadFileParallel(url, filename, fileSize, onProgress, signal)
+        );
         if (result) {
           const stats = buildStats('parallel');
           return { status: 'saved', mode: 'parallel', stats };
@@ -591,7 +588,9 @@ export async function downloadFileSafely(
       if (signal?.aborted) {
         return { status: 'cancelled' };
       }
-      const ok = await downloadParallelToDisk(url, handle, fileSize, onProgress, signal);
+      const ok = await withTransferGuard(() =>
+        downloadParallelToDisk(url, handle, fileSize, onProgress, signal)
+      );
       if (ok) {
         const stats = buildStats('disk');
         return { status: 'saved', mode: 'disk', stats };
@@ -619,7 +618,9 @@ export async function downloadFileSafely(
     isSingleFileUrl
   ) {
     try {
-      const result = await downloadFileParallel(url, filename, fileSize, onProgress, signal);
+      const result = await withTransferGuard(() =>
+        downloadFileParallel(url, filename, fileSize, onProgress, signal)
+      );
       if (result) {
         const stats = buildStats('parallel');
         return { status: 'saved', mode: 'parallel', stats };

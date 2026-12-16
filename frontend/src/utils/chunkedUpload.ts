@@ -1,5 +1,6 @@
 import { serverUrl } from './serverUrl';
 import type { TraversedFile } from './folderUpload';
+import { withTransferGuard } from './transferGuard';
 
 export interface UploadProgressInfo {
   percent: number;
@@ -461,6 +462,7 @@ export async function uploadFilesSmartly(
     };
   }
 
+  return withTransferGuard(async () => {
   const totalBytesAll = items.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
   const startTime = performance.now();
 
@@ -810,4 +812,5 @@ export async function uploadFilesSmartly(
     succeededCount,
     failedItems: [],
   };
+  });
 }
