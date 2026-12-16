@@ -29,9 +29,29 @@
   <script>
     // Initialize theme early to avoid flash of wrong background
     try {
-      const savedTheme = localStorage.getItem('airbridge_theme');
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (savedTheme === 'light' || (!savedTheme && !prefersDark)) {
+      let savedTheme = null;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlTheme = params.get('theme');
+        if (urlTheme === 'dark' || urlTheme === 'light' || urlTheme === 'system') {
+          savedTheme = urlTheme;
+        }
+      } catch (e) { }
+      if (!savedTheme) {
+        try {
+          savedTheme = localStorage.getItem('airbridge_theme');
+        } catch (e) { }
+      }
+      let prefersDark = true;
+      try {
+        if (typeof window.matchMedia === 'function') {
+          prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        }
+      } catch (e) { }
+      const useLight =
+        savedTheme === 'light' ||
+        ((!savedTheme || savedTheme === 'system') && !prefersDark);
+      if (useLight) {
         document.documentElement.classList.remove('dark');
         document.documentElement.classList.add('light');
       } else {

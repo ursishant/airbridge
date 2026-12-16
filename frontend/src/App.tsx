@@ -1,5 +1,5 @@
 import { serverUrl } from './utils/serverUrl';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
@@ -34,8 +34,10 @@ import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import { getAuthHeaders } from './utils/device';
 
+const SELECTED_IP_STORAGE_KEY = 'airbridge_selected_ip';
+
 export const App: React.FC = () => {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, resolvedTheme, isDark, toggleTheme } = useTheme();
   const {
     isConnected,
     devices,
@@ -98,6 +100,31 @@ export const App: React.FC = () => {
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
+  const [selectedIp, setSelectedIpState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(SELECTED_IP_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const handleSelectIp = useCallback((ip: string) => {
+    setSelectedIpState(ip);
+    try {
+      if (ip) {
+        localStorage.setItem(SELECTED_IP_STORAGE_KEY, ip);
+      } else {
+        localStorage.removeItem(SELECTED_IP_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore restricted storage access
+    }
+  }, []);
+
+  const activeIp =
+    selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
+      ? selectedIp
+      : serverInfo?.primaryIp || '';
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
@@ -135,9 +162,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;
     const root = document.documentElement.style;
-    root.setProperty('--accent', theme === 'dark' ? preset.darkHex : preset.hex);
+    root.setProperty('--accent', isDark ? preset.darkHex : preset.hex);
     root.setProperty('--accent-soft', preset.soft);
-  }, [uiPrefs.accentColor, theme]);
+  }, [uiPrefs.accentColor, isDark]);
 
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
@@ -494,8 +521,6 @@ export const App: React.FC = () => {
     } catch (e) { }
   }, [activeTab]);
 
-  const isDark = theme === 'dark';
-
   return (
     <MotionConfig reducedMotion="user">
     <div
@@ -511,6 +536,7 @@ export const App: React.FC = () => {
         devices={cleanDevices}
         myDeviceId={myDeviceId}
         serverInfo={serverInfo}
+        activeIp={activeIp}
         deviceName={deviceName}
         isAndroid={isAndroid}
         isMac={isMac}
@@ -523,6 +549,7 @@ export const App: React.FC = () => {
         onUpdateRoomSettings={updateRoomSettings}
         onKickDevice={kickDevice}
         theme={theme}
+        resolvedTheme={resolvedTheme}
         activeTab={activeTab}
         onTabChange={handleTabChange}
         chatCount={chatMessages.length}
@@ -927,6 +954,8 @@ export const App: React.FC = () => {
         isOpen={isQrOpen}
         onClose={() => setIsQrOpen(false)}
         serverInfo={serverInfo}
+        selectedIp={activeIp}
+        onSelectIp={handleSelectIp}
         devices={cleanDevices}
         myDeviceId={myDeviceId}
         officeSecurityEnabled={officeSecurityEnabled}
@@ -992,6 +1021,7 @@ export const App: React.FC = () => {
         isOpen={isCommandOpen}
         onClose={() => setIsCommandOpen(false)}
         theme={theme}
+        resolvedTheme={resolvedTheme}
         files={vaultFilesList}
         onNavigate={handleTabChange}
         onToggleTheme={toggleTheme}

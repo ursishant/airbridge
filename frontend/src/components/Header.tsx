@@ -23,8 +23,10 @@ import {
   Minus,
   Plus,
   Lock,
+  Monitor,
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import type { Theme, ResolvedTheme } from '../hooks/useTheme';
 import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
@@ -65,6 +67,7 @@ interface HeaderProps {
   devices: ConnectedDevice[];
   myDeviceId?: string;
   serverInfo: ServerInfo | null;
+  activeIp?: string;
   deviceName: string;
   isAndroid: boolean;
   isMac: boolean;
@@ -76,7 +79,8 @@ interface HeaderProps {
   onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
   onUpdateRoomSettings: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onKickDevice?: (deviceId: string) => Promise<boolean>;
-  theme: 'dark' | 'light';
+  theme: Theme;
+  resolvedTheme: ResolvedTheme;
   activeTab?: TabType;
   onTabChange?: (tab: TabType) => void;
   chatCount?: number;
@@ -104,8 +108,10 @@ export const Header: React.FC<HeaderProps> = ({
   devices,
   myDeviceId = '',
   serverInfo,
+  activeIp,
   deviceName,
   theme,
+  resolvedTheme,
   officeSecurityEnabled = false,
   officePin = '',
   roomSettings,
@@ -144,7 +150,9 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
 
-  const isDark = theme === 'dark';
+  const isDark = resolvedTheme === 'dark';
+  const themeLabel = theme === 'system' ? 'Auto' : theme === 'light' ? 'Light' : 'Dark';
+  const nextThemeLabel = theme === 'system' ? 'Light' : theme === 'light' ? 'Dark' : 'Auto';
   const isHost = Boolean(serverInfo?.isHost);
   const hostLabel = getHostLabel(serverInfo);
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
@@ -156,8 +164,9 @@ export const Header: React.FC<HeaderProps> = ({
     setTempMaxLimit(String(roomSettings.maxParticipants || 0));
   }, [roomSettings.roomName, roomSettings.maxParticipants]);
 
-  const rawPairingUrl = serverInfo
-    ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
+  const displayIp = activeIp || serverInfo?.primaryIp;
+  const rawPairingUrl = serverInfo && displayIp
+    ? `http://${displayIp}:${serverInfo.port}`
     : typeof window !== 'undefined'
     ? serverOrigin()
     : '';
@@ -598,13 +607,15 @@ export const Header: React.FC<HeaderProps> = ({
                         type="button"
                         onClick={onToggleTheme}
                         className={`apple-press w-7 h-7 rounded-full flex items-center justify-center ${islandSoftBg} ${islandHoverBg}`}
-                        title={`Switch to ${isDark ? 'Light' : 'Dark'} mode`}
-                        aria-label="Toggle color theme"
+                        title={`Theme: ${themeLabel} (switch to ${nextThemeLabel})`}
+                        aria-label={`Color theme: ${themeLabel}. Switch to ${nextThemeLabel}`}
                       >
-                        {isDark ? (
-                          <M3SunIcon className="w-3.5 h-3.5 text-amber-400" />
+                        {theme === 'system' ? (
+                          <Monitor className={`w-3.5 h-3.5 ${isDark ? 'text-sky-400' : 'text-[#111827]'}`} />
+                        ) : theme === 'light' ? (
+                          <M3SunIcon className="w-3.5 h-3.5 text-amber-500" />
                         ) : (
-                          <M3MoonIcon className="w-3.5 h-3.5 text-[#111827]" />
+                          <M3MoonIcon className="w-3.5 h-3.5 text-amber-400" />
                         )}
                       </button>
                     </div>
@@ -663,7 +674,7 @@ export const Header: React.FC<HeaderProps> = ({
                             </div>
                           )}
                           <p className={`text-[11px] font-mono truncate mt-0.5 ${islandMuted}`}>
-                            {serverInfo?.primaryIp ? `${serverInfo.primaryIp}:${serverInfo.port}` : 'Local LAN Ready'}
+                            {serverInfo && displayIp ? `${displayIp}:${serverInfo.port}` : 'Local LAN Ready'}
                             {maxLimit > 0 ? ` · ${totalOnline}/${maxLimit} in room` : ` · ${totalOnline} online`}
                           </p>
                         </div>
@@ -1076,7 +1087,7 @@ export const Header: React.FC<HeaderProps> = ({
                           className={`p-2.5 rounded-xl border text-left transition-colors ${islandCard} ${islandHoverBg}`}
                         >
                           <span className="text-[11px] font-semibold block">Theme</span>
-                          <span className={`text-[10px] font-mono ${islandMuted}`}>{isDark ? 'Dark' : 'Light'}</span>
+                          <span className={`text-[10px] font-mono ${islandMuted}`}>{themeLabel}</span>
                         </motion.button>
 
                         {(

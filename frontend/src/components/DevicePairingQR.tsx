@@ -22,6 +22,8 @@ interface DevicePairingQRProps {
   isOpen: boolean;
   onClose: () => void;
   serverInfo: ServerInfo | null;
+  selectedIp: string;
+  onSelectIp: (ip: string) => void;
   devices: ConnectedDevice[];
   myDeviceId: string;
   officeSecurityEnabled?: boolean;
@@ -32,13 +34,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   isOpen,
   onClose,
   serverInfo,
+  selectedIp,
+  onSelectIp,
   devices,
   myDeviceId,
   officeSecurityEnabled = false,
   officePin = '',
 }) => {
   const [copied, setCopied] = useState(false);
-  const [selectedIp, setSelectedIp] = useState<string>('');
 
   const activeIp =
     selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
@@ -153,15 +156,26 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <span className="shrink-0">Network IP:</span>
                 <select
-                  value={selectedIp || serverInfo.primaryIp}
-                  onChange={(e) => setSelectedIp(e.target.value)}
+                  value={activeIp || ''}
+                  onChange={(e) => onSelectIp(e.target.value)}
                   className="bento-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
                 >
-                  {serverInfo.allIps.map((ip) => (
-                    <option key={ip.address} value={ip.address}>
-                      {ip.address} ({ip.interface}) {ip.isHotspot ? 'Hotspot' : ip.isWifi ? 'Wi-Fi' : ip.isEthernet ? 'USB/LAN' : ''}
-                    </option>
-                  ))}
+                  {serverInfo.allIps.map((ip) => {
+                    const typeLabel = ip.isVirtual
+                      ? 'Virtual/VPN'
+                      : ip.isHotspot
+                      ? 'Hotspot'
+                      : ip.isWifi
+                      ? 'Wi-Fi'
+                      : ip.isEthernet
+                      ? 'USB/LAN'
+                      : '';
+                    return (
+                      <option key={ip.address} value={ip.address}>
+                        {ip.address} ({ip.interface}){typeLabel ? ` ${typeLabel}` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             )}

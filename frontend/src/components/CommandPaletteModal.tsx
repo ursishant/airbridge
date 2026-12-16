@@ -10,6 +10,7 @@ import {
   Shield,
   Sun,
   Moon,
+  Monitor,
   Volume2,
   Zap,
   Download,
@@ -17,6 +18,7 @@ import {
   CornerDownLeft,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
+import type { Theme, ResolvedTheme } from '../hooks/useTheme';
 import type { TabType } from './Header';
 
 interface CommandItem {
@@ -31,7 +33,8 @@ interface CommandItem {
 interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
-  theme: 'dark' | 'light';
+  theme: Theme;
+  resolvedTheme: ResolvedTheme;
   files: UploadedFileItem[];
   onNavigate: (tab: TabType) => void;
   onToggleTheme: () => void;
@@ -46,6 +49,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
   theme,
+  resolvedTheme,
   files,
   onNavigate,
   onToggleTheme,
@@ -119,10 +123,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'act-theme',
-        label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`,
-        subtitle: 'Toggle dark/light appearance',
+        label: `Theme: ${theme === 'system' ? 'Auto' : theme === 'light' ? 'Light' : 'Dark'} (Switch to ${theme === 'system' ? 'Light' : theme === 'light' ? 'Dark' : 'Auto'})`,
+        subtitle: `Cycle Auto / Light / Dark appearance (currently ${resolvedTheme === 'dark' ? 'Dark' : 'Light'})`,
         category: 'Actions',
-        icon: theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />,
+        icon:
+          theme === 'system' ? (
+            <Monitor className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+          ) : theme === 'light' ? (
+            <Sun className="w-4 h-4 text-amber-500" />
+          ) : (
+            <Moon className="w-4 h-4 text-amber-400" />
+          ),
         onSelect: onToggleTheme,
       },
       {
@@ -161,7 +172,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         item.subtitle.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
-  }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
+  }, [files, query, theme, resolvedTheme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {
     setActiveIndex(0);
