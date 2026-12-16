@@ -142,7 +142,7 @@ describe('Async Bounded Folder Walk & Per-Request Auth Caching', () => {
     }
   });
 
-  it('enforces folder scoping, bare-basename fallback, peer cache isolation, and invalidation on targeted state changes', async () => {
+  it('enforces folder scoping, vault-relative targeting isolation, peer cache isolation, and invalidation on targeted state changes', async () => {
     const server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -195,19 +195,28 @@ describe('Async Bounded Folder Walk & Per-Request Auth Caching', () => {
       assert.equal(mixedB.fileCount, 1);
       assert.equal(mixedB.size, 10);
 
-      // Bare-basename fallback: targeting 'shared.txt' without path separator hides public_folder from Peer B immediately
-      // (also verifies per-peer cache invalidates on stateStore.setTargetedFile)
+      // Vault-relative isolation: targeting root 'shared.txt' does NOT affect 'public_folder/shared.txt'
       stateStore.setTargetedFile('shared.txt', {
         recipientIds: ['dev_peer_a'],
         maxDownloads: null,
         downloadCount: 0,
         expiresAt: null,
       });
+      const listBAfterRootTarget = await (await fetch(`${baseUrl}/api/files`, { headers: headersB })).json();
+      assert.equal(listBAfterRootTarget.files.some((f) => f.name === 'public_folder'), true);
 
-      const listBAfterBare = await (await fetch(`${baseUrl}/api/files`, { headers: headersB })).json();
-      assert.equal(listBAfterBare.files.some((f) => f.name === 'public_folder'), false);
+      // Targeting 'public_folder/shared.txt' immediately invalidates per-peer cache and hides public_folder from Peer B
+      stateStore.setTargetedFile('public_folder/shared.txt', {
+        recipientIds: ['dev_peer_a'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      const listBAfterScopedTarget = await (await fetch(`${baseUrl}/api/files`, { headers: headersB })).json();
+      assert.equal(listBAfterScopedTarget.files.some((f) => f.name === 'public_folder'), false);
 
-      // Removing the bare-basename target invalidates cache and restores public_folder for Peer B
+      // Removing the target invalidates cache and restores public_folder for Peer B
+      stateStore.removeTargetedFile('public_folder/shared.txt');
       stateStore.removeTargetedFile('shared.txt');
       const listBAfterRemove = await (await fetch(`${baseUrl}/api/files`, { headers: headersB })).json();
       assert.equal(listBAfterRemove.files.some((f) => f.name === 'public_folder'), true);
