@@ -53,6 +53,7 @@ class StateStore {
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this.targetedFilesVersion = 0;
     this.writeQueue = Promise.resolve();
     this.init();
   }
@@ -60,6 +61,7 @@ class StateStore {
   setTargetedFile(filename, meta) {
     if (!filename || typeof filename !== 'string') return;
     this.targetedFiles.set(filename, meta);
+    this.targetedFilesVersion += 1;
   }
 
   getTargetedFile(filename) {
@@ -69,7 +71,9 @@ class StateStore {
 
   removeTargetedFile(filename) {
     if (!filename || typeof filename !== 'string') return false;
-    return this.targetedFiles.delete(filename);
+    const removed = this.targetedFiles.delete(filename);
+    if (removed) this.targetedFilesVersion += 1;
+    return removed;
   }
 
   init() {
@@ -108,8 +112,10 @@ class StateStore {
       if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
         this.targetedFiles = new Map(parsed.targetedFiles);
+        this.targetedFilesVersion += 1;
       } else if (parsed.targetedFiles && typeof parsed.targetedFiles === 'object') {
         this.targetedFiles = new Map(Object.entries(parsed.targetedFiles));
+        this.targetedFilesVersion += 1;
       }
       if (parsed.officeSecurity && typeof parsed.officeSecurity === 'object') {
         this.state.officeSecurity.enabled = Boolean(parsed.officeSecurity.enabled);

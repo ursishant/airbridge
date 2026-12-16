@@ -349,23 +349,36 @@ function getPinLockoutInfo(ip) {
   return { locked: false, remainingAttempts: Math.max(0, 5 - record.failedAttempts) };
 }
 
+const verifiedSessionCache = new WeakMap();
+
 /**
  * Extracts and cryptographically verifies session token from cookie or authorization header
  */
 function extractVerifiedSession(req) {
   if (!req || !req.headers) return null;
 
+  const cookieHeader = req.headers.cookie;
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const cached = verifiedSessionCache.get(req);
+  if (cached && cached.cookieHeader === cookieHeader && cached.authHeader === authHeader) {
+    if (cached.session && typeof cached.session.exp === 'number' && Date.now() > cached.session.exp) {
+      verifiedSessionCache.set(req, { cookieHeader, authHeader, session: null });
+      return null;
+    }
+    return cached.session;
+  }
+
   // 1. From signed session cookie
-  const cookieSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
-  if (cookieSession) return cookieSession;
+  let verified = verifySessionToken(getCookie(cookieHeader, 'airbridge_session'));
 
   // 2. From Bearer authorization header
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  const bearerSession = verifySessionToken(token);
-  if (bearerSession) return bearerSession;
+  if (!verified && authHeader) {
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    verified = verifySessionToken(token);
+  }
 
-  return null;
+  verifiedSessionCache.set(req, { cookieHeader, authHeader, session: verified || null });
+  return verified || null;
 }
 
 /**

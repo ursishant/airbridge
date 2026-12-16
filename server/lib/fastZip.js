@@ -86,6 +86,8 @@ function collectArchiveEntriesFast(dirPath, prefixDir = '') {
   return entries;
 }
 
+const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
+
 /**
  * Non-blocking async parallel archive entry collector for huge folders.
  */
@@ -95,6 +97,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
 
   while (queue.length > 0) {
     const batchDirs = queue.splice(0, 16);
+    const statJobs = [];
     await Promise.all(
       batchDirs.map(async (current) => {
         let dirents;
@@ -103,7 +106,6 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
         } catch (_) {
           return;
         }
-        const statJobs = [];
         for (const dirent of dirents) {
           const name = dirent.name;
           if (name.startsWith('.') || name === 'Thumbs.db') continue;
@@ -114,33 +116,37 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
             statJobs.push(full);
           }
         }
-        for (let i = 0; i < statJobs.length; i += 32) {
-          const chunk = statJobs.slice(i, i + 32);
-          await Promise.all(
-            chunk.map(async (full) => {
-              let st;
-              try {
-                st = await fs.promises.lstat(full);
-              } catch (_) {
-                return;
-              }
-              if (st.isDirectory()) {
-                queue.push(full);
-              } else if (st.isFile()) {
-                const rel = path.relative(dirPath, full).replace(/\\/g, '/');
-                const archiveName = prefixDir ? `${prefixDir}/${rel}` : rel;
-                entries.push({
-                  fullPath: full,
-                  archiveName: archiveName.replace(/^\/+/, ''),
-                  size: st.size,
-                  mtimeMs: st.mtimeMs,
-                });
-              }
-            })
-          );
-        }
       })
     );
+
+    for (let i = 0; i < statJobs.length; i += 32) {
+      const chunk = statJobs.slice(i, i + 32);
+      await Promise.all(
+        chunk.map(async (full) => {
+          let st;
+          try {
+            st = await fs.promises.lstat(full);
+          } catch (_) {
+            return;
+          }
+          if (st.isDirectory()) {
+            queue.push(full);
+          } else if (st.isFile()) {
+            const rel = path.relative(dirPath, full).replace(/\\/g, '/');
+            const archiveName = prefixDir ? `${prefixDir}/${rel}` : rel;
+            entries.push({
+              fullPath: full,
+              archiveName: archiveName.replace(/^\/+/, ''),
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+            });
+          }
+        })
+      );
+      if (i + 32 < statJobs.length || queue.length > 0) {
+        await yieldToEventLoop();
+      }
+    }
   }
   return entries;
 }
