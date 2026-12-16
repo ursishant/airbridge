@@ -39,6 +39,8 @@ class VaultIndex {
 
     this.dirtyTopLevel = new Set();
     this.fullRescanNeeded = false;
+    this.reconcileNeeded = false;
+    this.mutationGeneration = 0;
     this.debounceTimer = null;
     this.watcher = null;
     this.closed = false;
@@ -169,6 +171,7 @@ class VaultIndex {
     if (this.buildPromise) return this.buildPromise;
 
     this.buildPromise = (async () => {
+      const startGen = this.mutationGeneration;
       const nextFiles = new Map();
       const nextFolders = new Map();
       const rootMtimeNs = await this._statRootMtimeNs();
@@ -176,8 +179,12 @@ class VaultIndex {
       let dirents = [];
       try {
         dirents = await fs.promises.readdir(this.rootDir, { withFileTypes: true });
-      } catch (_) {
-        dirents = [];
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          dirents = [];
+        } else {
+          throw err;
+        }
       }
 
       for (let i = 0; i < dirents.length; i += TOP_LEVEL_CONCURRENCY) {
@@ -209,13 +216,23 @@ class VaultIndex {
         );
       }
 
-      this.topLevelFiles = nextFiles;
-      this.topLevelFolders = nextFolders;
-      this.lastRootMtimeNs = rootMtimeNs;
-      this.lastReconcileCheckAt = Date.now();
-      this.dirtyTopLevel.clear();
-      this.fullRescanNeeded = false;
-      this.initialized = true;
+      if (this.mutationGeneration === startGen) {
+        this.topLevelFiles = nextFiles;
+        this.topLevelFolders = nextFolders;
+        this.lastRootMtimeNs = rootMtimeNs;
+        this.lastReconcileCheckAt = Date.now();
+        this.dirtyTopLevel.clear();
+        this.fullRescanNeeded = false;
+        this.reconcileNeeded = false;
+        this.initialized = true;
+      } else {
+        this.topLevelFiles = nextFiles;
+        this.topLevelFolders = nextFolders;
+        this.lastRootMtimeNs = rootMtimeNs;
+        this.lastReconcileCheckAt = Date.now();
+        this.initialized = true;
+        this.reconcileNeeded = true;
+      }
     })();
 
     try {
@@ -244,17 +261,27 @@ class VaultIndex {
     }
 
     this.reconcilePromise = (async () => {
+      const startGen = this.mutationGeneration;
       const dirtySet = new Set(this.dirtyTopLevel);
       this.dirtyTopLevel.clear();
       const forceFull = Boolean(force || this.fullRescanNeeded);
+      const wasReconcileNeeded = this.reconcileNeeded;
       this.fullRescanNeeded = false;
+      this.reconcileNeeded = false;
 
       const rootMtimeNs = await this._statRootMtimeNs();
       let dirents = [];
       try {
         dirents = await fs.promises.readdir(this.rootDir, { withFileTypes: true });
-      } catch (_) {
-        dirents = [];
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          dirents = [];
+        } else {
+          if (forceFull) this.fullRescanNeeded = true;
+          if (wasReconcileNeeded) this.reconcileNeeded = true;
+          for (const name of dirtySet) this.dirtyTopLevel.add(name);
+          throw err;
+        }
       }
 
       const seenNames = new Set();
@@ -290,7 +317,6 @@ class VaultIndex {
               let needsRebuild =
                 !existing ||
                 forceFull ||
-                dirtySet.has(name) ||
                 existing.mtimeMs !== st.mtimeMs;
 
               if (!needsRebuild && existing.subDirMtimes.size > 0) {
@@ -304,6 +330,11 @@ class VaultIndex {
             }
           })
         );
+      }
+
+      if (this.mutationGeneration !== startGen) {
+        this.reconcileNeeded = true;
+        return;
       }
 
       for (const name of Array.from(this.topLevelFiles.keys())) {
@@ -334,7 +365,7 @@ class VaultIndex {
       return;
     }
 
-    if (this.fullRescanNeeded || this.dirtyTopLevel.size > 0) {
+    if (this.fullRescanNeeded || this.reconcileNeeded || this.dirtyTopLevel.size > 0) {
       await this.reconcile();
       return;
     }
@@ -357,6 +388,8 @@ class VaultIndex {
     if (!cleanRel) return;
     const segments = cleanRel.split('/');
     if (segments.some((seg) => !seg || seg.startsWith('.'))) return;
+
+    this.mutationGeneration++;
 
     const size = Math.max(0, Number(meta.size) || 0);
     const mtimeMs = Number(meta.mtimeMs) || Date.now();
@@ -418,6 +451,8 @@ class VaultIndex {
   removePath(relPath) {
     const cleanRel = normalizeRelPath(relPath);
     if (!cleanRel) return;
+
+    this.mutationGeneration++;
 
     const slashIdx = cleanRel.indexOf('/');
     if (slashIdx === -1) {
@@ -538,6 +573,7 @@ class VaultIndex {
     this.lastReconcileCheckAt = 0;
     this.dirtyTopLevel.clear();
     this.fullRescanNeeded = false;
+    this.reconcileNeeded = false;
     this.topLevelFiles.clear();
     this.topLevelFolders.clear();
   }
