@@ -369,16 +369,17 @@ function extractVerifiedSession(req) {
   }
 
   // 1. From signed session cookie
-  let verified = verifySessionToken(getCookie(cookieHeader, 'airbridge_session'));
-
-  // 2. From Bearer authorization header
-  if (!verified && authHeader) {
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    verified = verifySessionToken(token);
+  const cookieSession = verifySessionToken(getCookie(cookieHeader, 'airbridge_session'));
+  if (cookieSession) {
+    verifiedSessionCache.set(req, { cookieHeader, authHeader, session: cookieSession });
+    return cookieSession;
   }
 
-  verifiedSessionCache.set(req, { cookieHeader, authHeader, session: verified || null });
-  return verified || null;
+  // 2. From Bearer authorization header
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearerSession = verifySessionToken(token);
+  verifiedSessionCache.set(req, { cookieHeader, authHeader, session: bearerSession || null });
+  return bearerSession || null;
 }
 
 /**
