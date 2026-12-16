@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const os = require('os');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
 
 // Per-boot cryptographically secure random secret for host-only endpoints
 const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
@@ -29,11 +30,39 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref?.();
 
-function registerActiveDeviceIp(deviceId, ip) {
-  if (!deviceId || !ip) return;
+function normalizeIpAddress(ip) {
+  if (!ip) return '';
+  return String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+}
+
+function isDeviceIdBoundToOtherIp(deviceId, ip) {
+  if (!deviceId || !ip) return false;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
-  if (!cleanId || !cleanIp) return;
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanId || !cleanIp) return false;
+
+  const activeIps = activeDeviceIps.get(cleanId);
+  if (activeIps && activeIps.size > 0 && !activeIps.has(cleanIp)) {
+    return true;
+  }
+  const knownIps = knownDeviceIps.get(cleanId);
+  if (knownIps && knownIps.size > 0 && !knownIps.has(cleanIp)) {
+    return true;
+  }
+  return false;
+}
+
+function registerActiveDeviceIp(deviceId, ip, options = {}) {
+  if (!deviceId || !ip) return false;
+  const cleanId = String(deviceId).trim();
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanId || !cleanIp) return false;
+
+  const allowOverride = Boolean(options && options.allowHostOverride);
+  if (!allowOverride && isDeviceIdBoundToOtherIp(cleanId, cleanIp)) {
+    return false;
+  }
+
   let ips = activeDeviceIps.get(cleanId);
   if (!ips) {
     ips = new Set();
@@ -51,12 +80,13 @@ function registerActiveDeviceIp(deviceId, ip) {
     knownDeviceIps.set(cleanId, known);
   }
   known.add(cleanIp);
+  return true;
 }
 
 function unregisterActiveDeviceIp(deviceId, ip) {
   if (!deviceId || !ip) return;
   const cleanId = String(deviceId).trim();
-  const cleanIp = String(ip).trim().toLowerCase().replace(/^::ffff:/, '');
+  const cleanIp = normalizeIpAddress(ip);
   const ips = activeDeviceIps.get(cleanId);
   if (ips) {
     ips.delete(cleanIp);
@@ -64,6 +94,13 @@ function unregisterActiveDeviceIp(deviceId, ip) {
       activeDeviceIps.delete(cleanId);
     }
   }
+}
+
+/**
+ * Generates a cryptographically secure 4-digit Room PIN (1000-9999)
+ */
+function generateRoomPin() {
+  return String(crypto.randomInt(1000, 10000));
 }
 
 /**
@@ -92,8 +129,7 @@ function getNormalizedRemoteAddress(req) {
   } else if (req.connection && req.connection.remoteAddress) {
     remote = req.connection.remoteAddress;
   }
-  remote = String(remote || '').trim().toLowerCase();
-  return remote.replace(/^::ffff:/, '');
+  return normalizeIpAddress(remote);
 }
 
 /**
@@ -175,8 +211,13 @@ function getHostAddresses() {
   return ips;
 }
 
-// Chrome derives this stable ID from the public key in the extension manifest.
-const AIRBRIDGE_EXTENSION_ORIGIN = 'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc';
+// The Web Store assigns an ID to the keyless upload. The installer sets it
+// in the local server's launch agent environment.
+const configuredExtensionId = process.env.AIRBRIDGE_EXTENSION_ID;
+const AIRBRIDGE_EXTENSION_ORIGIN = `chrome-extension://${
+  /^[a-p]{32}$/.test(configuredExtensionId || '')
+    ? configuredExtensionId : 'mmcdohjcjbkehiabglfbjoppdlclnndc'
+}`;
 
 function normalizePort(port) {
   if (port === null || port === undefined || port === '') return null;
@@ -535,6 +576,51 @@ function createRequireOfficeAuth(getState) {
   };
 }
 
+/**
+ * Checks whether the requesting client is allowed to access or modify a file.
+ * Host is ALWAYS allowed (unless simulating a peer).
+ * If file is targeted, enforces expiration, recipient whitelist, and download limits.
+ */
+function isClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant = null) {
+  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+  if (isHostRequest(req) && !isSimulatedPeer) {
+    return { permitted: true };
+  }
+
+  const resolvedKey = normalizeTargetedFileKey(fileKey);
+  const targetInfo = (resolvedKey && stateStore && stateStore.getTargetedFile)
+    ? stateStore.getTargetedFile(resolvedKey)
+    : null;
+
+  if (!targetInfo) {
+    // Normal untargeted file: accessible to anyone authorized in room
+    return { permitted: true };
+  }
+
+  const clientDevId = getClientDeviceId(req);
+
+  // Check expiration
+  if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) {
+    return { permitted: false, reason: 'File link has expired' };
+  }
+
+  // Check recipient whitelist BEFORE exposing download limit
+  if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+    if (!clientDevId || !targetInfo.recipientIds.includes(clientDevId)) {
+      return { permitted: false, reason: 'This file is targeted to specific recipients only' };
+    }
+  }
+
+  // Check max download limit (allow active multi-range transfer grant)
+  if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) {
+    if (!(typeof hasActiveDownloadGrant === 'function' && hasActiveDownloadGrant(req, resolvedKey))) {
+      return { permitted: false, reason: 'File download limit reached' };
+    }
+  }
+
+  return { permitted: true, targetInfo, targetKey: resolvedKey };
+}
+
 module.exports = {
   BOOT_HOST_SECRET,
   SESSION_SECRET,
@@ -560,10 +646,13 @@ module.exports = {
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
+  generateRoomPin,
   verifyPinTimingSafe,
+  isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   getClientDeviceId,
   isAuthorizedRequest,
+  isClientPermittedForFile,
   createRequireOfficeAuth,
 };

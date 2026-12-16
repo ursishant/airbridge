@@ -3,6 +3,7 @@ import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { DevicePairingQR } from './components/DevicePairingQR';
@@ -24,6 +25,7 @@ import {
 } from './utils/clipboard';
 import { CameraRapidSnap } from './components/CameraRapidSnap';
 import { RingingModal } from './components/RingingModal';
+import { SoundEffects } from './components/SoundEffects';
 import { OnTheGoModal } from './components/OnTheGoModal';
 import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
@@ -32,13 +34,20 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useTheme } from './hooks/useTheme';
+import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
+import {
+  consumeStagedShares,
+  formatSharedText,
+  readAndClearShareQueryParams,
+} from './utils/shareTarget';
 
 export const App: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
+  const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
   const {
     isConnected,
     devices,
@@ -56,6 +65,7 @@ export const App: React.FC = () => {
     isWindows,
     officePin,
     isOfficeLocked,
+    isAuthenticated,
     officeSecurityEnabled,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
@@ -75,7 +85,12 @@ export const App: React.FC = () => {
     sendChatMessage,
     clearChat,
     showToast,
-  } = useWebSocket();
+  } = useWebSocket({
+    onToast: (toast) => {
+      const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
+      announce(toast.message, politeness);
+    },
+  });
 
   type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 
@@ -142,6 +157,10 @@ export const App: React.FC = () => {
     root.setProperty('--accent-soft', preset.soft);
   }, [uiPrefs.accentColor, theme]);
 
+  useEffect(() => {
+    SoundEffects.setMuted(!uiPrefs.soundEnabled);
+  }, [uiPrefs.soundEnabled]);
+
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -172,6 +191,11 @@ export const App: React.FC = () => {
     }
   });
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
+  const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
+  const [sharedChatDraft, setSharedChatDraft] = useState('');
+  const [initialShareState] = useState(() => readAndClearShareQueryParams());
+  const isConsumingShareRef = useRef(false);
+  const executeUploadRef = useRef<((files: TraversedFile[], explicitTargetIds?: string[]) => Promise<void>) | null>(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -289,6 +313,39 @@ export const App: React.FC = () => {
     };
   }, [deviceName]);
 
+  const lastAnnouncedRoomFullRef = useRef<string | null>(null);
+  const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!roomFullInfo) {
+      lastAnnouncedRoomFullRef.current = null;
+      return;
+    }
+    const summary = `Room capacity reached (${roomFullInfo.currentCount} of ${roomFullInfo.maxParticipants}). ${roomFullInfo.message || 'Ask the host to raise the limit or activate Retry.'}`;
+    if (lastAnnouncedRoomFullRef.current !== summary) {
+      lastAnnouncedRoomFullRef.current = summary;
+      announceAssertive(summary);
+    }
+  }, [roomFullInfo, announceAssertive]);
+
+  useEffect(() => {
+    const pending = serverInfo?.isHost ? (serverInfo.pendingApprovalRequests || []) : [];
+    const currentIds = new Set(pending.map((req) => req.id));
+    for (const id of Array.from(announcedApprovalIdsRef.current)) {
+      if (!currentIds.has(id)) {
+        announcedApprovalIdsRef.current.delete(id);
+      }
+    }
+    for (const req of pending) {
+      if (!announcedApprovalIdsRef.current.has(req.id)) {
+        announcedApprovalIdsRef.current.add(req.id);
+        announceAssertive(
+          `Connection request from ${req.name} (${req.ip}). Verified the PIN. Use Approve or Deny in the connection request banner.`
+        );
+      }
+    }
+  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, announceAssertive]);
+
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
     const pastedFiles = extractFilesFromClipboardData(clipboardData);
     if (pastedFiles.length === 0) return false;
@@ -352,6 +409,17 @@ export const App: React.FC = () => {
     if (!files || files.length === 0) return;
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    const hasFolder = files.some((item) => item.relativePath.includes('/'));
+    const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
+    const label = hasFolder
+      ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
+      : files.length === 1
+      ? files[0].file.name
+      : `${files.length} files`;
+
+    const progressTracker = createProgressTracker('upload', label);
+    progressTracker.start();
+
     setIsUploading(true);
     setUploadProgress(5);
     setUploadProgressInfo({
@@ -368,6 +436,7 @@ export const App: React.FC = () => {
         (progressInfo) => {
           setUploadProgress(progressInfo.percent);
           setUploadProgressInfo(progressInfo);
+          progressTracker.update(progressInfo.percent);
         },
         targetIds.length > 0 ? { recipients: targetIds } : undefined
       );
@@ -375,7 +444,7 @@ export const App: React.FC = () => {
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      if ('vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
+      if (uiPrefs.soundEnabled && 'vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
         confetti({
           particleCount: 40,
@@ -384,13 +453,6 @@ export const App: React.FC = () => {
           colors: ['#3B82F6', '#10B981', '#60A5FA'],
         });
       }
-      const hasFolder = files.some((item) => item.relativePath.includes('/'));
-      const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
-      const label = hasFolder
-        ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
-        : files.length === 1
-        ? files[0].file.name
-        : `${files.length} files`;
 
       if (result.ok) {
         setLastUploadSummary({
@@ -420,19 +482,22 @@ export const App: React.FC = () => {
       const timingSuffix = result.ok
         ? ` (${formatByteCount(result.totalBytes)}) in ${formatDurationMs(result.durationMs)}${result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''}`
         : '';
-      showToast(
-        hasFolder
-          ? `Beamed ${label}${privateSuffix}${timingSuffix}`
-          : `Beamed ${label}${privateSuffix}${timingSuffix}`,
-        'success'
-      );
+      const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
+      progressTracker.complete(completionMessage);
+      showToast(completionMessage, 'success');
     } catch (err: any) {
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      showToast(err.message || 'Transfer failed', 'error');
+      const errorMessage = err.message || 'Transfer failed';
+      progressTracker.fail(errorMessage);
+      showToast(errorMessage, 'error');
     }
   };
+
+  useEffect(() => {
+    executeUploadRef.current = executeUpload;
+  });
 
   const handleGlobalUpload = async (
     items: TraversedFile[] | FileList | File[],
@@ -546,6 +611,82 @@ export const App: React.FC = () => {
     } catch (e) { }
   }, [activeTab]);
 
+  // Handle share_error query parameter on initial load
+  useEffect(() => {
+    if (initialShareState.shareError === 'storage_failed') {
+      showToast(
+        'Could not stage shared content (browser storage full or unavailable). Select files directly inside AirBridge.',
+        'error'
+      );
+    }
+  }, [initialShareState.shareError, showToast]);
+
+  // Notify user if they shared content while Office PIN lock is active
+  useEffect(() => {
+    if (initialShareState.shareTarget && isOfficeLocked) {
+      showToast('Enter Room PIN to complete your share', 'info');
+    }
+  }, [initialShareState.shareTarget, isOfficeLocked, showToast]);
+
+  // Consume staged IndexedDB share target payloads once the session is authenticated
+  useEffect(() => {
+    if (!isAuthenticated || isOfficeLocked || isConsumingShareRef.current) return;
+
+    isConsumingShareRef.current = true;
+
+    consumeStagedShares()
+      .then(async (records) => {
+        if (records.length === 0) return;
+
+        const stagedFiles: TraversedFile[] = [];
+        const textSnippets: string[] = [];
+
+        for (const rec of records) {
+          if (Array.isArray(rec.files) && rec.files.length > 0) {
+            for (const f of rec.files) {
+              if (f instanceof File) {
+                stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
+              }
+            }
+          }
+          const formatted = formatSharedText({
+            title: rec.title,
+            text: rec.text,
+            url: rec.url,
+          });
+          if (formatted) {
+            textSnippets.push(formatted);
+          }
+        }
+
+        if (textSnippets.length > 0) {
+          const combinedText = textSnippets.join('\n\n');
+          const canUseClipboard = Boolean(serverInfo?.isHost || roomSettings.allowClipboard !== false);
+          if (canUseClipboard) {
+            setSharedClipboardDraft(combinedText);
+            if (stagedFiles.length === 0) {
+              handleTabChange('clipboard');
+              showToast('Shared content ready to sync', 'info');
+            }
+          } else {
+            setSharedChatDraft(combinedText);
+            if (stagedFiles.length === 0) {
+              handleTabChange('chat');
+              showToast('Shared content ready to send', 'info');
+            }
+          }
+        }
+
+        if (stagedFiles.length > 0) {
+          handleTabChange('files');
+          await executeUploadRef.current?.(stagedFiles);
+        }
+      })
+      .finally(() => {
+        isConsumingShareRef.current = false;
+      });
+  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, showToast]);
+
   const isDark = theme === 'dark';
 
   return (
@@ -554,6 +695,8 @@ export const App: React.FC = () => {
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
       style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
     >
+      <SkipLink />
+
       {/* Full-Screen Drag & Drop Portal */}
       <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
 
@@ -598,25 +741,33 @@ export const App: React.FC = () => {
       />
 
       {/* Centered Single-Focus Content */}
-      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6 focus:outline-none"
+      >
         {/* Room Full Capacity Notice */}
         {roomFullInfo && (
-          <div className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40">
+          <div
+            role="region"
+            aria-label="Room capacity reached"
+            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+          >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
-                <Users className="w-5 h-5" />
+                <Users className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
-                <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                   Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
-                </h4>
+                </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
                 </p>
               </div>
             </div>
             <button onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Retry</span>
             </button>
           </div>
@@ -628,6 +779,8 @@ export const App: React.FC = () => {
             return (
               <motion.div
                 key="host-approval-banner"
+                role="region"
+                aria-label="Host connection approval request"
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
@@ -637,12 +790,12 @@ export const App: React.FC = () => {
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <Users className="w-4 h-4" />
+                    <Users className="w-4 h-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
-                    <h4 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                       Connection Request ({serverInfo.pendingApprovalRequests!.length})
-                    </h4>
+                    </h2>
                     <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
                       {' '}({firstReq.ip}) verified the PIN
@@ -665,7 +818,7 @@ export const App: React.FC = () => {
                     }}
                     className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
                   >
-                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
+                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
                     <span>Approve</span>
                   </button>
                   <button
@@ -682,7 +835,7 @@ export const App: React.FC = () => {
                     }}
                     className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
                   >
-                    <UserX className="w-3.5 h-3.5" />
+                    <UserX className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Deny</span>
                   </button>
                 </div>
@@ -699,7 +852,7 @@ export const App: React.FC = () => {
                 <Download className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <h4 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>Install AirBridge</h4>
+                <h2 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>Install AirBridge</h2>
                 <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>Add to Home Screen</p>
               </div>
             </div>
@@ -708,61 +861,6 @@ export const App: React.FC = () => {
             </button>
           </div>
         )}
-
-        {/* Mobile Bottom Navigation */}
-        <div className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none">
-          <div
-            className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
-            style={{
-              background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
-              border: '1px solid var(--border)',
-            }}
-          >
-            {(
-              [
-                { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-                { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-                { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-                { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
-              ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => handleTabChange(tab.id)}
-                  className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
-                  style={{
-                    color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {active && (
-                    <motion.div
-                      layoutId="mobileNavPill"
-                      className="absolute inset-0 rounded-xl"
-                      style={{ background: 'var(--text-primary)' }}
-                      transition={{ type: "spring", stiffness: 500, damping: 36 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center justify-center">
-                    {tab.icon}
-                    {tab.badge && tab.badge > 0 ? (
-                      <span
-                        className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
-                          active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
-                        }`}
-                      >
-                        {tab.badge}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="relative z-10 font-display text-[10px] leading-tight">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
@@ -930,13 +1028,15 @@ export const App: React.FC = () => {
               items={clipboardItems}
               onSendClipboard={sendClipboard}
               onPasteFiles={handleClipboardFilePaste}
-              onClearClipboard={clearClipboard}
+              onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
               isAndroid={isAndroid}
               isMac={isMac}
               isWindows={isWindows}
               hostLabel={getHostLabel(serverInfo)}
               isHost={Boolean(serverInfo?.isHost)}
               showToast={showToast}
+              initialDraft={sharedClipboardDraft}
+              onConsumeDraft={() => setSharedClipboardDraft('')}
             />
           </motion.div>
         )}
@@ -956,13 +1056,16 @@ export const App: React.FC = () => {
               onSendMessage={sendChatMessage}
               onPasteFiles={handleClipboardFilePaste}
               onRingDevice={ringDevice}
-              onClearChat={clearChat}
+              onClearChat={serverInfo?.isHost ? clearChat : undefined}
+              isHost={Boolean(serverInfo?.isHost)}
               onOpenQR={() => setIsQrOpen(true)}
               showToast={showToast}
               isMac={isMac}
               isAndroid={isAndroid}
               isWindows={isWindows}
               serverInfo={serverInfo}
+              initialDraft={sharedChatDraft}
+              onConsumeDraft={() => setSharedChatDraft('')}
             />
           </motion.div>
         )}
@@ -988,6 +1091,64 @@ export const App: React.FC = () => {
           </motion.div>
         )}
       </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
+      >
+        <div
+          className="pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
+          style={{
+            background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          {(
+            [
+              { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
+              { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
+              { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
+              { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
+            ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => handleTabChange(tab.id)}
+                className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
+                style={{
+                  color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
+                  fontWeight: active ? 600 : 500,
+                }}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="mobileNavPill"
+                    className="absolute inset-0 rounded-xl"
+                    style={{ background: 'var(--text-primary)' }}
+                    transition={{ type: "spring", stiffness: 500, damping: 36 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center justify-center">
+                  {tab.icon}
+                  {tab.badge && tab.badge > 0 ? (
+                    <span
+                      className={`ml-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
+                        active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="relative z-10 font-display text-[10px] leading-tight">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* Modals */}
       <DevicePairingQR
@@ -1027,6 +1188,7 @@ export const App: React.FC = () => {
         onClose={() => setIsCameraSnapOpen(false)}
         deviceName={deviceName}
         showToast={showToast}
+        confettiEnabled={uiPrefs.confettiEnabled}
       />
 
       <OnTheGoModal
@@ -1039,7 +1201,7 @@ export const App: React.FC = () => {
       />
 
       <RingingModal
-        isOpen={isRinging && uiPrefs.soundEnabled}
+        isOpen={isRinging}
         ringSource={ringSource}
         onDismiss={dismissRing}
       />

@@ -3,6 +3,20 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
 import { getDeviceId, getDeviceName, getHostToken, getAuthHeaders } from '../utils/device';
+import {
+  CHAT_HISTORY_LIMIT,
+  CLIPBOARD_HISTORY_LIMIT,
+  clearChatHistory,
+  clearClipboardHistory,
+  hydrateHistory,
+  putChatMessage,
+  putChatMessages,
+  putClipboardItem,
+  putClipboardItems,
+  replaceCachedDevices,
+} from '../utils/historyStore';
+
+const RECENT_UPLOADED_FILES_LIMIT = 100;
 
 export interface ConnectedDevice {
   id: string;
@@ -103,7 +117,13 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
   return Array.from(map.values()).slice(0, 50);
 }
 
-export function useWebSocket() {
+export interface UseWebSocketOptions {
+  onToast?: (toast: ToastInfo) => void;
+}
+
+export function useWebSocket(options?: UseWebSocketOptions) {
+  const onToastRef = useRef(options?.onToast);
+  onToastRef.current = options?.onToast;
   const [isConnected, setIsConnected] = useState(false);
 
   // Office Room PIN & Security states
@@ -124,14 +144,22 @@ export function useWebSocket() {
   });
 
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [officeSecurityEnabled, setOfficeSecurityEnabled] = useState(false);
-  const [roomSettings, setRoomSettings] = useState<RoomSettings>({
+  const defaultRoomSettings: RoomSettings = {
     roomName: 'AirBridge Room',
     maxParticipants: 0,
     allowUploads: true,
     allowChat: true,
     allowClipboard: true,
-  });
+  };
+  const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
+  const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
+  const roomSettingsRequestSeqRef = useRef(0);
+  const lastConfirmedRoomSettingsSeqRef = useRef(0);
+  const inFlightRoomSettingsRef = useRef(0);
+  const isClearingClipboardRef = useRef(false);
+  const isClearingChatRef = useRef(false);
   const [roomFullInfo, setRoomFullInfo] = useState<{ maxParticipants: number; currentCount: number; message: string } | null>(null);
   const officePinRef = useRef(officePin);
   officePinRef.current = officePin;
@@ -139,41 +167,22 @@ export function useWebSocket() {
   // Persistent device ID - stable for the entire browser session
   const [myDeviceId] = useState<string>(() => getDeviceId());
 
-  // Cached devices to prevent blank flash on refresh, strictly deduplicated
-  const [devices, setDevices] = useState<ConnectedDevice[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_cached_devices');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const clean = deduplicateDevices(parsed);
-        if (Array.isArray(parsed) && parsed.length > clean.length) {
-          localStorage.setItem('airbridge_cached_devices', JSON.stringify(clean));
-        }
-        return clean;
-      }
-    } catch (e) {}
-    return [];
-  });
+  // Cached devices hydrated asynchronously from IndexedDB
+  const [devices, setDevices] = useState<ConnectedDevice[]>([]);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
 
-  // Persistent Clipboard history
-  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_clipboard_history');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
-  });
+  // Persistent Clipboard history hydrated asynchronously from IndexedDB
+  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
 
-  // Persistent Chat messages
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const cached = localStorage.getItem('airbridge_chat_history');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
-  });
+  // Persistent Chat messages hydrated asynchronously from IndexedDB
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
+  const hasLiveDevicesRef = useRef(false);
+  const chatClearEpochRef = useRef(0);
+  const clipboardClearEpochRef = useRef(0);
+  const chatMessagesRef = useRef<ChatMessage[]>([]);
+  const clipboardItemsRef = useRef<ClipboardItem[]>([]);
 
   const [isRinging, setIsRinging] = useState(false);
   const [ringSource, setRingSource] = useState<string>('');
@@ -222,26 +231,53 @@ export function useWebSocket() {
   const myDeviceIdRef = useRef(myDeviceId);
   myDeviceIdRef.current = myDeviceId;
 
-  // Sync state to localStorage
+  // Hydrate persisted chat, clipboard, and cached devices asynchronously from IndexedDB
   useEffect(() => {
-    try {
-      localStorage.setItem('airbridge_chat_history', JSON.stringify(chatMessages));
-    } catch (e) {}
-  }, [chatMessages]);
+    let cancelled = false;
+    const startChatEpoch = chatClearEpochRef.current;
+    const startClipboardEpoch = clipboardClearEpochRef.current;
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('airbridge_clipboard_history', JSON.stringify(clipboardItems));
-    } catch (e) {}
-  }, [clipboardItems]);
+    hydrateHistory()
+      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices }) => {
+        if (cancelled) return;
 
-  useEffect(() => {
-    if (devices.length > 0) {
-      try {
-        localStorage.setItem('airbridge_cached_devices', JSON.stringify(devices));
-      } catch (e) {}
-    }
-  }, [devices]);
+        if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
+          const clean = deduplicateDevices(persistedDevices);
+          if (clean.length > 0) {
+            setDevices((prev) => (hasLiveDevicesRef.current || prev.length > 0 ? prev : clean));
+          }
+        }
+
+        if (chatClearEpochRef.current === startChatEpoch && persistedChat.length > 0) {
+          setChatMessages((prev) => {
+            const map = new Map<string, ChatMessage>();
+            persistedChat.forEach((m) => map.set(m.id, m));
+            prev.forEach((m) => map.set(m.id, m));
+            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+            const capped = merged.length > CHAT_HISTORY_LIMIT ? merged.slice(-CHAT_HISTORY_LIMIT) : merged;
+            chatMessagesRef.current = capped;
+            return capped;
+          });
+        }
+
+        if (clipboardClearEpochRef.current === startClipboardEpoch && persistedClipboard.length > 0) {
+          setClipboardItems((prev) => {
+            const map = new Map<string, ClipboardItem>();
+            persistedClipboard.forEach((c) => map.set(c.id, c));
+            prev.forEach((c) => map.set(c.id, c));
+            const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+            const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+            clipboardItemsRef.current = capped;
+            return capped;
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const showToast = useCallback((msg: string, type?: 'info' | 'success' | 'error' | 'warning') => {
     const detectedType = type || (
@@ -252,6 +288,7 @@ export function useWebSocket() {
     );
     const toastObj: ToastInfo = { message: msg, type: detectedType, id: Date.now() };
     setActiveToast(toastObj);
+    onToastRef.current?.(toastObj);
     setTimeout(() => {
       setActiveToast((curr: any) => (curr?.id === toastObj.id ? null : curr));
     }, 4500);
@@ -281,7 +318,8 @@ export function useWebSocket() {
         if (!info) return;
         hasLoadedInfoRef.current = true;
         applyServerInfo(() => info);
-        if (info.roomSettings && typeof info.roomSettings === 'object') {
+        if (info.roomSettings && typeof info.roomSettings === 'object' && inFlightRoomSettingsRef.current === 0) {
+          confirmedRoomSettingsRef.current = info.roomSettings;
           setRoomSettings((prev) => {
             try {
               if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
@@ -300,8 +338,10 @@ export function useWebSocket() {
           setOfficeSecurityEnabled(isSec);
           if (isSec && !info.isHost && info.officeSecurity.requiresAuth) {
             setIsOfficeLocked(true);
+            setIsAuthenticated(false);
           } else {
             setIsOfficeLocked(false);
+            setIsAuthenticated(true);
           }
           if (info.officeSecurity.pin) {
             setOfficePin(info.officeSecurity.pin);
@@ -311,6 +351,7 @@ export function useWebSocket() {
           }
         } else {
           setIsOfficeLocked(false);
+          setIsAuthenticated(true);
           setOfficeSecurityEnabled(false);
         }
       })
@@ -402,6 +443,7 @@ export function useWebSocket() {
               const secEnabled = Boolean(data.officeSecurity);
               if (secEnabled) {
                 setIsOfficeLocked(true);
+                setIsAuthenticated(false);
                 setOfficeSecurityEnabled(true);
               } else {
                 setIsOfficeLocked(false);
@@ -412,6 +454,7 @@ export function useWebSocket() {
 
             case 'auth_failed': {
               setIsOfficeLocked(true);
+              setIsAuthenticated(false);
               showToast('Incorrect Office Room PIN');
               break;
             }
@@ -445,7 +488,10 @@ export function useWebSocket() {
 
             case 'room_settings_updated': {
               if (data.roomSettings && typeof data.roomSettings === 'object') {
-                setRoomSettings(data.roomSettings);
+                confirmedRoomSettingsRef.current = data.roomSettings;
+                if (inFlightRoomSettingsRef.current === 0) {
+                  setRoomSettings(data.roomSettings);
+                }
                 setServerInfo((prev) => prev ? { ...prev, roomSettings: data.roomSettings } : prev);
               }
               break;
@@ -469,6 +515,7 @@ export function useWebSocket() {
             case 'init': {
               setRoomFullInfo(null);
               if (data.roomSettings && typeof data.roomSettings === 'object') {
+                confirmedRoomSettingsRef.current = data.roomSettings;
                 setRoomSettings(data.roomSettings);
               }
               const secEnabled = Boolean(data.officeSecurity?.enabled);
@@ -476,6 +523,7 @@ export function useWebSocket() {
               if (!secEnabled || data.isHost) {
                 setIsOfficeLocked(false);
               }
+              setIsAuthenticated(true);
               if (data.isHost && data.hostToken) {
                 try { localStorage.setItem('airbridge_host_token', data.hostToken); } catch (_) {}
               }
@@ -488,37 +536,40 @@ export function useWebSocket() {
                 }
               }
               if (data.devices && Array.isArray(data.devices)) {
+                hasLiveDevicesRef.current = true;
                 const uniqueDevs = deduplicateDevices(data.devices);
                 setDevices(uniqueDevs);
-                try {
-                  localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
-                } catch (e) {}
+                if (uniqueDevs.length > 0) {
+                  void replaceCachedDevices(uniqueDevs);
+                }
               }
               // Merge server chat history with local messages
               if (data.chatHistory && Array.isArray(data.chatHistory)) {
+                const serverChat: ChatMessage[] = data.chatHistory;
                 setChatMessages((prev) => {
                   const map = new Map<string, ChatMessage>();
-                  data.chatHistory.forEach((m: ChatMessage) => map.set(m.id, m));
+                  serverChat.forEach((m: ChatMessage) => map.set(m.id, m));
                   prev.forEach((m: ChatMessage) => map.set(m.id, m));
                   const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-                  try {
-                    localStorage.setItem('airbridge_chat_history', JSON.stringify(merged));
-                  } catch (e) {}
-                  return merged;
+                  const capped = merged.length > CHAT_HISTORY_LIMIT ? merged.slice(-CHAT_HISTORY_LIMIT) : merged;
+                  chatMessagesRef.current = capped;
+                  return capped;
                 });
+                void putChatMessages(serverChat);
               }
               // Merge server clipboard history with local clipboard
               if (data.clipboardHistory && Array.isArray(data.clipboardHistory)) {
+                const serverClipboard: ClipboardItem[] = data.clipboardHistory;
                 setClipboardItems((prev) => {
                   const map = new Map<string, ClipboardItem>();
-                  data.clipboardHistory.forEach((c: ClipboardItem) => map.set(c.id, c));
+                  serverClipboard.forEach((c: ClipboardItem) => map.set(c.id, c));
                   prev.forEach((c: ClipboardItem) => map.set(c.id, c));
                   const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-                  try {
-                    localStorage.setItem('airbridge_clipboard_history', JSON.stringify(merged));
-                  } catch (e) {}
-                  return merged;
+                  const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+                  clipboardItemsRef.current = capped;
+                  return capped;
                 });
+                void putClipboardItems(serverClipboard);
               }
               if (data.serverInfo) {
                 applyServerInfo((prev) => ({
@@ -532,17 +583,24 @@ export function useWebSocket() {
 
             case 'devices_update': {
               if (data.devices && Array.isArray(data.devices)) {
+                hasLiveDevicesRef.current = true;
                 const uniqueDevs = deduplicateDevices(data.devices);
                 setDevices(uniqueDevs);
-                try {
-                  localStorage.setItem('airbridge_cached_devices', JSON.stringify(uniqueDevs));
-                } catch (e) {}
+                if (uniqueDevs.length > 0) {
+                  void replaceCachedDevices(uniqueDevs);
+                }
               }
               break;
             }
 
             case 'clipboard_sync': {
               const incoming: ClipboardItem = data.payload;
+              const isDuplicate = clipboardItemsRef.current.some(
+                (c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000)
+              );
+              if (isDuplicate) {
+                break;
+              }
               const autoSync = (() => {
                 try {
                   return localStorage.getItem('airbridge_auto_clip') !== 'false';
@@ -550,26 +608,26 @@ export function useWebSocket() {
                   return true;
                 }
               })();
+              if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(incoming.text).catch(() => {});
+              }
+              showToast(`Synced clipboard from ${incoming.from}`);
+              clipboardItemsRef.current = [incoming, ...clipboardItemsRef.current].slice(0, CLIPBOARD_HISTORY_LIMIT);
               setClipboardItems((prev) => {
                 if (prev.some((c) => c.id === incoming.id || (c.text === incoming.text && Math.abs(c.timestamp - incoming.timestamp) < 2000))) {
                   return prev;
                 }
-                if (autoSync && incoming.text && document.visibilityState === 'visible' && navigator.clipboard?.writeText) {
-                  navigator.clipboard.writeText(incoming.text).catch(() => {});
-                }
-                showToast(`Synced clipboard from ${incoming.from}`);
-                const next = [incoming, ...prev.slice(0, 49)];
-                try {
-                  localStorage.setItem('airbridge_clipboard_history', JSON.stringify(next));
-                } catch (e) {}
+                const next = [incoming, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+                clipboardItemsRef.current = next;
                 return next;
               });
+              void putClipboardItem(incoming);
               break;
             }
 
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
-              setRecentUploadedFiles((prev) => [...files, ...prev]);
+              setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
               // Zero sound on file uploading / receiving
               if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
@@ -582,6 +640,18 @@ export function useWebSocket() {
               if (deletedFilename) {
                 setRecentUploadedFiles((prev) => prev.filter((f) => f.name !== deletedFilename));
                 window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filename: deletedFilename } }));
+              }
+              break;
+            }
+
+            case 'files_deleted': {
+              const deletedFilenames: string[] = Array.isArray(data.filenames)
+                ? data.filenames.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                : [];
+              if (deletedFilenames.length > 0) {
+                const deletedSet = new Set(deletedFilenames);
+                setRecentUploadedFiles((prev) => prev.filter((f) => !deletedSet.has(f.name)));
+                window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filenames: deletedFilenames } }));
               }
               break;
             }
@@ -636,9 +706,11 @@ export function useWebSocket() {
                 if (data.deviceId === myDeviceId) {
                   if (data.approved) {
                     setIsOfficeLocked(false);
+                    setIsAuthenticated(true);
                     showToast('Host Approved Access! Workspace Unlocked');
                   } else {
                     setIsOfficeLocked(true);
+                    setIsAuthenticated(false);
                     showToast('Host Denied Access to this Workspace');
                   }
                 }
@@ -657,6 +729,7 @@ export function useWebSocket() {
                 });
                 if (data.deviceId === myDeviceId) {
                   setIsOfficeLocked(true);
+                  setIsAuthenticated(false);
                   showToast('Access revoked by host');
                 }
               }
@@ -665,33 +738,38 @@ export function useWebSocket() {
 
             case 'chat_message': {
               const incoming: ChatMessage = data.payload;
+              if (chatMessagesRef.current.some((m) => m.id === incoming.id)) {
+                break;
+              }
+              const nextRef = [...chatMessagesRef.current, incoming];
+              chatMessagesRef.current = nextRef.length > CHAT_HISTORY_LIMIT ? nextRef.slice(-CHAT_HISTORY_LIMIT) : nextRef;
               setChatMessages((prev) => {
                 if (prev.some((m) => m.id === incoming.id)) {
                   return prev;
                 }
                 const next = [...prev, incoming];
-                try {
-                  localStorage.setItem('airbridge_chat_history', JSON.stringify(next));
-                } catch (e) {}
-                return next;
+                const capped = next.length > CHAT_HISTORY_LIMIT ? next.slice(-CHAT_HISTORY_LIMIT) : next;
+                chatMessagesRef.current = capped;
+                return capped;
               });
+              void putChatMessage(incoming);
               break;
             }
 
             case 'chat_cleared': {
+              chatClearEpochRef.current += 1;
+              chatMessagesRef.current = [];
               setChatMessages([]);
-              try {
-                localStorage.removeItem('airbridge_chat_history');
-              } catch (e) {}
+              void clearChatHistory();
               showToast('Chat history cleared');
               break;
             }
 
             case 'clipboard_cleared': {
+              clipboardClearEpochRef.current += 1;
+              clipboardItemsRef.current = [];
               setClipboardItems([]);
-              try {
-                localStorage.removeItem('airbridge_clipboard_history');
-              } catch (e) {}
+              void clearClipboardHistory();
               showToast('Clipboard cleared');
               break;
             }
@@ -793,6 +871,7 @@ export function useWebSocket() {
         }
 
         setIsOfficeLocked(false);
+        setIsAuthenticated(true);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'authenticate', pin: cleanPin, deviceId: devId }));
         } else {
@@ -921,18 +1000,30 @@ export function useWebSocket() {
     return true;
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
 
-  const clearClipboard = useCallback(() => {
-    setClipboardItems([]);
+  const clearClipboard = useCallback(async (): Promise<boolean> => {
+    if (isClearingClipboardRef.current) return false;
+    isClearingClipboardRef.current = true;
     try {
-      localStorage.removeItem('airbridge_clipboard_history');
-    } catch (e) {}
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'clear_clipboard' }));
+      const headers = getAuthHeaders();
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        clipboardClearEpochRef.current += 1;
+        clipboardItemsRef.current = [];
+        setClipboardItems([]);
+        void clearClipboardHistory();
+        return true;
+      }
+      showToast(data.error || 'Failed to clear clipboard history', 'error');
+      return false;
+    } catch (_) {
+      showToast('Failed to clear clipboard history', 'error');
+      return false;
+    } finally {
+      isClearingClipboardRef.current = false;
     }
-    const headers = getAuthHeaders();
-    if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-    fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers }).catch(() => {});
-  }, []);
+  }, [showToast]);
 
   const ringDevice = useCallback((target: 'android' | 'mac' | 'all') => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -991,21 +1082,35 @@ export function useWebSocket() {
     return true;
   }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
-  const clearChat = useCallback(() => {
-    setChatMessages([]);
+  const clearChat = useCallback(async (): Promise<boolean> => {
+    if (isClearingChatRef.current) return false;
+    isClearingChatRef.current = true;
     try {
-      localStorage.removeItem('airbridge_chat_history');
-    } catch (e) {}
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'clear_chat' }));
+      const headers = getAuthHeaders();
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        chatClearEpochRef.current += 1;
+        chatMessagesRef.current = [];
+        setChatMessages([]);
+        void clearChatHistory();
+        return true;
+      }
+      showToast(data.error || 'Failed to clear chat history', 'error');
+      return false;
+    } catch (_) {
+      showToast('Failed to clear chat history', 'error');
+      return false;
+    } finally {
+      isClearingChatRef.current = false;
     }
-    const headers = getAuthHeaders();
-    if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-    fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers }).catch(() => {});
-  }, []);
+  }, [showToast]);
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
   const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
+    const requestSeq = ++roomSettingsRequestSeqRef.current;
+    inFlightRoomSettingsRef.current += 1;
     // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
     setRoomSettings((prev) => ({ ...prev, ...patch }));
     try {
@@ -1017,15 +1122,31 @@ export function useWebSocket() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.roomSettings) {
-        setRoomSettings(data.roomSettings);
-        setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
+        if (requestSeq >= lastConfirmedRoomSettingsSeqRef.current) {
+          lastConfirmedRoomSettingsSeqRef.current = requestSeq;
+          confirmedRoomSettingsRef.current = data.roomSettings;
+        }
+        if (requestSeq === roomSettingsRequestSeqRef.current) {
+          setRoomSettings(data.roomSettings);
+          setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
+        }
         return true;
       }
-      showToast(data.error || 'Failed to update room settings', 'error');
+      if (requestSeq === roomSettingsRequestSeqRef.current) {
+        setRoomSettings(confirmedRoomSettingsRef.current);
+        setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
+        showToast(data.error || 'Failed to update room settings', 'error');
+      }
       return false;
     } catch (_) {
-      showToast('Failed to update room settings', 'error');
+      if (requestSeq === roomSettingsRequestSeqRef.current) {
+        setRoomSettings(confirmedRoomSettingsRef.current);
+        setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
+        showToast('Failed to update room settings', 'error');
+      }
       return false;
+    } finally {
+      inFlightRoomSettingsRef.current = Math.max(0, inFlightRoomSettingsRef.current - 1);
     }
   }, [showToast]);
 
@@ -1075,6 +1196,7 @@ export function useWebSocket() {
     isLinux,
     officePin,
     isOfficeLocked,
+    isAuthenticated,
     officeSecurityEnabled,
     verifyAndSetOfficePin,
     configureOfficeSecurity,

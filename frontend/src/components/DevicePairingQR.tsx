@@ -1,13 +1,13 @@
 import { serverOrigin } from '../utils/serverUrl';
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useId } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   X, 
   Battery, 
   BatteryCharging, 
   Wifi, 
-  ShieldCheck
+  ShieldCheck,
+  Lock
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -17,6 +17,7 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
+import { AccessibleModal } from './AccessibleModal';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -37,8 +38,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
 }) => {
+  const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
+  const [protocol, setProtocol] = useState<'https' | 'http'>('https');
+
+  const hasHttps = Boolean(serverInfo?.httpsPort);
+  const useHttps = hasHttps && protocol === 'https';
 
   const activeIp =
     selectedIp && serverInfo?.allIps?.some((x) => x.address === selectedIp)
@@ -46,7 +52,9 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
       : serverInfo?.primaryIp;
 
   const baseUrl = serverInfo
-    ? `http://${activeIp}:${serverInfo.port}`
+    ? useHttps
+      ? `https://${activeIp}:${serverInfo.httpsPort}`
+      : `http://${activeIp}:${serverInfo.port}`
     : typeof window !== 'undefined' ? serverOrigin() : '';
 
   const currentUrl = officeSecurityEnabled && officePin
@@ -66,43 +74,35 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   };
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div 
-          key="qr-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="bento-modal-backdrop z-50 flex items-center justify-center p-4"
-          onClick={onClose}
-        >
-          <motion.div 
-            key="qr-modal"
-            initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
-            animate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="bento-modal max-w-md p-6 sm:p-7 transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Close Button */}
-            <button
-              onClick={onClose}
-              className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
+      className="max-w-md p-6 sm:p-7 transition-colors"
+      panelInitial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
+      panelAnimate={{ opacity: 1, scale: 1, filter: 'blur(0px)', y: 0 }}
+      panelExit={{ opacity: 0, scale: 0.97, filter: 'blur(3px)', y: 4 }}
+    >
+      {/* Close Button */}
+      <button
+        type="button"
+        onClick={onClose}
+        className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors"
+        aria-label="Close"
+      >
+        <X className="w-4 h-4" />
+      </button>
 
-            {/* Title with AirDrop Radar Icon */}
-            <div className="text-center mb-5">
-              <div className="relative inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] mb-3">
-                <M3AirDropIcon className="w-6 h-6" filled />
-              </div>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-                AirBridge Pairing
-              </h2>
+      {/* Title with AirDrop Radar Icon */}
+      <div className="text-center mb-5">
+        <div className="relative inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11] mb-3">
+          <M3AirDropIcon className="w-6 h-6" filled />
+        </div>
+        <h2 id={titleId} className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+          AirBridge Pairing
+        </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-xs mx-auto">
                 Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
               </p>
@@ -112,6 +112,48 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 </div>
               )}
             </div>
+
+            {/* HTTPS / HTTP Protocol Toggle */}
+            {hasHttps && (
+              <div className="mb-3 flex flex-col items-center gap-1.5">
+                <div
+                  className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]"
+                  role="group"
+                  aria-label="Pairing protocol"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setProtocol('https')}
+                    aria-pressed={useHttps}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                      useHttps
+                        ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>HTTPS (PWA)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProtocol('http')}
+                    aria-pressed={!useHttps}
+                    className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                      !useHttps
+                        ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                    }`}
+                  >
+                    HTTP
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] text-center max-w-xs leading-snug">
+                  {useHttps
+                    ? 'Required for PWA install & OS Share. Accept the local self-signed certificate prompt on first visit.'
+                    : 'Standard local link. Switch to HTTPS to install AirBridge as a mobile PWA.'}
+                </p>
+              </div>
+            )}
 
             {/* QR Code Container */}
             <div className="flex flex-col items-center justify-center p-3.5 bg-white rounded-xl border border-[#E2E8F0] mx-auto w-fit">
@@ -224,14 +266,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
             {/* Done Button */}
             <button
+              type="button"
               onClick={onClose}
               className="bento-btn-primary mt-5 w-full py-3 px-4 text-xs sm:text-sm"
             >
               Done
             </button>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </AccessibleModal>
   );
 };

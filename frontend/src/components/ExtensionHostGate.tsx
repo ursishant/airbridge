@@ -20,44 +20,58 @@ interface OsSetupGuide {
   steps: Array<{ before?: string; code?: string; after?: string; extraCode?: string; tail?: string }>;
 }
 
-const OS_SETUP_GUIDES: Record<HostOs, OsSetupGuide> = {
-  macos: {
-    id: 'macos',
-    label: 'macOS',
-    command: './install-host-macos.command',
-    steps: [
-      { before: 'Open the AirBridge folder.' },
-      { before: 'Double-click ', code: 'install-host-macos.command', after: ' and complete setup.' },
-      { before: 'Return here and retry the connection.' },
-    ],
-  },
-  windows: {
-    id: 'windows',
-    label: 'Windows',
-    command: 'start.bat',
-    steps: [
-      { before: 'Open the AirBridge folder.' },
-      {
-        before: 'Run ',
-        code: 'start.bat',
-        after: ' to launch the local host, or ',
-        extraCode: 'install-service-windows.bat',
-        tail: ' to run it in the background.',
-      },
-      { before: 'Return here and retry the connection.' },
-    ],
-  },
-  linux: {
-    id: 'linux',
-    label: 'Linux',
-    command: './start.sh',
-    steps: [
-      { before: 'Open a terminal in the AirBridge folder.' },
-      { before: 'Run ', code: './start.sh', after: ' to start the local AirBridge host.' },
-      { before: 'Return here and retry the connection.' },
-    ],
-  },
-};
+function getExtensionId(): string {
+  return (
+    (globalThis as typeof globalThis & { chrome?: { runtime?: { id?: string } } }).chrome?.runtime?.id ||
+    'YOUR_EXTENSION_ID'
+  );
+}
+
+function getOsSetupGuides(extensionId: string): Record<HostOs, OsSetupGuide> {
+  const macCommand = `bash extension/install-host-macos.command ${extensionId}`;
+  return {
+    macos: {
+      id: 'macos',
+      label: 'macOS',
+      command: macCommand,
+      steps: [
+        { before: 'Open the AirBridge extension folder.' },
+        {
+          before: 'In Terminal, run ',
+          code: macCommand,
+          after: ' from the AirBridge project folder.',
+        },
+        { before: 'Return here and retry the connection.' },
+      ],
+    },
+    windows: {
+      id: 'windows',
+      label: 'Windows',
+      command: 'start.bat',
+      steps: [
+        { before: 'Open the AirBridge folder.' },
+        {
+          before: 'Run ',
+          code: 'start.bat',
+          after: ' to launch the local host, or ',
+          extraCode: 'install-service-windows.bat',
+          tail: ' to run it in the background.',
+        },
+        { before: 'Return here and retry the connection.' },
+      ],
+    },
+    linux: {
+      id: 'linux',
+      label: 'Linux',
+      command: './start.sh',
+      steps: [
+        { before: 'Open a terminal in the AirBridge folder.' },
+        { before: 'Run ', code: './start.sh', after: ' to start the local AirBridge host.' },
+        { before: 'Return here and retry the connection.' },
+      ],
+    },
+  };
+}
 
 function detectHostOs(): HostOs {
   if (typeof navigator === 'undefined') return 'macos';
@@ -209,7 +223,8 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
   const needsSetup = state && !state.ready && state.issue === 'setup';
   const isDisabled = state && !state.ready && state.issue === 'disabled';
-  const activeGuide = OS_SETUP_GUIDES[selectedOs];
+  const osGuides = getOsSetupGuides(getExtensionId());
+  const activeGuide = osGuides[selectedOs];
 
   const retry = () => {
     try { localStorage.removeItem('airbridge_server_enabled'); } catch {}
@@ -269,7 +284,6 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                   : 'The local service is taking longer to respond. Try connecting again.'}
               </p>
             </div>
-
             {needsSetup && (
               <div className="space-y-3.5">
                 <div
@@ -279,7 +293,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                   aria-label="Operating system setup steps"
                 >
                   {(['macos', 'windows', 'linux'] as HostOs[]).map((osKey) => {
-                    const guide = OS_SETUP_GUIDES[osKey];
+                    const guide = osGuides[osKey];
                     const active = selectedOs === osKey;
                     return (
                       <button

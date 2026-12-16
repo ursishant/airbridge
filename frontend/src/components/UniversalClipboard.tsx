@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ExternalLink, Clock, Trash2 } from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
@@ -13,13 +13,15 @@ interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
-  onClearClipboard?: () => void;
+  onClearClipboard?: () => Promise<boolean> | void;
   isAndroid: boolean;
   isMac: boolean;
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
   showToast: (msg: string) => void;
+  initialDraft?: string;
+  onConsumeDraft?: () => void;
 }
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
@@ -32,10 +34,27 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   hostLabel,
   isHost = false,
   showToast,
+  initialDraft,
+  onConsumeDraft,
 }) => {
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+
+  const canClearClipboard = Boolean(isHost);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setInputText(initialDraft);
+      onConsumeDraft?.();
+    }
+  }, [initialDraft, onConsumeDraft]);
+
+  useEffect(() => {
+    if (!canClearClipboard && isConfirmOpen) {
+      setIsConfirmOpen(false);
+    }
+  }, [canClearClipboard, isConfirmOpen]);
 
   const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
@@ -82,9 +101,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       {/* Composer */}
       <div className="ab-card p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h1 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
             Universal Clipboard
-          </h2>
+          </h1>
           <span className="ab-kicker">Real-Time Sync</span>
         </div>
 
@@ -130,19 +149,19 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       <div className="space-y-3">
         <div className="flex items-center justify-between px-1">
           <div className="flex items-baseline gap-2">
-            <h3 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+            <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               History
-            </h3>
+            </h2>
             <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
               {items.length}
             </span>
           </div>
 
-          {items.length > 0 && onClearClipboard && (
+          {canClearClipboard && items.length > 0 && onClearClipboard && (
             <button
               onClick={() => setIsConfirmOpen(true)}
               className="apple-press p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
-              title="Clear history"
+              title="Clear history for everyone in the room"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -233,12 +252,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       </div>
 
       <ConfirmModal
-        isOpen={isConfirmOpen}
+        isOpen={canClearClipboard && isConfirmOpen}
         title="Clear Clipboard History?"
-        message="This will remove all synced clipboard items on this device."
+        message="This will permanently clear all synced clipboard history for all connected devices in the room."
         confirmLabel="Clear All"
         onConfirm={() => {
-          if (onClearClipboard) onClearClipboard();
+          setIsConfirmOpen(false);
+          if (canClearClipboard && onClearClipboard) void onClearClipboard();
         }}
         onClose={() => setIsConfirmOpen(false)}
       />
