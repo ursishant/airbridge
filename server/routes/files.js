@@ -27,6 +27,16 @@ const WALK_DIR_BATCH_SIZE = 16;
 const WALK_STAT_BATCH_SIZE = 32;
 const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
 const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
+const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
+const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
+const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
+const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+
+function resolvePositiveInt(value, envVar, fallback) {
+  const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
+  return Number.isInteger(candidate) && candidate > 0 ? candidate : fallback;
+}
 
 function createFilesRouter(options) {
   const router = express.Router();
@@ -699,9 +709,64 @@ function createFilesRouter(options) {
   });
 
   // Parallel Chunk Upload
+  const maxActiveTransfersGlobal = resolvePositiveInt(
+    options.maxActiveTransfersGlobal,
+    'AIRBRIDGE_MAX_ACTIVE_TRANSFERS_GLOBAL',
+    DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL
+  );
+  const maxActiveTransfersPerIp = resolvePositiveInt(
+    options.maxActiveTransfersPerIp,
+    'AIRBRIDGE_MAX_ACTIVE_TRANSFERS_PER_IP',
+    DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP
+  );
+  const parallelTransferIdleTimeoutMs = resolvePositiveInt(
+    options.parallelTransferIdleTimeoutMs,
+    'AIRBRIDGE_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS',
+    DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS
+  );
+  const newTransferRateWindowMs = resolvePositiveInt(
+    options.newTransferRateWindowMs,
+    'AIRBRIDGE_NEW_TRANSFER_RATE_WINDOW_MS',
+    DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS
+  );
+  const maxNewTransfersPerIp = resolvePositiveInt(
+    options.maxNewTransfersPerIp,
+    'AIRBRIDGE_MAX_NEW_TRANSFERS_PER_IP',
+    DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW
+  );
+
   const activeTransfers = new Map();
   // A lost response must not turn a retry into a new, incomplete transfer.
   const completedTransfers = new Map();
+  // Per-IP sliding window timestamps for brand-new transfer creation to bound .part churn
+  const newTransferTimestampsByIp = new Map();
+
+  function getActiveTransferCountForIp(clientIp) {
+    let count = 0;
+    for (const t of activeTransfers.values()) {
+      if (t.clientIp === clientIp) count++;
+    }
+    return count;
+  }
+
+  function pruneNewTransferTimestamps(clientIp, now) {
+    const timestamps = newTransferTimestampsByIp.get(clientIp);
+    if (!timestamps) return [];
+    const cutoff = now - newTransferRateWindowMs;
+    const recent = timestamps.filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      newTransferTimestampsByIp.delete(clientIp);
+    } else if (recent.length !== timestamps.length) {
+      newTransferTimestampsByIp.set(clientIp, recent);
+    }
+    return recent;
+  }
+
+  function recordNewTransferCreation(clientIp, now) {
+    const recent = pruneNewTransferTimestamps(clientIp, now);
+    recent.push(now);
+    newTransferTimestampsByIp.set(clientIp, recent);
+  }
 
   setInterval(() => {
     const now = Date.now();
@@ -709,13 +774,15 @@ function createFilesRouter(options) {
       if (now - t.completedAt > 10 * 60 * 1000) completedTransfers.delete(id);
     }
     for (const [id, t] of activeTransfers.entries()) {
-      if (now - t.lastActivity > 10 * 60 * 1000 && t.activeWrites === 0) {
-        try { if (t.fd) fs.closeSync(t.fd); } catch (e) { }
+      if (now - t.lastActivity > parallelTransferIdleTimeoutMs && t.activeWrites === 0) {
         try { if (fs.existsSync(t.partPath)) fs.unlinkSync(t.partPath); } catch (e) { }
         activeTransfers.delete(id);
       }
     }
-  }, 60000).unref?.();
+    for (const ip of Array.from(newTransferTimestampsByIp.keys())) {
+      pruneNewTransferTimestamps(ip, now);
+    }
+  }, 30000).unref?.();
 
   router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, chunkUpload.single('chunk'), async (req, res) => {
     const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
@@ -801,6 +868,22 @@ function createFilesRouter(options) {
           }
           return res.json({ success: true, completed: true, file: completed.file });
         }
+
+        const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+        const now = Date.now();
+        if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
+          cleanupTempChunk();
+          return res.status(429).json({ error: 'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.' });
+        }
+        if (activeTransfers.size >= maxActiveTransfersGlobal) {
+          cleanupTempChunk();
+          return res.status(503).json({ error: 'Server is at maximum concurrent parallel upload capacity. Please retry shortly.' });
+        }
+        if (pruneNewTransferTimestamps(clientIp, now).length >= maxNewTransfersPerIp) {
+          cleanupTempChunk();
+          return res.status(429).json({ error: 'Too many new parallel uploads started recently. Please wait a moment and retry.' });
+        }
+
         if (!hasSufficientDiskSpace(declaredSize ?? (tChunks * cSize))) {
           cleanupTempChunk();
           return res.status(507).json({ error: 'Insufficient disk space on host storage' });
@@ -842,10 +925,15 @@ function createFilesRouter(options) {
           return res.status(403).json({ error: 'Access denied: Invalid temp path' });
         }
 
-        const fd = fs.openSync(partPath, fs.constants.O_RDWR | fs.constants.O_CREAT);
+        const initFd = fs.openSync(partPath, fs.constants.O_RDWR | fs.constants.O_CREAT);
+        try {
+          // Immediately release descriptor so idle transfers hold zero OS file descriptors.
+        } finally {
+          fs.closeSync(initFd);
+        }
 
         transfer = {
-          fd,
+          clientIp,
           targetDir,
           baseName,
           partPath,
@@ -863,9 +951,10 @@ function createFilesRouter(options) {
           targetedMeta: parseTargetedOptions(req.body),
           activeWrites: 0,
           finalizing: false,
-          lastActivity: Date.now(),
+          lastActivity: now,
         };
         activeTransfers.set(safeFileId, transfer);
+        recordNewTransferCreation(clientIp, now);
       } else {
         if (transfer.filename !== String(filename) || transfer.totalChunks !== tChunks || transfer.chunkSize !== cSize || transfer.requestedRelativePath !== requestedRelativePath || transfer.fileSize !== declaredSize) {
           cleanupTempChunk();
@@ -885,15 +974,22 @@ function createFilesRouter(options) {
         return res.status(507).json({ error: 'Insufficient disk space on host storage' });
       }
 
+      let fileHandle = null;
       transfer.activeWrites++;
       try {
+        fileHandle = await fs.promises.open(transfer.partPath, 'r+');
         await pipeline(
           fs.createReadStream(safeChunkPath, { highWaterMark: 1024 * 1024 }),
-          fs.createWriteStream(transfer.partPath, {
-            fd: transfer.fd, autoClose: false, start: position, highWaterMark: 1024 * 1024,
+          fileHandle.createWriteStream({
+            start: position,
+            autoClose: true,
+            highWaterMark: 1024 * 1024,
           })
         );
       } finally {
+        if (fileHandle) {
+          try { await fileHandle.close(); } catch (_) {}
+        }
         transfer.activeWrites--;
         cleanupTempChunk();
       }
@@ -904,14 +1000,7 @@ function createFilesRouter(options) {
 
       if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
         transfer.finalizing = true;
-        const actualSize = fs.fstatSync(transfer.fd).size;
-        try {
-          fs.closeSync(transfer.fd);
-        } catch (e) {
-          console.warn('Error closing fd on completion:', e);
-        } finally {
-          transfer.fd = null;
-        }
+        const actualSize = fs.statSync(transfer.partPath).size;
         if (actualSize !== transfer.expectedSize) {
           activeTransfers.delete(safeFileId);
           fs.unlinkSync(transfer.partPath);
@@ -993,9 +1082,6 @@ function createFilesRouter(options) {
       const failedTransfer = activeTransfers.get(failedId);
       if (failedTransfer?.finalizing) {
         activeTransfers.delete(failedId);
-        if (failedTransfer.fd !== null) {
-          try { fs.closeSync(failedTransfer.fd); } catch (_) {}
-        }
         try { fs.unlinkSync(failedTransfer.partPath); } catch (_) {}
       }
       console.error('Error in /api/upload-parallel:', err);
