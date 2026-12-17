@@ -37,10 +37,12 @@ setInterval(() => {
 
 function normalizeCanonicalRelPath(relPath) {
   if (typeof relPath !== 'string') return '';
-  return relPath
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\/+$/, '');
+  const normalized = relPath.replaceAll('\\', '/');
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === '/') start++;
+  while (end > start && normalized[end - 1] === '/') end--;
+  return normalized.slice(start, end);
 }
 
 function resolveExpiryDuration(expiresIn) {

@@ -11,7 +11,7 @@ process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
-const { clearShareLinks, getShareLinkById } = require('../security/shareLinks');
+const { clearShareLinks, getShareLinkById, normalizeCanonicalRelPath } = require('../security/shareLinks');
 const { resetPinAttempts } = require('../security/deviceRegistry');
 const { issueDownloadToken } = require('../security/session');
 
@@ -436,5 +436,19 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       });
       assert.equal(symlinkRes.status, 403);
     });
+  });
+
+  it('normalizes canonical relative paths in linear time without ReDoS', () => {
+    assert.equal(normalizeCanonicalRelPath(''), '');
+    assert.equal(normalizeCanonicalRelPath(null), '');
+    assert.equal(normalizeCanonicalRelPath('///'), '');
+    assert.equal(normalizeCanonicalRelPath('///folder\\sub///file.txt///'), 'folder/sub///file.txt');
+    assert.equal(normalizeCanonicalRelPath('\\a\\b\\'), 'a/b');
+
+    const longSlashes = `a${'/'.repeat(50000)}b`;
+    const start = performance.now();
+    assert.equal(normalizeCanonicalRelPath(`///${longSlashes}///`), longSlashes);
+    const elapsedMs = performance.now() - start;
+    assert.ok(elapsedMs < 100, `Expected linear-time normalization, took ${elapsedMs.toFixed(2)}ms`);
   });
 });
