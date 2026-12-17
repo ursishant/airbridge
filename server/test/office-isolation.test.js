@@ -23,14 +23,50 @@ const {
   MAX_PENDING_APPROVAL_REQUESTS_PER_IP,
   PENDING_APPROVAL_TTL_MS,
 } = require('../routes/office');
+const { issueDeviceToken } = require('../middleware/auth');
+
+const net = require('net');
+let loopbackAliasSupported = null;
+function supportsLoopbackAliases() {
+  if (loopbackAliasSupported !== null) return Promise.resolve(loopbackAliasSupported);
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => {
+      loopbackAliasSupported = false;
+      resolve(false);
+    });
+    probe.listen(0, '127.0.0.2', () => {
+      loopbackAliasSupported = true;
+      probe.close(() => resolve(true));
+    });
+  });
+}
+
+function createLoopbackAwareServer(handler) {
+  return http.createServer((req, res) => {
+    const aliasIp = req.headers['x-test-local-ip'];
+    if (typeof aliasIp === 'string' && aliasIp) {
+      delete req.headers['x-test-local-ip'];
+      Object.defineProperty(req.socket, 'remoteAddress', {
+        value: aliasIp,
+        configurable: true,
+      });
+    }
+    handler(req, res);
+  });
+}
 
 function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, headers = {}, body }) {
-  return new Promise((resolve, reject) => {
+  return supportsLoopbackAliases().then((canBindAlias) => new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : null;
     const reqHeaders = { ...headers };
     if (payload !== null) {
       reqHeaders['Content-Type'] = 'application/json';
       reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const useNativeLocal = !localAddress || localAddress === '127.0.0.1' || canBindAlias;
+    if (!useNativeLocal) {
+      reqHeaders['x-test-local-ip'] = localAddress;
     }
     const req = http.request(
       {
@@ -38,7 +74,8 @@ function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, 
         port,
         path: reqPath,
         method,
-        localAddress,
+        localAddress: useNativeLocal ? localAddress : undefined,
+        agent: useNativeLocal ? undefined : false,
         headers: reqHeaders,
       },
       (res) => {
@@ -59,7 +96,7 @@ function requestJsonFromIp(port, { method = 'GET', path: reqPath, localAddress, 
     req.on('error', reject);
     if (payload !== null) req.write(payload);
     req.end();
-  });
+  }));
 }
 
 describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
@@ -84,11 +121,13 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       state.targetedFiles = {};
 
       // 1. Unapproved colleague device with valid PIN gets pendingApproval response
+      const strangerDeviceToken = issueDeviceToken('dev_stranger_on_wifi');
       const unapprovedRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': strangerDeviceToken,
         },
         body: JSON.stringify({
           pin: '4545',
@@ -220,7 +259,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   });
 
   it('enforces deviceId and deviceName length bounds on /api/office/verify-pin', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -257,6 +296,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.3',
+        headers: { 'x-airbridge-device-token': issueDeviceToken(validId) },
         body: {
           pin: '1234',
           deviceId: validId,
@@ -278,7 +318,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   });
 
   it('enforces per-IP cap, in-place refresh, TTL pruning, and global queue cap', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -300,6 +340,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
           method: 'POST',
           path: '/api/office/verify-pin',
           localAddress: '127.0.0.4',
+          headers: { 'x-airbridge-device-token': issueDeviceToken(`dev_ip4_${i}`) },
           body: { pin: '1234', deviceId: `dev_ip4_${i}`, deviceName: `Peer ${i}` },
         });
         assert.equal(res.status, 200);
@@ -312,6 +353,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_overflow') },
         body: { pin: '1234', deviceId: 'dev_ip4_overflow', deviceName: 'Overflow Peer' },
       });
       assert.equal(overPerIpRes.status, 429);
@@ -322,6 +364,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_0') },
         body: { pin: '1234', deviceId: 'dev_ip4_0', deviceName: 'Peer 0 Renamed' },
       });
       assert.equal(refreshRes.status, 200);
@@ -336,6 +379,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.4',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_ip4_after_ttl') },
         body: { pin: '1234', deviceId: 'dev_ip4_after_ttl', deviceName: 'Fresh Peer' },
       });
       assert.equal(afterPruneRes.status, 200);
@@ -356,6 +400,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.5',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_global_overflow') },
         body: { pin: '1234', deviceId: 'dev_global_overflow', deviceName: 'Global Overflow' },
       });
       assert.equal(overGlobalRes.status, 429);
@@ -369,7 +414,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   });
 
   it('bounds pendingApprovalRequests in host /api/info under a 200-request flood from 127.0.0.2', async () => {
-    const server = http.createServer(app);
+    const server = createLoopbackAwareServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -439,7 +484,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       })
     );
 
-    const server = http.createServer(isolatedApp);
+    const server = createLoopbackAwareServer(isolatedApp);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
@@ -448,6 +493,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.6',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1') },
         body: { pin: '7777', deviceId: 'dev_cooldown_1', deviceName: 'Cooldown Peer' },
       });
       assert.equal(firstRes.status, 200);
@@ -459,6 +505,7 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
         method: 'POST',
         path: '/api/office/verify-pin',
         localAddress: '127.0.0.6',
+        headers: { 'x-airbridge-device-token': issueDeviceToken('dev_cooldown_1') },
         body: { pin: '7777', deviceId: 'dev_cooldown_1', deviceName: 'Cooldown Peer Refreshed' },
       });
       assert.equal(secondRes.status, 200);
