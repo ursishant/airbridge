@@ -9,7 +9,6 @@ const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
-const crypto = require('crypto');
 const multer = require('multer');
 let compression = null;
 try {
@@ -17,11 +16,18 @@ try {
 } catch (e) {}
 const qrcodeTerminal = require('qrcode-terminal');
 
-const { StateStore } = require('./lib/stateStore');
+const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
+const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
+  DEVICE_TOKEN_COOKIE,
+  setDeviceIdentitySecret,
+  generateDeviceId,
+  issueDeviceToken,
+  extractVerifiedDeviceToken,
+  setDeviceIdentityCookie,
   isHostRequest,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
@@ -56,6 +62,10 @@ const { createOfficeRouter } = require('./routes/office');
 const { createChatRouter, filterChatHistoryForClient } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
+const {
+  createShareLinksManagementRouter,
+  createShareLinksPublicRouter,
+} = require('./routes/shareLinks');
 
 const PORT = process.env.PORT || 5050;
 const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
@@ -97,9 +107,13 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 }
 
 // Initialize persistent state store with auto-migration from legacy UPLOADS_DIR
+// and startup detection of vault filesystem case sensitivity
+const isUploadsCaseInsensitive = detectCaseInsensitiveFilesystem(UPLOADS_DIR);
 const stateStore = new StateStore({
   legacyUploadsDir: UPLOADS_DIR,
+  caseInsensitive: isUploadsCaseInsensitive,
 });
+setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
 
 // Start startup + periodic 15-min chunk reaper (cleans abandoned chunks older than 2 hours)
 startChunkReaper(CHUNKS_TEMP_DIR);
@@ -291,10 +305,18 @@ const storage = multer.diskStorage({
         rawRel = pathsArray[req._fileIndex];
       }
     }
+    const normalizedRaw = rawRel
+      ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
+      : '';
     const target = resolveUploadTarget(UPLOADS_DIR, rawRel);
     file._cleanRelPath = target.cleanRel;
 
     try {
+      if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
+        const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
+        err.status = 403;
+        return cb(err);
+      }
       if (!isSafeVaultPath(UPLOADS_DIR, path.join(target.targetDir, target.fileName))) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
@@ -341,28 +363,6 @@ const upload = multer({
   },
 });
 
-// Configure disk storage for temporary chunk streaming in private app data directory
-const chunkStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    if (!fs.existsSync(CHUNKS_TEMP_DIR)) {
-      try { fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true, mode: 0o700 }); } catch (e) {}
-    }
-    if (process.platform !== 'win32') {
-      try { fs.chmodSync(CHUNKS_TEMP_DIR, 0o700); } catch (e) {}
-    }
-    cb(null, CHUNKS_TEMP_DIR);
-  },
-  filename: function (req, file, cb) {
-    const randomSuffix = crypto.randomBytes(16).toString('hex');
-    cb(null, `chunk_${Date.now()}_${randomSuffix}.tmp`);
-  },
-});
-
-const chunkUpload = multer({
-  storage: chunkStorage,
-  limits: { fileSize: 64 * 1024 * 1024 }, // 64MB max per individual chunk
-});
-
 // Create HTTP server with high-throughput socket buffers and disabled timeouts for LAN transfers
 const server = http.createServer({
   highWaterMark: 2 * 1024 * 1024,
@@ -379,6 +379,13 @@ server.timeout = 0;
 // WebSocket Server (noServer: true so upgrade requests can be authenticated strictly; 512KB frame cap)
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
 const allowSocketMessage = createSocketRateLimiter({ maxMessages: 60, windowMs: 10000 });
+wss.on('headers', (headers, req) => {
+  if (req && req._issuedDeviceToken) {
+    headers.push(
+      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`
+    );
+  }
+});
 wss.on('error', (err) => {
   if (err && err.code !== 'EADDRINUSE') {
     console.error('[WebSocket Error]', err);
@@ -495,54 +502,92 @@ function broadcast(message, excludeWs = null) {
   });
 }
 
-// Coalescing broadcast for file uploads (filters targeted files per recipient)
-let pendingUploadFiles = [];
-let pendingUploadSender = '';
+// Coalescing broadcast for file uploads (grouped by senderDeviceId and filtered per recipient)
+const pendingUploadBatches = new Map();
 let uploadBroadcastTimer = null;
 
-function broadcastFilesUploaded(files, sender) {
-  pendingUploadFiles.push(...files);
-  pendingUploadSender = sender || pendingUploadSender || 'Unknown Device';
+function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
+  if (!Array.isArray(files) || files.length === 0) return;
+
+  const sanitizedFiles = files.map((file) => {
+    if (!file || typeof file !== 'object') return file;
+    const { fullPath: _omittedFullPath, ...safeFile } = file;
+    return safeFile;
+  });
+
+  const normalizedDeviceId = (typeof senderDeviceId === 'string' && senderDeviceId.trim().length > 0)
+    ? senderDeviceId.trim()
+    : null;
+  const senderLabel = (typeof sender === 'string' && sender.trim().length > 0)
+    ? sender.trim()
+    : 'Unknown Device';
+  const groupKey = normalizedDeviceId
+    ? `id:${normalizedDeviceId}`
+    : `name:${senderLabel.toLowerCase()}`;
+
+  let bucket = pendingUploadBatches.get(groupKey);
+  if (!bucket) {
+    bucket = {
+      files: [],
+      sender: senderLabel,
+      senderDeviceId: normalizedDeviceId,
+    };
+    pendingUploadBatches.set(groupKey, bucket);
+  } else if (sender && sender.trim()) {
+    bucket.sender = sender.trim();
+  }
+  bucket.files.push(...sanitizedFiles);
+
   if (!uploadBroadcastTimer) {
     uploadBroadcastTimer = setTimeout(() => {
-      const batch = pendingUploadFiles;
-      const batchSender = pendingUploadSender;
-      pendingUploadFiles = [];
-      pendingUploadSender = '';
+      const batches = Array.from(pendingUploadBatches.values());
+      pendingUploadBatches.clear();
       uploadBroadcastTimer = null;
 
       const state = stateStore.getState();
       const isSecEnabled = Boolean(state.officeSecurity?.enabled);
 
-      for (const clientWs of wss.clients) {
-        if (clientWs.readyState !== WebSocket.OPEN) continue;
-        if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+      for (const batchEntry of batches) {
+        for (const clientWs of wss.clients) {
+          if (clientWs.readyState !== WebSocket.OPEN) continue;
+          if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
 
-        const info = connectedClients.get(clientWs);
-        const visibleFiles = clientWs.isHost
-          ? batch
-          : batch.filter((file) => {
-              const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
-                ? file.relativePath
-                : file.name;
-              const targetInfo = stateStore.getTargetedFile
-                ? stateStore.getTargetedFile(fileKey)
-                : null;
-              if (!targetInfo) return true;
-              if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
-              if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
-              if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
-                return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
-              }
-              return true;
-            });
+          const info = connectedClients.get(clientWs);
+          const visibleFiles = clientWs.isHost
+            ? batchEntry.files
+            : batchEntry.files.filter((file) => {
+                const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
+                  ? file.relativePath
+                  : file.name;
+                const normalizedKey = stateStore.normalizeTargetedKey
+                  ? stateStore.normalizeTargetedKey(fileKey)
+                  : fileKey;
+                const targetInfo = (normalizedKey && stateStore.getTargetedFile)
+                  ? stateStore.getTargetedFile(normalizedKey)
+                  : null;
+                if (!targetInfo) return true;
+                if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
+                if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
+                if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+                  return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
+                }
+                return true;
+              });
 
-        if (visibleFiles.length > 0) {
-          clientWs.send(JSON.stringify({
-            type: 'files_uploaded',
-            files: visibleFiles,
-            sender: batchSender,
-          }));
+          if (visibleFiles.length > 0) {
+            const isSelfUpload = Boolean(
+              batchEntry.senderDeviceId &&
+              info?.id &&
+              info.id === batchEntry.senderDeviceId
+            );
+            clientWs.send(JSON.stringify({
+              type: 'files_uploaded',
+              files: visibleFiles,
+              sender: batchEntry.sender,
+              senderDeviceId: batchEntry.senderDeviceId,
+              isSelfUpload,
+            }));
+          }
         }
       }
     }, 150);
@@ -650,81 +695,6 @@ function handleUpgradeRequest(req, socket, head) {
     return;
   }
 
-  let upgradeQueryId = null;
-  let upgradeQueryPin = null;
-  let upgradeQueryHostToken = null;
-  let upgradeQuerySimulatePeer = null;
-  try {
-    const urlObj = new URL(req.url, 'http://localhost');
-    upgradeQueryId = urlObj.searchParams.get('id');
-    upgradeQueryPin = urlObj.searchParams.get('pin');
-    upgradeQueryHostToken = urlObj.searchParams.get('hostToken');
-    upgradeQuerySimulatePeer = urlObj.searchParams.get('simulatePeer');
-  } catch (_) {}
-
-  const cleanUpgradeQueryId = upgradeQueryId ? String(upgradeQueryId).trim() : null;
-  const isSimulatedUpgradePeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || upgradeQuerySimulatePeer === '1';
-  const isHost = !isSimulatedUpgradePeer && (verifyPinTimingSafe(upgradeQueryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
-
-  const state = stateStore.getState();
-  if (state.officeSecurity?.enabled) {
-    let isAuthed = isHost;
-
-    if (!isHost) {
-      const lockout = getPinLockoutInfo(remoteIp);
-      if (lockout.locked) {
-        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-    }
-
-    if (!isAuthed) {
-      const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-      const upgradeSession = verifySessionToken(sessionCookie);
-      if (upgradeSession && upgradeSession.sub === 'office_user' && isCurrentSession(upgradeSession)) {
-        isAuthed = true;
-      }
-    }
-
-    if (!isAuthed) {
-      if (upgradeQueryPin !== null && upgradeQueryPin !== '') {
-        if (verifyPinTimingSafe(upgradeQueryPin, state.officeSecurity.pin)) {
-          resetPinAttempts(remoteIp);
-          isAuthed = true;
-        } else {
-          recordFailedPinAttempt(remoteIp);
-        }
-      }
-    }
-
-    if (!isAuthed) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-  }
-
-  if (!isHost && cleanUpgradeQueryId && isDeviceIdBoundToOtherIp(cleanUpgradeQueryId, remoteIp)) {
-    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
-  }
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req);
-  });
-}
-
-server.on('upgrade', handleUpgradeRequest);
-
-// WebSocket connection handling
-wss.on('connection', (ws, req) => {
-  ws.isAlive = true;
-  ws.on('pong', () => {
-    ws.isAlive = true;
-  });
-
   let queryId = null;
   let queryName = null;
   let queryPin = null;
@@ -737,7 +707,115 @@ wss.on('connection', (ws, req) => {
     queryPin = urlObj.searchParams.get('pin');
     queryHostToken = urlObj.searchParams.get('hostToken');
     querySimulatePeer = urlObj.searchParams.get('simulatePeer');
-  } catch (e) {}
+  } catch (_) {}
+
+  const cleanQueryId = queryId ? String(queryId).trim() : null;
+  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
+  const isHost = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
+
+  const upgradeSessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
+  const rawUpgradeSession = verifySessionToken(upgradeSessionCookie);
+  const validUpgradeSession = (rawUpgradeSession && rawUpgradeSession.sub === 'office_user' && isCurrentSession(rawUpgradeSession))
+    ? rawUpgradeSession
+    : null;
+  const upgradeDeviceIdentity = extractVerifiedDeviceToken(req);
+  const verifiedUpgradeDeviceId =
+    (validUpgradeSession && validUpgradeSession.deviceId)
+      ? String(validUpgradeSession.deviceId).trim()
+      : (upgradeDeviceIdentity && upgradeDeviceIdentity.deviceId)
+        ? String(upgradeDeviceIdentity.deviceId).trim()
+        : null;
+
+  const state = stateStore.getState();
+  if (state.officeSecurity?.enabled && !isHost) {
+    const lockout = getPinLockoutInfo(remoteIp);
+    if (lockout.locked) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+
+  const verifiedSession = validUpgradeSession;
+  const wsSession = verifiedSession;
+
+  let hasPinAuth = isHost || !state.officeSecurity?.enabled;
+  if (state.officeSecurity?.enabled) {
+    if (!hasPinAuth && wsSession) {
+      hasPinAuth = true;
+    }
+
+    if (!hasPinAuth) {
+      if (queryPin !== null && queryPin !== '') {
+        if (verifyPinTimingSafe(queryPin, state.officeSecurity.pin)) {
+          resetPinAttempts(remoteIp);
+          hasPinAuth = true;
+        } else {
+          recordFailedPinAttempt(remoteIp);
+        }
+      }
+    }
+
+    if (!hasPinAuth) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+
+  if (!isHost && !verifiedUpgradeDeviceId && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, remoteIp)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  if (!isHost && !verifiedUpgradeDeviceId) {
+    const freshDeviceId = generateDeviceId();
+    req._issuedDeviceId = freshDeviceId;
+    req._issuedDeviceToken = issueDeviceToken(freshDeviceId);
+  }
+
+  const wsAuthContext = {
+    remoteIp,
+    cleanQueryId,
+    queryName,
+    isSimulatedPeer,
+    isHost,
+    wsSession,
+    hasPinAuth,
+    verifiedUpgradeDeviceId,
+    issuedDeviceId: req._issuedDeviceId || null,
+  };
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.emit('connection', ws, req, wsAuthContext);
+  });
+}
+
+server.on('upgrade', handleUpgradeRequest);
+
+// WebSocket connection handling
+wss.on('connection', (ws, req, wsAuthContext) => {
+  if (!wsAuthContext || typeof wsAuthContext !== 'object') {
+    ws.close(1008, 'Missing authentication context');
+    return;
+  }
+
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
+  const {
+    remoteIp: ip,
+    cleanQueryId,
+    queryName,
+    isHost: isHostClient,
+    wsSession,
+    hasPinAuth,
+    verifiedUpgradeDeviceId,
+    issuedDeviceId,
+  } = wsAuthContext;
 
   const userAgent = req.headers['user-agent'] || '';
   const isAndroid = /android/i.test(userAgent);
@@ -760,19 +838,20 @@ wss.on('connection', (ws, req) => {
   else if (isIos) defaultClientName = /ipad/i.test(userAgent) ? 'iPad' : 'iPhone';
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
-  const cleanQueryId = queryId ? String(queryId).trim() : null;
-  const clientId = cleanQueryId || ('dev_' + Math.random().toString(36).substring(2, 9));
+  const wsDeviceIdentity = verifiedUpgradeDeviceId ? null : extractVerifiedDeviceToken(req);
+  const resolvedVerifiedDeviceId =
+    verifiedUpgradeDeviceId ||
+    (wsDeviceIdentity && wsDeviceIdentity.deviceId ? String(wsDeviceIdentity.deviceId).trim() : null);
+  const clientId = isHostClient
+    ? (resolvedVerifiedDeviceId || cleanQueryId || generateDeviceId())
+    : (resolvedVerifiedDeviceId || issuedDeviceId || generateDeviceId());
   const clientName = queryName || defaultClientName;
-  const ip = getNormalizedRemoteAddress(req) || 'local';
   ws.remoteIp = ip;
 
-  const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']) || querySimulatePeer === '1';
-  const isHostClient = !isSimulatedPeer && (verifyPinTimingSafe(queryHostToken, BOOT_HOST_SECRET) || isHostRequest(req));
   const state = stateStore.getState();
-  const wsSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
-  ws.session = (wsSession && wsSession.sub === 'office_user' && isCurrentSession(wsSession)) ? wsSession : null;
+  ws.session = wsSession;
 
-  if (!isHostClient && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
+  if (!isHostClient && !resolvedVerifiedDeviceId && cleanQueryId && isDeviceIdBoundToOtherIp(cleanQueryId, ip)) {
     try {
       ws.send(JSON.stringify({
         type: 'device_id_conflict',
@@ -797,21 +876,8 @@ wss.on('connection', (ws, req) => {
     ws.close(4003, 'Room is full');
     return;
   }
-  let hasPinAuth = isHostClient || !state.officeSecurity?.enabled;
+
   let isAuthenticated = hasPinAuth;
-
-  if (!hasPinAuth) {
-    const sessionCookie = getCookie(req.headers.cookie, 'airbridge_session');
-    if (sessionCookie && isCurrentSession(ws.session)) {
-      hasPinAuth = true;
-      isAuthenticated = true;
-    }
-  }
-
-  if (!hasPinAuth && queryPin && verifyPinTimingSafe(queryPin, state.officeSecurity?.pin)) {
-    hasPinAuth = true;
-    isAuthenticated = true;
-  }
 
   // If host requires explicit device approval:
   if (state.officeSecurity?.enabled && isAuthenticated && !isHostClient && state.officeSecurity?.requireApproval) {
@@ -919,7 +985,7 @@ wss.on('connection', (ws, req) => {
         }
 
         const clientPin = (msg.pin || '').toString().trim();
-        const msgDeviceId = msg.deviceId || queryId || clientId;
+        const msgDeviceId = ws.isHost ? (msg.deviceId || cleanQueryId || clientId) : clientId;
         const msgTokenSession = typeof msg.token === 'string' ? verifySessionToken(msg.token.trim()) : null;
         const activeSession =
           (ws.session && ws.session.sub === 'office_user' && isCurrentSession(ws.session))
@@ -1251,29 +1317,19 @@ function writeOsClipboard(text) {
   } catch (_) {}
 }
 
+let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
-  readOsClipboard().then((t) => {
-    if (t) lastSyncedOsClip = t;
+  osClipboardPoller = createOsClipboardPoller({
+    readOsClipboard,
+    stateStore,
+    connectedClients,
+    broadcast,
+    getLastSyncedOsClip: () => lastSyncedOsClip,
+    setLastSyncedOsClip: (text) => {
+      lastSyncedOsClip = text;
+    },
   });
-  const osClipInterval = setInterval(async () => {
-    if (connectedClients.size === 0) return;
-    const text = await readOsClipboard();
-    if (!text || !text.trim() || text === lastSyncedOsClip) return;
-    lastSyncedOsClip = text;
-    const s = stateStore.getState();
-    if (s.roomSettings && s.roomSettings.allowClipboard === false) return;
-    const clipItem = {
-      id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text,
-      from: os.hostname().split('.')[0] || 'Host',
-      timestamp: Date.now(),
-      isUrl: /^https?:\/\//i.test(text.trim()),
-      isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
-    };
-    await stateStore.recordClipboardItem(clipItem);
-    broadcast({ type: 'clipboard_sync', payload: clipItem });
-  }, 900);
-  if (typeof osClipInterval.unref === 'function') osClipInterval.unref();
+  osClipboardPoller.start();
 }
 
 // Periodic heartbeat
@@ -1298,6 +1354,9 @@ if (heartbeatInterval.unref) {
 
 wss.on('close', () => {
   clearInterval(heartbeatInterval);
+  if (osClipboardPoller) {
+    osClipboardPoller.stop();
+  }
 });
 
 // Middleware for routes requiring Office PIN authorization
@@ -1337,22 +1396,43 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   broadcast,
 }));
 
-app.use('/api', requireOfficeAuth, createFilesRouter({
+const filesRouter = createFilesRouter({
   UPLOADS_DIR,
   CHUNKS_TEMP_DIR,
   upload,
-  chunkUpload,
   broadcastFilesUploaded,
   broadcast,
   isMac,
   isWindows,
   isLinux,
   stateStore,
+});
+
+// Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)
+app.use('/api/share', createShareLinksPublicRouter({
+  UPLOADS_DIR,
+  serveScopedFile: filesRouter.serveScopedFile,
+  streamScopedFolderZip: filesRouter.streamScopedFolderZip,
 }));
+
+// Authenticated share-via-link management routes
+app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter({
+  UPLOADS_DIR,
+  stateStore,
+}));
+
+app.use('/api', requireOfficeAuth, filesRouter);
 
 // Serve frontend in production (static build)
 const publicDir = path.join(__dirname, 'public');
 if (fs.existsSync(publicDir)) {
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && !req.path.startsWith('/api') && !extractVerifiedDeviceToken(req)) {
+      const assignedId = generateDeviceId();
+      setDeviceIdentityCookie(res, issueDeviceToken(assignedId));
+    }
+    next();
+  });
   app.use(express.static(publicDir));
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
@@ -1552,8 +1632,10 @@ module.exports = {
   app,
   server,
   broadcast,
+  broadcastFilesUploaded,
   stateStore,
   BOOT_HOST_SECRET,
   UPLOADS_DIR,
   ensureSelfSignedCert,
+  createOsClipboardPoller,
 };

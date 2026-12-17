@@ -10,6 +10,7 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch {}
@@ -20,7 +21,10 @@ function connectPeer(port, id, name) {
   return new Promise((resolve, reject) => {
     const messages = [];
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`, {
-      headers: { 'x-airbridge-simulated-peer': 'true' },
+      headers: {
+        'x-airbridge-simulated-peer': 'true',
+        'x-airbridge-device-token': issueDeviceToken(id),
+      },
     });
     let initPayload = null;
     ws.on('message', (raw) => {
@@ -163,7 +167,7 @@ describe('Peer Chat 1:1 Direct Messages & Room Broadcast Channels', () => {
       const restC = await fetch(`${baseUrl}/api/chat`, {
         headers: {
           'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-id': 'dev_chat_c',
+          'x-airbridge-device-token': issueDeviceToken('dev_chat_c'),
         },
       });
       assert.equal(restC.status, 200);
@@ -180,7 +184,7 @@ describe('Peer Chat 1:1 Direct Messages & Room Broadcast Channels', () => {
       const restB = await fetch(`${baseUrl}/api/chat`, {
         headers: {
           'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-id': 'dev_chat_b',
+          'x-airbridge-device-token': issueDeviceToken('dev_chat_b'),
         },
       });
       assert.equal(restB.status, 200);
@@ -209,7 +213,7 @@ describe('Peer Chat 1:1 Direct Messages & Room Broadcast Channels', () => {
       const restCAfterClear = await fetch(`${baseUrl}/api/chat`, {
         headers: {
           'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-id': 'dev_chat_c',
+          'x-airbridge-device-token': issueDeviceToken('dev_chat_c'),
         },
       });
       const restCAfterClearData = await restCAfterClear.json();
@@ -218,7 +222,7 @@ describe('Peer Chat 1:1 Direct Messages & Room Broadcast Channels', () => {
       const restBAfterClear = await fetch(`${baseUrl}/api/chat`, {
         headers: {
           'x-airbridge-simulated-peer': 'true',
-          'x-airbridge-device-id': 'dev_chat_b',
+          'x-airbridge-device-token': issueDeviceToken('dev_chat_b'),
         },
       });
       const restBAfterClearData = await restBAfterClear.json();

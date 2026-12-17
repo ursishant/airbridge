@@ -420,7 +420,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               <button
                 type="button"
                 onClick={() => setIsClearConfirmOpen(true)}
-                className="apple-press p-2 rounded-lg text-[#9CA3AF] hover:text-rose-500 transition-colors"
+                className="apple-press p-2 rounded-lg ab-icon-btn-muted transition-colors"
                 title="Clear room broadcast messages for everyone"
               >
                 <Trash2 className="w-4 h-4" />
@@ -550,7 +550,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOpenRemoteUrl(detectedUrl)}
-                                  className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500 text-white"
+                                  className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors"
                                 >
                                   Open
                                 </button>
