@@ -745,7 +745,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-indigo-400" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-ab-accent" aria-hidden="true" />
               <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
                 Downloading {downloadingName}
               </span>
@@ -768,7 +768,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             }
             aria-label={`Downloading ${downloadingName}`}
             className="w-full h-1.5 rounded-full overflow-hidden"
-            style={{ background: 'var(--bg-subtle)' }}
+            style={{ background: 'var(--surface-alt)' }}
           >
             <div
               className="h-full bg-indigo-500 transition-all duration-150"
@@ -848,14 +848,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         Number.isInteger(Number(serverInfo.port)) && (
         <div
           className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
-          style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
           <span style={{ color: 'var(--text-secondary)' }}>
             Using self-signed HTTPS (slower over LAN & may block phone OS Downloads). Switch to HTTP for full speed.
           </span>
           <a
             href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
-            className="font-semibold text-indigo-400 hover:underline flex-shrink-0"
+            className="font-semibold text-ab-accent hover:underline flex-shrink-0"
           >
             Switch to HTTP
           </a>
@@ -1165,7 +1165,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                   <button
                     onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
+                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
                     title={file.isDirectory ? 'Delete folder' : 'Delete file'}
                   >
                     <Trash2 className="w-4 h-4" />
@@ -1334,7 +1334,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     )}
                     <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-rose-500 transition-colors"
+                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
                       title="Delete"
                     >
                       <Trash2 className="w-4 h-4" />
