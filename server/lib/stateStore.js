@@ -31,12 +31,55 @@ function getAppDataDir() {
 }
 
 /**
+ * Probes whether dirPath resides on a case-insensitive filesystem by creating
+ * a temporary file with a lowercase marker and checking if the uppercase variant
+ * resolves. Falls back to platform heuristic (macOS/Windows) on error.
+ */
+function detectCaseInsensitiveFilesystem(dirPath) {
+  const platformFallback = process.platform === 'darwin' || process.platform === 'win32';
+  if (!dirPath || typeof dirPath !== 'string') {
+    return platformFallback;
+  }
+
+  const token = crypto.randomBytes(8).toString('hex');
+  const lowerPath = path.join(dirPath, `.airbridge_case_probe_${process.pid}_${token}_a.tmp`);
+  const upperPath = path.join(dirPath, `.airbridge_case_probe_${process.pid}_${token}_A.tmp`);
+  let created = false;
+
+  try {
+    fs.writeFileSync(lowerPath, '', { flag: 'wx', mode: 0o600 });
+    created = true;
+    try {
+      fs.lstatSync(upperPath);
+      return true;
+    } catch (statErr) {
+      if (statErr && statErr.code === 'ENOENT') {
+        return false;
+      }
+      return platformFallback;
+    }
+  } catch (_) {
+    return platformFallback;
+  } finally {
+    if (created) {
+      try {
+        fs.unlinkSync(lowerPath);
+      } catch (_) {}
+    }
+  }
+}
+
+/**
  * Normalizes a targeted file key to a canonical POSIX vault-relative path
  * (forward slashes, no leading/trailing slash, no parent-directory traversal).
- * Returns '' for invalid or empty paths.
+ * When caseInsensitive is enabled, applies Unicode NFC normalization and
+ * lowercase folding. Returns '' for invalid or empty paths.
  */
-function normalizeTargetedFileKey(filePath) {
+function normalizeTargetedFileKey(filePath, options = {}) {
   if (!filePath || typeof filePath !== 'string') return '';
+  const caseInsensitive = typeof options === 'boolean'
+    ? options
+    : Boolean(options && options.caseInsensitive);
   const posixRaw = filePath.replace(/\\/g, '/');
   let normalized = path.posix.normalize(posixRaw);
   let start = 0;
@@ -47,7 +90,52 @@ function normalizeTargetedFileKey(filePath) {
   if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
     return '';
   }
+  if (caseInsensitive) {
+    normalized = normalized.normalize('NFC').toLowerCase();
+  }
   return normalized;
+}
+
+function mergeTargetedFileMeta(existing, incoming) {
+  if (!existing || typeof existing !== 'object') return incoming;
+  if (!incoming || typeof incoming !== 'object') return existing;
+
+  const existingRecipients = Array.isArray(existing.recipientIds) ? existing.recipientIds : [];
+  const incomingRecipients = Array.isArray(incoming.recipientIds) ? incoming.recipientIds : [];
+  const recipientIds = Array.from(new Set([...existingRecipients, ...incomingRecipients]));
+
+  const existingDownloads = Number.isFinite(Number(existing.downloadCount)) ? Number(existing.downloadCount) : 0;
+  const incomingDownloads = Number.isFinite(Number(incoming.downloadCount)) ? Number(incoming.downloadCount) : 0;
+  const downloadCount = Math.max(existingDownloads, incomingDownloads);
+
+  const existingMax = typeof existing.maxDownloads === 'number' && Number.isFinite(existing.maxDownloads) && existing.maxDownloads > 0
+    ? existing.maxDownloads
+    : null;
+  const incomingMax = typeof incoming.maxDownloads === 'number' && Number.isFinite(incoming.maxDownloads) && incoming.maxDownloads > 0
+    ? incoming.maxDownloads
+    : null;
+  const maxDownloads = existingMax !== null && incomingMax !== null
+    ? Math.min(existingMax, incomingMax)
+    : (existingMax ?? incomingMax);
+
+  const existingExpires = typeof existing.expiresAt === 'number' && Number.isFinite(existing.expiresAt)
+    ? existing.expiresAt
+    : null;
+  const incomingExpires = typeof incoming.expiresAt === 'number' && Number.isFinite(incoming.expiresAt)
+    ? incoming.expiresAt
+    : null;
+  const expiresAt = existingExpires !== null && incomingExpires !== null
+    ? Math.min(existingExpires, incomingExpires)
+    : (existingExpires ?? incomingExpires);
+
+  return {
+    ...existing,
+    ...incoming,
+    recipientIds,
+    downloadCount,
+    maxDownloads,
+    expiresAt,
+  };
 }
 
 class StateStore {
@@ -57,6 +145,13 @@ class StateStore {
     this.walFilePath = path.join(this.appDataDir, '.airbridge_state.wal');
     this.walCompactingPath = path.join(this.appDataDir, '.airbridge_state.wal.compacting');
     this.legacyUploadsDir = options.legacyUploadsDir || null;
+    this.caseInsensitive = typeof options.caseInsensitive === 'boolean'
+      ? options.caseInsensitive
+      : (options.uploadsDir
+          ? detectCaseInsensitiveFilesystem(options.uploadsDir)
+          : (this.legacyUploadsDir
+              ? detectCaseInsensitiveFilesystem(this.legacyUploadsDir)
+              : false));
     this.compactDebounceMs =
       Number.isFinite(options.compactDebounceMs) && options.compactDebounceMs >= 0
         ? options.compactDebounceMs
@@ -87,6 +182,7 @@ class StateStore {
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this._deviceIdentitySecret = null;
     this.mutationSeq = 0;
     this.walEntryCount = 0;
 
@@ -107,20 +203,24 @@ class StateStore {
     this.init();
   }
 
+  normalizeTargetedKey(filename) {
+    return normalizeTargetedFileKey(filename, { caseInsensitive: this.caseInsensitive });
+  }
+
   setTargetedFile(filename, meta) {
-    const key = normalizeTargetedFileKey(filename);
+    const key = this.normalizeTargetedKey(filename);
     if (!key) return;
     this.targetedFiles.set(key, meta);
   }
 
   getTargetedFile(filename) {
-    const key = normalizeTargetedFileKey(filename);
+    const key = this.normalizeTargetedKey(filename);
     if (!key) return null;
     return this.targetedFiles.get(key) || null;
   }
 
   removeTargetedFile(filename) {
-    const key = normalizeTargetedFileKey(filename);
+    const key = this.normalizeTargetedKey(filename);
     if (!key) return false;
     let removed = this.targetedFiles.delete(key);
     const childPrefix = `${key}/`;
@@ -182,7 +282,7 @@ class StateStore {
       case 'targeted_download': {
         if (!payload || typeof payload !== 'object') return;
         const rawKey = typeof payload.key === 'string' ? payload.key : payload.filename;
-        const key = normalizeTargetedFileKey(rawKey);
+        const key = this.normalizeTargetedKey(rawKey);
         if (!key) return;
         const existing = this.targetedFiles.get(key);
         if (existing && typeof existing === 'object') {
@@ -274,6 +374,7 @@ class StateStore {
     }
 
     let snapshotSeq = 0;
+    let loadedDeviceIdentitySecret = false;
 
     // Load state from snapshot file
     try {
@@ -283,6 +384,13 @@ class StateStore {
         snapshotSeq = parsed.walSeq;
         this.mutationSeq = snapshotSeq;
       }
+      if (
+        typeof parsed.deviceIdentitySecret === 'string' &&
+        /^[0-9a-f]{64}$/i.test(parsed.deviceIdentitySecret)
+      ) {
+        this._deviceIdentitySecret = parsed.deviceIdentitySecret;
+        loadedDeviceIdentitySecret = true;
+      }
       if (Array.isArray(parsed.chatHistory)) this.state.chatHistory = parsed.chatHistory;
       if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
@@ -291,13 +399,25 @@ class StateStore {
         this.targetedFiles = new Map();
         for (const entry of parsed.targetedFiles) {
           if (Array.isArray(entry) && entry.length >= 2) {
-            this.setTargetedFile(entry[0], entry[1]);
+            const normalizedKey = this.normalizeTargetedKey(entry[0]);
+            if (!normalizedKey) continue;
+            const existing = this.targetedFiles.get(normalizedKey);
+            this.targetedFiles.set(
+              normalizedKey,
+              existing ? mergeTargetedFileMeta(existing, entry[1]) : entry[1]
+            );
           }
         }
       } else if (parsed.targetedFiles && typeof parsed.targetedFiles === 'object') {
         this.targetedFiles = new Map();
         for (const [rawKey, meta] of Object.entries(parsed.targetedFiles)) {
-          this.setTargetedFile(rawKey, meta);
+          const normalizedKey = this.normalizeTargetedKey(rawKey);
+          if (!normalizedKey) continue;
+          const existing = this.targetedFiles.get(normalizedKey);
+          this.targetedFiles.set(
+            normalizedKey,
+            existing ? mergeTargetedFileMeta(existing, meta) : meta
+          );
         }
       }
       if (parsed.officeSecurity && typeof parsed.officeSecurity === 'object') {
@@ -332,6 +452,27 @@ class StateStore {
       }
     }
 
+    // Ensure a persistent 32-byte HMAC key exists for signed device identity tokens
+    if (!loadedDeviceIdentitySecret) {
+      this._deviceIdentitySecret = crypto.randomBytes(32).toString('hex');
+      try {
+        const tempFile = path.join(
+          this.appDataDir,
+          `.airbridge_state_init_${Date.now()}_${crypto.randomBytes(8).toString('hex')}.tmp`
+        );
+        fs.writeFileSync(tempFile, this._serializeState(snapshotSeq), { mode: 0o600 });
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(tempFile, 0o600); } catch (_) {}
+        }
+        fs.renameSync(tempFile, this.stateFilePath);
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(this.stateFilePath, 0o600); } catch (_) {}
+        }
+      } catch (err) {
+        console.warn('[StateStore] Failed to persist initial device identity secret:', err.message);
+      }
+    }
+
     // Replay any uncompacted WAL entries (compacting WAL first, then active WAL)
     const replayedCompacting = this._replayWalFile(this.walCompactingPath, snapshotSeq);
     const replayedActive = this._replayWalFile(this.walFilePath, snapshotSeq);
@@ -343,6 +484,10 @@ class StateStore {
 
   getState() {
     return this.state;
+  }
+
+  getDeviceIdentitySecret() {
+    return this._deviceIdentitySecret;
   }
 
   /**
@@ -381,7 +526,7 @@ class StateStore {
   }
 
   recordTargetedDownload(key, downloadCount) {
-    const normalizedKey = normalizeTargetedFileKey(key);
+    const normalizedKey = this.normalizeTargetedKey(key);
     if (!normalizedKey) return Promise.resolve();
     return this.appendMutation('targeted_download', { key: normalizedKey, downloadCount });
   }
@@ -477,6 +622,7 @@ class StateStore {
   _serializeState(walSeq) {
     return JSON.stringify({
       walSeq,
+      deviceIdentitySecret: this._deviceIdentitySecret,
       chatHistory: Array.isArray(this.state.chatHistory) ? this.state.chatHistory : [],
       clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
       knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
@@ -656,5 +802,6 @@ class StateStore {
 module.exports = {
   StateStore,
   getAppDataDir,
+  detectCaseInsensitiveFilesystem,
   normalizeTargetedFileKey,
 };
