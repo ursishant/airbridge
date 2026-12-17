@@ -830,6 +830,7 @@ function createFilesRouter(options) {
   }
 
   const DIRECT_WRITE_BATCH_BYTES = 1024 * 1024; // 1 MiB writev batch size
+  const directChunkResults = new WeakMap();
 
   async function writeBuffersFully(fileHandle, buffers, offset) {
     let remainingBuffers = buffers;
@@ -919,12 +920,14 @@ function createFilesRouter(options) {
               if (!meta.isLegacyFinalChunk && bytesRead !== meta.expectedChunkSize) {
                 return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
               }
-              return finish(null, {
-                size: bytesRead,
-                directWritten: true,
+              directChunkResults.set(req, {
                 alreadyCompleted: true,
                 completedFile: resolved.completed.file,
                 parsedMeta: meta,
+              });
+              return finish(null, {
+                size: bytesRead,
+                directWritten: true,
               });
             }
 
@@ -963,9 +966,6 @@ function createFilesRouter(options) {
               }
               if (!oversized && !streamTruncated && pendingBuffers.length > 0) {
                 await writeBuffersFully(fileHandle, pendingBuffers, meta.position + flushedBytes);
-                flushedBytes += pendingBytes;
-                pendingBuffers = [];
-                pendingBytes = 0;
               }
             } finally {
               if (fileHandle) {
@@ -999,12 +999,14 @@ function createFilesRouter(options) {
               return finish(createHttpError(400, 'Chunk byte length does not match its expected file range'));
             }
 
-            return finish(null, {
-              size: bytesWritten,
-              directWritten: true,
+            directChunkResults.set(req, {
               alreadyCompleted: false,
               transfer,
               parsedMeta: meta,
+            });
+            return finish(null, {
+              size: bytesWritten,
+              directWritten: true,
             });
           }
 
@@ -1058,9 +1060,6 @@ function createFilesRouter(options) {
             }
             if (!oversized && !streamTruncated && pendingBuffers.length > 0) {
               await writeBuffersFully(tempHandle, pendingBuffers, flushedBytes);
-              flushedBytes += pendingBytes;
-              pendingBuffers = [];
-              pendingBytes = 0;
             }
           } catch (err) {
             if (tempHandle) {
@@ -1146,7 +1145,9 @@ function createFilesRouter(options) {
 
   router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, parallelChunkUploadMiddleware, async (req, res) => {
     const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
-    const isDirectWritten = Boolean(req.file && req.file.directWritten);
+    const directResult = directChunkResults.get(req) || null;
+    directChunkResults.delete(req);
+    const isDirectWritten = Boolean(req.file && req.file.directWritten && directResult);
     const chunkFileName = (!isDirectWritten && req.file && req.file.path) ? path.basename(req.file.path) : '';
     const safeChunkPath = chunkFileName ? path.resolve(safeChunksDir, chunkFileName) : '';
     const isChunkValid = isDirectWritten || (chunkFileName.length > 0 && safeChunkPath.startsWith(safeChunksDir + path.sep));
@@ -1163,16 +1164,16 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'Missing or invalid parallel chunk upload parameters' });
       }
 
-      if (isDirectWritten && req.file.alreadyCompleted) {
-        return res.json({ success: true, completed: true, file: req.file.completedFile });
+      if (isDirectWritten && directResult.alreadyCompleted) {
+        return res.json({ success: true, completed: true, file: directResult.completedFile });
       }
 
       let meta;
       let transfer;
 
       if (isDirectWritten) {
-        meta = req.file.parsedMeta;
-        transfer = req.file.transfer;
+        meta = directResult.parsedMeta;
+        transfer = directResult.transfer;
         // Apply any late-arriving optional metadata fields (e.g., recipients or expectedSha256 appended after chunk)
         if (!transfer.targetedMeta) {
           transfer.targetedMeta = parseTargetedOptions(req.body);
@@ -1227,41 +1228,55 @@ function createFilesRouter(options) {
 
       if (transfer.received.size >= tChunks && transfer.activeWrites === 0 && !transfer.finalizing) {
         transfer.finalizing = true;
-        const partStat = await fs.promises.stat(transfer.partPath);
+        const uploadsRoot = path.resolve(UPLOADS_DIR);
+        const partPath = path.resolve(transfer.partPath);
+        let finalDest = path.resolve(transfer.resolvedFinalPath);
+        if (!partPath.startsWith(uploadsRoot + path.sep) || !finalDest.startsWith(uploadsRoot + path.sep)) {
+          activeTransfers.delete(safeFileId);
+          return res.status(403).json({ error: 'Access denied: Path traversal detected' });
+        }
+
+        const partStat = await fs.promises.stat(partPath);
         const actualSize = partStat.size;
         if (actualSize !== transfer.expectedSize) {
           activeTransfers.delete(safeFileId);
-          await fs.promises.unlink(transfer.partPath).catch(() => {});
+          await fs.promises.unlink(partPath).catch(() => {});
           return res.status(400).json({ error: 'Uploaded file size does not match the expected complete file' });
         }
 
-        let finalDest = transfer.resolvedFinalPath;
         const isInsideFolder = transfer.relativePath.includes('/');
         if (!isInsideFolder) {
           try {
-            await fs.promises.link(transfer.partPath, finalDest);
-            await fs.promises.unlink(transfer.partPath).catch(() => {});
+            await fs.promises.link(partPath, finalDest);
+            await fs.promises.unlink(partPath).catch(() => {});
           } catch (linkErr) {
             if (linkErr && linkErr.code === 'EEXIST') {
-              const ext = path.extname(transfer.baseName);
-              const base = path.basename(transfer.baseName, ext);
-              finalDest = path.join(transfer.targetDir, `${base}_${Date.now()}${ext}`);
+              const targetDir = path.resolve(transfer.targetDir);
+              const baseName = path.basename(transfer.baseName);
+              const ext = path.extname(baseName);
+              const base = path.basename(baseName, ext);
+              finalDest = path.resolve(targetDir, `${base}_${Date.now()}${ext}`);
+              if (!finalDest.startsWith(uploadsRoot + path.sep)) {
+                activeTransfers.delete(safeFileId);
+                await fs.promises.unlink(partPath).catch(() => {});
+                return res.status(403).json({ error: 'Access denied: Path traversal detected' });
+              }
             }
-            await fs.promises.rename(transfer.partPath, finalDest);
+            await fs.promises.rename(partPath, finalDest);
           }
         } else {
           const access = isClientPermittedForFile(req, transfer.relativePath);
           if (!access.permitted) {
             activeTransfers.delete(safeFileId);
-            await fs.promises.unlink(transfer.partPath).catch(() => {});
+            await fs.promises.unlink(partPath).catch(() => {});
             return res.status(403).json({ error: access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file' });
           }
           try {
-            await fs.promises.rename(transfer.partPath, finalDest);
+            await fs.promises.rename(partPath, finalDest);
           } catch (renameErr) {
             if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EEXIST')) {
               await fs.promises.unlink(finalDest).catch(() => {});
-              await fs.promises.rename(transfer.partPath, finalDest);
+              await fs.promises.rename(partPath, finalDest);
             } else {
               throw renameErr;
             }
