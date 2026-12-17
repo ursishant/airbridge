@@ -50,6 +50,17 @@ function normalizeTargetedFileKey(filePath) {
   return normalized;
 }
 
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeTrustedDeviceKey(deviceId) {
+  if (typeof deviceId !== 'string') return '';
+  const trimmed = deviceId.trim();
+  if (!trimmed || trimmed.length > 128 || FORBIDDEN_OBJECT_KEYS.has(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
 class StateStore {
   constructor(options = {}) {
     this.appDataDir = options.appDataDir || getAppDataDir();
@@ -84,10 +95,10 @@ class StateStore {
       },
       approvedDevices: [], // Array of approved device IDs: ['dev_xxx', ...]
       pendingApprovalRequests: [], // Array of pending requests: [{ id, name, ip, os, requestedAt }]
-      trustedDevices: {}, // Map of ownerDeviceId -> array of trusted sender device IDs
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this.trustedDevices = new Map(); // Immune to prototype pollution / remote property injection
     this.mutationSeq = 0;
     this.walEntryCount = 0;
 
@@ -197,25 +208,28 @@ class StateStore {
       }
       case 'trusted_device_add': {
         if (!payload || typeof payload !== 'object') return;
-        const ownerId = typeof payload.ownerId === 'string' ? payload.ownerId.trim() : '';
-        const trustedId = typeof payload.trustedDeviceId === 'string' ? payload.trustedDeviceId.trim() : '';
+        const ownerId = normalizeTrustedDeviceKey(payload.ownerId);
+        const trustedId = normalizeTrustedDeviceKey(payload.trustedDeviceId);
         if (!ownerId || !trustedId || ownerId === trustedId) return;
-        if (!this.state.trustedDevices || typeof this.state.trustedDevices !== 'object' || Array.isArray(this.state.trustedDevices)) {
-          this.state.trustedDevices = {};
-        }
-        const current = Array.isArray(this.state.trustedDevices[ownerId]) ? this.state.trustedDevices[ownerId] : [];
+        const current = this.trustedDevices.get(ownerId) || [];
         if (!current.includes(trustedId)) {
-          this.state.trustedDevices[ownerId] = [...current, trustedId].slice(-100);
+          this.trustedDevices.set(ownerId, [...current, trustedId].slice(-100));
         }
         break;
       }
       case 'trusted_device_remove': {
         if (!payload || typeof payload !== 'object') return;
-        const ownerId = typeof payload.ownerId === 'string' ? payload.ownerId.trim() : '';
-        const trustedId = typeof payload.trustedDeviceId === 'string' ? payload.trustedDeviceId.trim() : '';
+        const ownerId = normalizeTrustedDeviceKey(payload.ownerId);
+        const trustedId = normalizeTrustedDeviceKey(payload.trustedDeviceId);
         if (!ownerId || !trustedId) return;
-        if (this.state.trustedDevices && Array.isArray(this.state.trustedDevices[ownerId])) {
-          this.state.trustedDevices[ownerId] = this.state.trustedDevices[ownerId].filter((id) => id !== trustedId);
+        const current = this.trustedDevices.get(ownerId);
+        if (Array.isArray(current)) {
+          const next = current.filter((id) => id !== trustedId);
+          if (next.length > 0) {
+            this.trustedDevices.set(ownerId, next);
+          } else {
+            this.trustedDevices.delete(ownerId);
+          }
         }
         break;
       }
@@ -312,23 +326,40 @@ class StateStore {
       if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
       if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
-      if (parsed.trustedDevices && typeof parsed.trustedDevices === 'object' && !Array.isArray(parsed.trustedDevices)) {
-        const sanitizedTrusted = {};
-        for (const [ownerId, list] of Object.entries(parsed.trustedDevices)) {
-          const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+      if (Array.isArray(parsed.trustedDevices)) {
+        this.trustedDevices = new Map();
+        for (const entry of parsed.trustedDevices) {
+          if (!Array.isArray(entry) || entry.length < 2) continue;
+          const cleanOwner = normalizeTrustedDeviceKey(entry[0]);
+          const list = entry[1];
           if (!cleanOwner || !Array.isArray(list)) continue;
           const cleanList = Array.from(
             new Set(
               list
-                .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                .map((id) => normalizeTrustedDeviceKey(id))
                 .filter((id) => Boolean(id) && id !== cleanOwner)
             )
           ).slice(-100);
           if (cleanList.length > 0) {
-            sanitizedTrusted[cleanOwner] = cleanList;
+            this.trustedDevices.set(cleanOwner, cleanList);
           }
         }
-        this.state.trustedDevices = sanitizedTrusted;
+      } else if (parsed.trustedDevices && typeof parsed.trustedDevices === 'object') {
+        this.trustedDevices = new Map();
+        for (const [ownerId, list] of Object.entries(parsed.trustedDevices)) {
+          const cleanOwner = normalizeTrustedDeviceKey(ownerId);
+          if (!cleanOwner || !Array.isArray(list)) continue;
+          const cleanList = Array.from(
+            new Set(
+              list
+                .map((id) => normalizeTrustedDeviceKey(id))
+                .filter((id) => Boolean(id) && id !== cleanOwner)
+            )
+          ).slice(-100);
+          if (cleanList.length > 0) {
+            this.trustedDevices.set(cleanOwner, cleanList);
+          }
+        }
       }
       if (Array.isArray(parsed.targetedFiles)) {
         this.targetedFiles = new Map();
@@ -430,17 +461,15 @@ class StateStore {
   }
 
   getTrustedDevices(ownerId) {
-    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    const cleanOwner = normalizeTrustedDeviceKey(ownerId);
     if (!cleanOwner) return [];
-    const map = this.state.trustedDevices;
-    if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
-    const list = map[cleanOwner];
+    const list = this.trustedDevices.get(cleanOwner);
     return Array.isArray(list) ? [...list] : [];
   }
 
   addTrustedDevice(ownerId, trustedDeviceId) {
-    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
-    const cleanTrusted = typeof trustedDeviceId === 'string' ? trustedDeviceId.trim() : '';
+    const cleanOwner = normalizeTrustedDeviceKey(ownerId);
+    const cleanTrusted = normalizeTrustedDeviceKey(trustedDeviceId);
     if (!cleanOwner || !cleanTrusted || cleanOwner === cleanTrusted) return Promise.resolve();
     return this.appendMutation('trusted_device_add', {
       ownerId: cleanOwner,
@@ -449,8 +478,8 @@ class StateStore {
   }
 
   removeTrustedDevice(ownerId, trustedDeviceId) {
-    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
-    const cleanTrusted = typeof trustedDeviceId === 'string' ? trustedDeviceId.trim() : '';
+    const cleanOwner = normalizeTrustedDeviceKey(ownerId);
+    const cleanTrusted = normalizeTrustedDeviceKey(trustedDeviceId);
     if (!cleanOwner || !cleanTrusted) return Promise.resolve();
     return this.appendMutation('trusted_device_remove', {
       ownerId: cleanOwner,
@@ -553,10 +582,7 @@ class StateStore {
       clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
       knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
       approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
-      trustedDevices:
-        this.state.trustedDevices && typeof this.state.trustedDevices === 'object' && !Array.isArray(this.state.trustedDevices)
-          ? this.state.trustedDevices
-          : {},
+      trustedDevices: Array.from(this.trustedDevices.entries()),
       targetedFiles: Array.from(this.targetedFiles.entries()),
       officeSecurity: {
         enabled: Boolean(this.state.officeSecurity?.enabled),

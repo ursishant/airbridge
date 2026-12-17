@@ -424,4 +424,34 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
     }
   });
+
+  it('rejects prototype-polluting keys in StateStore trustedDevices and persists safely via Map', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-trusted-proto-'));
+    const store = new StateStore({ appDataDir: tmpDir });
+    try {
+      await store.addTrustedDevice('__proto__', 'dev_attacker');
+      await store.addTrustedDevice('constructor', 'dev_attacker');
+      await store.addTrustedDevice('prototype', 'dev_attacker');
+      await store.addTrustedDevice('dev_valid_owner', '__proto__');
+      await store.addTrustedDevice('dev_valid_owner', 'dev_valid_peer');
+      await store.flush();
+
+      assert.deepEqual(store.getTrustedDevices('__proto__'), []);
+      assert.deepEqual(store.getTrustedDevices('constructor'), []);
+      assert.deepEqual(store.getTrustedDevices('prototype'), []);
+      assert.deepEqual(store.getTrustedDevices('dev_valid_owner'), ['dev_valid_peer']);
+      assert.equal(({}).dev_attacker, undefined);
+
+      const reloaded = new StateStore({ appDataDir: tmpDir });
+      assert.deepEqual(reloaded.getTrustedDevices('dev_valid_owner'), ['dev_valid_peer']);
+      await reloaded.removeTrustedDevice('dev_valid_owner', 'dev_valid_peer');
+      await reloaded.flush();
+
+      const reloadedAfterRemove = new StateStore({ appDataDir: tmpDir });
+      assert.deepEqual(reloadedAfterRemove.getTrustedDevices('dev_valid_owner'), []);
+    } finally {
+      try { await store.flush(); } catch (_) {}
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
 });

@@ -867,7 +867,7 @@ wss.on('connection', (ws, req) => {
   else if (isLinuxClient) defaultClientName = 'Linux PC';
 
   const cleanQueryId = queryId ? String(queryId).trim() : null;
-  const clientId = cleanQueryId || ('dev_' + Math.random().toString(36).substring(2, 9));
+  const clientId = cleanQueryId || ('dev_' + crypto.randomBytes(6).toString('hex'));
   const clientName = queryName || defaultClientName;
   const ip = getNormalizedRemoteAddress(req) || 'local';
   ws.remoteIp = ip;

@@ -273,18 +273,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     } catch (_) {}
   }, []);
 
-  const [trustedDeviceIds, setTrustedDeviceIds] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem('airbridge_trusted_devices');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return Array.from(new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)));
-        }
-      }
-    } catch (_) {}
-    return [];
-  });
+  const [trustedDeviceIds, setTrustedDeviceIds] = useState<string[]>([]);
   const trustedDeviceIdsRef = useRef<string[]>(trustedDeviceIds);
   trustedDeviceIdsRef.current = trustedDeviceIds;
 
@@ -293,9 +282,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     setTrustedDeviceIds((prev) => {
       const merged = Array.from(new Set([...prev, ...incomingIds.filter((id) => typeof id === 'string' && id.trim().length > 0)]));
       trustedDeviceIdsRef.current = merged;
-      try {
-        localStorage.setItem('airbridge_trusted_devices', JSON.stringify(merged));
-      } catch (_) {}
       return merged;
     });
   }, []);
