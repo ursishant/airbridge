@@ -8,12 +8,15 @@ const { execFile } = require('child_process');
 const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
-const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
+const { normalizeTargetedFileKey } = require('../lib/stateStore');
+const { isSafeVaultPath, isSafeVaultPathAsync, hasHiddenPathSegment } = require('../lib/uploadPaths');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
+const { invalidateShareLinksForPath } = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
   collectArchiveEntriesAsync,
+  buildStoredZipPlan,
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
@@ -22,6 +25,7 @@ const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
 const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunkUpload
 const MAX_TOTAL_CHUNKS = 1000000;
+const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
 const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
 const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
@@ -29,6 +33,9 @@ const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+const STORED_ZIP_PLAN_CACHE_MAX = 32;
+const STORED_ZIP_PLAN_CACHE_TTL_MS = 60 * 1000;
+const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
@@ -57,12 +64,48 @@ function createFilesRouter(options) {
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
+  const storedZipPlanCache = new Map();
+  const inflightStoredZipPlans = new Map();
+
+  function pruneExpiredStoredZipPlans(now = Date.now()) {
+    for (const [k, entry] of storedZipPlanCache.entries()) {
+      if (now - entry.lastAccessedAt >= STORED_ZIP_PLAN_CACHE_TTL_MS) {
+        storedZipPlanCache.delete(k);
+      }
+    }
+  }
+
+  function clearStoredZipPlans(affectedDirKeys = null) {
+    if (!affectedDirKeys) {
+      storedZipPlanCache.clear();
+      inflightStoredZipPlans.clear();
+      return;
+    }
+    const rootDir = path.resolve(UPLOADS_DIR);
+    const shouldEvict = (entry) => {
+      if (entry.generation !== cacheGeneration) return true;
+      if (entry.dirPath === rootDir) return true;
+      for (const dirKey of affectedDirKeys) {
+        if (entry.dirPath === dirKey || entry.dirPath.startsWith(dirKey + path.sep)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (const [k, entry] of storedZipPlanCache.entries()) {
+      if (shouldEvict(entry)) storedZipPlanCache.delete(k);
+    }
+    for (const [k, entry] of inflightStoredZipPlans.entries()) {
+      if (shouldEvict(entry)) inflightStoredZipPlans.delete(k);
+    }
+  }
 
   setInterval(() => {
     const now = Date.now();
     for (const [k, grant] of activeDownloadGrants.entries()) {
       if (grant.expiresAt <= now) activeDownloadGrants.delete(k);
     }
+    pruneExpiredStoredZipPlans(now);
   }, 60000).unref?.();
 
   const dirStatsCache = new Map();
@@ -90,6 +133,7 @@ function createFilesRouter(options) {
     if (affectedFolders === undefined || affectedFolders === null) {
       dirStatsCache.clear();
       inflightDirStats.clear();
+      clearStoredZipPlans(null);
       return;
     }
 
@@ -97,45 +141,89 @@ function createFilesRouter(options) {
       ? affectedFolders
       : [affectedFolders];
     const rootDir = path.resolve(UPLOADS_DIR);
+    const affectedDirKeys = [];
     for (const folder of targets) {
       if (typeof folder !== 'string' || !folder.trim()) continue;
       const topFolder = folder.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0];
       if (!topFolder || topFolder === '.' || topFolder === '..') continue;
       const dirKey = path.resolve(rootDir, topFolder);
+      affectedDirKeys.push(dirKey);
       dirStatsCache.delete(dirKey);
       inflightDirStats.delete(dirKey);
     }
+    clearStoredZipPlans(affectedDirKeys);
   }
 
   // Live watch UPLOADS_DIR so files dropped directly in Finder/Explorer appear immediately on all LAN devices
   const shouldWatchVault = !process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test' && !process.env.AIRBRIDGE_DATA_DIR;
-  if (shouldWatchVault) {
+  const watchVaultFn = typeof options.watchVault === 'function'
+    ? options.watchVault
+    : (shouldWatchVault ? fs.watch : null);
+  const vaultWatchDebounceMs = Number.isInteger(options.vaultWatchDebounceMs) && options.vaultWatchDebounceMs >= 0
+    ? options.vaultWatchDebounceMs
+    : 250;
+
+  if (watchVaultFn) {
+    const pendingWatchedFolders = new Set();
+    let pendingFullRefresh = false;
+
     try {
-      const watcher = fs.watch(UPLOADS_DIR, { recursive: true }, (_eventType, filename) => {
-        const nameStr = filename ? String(filename).replace(/\\/g, '/') : '';
+      const watcher = watchVaultFn(UPLOADS_DIR, { recursive: true }, (_eventType, filename) => {
+        const nameStr = filename ? String(filename).replace(/\\/g, '/').replace(/^\/+/, '') : '';
         if (nameStr) {
           const base = path.posix.basename(nameStr);
           if (base.startsWith('.') || base.endsWith('.part') || base === 'Thumbs.db') return;
+
+          let topFolder = getTopFolderFromRelativePath(nameStr, false);
+          if (!topFolder) {
+            const candidatePath = path.resolve(UPLOADS_DIR, nameStr);
+            let isDir = dirStatsCache.has(candidatePath);
+            if (!isDir) {
+              try {
+                isDir = fs.statSync(candidatePath).isDirectory();
+              } catch (_) {}
+            }
+            if (isDir) {
+              topFolder = getTopFolderFromRelativePath(nameStr, true);
+            }
+          }
+          if (topFolder) {
+            pendingWatchedFolders.add(topFolder);
+          }
+        } else {
+          pendingFullRefresh = true;
         }
+
         if (vaultWatchTimer) clearTimeout(vaultWatchTimer);
         vaultWatchTimer = setTimeout(() => {
           vaultWatchTimer = null;
+          const affectedFolders = Array.from(pendingWatchedFolders);
+          const fullRefresh = pendingFullRefresh;
+          pendingWatchedFolders.clear();
+          pendingFullRefresh = false;
+
           if (Date.now() - lastHttpMutationAt < 400) return;
           cacheGeneration++;
           cachedFilesList = null;
           inflightFilesListPromise = null;
-          if (nameStr) {
-            const topFolder = getTopFolderFromRelativePath(nameStr, false);
-            if (topFolder) {
+          if (fullRefresh) {
+            dirStatsCache.clear();
+            inflightDirStats.clear();
+            clearStoredZipPlans(null);
+          } else {
+            const invalidDirKeys = [];
+            for (const topFolder of affectedFolders) {
               const dirKey = path.resolve(UPLOADS_DIR, topFolder);
               dirStatsCache.delete(dirKey);
               inflightDirStats.delete(dirKey);
+              invalidDirKeys.push(dirKey);
             }
+            clearStoredZipPlans(invalidDirKeys);
           }
           if (typeof broadcast === 'function') {
-            broadcast({ type: 'vault_changed' });
+            broadcast({ type: 'vault_changed', affectedFolders, fullRefresh });
           }
-        }, 250);
+        }, vaultWatchDebounceMs);
         vaultWatchTimer.unref?.();
       });
       watcher?.unref?.();
@@ -234,14 +322,24 @@ function createFilesRouter(options) {
     };
   }
 
+  function normalizeGrantTargetKey(targetKey) {
+    if (!targetKey) return '';
+    if (stateStore && typeof stateStore.normalizeTargetedKey === 'function') {
+      return stateStore.normalizeTargetedKey(targetKey);
+    }
+    return normalizeTargetedFileKey(targetKey, { caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive) });
+  }
+
   function getDownloadGrantKey(req, targetKey) {
     const devId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
-    return `${devId}|${targetKey}`;
+    const canonicalKey = normalizeGrantTargetKey(targetKey);
+    return `${devId}|${canonicalKey}`;
   }
 
   function hasActiveDownloadGrant(req, targetKey) {
-    if (!targetKey) return false;
-    const key = getDownloadGrantKey(req, targetKey);
+    const canonicalKey = normalizeGrantTargetKey(targetKey);
+    if (!canonicalKey) return false;
+    const key = getDownloadGrantKey(req, canonicalKey);
     const grant = activeDownloadGrants.get(key);
     return Boolean(grant && grant.expiresAt > Date.now());
   }
@@ -283,7 +381,7 @@ function createFilesRouter(options) {
     const cached = dirStatsCache.get(dirKey);
     const now = Date.now();
     if (cached && cached.mtimeMs === rootMtimeMs && now - cached.cachedAt < 30000) {
-      return { count: cached.count, totalBytes: cached.totalBytes };
+      return { count: cached.count, totalBytes: cached.totalBytes, entries: cached.entries };
     }
 
     const existing = inflightDirStats.get(dirKey);
@@ -299,12 +397,13 @@ function createFilesRouter(options) {
         for (let i = 0; i < entries.length; i++) {
           totalBytes += entries[i].size;
         }
-        const result = { count: entries.length, totalBytes };
+        const result = { count: entries.length, totalBytes, entries };
         if (inflightDirStats.get(dirKey) === entry) {
           dirStatsCache.set(dirKey, {
             mtimeMs: rootMtimeMs,
             count: result.count,
             totalBytes: result.totalBytes,
+            entries,
             cachedAt: Date.now(),
           });
         }
@@ -320,100 +419,108 @@ function createFilesRouter(options) {
     return entry.promise;
   }
 
-  function collectPermittedArchiveEntries(dirPath, req) {
+  async function collectPermittedArchiveEntriesAsync(dirPath, req, precollectedEntries = null) {
     const permitted = [];
     let excludedCount = 0;
     const ROOT = path.resolve(UPLOADS_DIR);
+    const entries = precollectedEntries ?? await collectArchiveEntriesAsync(dirPath, '');
 
-    function recurse(current) {
-      let items = [];
-      try {
-        items = fs.readdirSync(current);
-      } catch (_) {
-        return;
-      }
-      for (const item of items) {
-        if (item.startsWith('.') || item === 'Thumbs.db') continue;
-        const full = path.join(current, item);
-        let st;
-        try {
-          st = fs.lstatSync(full);
-        } catch (_) {
-          continue;
-        }
-        if (st.isDirectory()) {
-          recurse(full);
-        } else if (st.isFile()) {
-          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
-          const access = isClientPermittedForFile(req, relFromUploads);
-          if (access.permitted) {
-            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
-            permitted.push({
-              fullPath: full,
-              archiveName: relInsideArchive,
-              relFromUploads,
-              filename: item,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              access,
-            });
-          } else {
-            excludedCount++;
-          }
-        }
+    for (const entry of entries) {
+      const relFromUploads = path.relative(ROOT, entry.fullPath).replace(/\\/g, '/');
+      const access = isClientPermittedForFile(req, relFromUploads);
+      if (access.permitted) {
+        permitted.push({
+          fullPath: entry.fullPath,
+          archiveName: entry.archiveName,
+          relFromUploads,
+          filename: path.basename(entry.fullPath),
+          size: entry.size,
+          mtimeMs: entry.mtimeMs,
+          access,
+        });
+      } else {
+        excludedCount++;
       }
     }
 
-    recurse(dirPath);
     return { permitted, excludedCount };
   }
 
-  async function collectPermittedArchiveEntriesAsync(dirPath, req) {
-    const permitted = [];
-    let excludedCount = 0;
-    const ROOT = path.resolve(UPLOADS_DIR);
+  async function getOrBuildStoredZipPlan({ dirPath, prefixDir = '', permissionScope = 'all', entries = null }) {
+    const resolvedDir = path.resolve(dirPath);
+    const generation = cacheGeneration;
+    const cacheKey = `${resolvedDir}\0${prefixDir}\0${generation}\0${permissionScope}`;
+    const now = Date.now();
 
-    async function recurse(current) {
-      let items = [];
-      try {
-        items = await fs.promises.readdir(current);
-      } catch (_) {
-        return;
+    const cached = storedZipPlanCache.get(cacheKey);
+    if (cached) {
+      if (now - cached.lastAccessedAt < STORED_ZIP_PLAN_CACHE_TTL_MS) {
+        cached.lastAccessedAt = now;
+        storedZipPlanCache.delete(cacheKey);
+        storedZipPlanCache.set(cacheKey, cached);
+        return cached;
       }
-      for (const item of items) {
-        if (item.startsWith('.') || item === 'Thumbs.db') continue;
-        const full = path.join(current, item);
-        let st;
-        try {
-          st = await fs.promises.lstat(full);
-        } catch (_) {
-          continue;
-        }
-        if (st.isDirectory()) {
-          await recurse(full);
-        } else if (st.isFile()) {
-          const relFromUploads = path.relative(ROOT, full).replace(/\\/g, '/');
-          const access = isClientPermittedForFile(req, relFromUploads);
-          if (access.permitted) {
-            const relInsideArchive = path.relative(dirPath, full).replace(/\\/g, '/');
-            permitted.push({
-              fullPath: full,
-              archiveName: relInsideArchive,
-              relFromUploads,
-              filename: item,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              access,
-            });
-          } else {
-            excludedCount++;
-          }
-        }
-      }
+      storedZipPlanCache.delete(cacheKey);
     }
 
-    await recurse(dirPath);
-    return { permitted, excludedCount };
+    const existing = inflightStoredZipPlans.get(cacheKey);
+    if (existing) {
+      return existing.promise;
+    }
+
+    const inflightEntry = { dirPath: resolvedDir, generation, promise: null };
+    inflightEntry.promise = (async () => {
+      try {
+        const resolvedEntries = entries !== null
+          ? entries
+          : await collectArchiveEntriesAsync(dirPath, prefixDir);
+        let totalRawBytes = 0;
+        for (let i = 0; i < resolvedEntries.length; i++) {
+          totalRawBytes += Number(resolvedEntries[i].size) || 0;
+        }
+        const zipPlan = buildStoredZipPlan(resolvedEntries);
+        const nowDone = Date.now();
+        const record = {
+          zipPlan,
+          totalRawBytes,
+          dirPath: resolvedDir,
+          generation,
+          cachedAt: nowDone,
+          lastAccessedAt: nowDone,
+        };
+        if (generation === cacheGeneration && inflightStoredZipPlans.get(cacheKey) === inflightEntry) {
+          pruneExpiredStoredZipPlans(nowDone);
+          while (storedZipPlanCache.size >= STORED_ZIP_PLAN_CACHE_MAX) {
+            const oldestKey = storedZipPlanCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            storedZipPlanCache.delete(oldestKey);
+          }
+          storedZipPlanCache.set(cacheKey, record);
+        }
+        return record;
+      } finally {
+        if (inflightStoredZipPlans.get(cacheKey) === inflightEntry) {
+          inflightStoredZipPlans.delete(cacheKey);
+        }
+      }
+    })();
+
+    inflightStoredZipPlans.set(cacheKey, inflightEntry);
+    return inflightEntry.promise;
+  }
+
+  function hasTargetedEntriesInDir(dirPath) {
+    if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0) return false;
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const rel = path.relative(ROOT, path.resolve(dirPath)).replace(/\\/g, '/');
+    if (!rel) return true;
+    const prefix = `${rel}/`;
+    for (const key of stateStore.targetedFiles.keys()) {
+      if (key === rel || key.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -470,7 +577,6 @@ function createFilesRouter(options) {
         size: file.size,
         mimetype: file.mimetype,
         path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        fullPath: file.path,
         uploadedAt: Date.now(),
         targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
       };
@@ -482,7 +588,8 @@ function createFilesRouter(options) {
     invalidateCache(uploadedFiles.map((f) => f.folder).filter(Boolean));
 
     // Broadcast WebSocket notification only to targeted recipients (or everyone if untargeted)
-    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device');
+    const senderDeviceId = getClientDeviceId(req);
+    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device', senderDeviceId);
 
     res.json({
       success: true,
@@ -553,6 +660,43 @@ function createFilesRouter(options) {
     const recent = pruneNewTransferTimestamps(clientIp, now);
     recent.push(now);
     newTransferTimestampsByIp.set(clientIp, recent);
+  }
+
+  function getTransferOwner(req) {
+    const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+    const isHost = isHostRequest(req);
+    const ownerIp = (isHost && isLoopbackAddress(clientIp)) ? 'loopback' : clientIp;
+    const deviceId = getClientDeviceId(req) || null;
+    const verifiedSession = extractVerifiedSession(req);
+    const sessionId = (verifiedSession && isCurrentSession(verifiedSession) && typeof verifiedSession.sessionId === 'string')
+      ? verifiedSession.sessionId
+      : null;
+    return {
+      clientIp,
+      ownerIp,
+      isHost,
+      deviceId,
+      sessionId,
+    };
+  }
+
+  function isTransferOwner(record, req) {
+    if (!record) return false;
+    const caller = getTransferOwner(req);
+    if (Boolean(record.isHost) !== caller.isHost) {
+      return false;
+    }
+    const recordOwnerIp = record.ownerIp || ((record.isHost && isLoopbackAddress(record.clientIp)) ? 'loopback' : record.clientIp);
+    if (recordOwnerIp !== caller.ownerIp) {
+      return false;
+    }
+    if ((record.deviceId || null) !== caller.deviceId) {
+      return false;
+    }
+    if ((record.sessionId || null) !== caller.sessionId) {
+      return false;
+    }
+    return true;
   }
 
   setInterval(() => {
@@ -678,6 +822,9 @@ function createFilesRouter(options) {
 
     let transfer = activeTransfers.get(safeFileId);
     if (transfer) {
+      if (!isTransferOwner(transfer, req)) {
+        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
       validateTransferMatch(transfer, meta);
       if (!transfer.targetedMeta) {
         transfer.targetedMeta = parseTargetedOptions(req.body);
@@ -691,6 +838,9 @@ function createFilesRouter(options) {
     const pendingInit = inflightTransferInits.get(safeFileId);
     if (pendingInit) {
       transfer = await pendingInit.promise;
+      if (!isTransferOwner(transfer, req)) {
+        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
       validateTransferMatch(transfer, meta);
       if (!transfer.targetedMeta) {
         transfer.targetedMeta = parseTargetedOptions(req.body);
@@ -703,6 +853,9 @@ function createFilesRouter(options) {
 
     const completed = completedTransfers.get(safeFileId);
     if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
       if (
         completed.filename !== filename ||
         completed.totalChunks !== tChunks ||
@@ -715,7 +868,8 @@ function createFilesRouter(options) {
       return { transfer: null, completed };
     }
 
-    const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+    const owner = getTransferOwner(req);
+    const clientIp = owner.clientIp;
     const now = Date.now();
     if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
       throw createHttpError(429, 'Too many concurrent parallel uploads from this device. Please wait for active uploads to finish.');
@@ -740,6 +894,9 @@ function createFilesRouter(options) {
 
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFinalPath.startsWith(ROOT + path.sep)) {
         throw createHttpError(403, 'Access denied: Path traversal detected');
+      }
+      if (hasHiddenPathSegment(cleanRel) || hasHiddenPathSegment(rel)) {
+        throw createHttpError(403, 'Access denied: hidden dot-prefixed paths are not allowed');
       }
 
       const targetDir = path.dirname(resolvedFinalPath);
@@ -794,6 +951,10 @@ function createFilesRouter(options) {
 
       const created = {
         clientIp,
+        ownerIp: owner.ownerIp,
+        isHost: owner.isHost,
+        deviceId: owner.deviceId,
+        sessionId: owner.sessionId,
         targetDir,
         baseName,
         partPath,
@@ -805,6 +966,7 @@ function createFilesRouter(options) {
         relativePath: cleanRel,
         requestedRelativePath,
         sender,
+        senderDeviceId: getClientDeviceId(req),
         fileSize: declaredSize,
         expectedSize: declaredSize,
         expectedSha256,
@@ -1181,6 +1343,9 @@ function createFilesRouter(options) {
         if (!transfer.expectedSha256 && req.body && req.body.expectedSha256) {
           transfer.expectedSha256 = String(req.body.expectedSha256).trim();
         }
+        if (!transfer.senderDeviceId) {
+          transfer.senderDeviceId = getClientDeviceId(req);
+        }
       } else {
         meta = parseChunkMetadata(req.body);
         if (!Number.isSafeInteger(meta.position + req.file.size)) {
@@ -1310,15 +1475,19 @@ function createFilesRouter(options) {
           size: stats.size,
           mimetype: req.file.mimetype || 'application/octet-stream',
           path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-          fullPath: finalDest,
           uploadedAt: Date.now(),
           targeted: Boolean(transfer.targetedMeta && transfer.targetedMeta.recipientIds.length > 0),
         };
 
         invalidateCache(topFolder ? [topFolder] : []);
-        broadcastFilesUploaded([fileInfo], transfer.sender);
+        broadcastFilesUploaded([fileInfo], transfer.sender, transfer.senderDeviceId || getClientDeviceId(req));
 
         completedTransfers.set(safeFileId, {
+          clientIp: transfer.clientIp,
+          ownerIp: transfer.ownerIp,
+          isHost: transfer.isHost,
+          deviceId: transfer.deviceId,
+          sessionId: transfer.sessionId,
           filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
           relativePath: transfer.requestedRelativePath, fileSize: transfer.fileSize, file: fileInfo, completedAt: Date.now(),
         });
@@ -1345,7 +1514,7 @@ function createFilesRouter(options) {
       }
       const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
       const failedTransfer = activeTransfers.get(failedId);
-      if (failedTransfer?.finalizing) {
+      if (failedTransfer?.finalizing && isTransferOwner(failedTransfer, req)) {
         activeTransfers.delete(failedId);
         await fs.promises.unlink(failedTransfer.partPath).catch(() => {});
       }
@@ -1386,7 +1555,6 @@ function createFilesRouter(options) {
         size: req.file.size,
         mimetype: req.file.mimetype || 'image/jpeg',
         path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-        fullPath: req.file.path,
         uploadedAt: Date.now(),
         isSnap: true,
         note: req.body.note || '',
@@ -1402,7 +1570,7 @@ function createFilesRouter(options) {
       const snapRelFromUploads = req.file.path ? path.relative(UPLOADS_DIR, req.file.path).replace(/\\/g, '/') : '';
       const snapTopFolder = getTopFolderFromRelativePath(snapRelFromUploads, false);
       invalidateCache(snapTopFolder ? [snapTopFolder] : []);
-      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera');
+      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera', getClientDeviceId(req));
 
       res.json({ success: true, file: fileInfo });
     } catch (err) {
@@ -1432,20 +1600,26 @@ function createFilesRouter(options) {
         try {
           const stats = await fs.promises.lstat(fullPath);
           if (stats.isDirectory()) {
-            const { permitted, excludedCount } = (isHost || !hasTargeted)
+            const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
+            const { permitted, excludedCount } = (isHost || !hasTargeted || !hasTargetedEntriesInDir(fullPath))
               ? { permitted: [], excludedCount: 0 }
-              : collectPermittedArchiveEntries(fullPath, req);
+              : await collectPermittedArchiveEntriesAsync(fullPath, req, dirStats.entries);
 
-            if (!isHost && excludedCount > 0 && permitted.length === 0) {
+            const isFiltered = !isHost && excludedCount > 0;
+            if (isFiltered && permitted.length === 0) {
               return;
             }
 
-            const dirStats = await getDirectoryStatsAsync(fullPath, stats.mtimeMs);
+            const fileCount = isFiltered ? permitted.length : dirStats.count;
+            const size = isFiltered
+              ? permitted.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0)
+              : dirStats.totalBytes;
+
             files.push({
               name: item,
               isDirectory: true,
-              fileCount: !isHost && excludedCount > 0 ? permitted.length : dirStats.count,
-              size: dirStats.totalBytes,
+              fileCount,
+              size,
               modifiedAt: stats.mtimeMs,
               path: `/api/download-folder/${encodeURIComponent(item)}`,
             });
@@ -1519,15 +1693,27 @@ function createFilesRouter(options) {
     }
   });
 
-  async function handleServeFile(req, res, { inlineSafe = false } = {}) {
+  async function handleServeFile(req, res, { inlineSafe = false, targetRelPath = null, skipTargetedCheck = false, cacheControl = null, onConsumeDownload = null } = {}) {
     try {
-      const reqPath = decodeURIComponent(req.params[0] || '');
+      let reqPath;
+      if (typeof targetRelPath === 'string') {
+        reqPath = targetRelPath;
+      } else {
+        try {
+          reqPath = decodeURIComponent(req.params[0] || '');
+        } catch {
+          return res.status(400).json({ error: 'Invalid path encoding' });
+        }
+      }
       const ROOT = path.resolve(UPLOADS_DIR);
       const cleanPath = path.normalize(reqPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
       const filePath = path.resolve(ROOT, cleanPath);
       const rel = path.relative(ROOT, filePath);
 
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !filePath.startsWith(ROOT + path.sep)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      if (hasHiddenPathSegment(rel)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
       if (!isSafeVaultPath(ROOT, filePath)) {
@@ -1547,7 +1733,7 @@ function createFilesRouter(options) {
 
       const filename = path.basename(filePath);
       const relFromUploads = rel.replace(/\\/g, '/');
-      const access = isClientPermittedForFile(req, relFromUploads);
+      const access = skipTargetedCheck ? { permitted: true } : isClientPermittedForFile(req, relFromUploads);
       if (!access.permitted) {
         return res.status(403).json({ error: access.reason || 'Forbidden' });
       }
@@ -1567,22 +1753,33 @@ function createFilesRouter(options) {
           res.setHeader('Content-Range', `bytes */${fileSize}`);
           return res.status(416).json({ error: 'Invalid Range header' });
         }
+        if (fileSize === 0) {
+          res.setHeader('Content-Range', 'bytes */0');
+          return res.status(416).json({ error: 'Range Not Satisfiable' });
+        }
         rangeStart = parseInt(match[1], 10);
-        rangeEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
-        if (rangeStart >= fileSize || rangeEnd >= fileSize || rangeStart > rangeEnd) {
+        const parsedEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
+        rangeEnd = Math.min(parsedEnd, fileSize - 1);
+        if (rangeStart >= fileSize || rangeStart > rangeEnd) {
           res.setHeader('Content-Range', `bytes */${fileSize}`);
           return res.status(416).json({ error: 'Range Not Satisfiable' });
         }
       }
 
-      // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
-      if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, rangeHeader ? { start: rangeStart, end: rangeEnd } : null)) {
+      const parsedRange = rangeHeader ? { start: rangeStart, end: rangeEnd } : null;
+      if (typeof onConsumeDownload === 'function') {
+        const allowed = onConsumeDownload(req, parsedRange);
+        if (allowed === false) {
+          return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
+        }
+      } else if (req.method !== 'HEAD' && !consumeTargetedDownload(req, access, parsedRange)) {
+        // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
         return res.status(403).json({ error: 'File download limit reached' });
       }
 
       res.socket?.setNoDelay?.(true);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
+      res.setHeader('Cache-Control', cacheControl || 'private, max-age=86400, no-transform');
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
@@ -1715,113 +1912,298 @@ function createFilesRouter(options) {
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
-  async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false) {
-    const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-    const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-    let { permitted, excludedCount } = (isHost || !hasTargeted)
-      ? { permitted: null, excludedCount: 0 }
-      : collectPermittedArchiveEntries(dirPath, req);
+  async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false, zipOptions = {}) {
+    try {
+      const {
+        explicitEntries = null,
+        prefixArchiveEntries = undefined,
+        storeOnly = false,
+        skipTargetedCheck = false,
+        cacheControl = null,
+        onConsumeDownload = null,
+      } = zipOptions || {};
+      const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+      const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
+      const hasExplicitEntries = Array.isArray(explicitEntries);
+      const shouldPrefixEntries = typeof prefixArchiveEntries === 'boolean'
+        ? prefixArchiveEntries
+        : enforceNonEmpty;
+      const forceStoreOnly = Boolean(storeOnly);
 
-    let rangeInfo = null;
-    const rawRangeHeader = req.headers && req.headers.range;
-    if (typeof rawRangeHeader === 'string') {
-      const rm = /bytes=(\d+)-(\d*)/.exec(rawRangeHeader);
-      if (rm) {
-        rangeInfo = {
-          start: parseInt(rm[1], 10),
-          end: rm[2] ? parseInt(rm[2], 10) : Number.MAX_SAFE_INTEGER,
-        };
-      }
-    }
+      let { permitted, excludedCount } = hasExplicitEntries
+        ? { permitted: [...explicitEntries], excludedCount: 0 }
+        : (skipTargetedCheck || isHost || !hasTargeted || !hasTargetedEntriesInDir(dirPath))
+          ? { permitted: null, excludedCount: 0 }
+          : await collectPermittedArchiveEntriesAsync(dirPath, req);
 
-    if (permitted !== null && req.method !== 'HEAD') {
-      permitted = permitted.filter((entry) => {
-        const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
-        if (!allowed) excludedCount++;
-        return allowed;
-      });
-    }
-
-    if (enforceNonEmpty && !isHost && excludedCount > 0 && permitted.length === 0) {
-      return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
-    }
-
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`
-    );
-    res.setHeader('Cache-Control', 'private, max-age=86400, no-transform');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-
-    // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
-    // HEAD size probes (unless ?compress=1), and large (>64MB) folders so 1GB+ downloads never stall on single-core deflate.
-    // Small folders (<=64MB) on remote LAN/Mobile default to selective lossless DEFLATE unless compress=0.
-    if (HAS_NATIVE_CRC32) {
-      try {
-        let zipEntries;
-        if (permitted !== null) {
-          zipEntries = [];
-          for (const entry of permitted) {
-            zipEntries.push({
-              fullPath: entry.fullPath,
-              archiveName: enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
-              size: entry.size,
-              mtimeMs: entry.mtimeMs,
-            });
-          }
-        } else {
-          zipEntries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
+      let rangeInfo = null;
+      const rawRangeHeader = req.headers && req.headers.range;
+      if (typeof rawRangeHeader === 'string') {
+        const rm = /bytes=(\d+)-(\d*)/.exec(rawRangeHeader);
+        if (rm) {
+          rangeInfo = {
+            start: parseInt(rm[1], 10),
+            end: rm[2] ? parseInt(rm[2], 10) : Number.MAX_SAFE_INTEGER,
+          };
         }
+      }
 
-        const totalRawBytes = zipEntries.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0);
+      if (typeof onConsumeDownload === 'function') {
+        const allowed = onConsumeDownload(req, rangeInfo);
+        if (allowed === false) {
+          return res.status(410).json({ error: 'This single-use share link has already been downloaded', status: 'exhausted' });
+        }
+      } else if (permitted !== null && req.method !== 'HEAD') {
+        permitted = permitted.filter((entry) => {
+          const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
+          if (!allowed) excludedCount++;
+          return allowed;
+        });
+      }
+
+      if (enforceNonEmpty && !skipTargetedCheck && !isHost && excludedCount > 0 && permitted.length === 0) {
+        return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
+      }
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${encodeURIComponent(downloadFilename)}.zip"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}.zip`
+      );
+      res.setHeader('Cache-Control', cacheControl || 'private, max-age=86400, no-transform');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      // Fast path: use STORED ZIP with exact Content-Length & 206 byte ranges for Range probes,
+      // HEAD size probes (unless ?compress=1), and large (>64MB) folders so 1GB+ downloads never stall on single-core deflate.
+      // Small folders (<=64MB) on remote LAN/Mobile default to selective lossless DEFLATE unless compress=0.
+      if (HAS_NATIVE_CRC32) {
+        const prefixDir = shouldPrefixEntries ? downloadFilename : '';
         const LARGE_FOLDER_STORED_THRESHOLD = 64 * 1024 * 1024;
         const remoteIp = getNormalizedRemoteAddress(req);
         const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
         const compressParam = req.query && req.query.compress;
         const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
-        const useCompression = !hasRange && (
-          compressParam === '1' ||
-          (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
-        );
-
-        if (useCompression) {
+        if (permitted !== null) {
+          const zipEntries = [];
+          let totalRawBytes = 0;
+          for (const entry of permitted) {
+            const sizeNum = Number(entry.size) || 0;
+            totalRawBytes += sizeNum;
+            zipEntries.push({
+              fullPath: entry.fullPath,
+              archiveName: shouldPrefixEntries ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
+              size: entry.size,
+              mtimeMs: entry.mtimeMs,
+            });
+          }
+          const useCompression = !forceStoreOnly && !hasRange && (
+            compressParam === '1' ||
+            (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
+          );
+          if (useCompression) {
+            await streamCompressedZipResponse(zipEntries, req, res);
+          } else {
+            const clientId = getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+            const permHash = crypto.createHash('sha256');
+            permHash.update(clientId);
+            for (const e of zipEntries) {
+              permHash.update('\0');
+              permHash.update(e.archiveName);
+              permHash.update(':');
+              permHash.update(String(e.size));
+              permHash.update(':');
+              permHash.update(String(e.mtimeMs || 0));
+            }
+            const permissionScope = `peer:${permHash.digest('hex')}`;
+            const { zipPlan } = await getOrBuildStoredZipPlan({
+              dirPath,
+              prefixDir,
+              permissionScope,
+              entries: zipEntries,
+            });
+            await streamStoredZipResponse(zipPlan, req, res);
+          }
+        } else if (!hasRange && compressParam === '1') {
+          const zipEntries = await collectArchiveEntriesAsync(dirPath, prefixDir);
           await streamCompressedZipResponse(zipEntries, req, res);
         } else {
-          await streamStoredZipResponse(zipEntries, req, res);
+          const { zipPlan, totalRawBytes } = await getOrBuildStoredZipPlan({
+            dirPath,
+            prefixDir,
+            permissionScope: 'all',
+          });
+          const useCompression = !forceStoreOnly && !hasRange && (
+            compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD'
+          );
+          if (useCompression) {
+            const zipEntries = zipPlan.plan.map((item) => ({
+              fullPath: item.fullPath,
+              archiveName: item.nameBuf.toString('utf8'),
+              size: item.sizeNum,
+              mtimeMs: item.mtimeMs,
+            }));
+            await streamCompressedZipResponse(zipEntries, req, res);
+          } else {
+            await streamStoredZipResponse(zipPlan, req, res);
+          }
         }
-      } catch (err) {
-        if (!res.headersSent) {
-          res.status(500).json({ error: err?.message || 'Failed to stream archive' });
-        } else if (!res.destroyed) {
-          res.destroy();
+        return;
+      }
+
+      const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
+      archive.on('error', (err) => {
+        if (!res.headersSent) res.status(500).send({ error: err.message });
+      });
+      archive.pipe(res);
+
+      if (permitted !== null) {
+        for (const entry of permitted) {
+          const entryName = shouldPrefixEntries ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
+          archive.file(entry.fullPath, { name: entryName });
         }
+      } else {
+        const entries = await collectArchiveEntriesAsync(dirPath, shouldPrefixEntries ? downloadFilename : '');
+        for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
       }
-      return;
-    }
 
-    const archive = new ZipArchive({ store: true, highWaterMark: 4 * 1024 * 1024 });
-    archive.on('error', (err) => {
-      if (!res.headersSent) res.status(500).send({ error: err.message });
-    });
-    archive.pipe(res);
-
-    if (permitted !== null) {
-      for (const entry of permitted) {
-        const entryName = enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
-        archive.file(entry.fullPath, { name: entryName });
+      archive.finalize();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({ error: err?.message || 'Failed to stream archive' });
+      } else if (!res.destroyed) {
+        res.destroy();
       }
-    } else {
-      const entries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
-      for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
     }
-
-    archive.finalize();
   }
+
+  const maxBatchZipPaths = resolvePositiveInt(
+    options.maxBatchZipPaths,
+    'AIRBRIDGE_MAX_BATCH_ZIP_PATHS',
+    DEFAULT_MAX_BATCH_ZIP_PATHS
+  );
+
+  // Download a filtered batch of specific relative vault paths as a single store-only ZIP archive
+  router.post('/download-batch-zip', async (req, res) => {
+    try {
+      const rawPaths = req.body && req.body.paths;
+      if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+        return res.status(400).json({ error: 'paths must be a non-empty array' });
+      }
+      if (rawPaths.length > maxBatchZipPaths) {
+        return res.status(400).json({ error: `Batch archive request exceeds maximum of ${maxBatchZipPaths} files` });
+      }
+
+      const ROOT = path.resolve(UPLOADS_DIR);
+      const seenPaths = new Set();
+      const explicitEntries = [];
+
+      for (const rawPath of rawPaths) {
+        if (typeof rawPath !== 'string' || !rawPath.trim()) {
+          return res.status(400).json({ error: 'Each requested path must be a non-empty string' });
+        }
+
+        const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
+        const segments = normalizedRaw.split('/');
+        if (
+          normalizedRaw.includes('\0') ||
+          normalizedRaw.startsWith('/') ||
+          /^[a-zA-Z]:/.test(normalizedRaw) ||
+          segments.some((seg) => seg === '..')
+        ) {
+          return res.status(403).json({ error: 'Access denied: Invalid file path' });
+        }
+
+        const resolvedPath = path.resolve(ROOT, normalizedRaw);
+        const relFromVault = path.relative(ROOT, resolvedPath).replace(/\\/g, '/');
+        if (!relFromVault || relFromVault.startsWith('..') || path.isAbsolute(relFromVault) || !resolvedPath.startsWith(ROOT + path.sep)) {
+          return res.status(403).json({ error: 'Access denied: Path traversal detected' });
+        }
+
+        if (!isSafeVaultPath(ROOT, resolvedPath)) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Batch ZIP path blocked: ${relFromVault.slice(0, 80)}`,
+          });
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+
+        const access = isClientPermittedForFile(req, relFromVault);
+        if (!access.permitted) {
+          return res.status(403).json({ error: access.reason || 'Forbidden' });
+        }
+
+        if (seenPaths.has(relFromVault)) continue;
+        seenPaths.add(relFromVault);
+
+        let st;
+        try {
+          st = await fs.promises.lstat(resolvedPath);
+        } catch (err) {
+          if (err && err.code === 'ENOENT') continue;
+          throw err;
+        }
+
+        if (st.isSymbolicLink()) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Batch ZIP symlink blocked: ${relFromVault.slice(0, 80)}`,
+          });
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+        if (!st.isFile()) {
+          return res.status(400).json({ error: `Requested path is not a file: ${relFromVault}` });
+        }
+
+        explicitEntries.push({
+          fullPath: resolvedPath,
+          archiveName: relFromVault,
+          relFromUploads: relFromVault,
+          filename: path.basename(resolvedPath),
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          access,
+        });
+      }
+
+      if (explicitEntries.length === 0) {
+        return res.status(404).json({ error: 'None of the requested files were found' });
+      }
+
+      const requestedName = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
+      const withoutZipExt = requestedName.toLowerCase().endsWith('.zip')
+        ? requestedName.slice(0, -4)
+        : requestedName;
+      const sanitizedName = withoutZipExt.replace(/[^a-zA-Z0-9._-]/g, '_');
+      let startIdx = 0;
+      let endIdx = sanitizedName.length;
+      while (startIdx < endIdx && sanitizedName.charCodeAt(startIdx) === 95) startIdx += 1;
+      while (endIdx > startIdx && sanitizedName.charCodeAt(endIdx - 1) === 95) endIdx -= 1;
+      const cleanedName = sanitizedName.slice(startIdx, endIdx).slice(0, 120);
+      const downloadFilename = cleanedName || `AirBridge_Drop_${Date.now()}`;
+
+      return streamZipFiltered(req, res, UPLOADS_DIR, downloadFilename, true, {
+        explicitEntries,
+        prefixArchiveEntries: false,
+        storeOnly: true,
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        return res.status(500).json({ error: err?.message || 'Failed to create batch archive' });
+      }
+      if (!res.destroyed) {
+        res.destroy();
+      }
+    }
+  });
 
   // Download folder as ZIP (filters targeted files per recipient)
   router.get(/^\/download-folder\/(.*)/, (req, res) => {
-    const folderRelPath = decodeURIComponent(req.params[0] || '');
+    let folderRelPath;
+    try {
+      folderRelPath = decodeURIComponent(req.params[0] || '');
+    } catch {
+      return res.status(400).json({ error: 'Invalid path encoding' });
+    }
     const ROOT = path.resolve(UPLOADS_DIR);
     const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
     const folderPath = path.resolve(ROOT, cleanRel);
@@ -1829,6 +2211,9 @@ function createFilesRouter(options) {
 
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid folder path' });
+    }
+    if (hasHiddenPathSegment(rel)) {
+      return res.status(403).json({ error: 'Forbidden' });
     }
     if (!isSafeVaultPath(ROOT, folderPath)) {
       recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Folder download blocked: ${cleanRel.slice(0, 80)}` });
@@ -1871,9 +2256,9 @@ function createFilesRouter(options) {
       const ROOT = path.resolve(UPLOADS_DIR);
       const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-      const entries = (isHost || !hasTargeted)
+      const entries = (isHost || !hasTargeted || !hasTargetedEntriesInDir(dirPath))
         ? await collectArchiveEntriesAsync(dirPath, '')
-        : collectPermittedArchiveEntries(dirPath, req).permitted;
+        : (await collectPermittedArchiveEntriesAsync(dirPath, req)).permitted;
 
       if (enforceNonEmpty && !isHost && hasTargeted && entries.length === 0) {
         return res.status(403).json({ error: 'All files in this folder are targeted to specific recipients or expired' });
@@ -1900,7 +2285,12 @@ function createFilesRouter(options) {
   }
 
   router.get(/^\/folder-manifest\/(.*)/, (req, res) => {
-    const folderRelPath = decodeURIComponent(req.params[0] || '');
+    let folderRelPath;
+    try {
+      folderRelPath = decodeURIComponent(req.params[0] || '');
+    } catch {
+      return res.status(400).json({ error: 'Invalid path encoding' });
+    }
     const ROOT = path.resolve(UPLOADS_DIR);
     const cleanRel = path.normalize(folderRelPath).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
     const folderPath = path.resolve(ROOT, cleanRel);
@@ -1908,6 +2298,9 @@ function createFilesRouter(options) {
 
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !folderPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid folder path' });
+    }
+    if (hasHiddenPathSegment(rel)) {
+      return res.status(403).json({ error: 'Forbidden' });
     }
     if (!isSafeVaultPath(ROOT, folderPath)) {
       recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Folder manifest blocked: ${cleanRel.slice(0, 80)}` });
@@ -1943,6 +2336,9 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
       throw new Error('Access denied: cannot delete outside root uploads folder');
     }
+    if (hasHiddenPathSegment(rel)) {
+      throw new Error('Access denied: hidden dot-prefixed paths are not allowed');
+    }
     if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
       recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
       throw new Error('Access denied: symbolic links are not allowed');
@@ -1972,7 +2368,11 @@ function createFilesRouter(options) {
       const raw = req.params.filename;
       filename = Array.isArray(raw) ? raw.join('/') : raw;
     } else if (req.params && req.params[0]) {
-      filename = decodeURIComponent(req.params[0]);
+      try {
+        filename = decodeURIComponent(req.params[0]);
+      } catch {
+        return res.status(400).json({ error: 'Invalid path encoding' });
+      }
     }
 
     if (!filename || typeof filename !== 'string') {
@@ -1980,6 +2380,9 @@ function createFilesRouter(options) {
     }
 
     const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(filename);
+    if (hasHiddenPathSegment(rel)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
 
     const canDeleteTarget = async () => {
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
@@ -2009,6 +2412,7 @@ function createFilesRouter(options) {
       const { deleted, topFolder } = await deleteFileOrDirectory(filename);
       if (deleted) {
         invalidateCache(topFolder ? [topFolder] : []);
+        invalidateShareLinksForPath(relFromUploads);
         if (stateStore.removeTargetedFile) {
           stateStore.removeTargetedFile(relFromUploads);
           stateStore.save();
@@ -2028,15 +2432,32 @@ function createFilesRouter(options) {
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
       return res.status(400).json({ error: 'Array of filenames is required' });
     }
+    if (rawFiles.length > MAX_BULK_DELETE_FILES) {
+      return res.status(400).json({
+        error: `Cannot delete more than ${MAX_BULK_DELETE_FILES} items per request`,
+      });
+    }
+
+    const uniqueFiles = [];
+    const seenFiles = new Set();
+    for (const name of rawFiles) {
+      if (typeof name !== 'string') continue;
+      const safeName = name.trim();
+      if (!safeName || seenFiles.has(safeName)) continue;
+      seenFiles.add(safeName);
+      uniqueFiles.push(safeName);
+    }
 
     const deleted = [];
     const errors = [];
     const affectedFolders = new Set();
 
-    for (const name of rawFiles) {
-      if (typeof name !== 'string' || !name.trim()) continue;
-      const safeName = name.trim();
+    for (const safeName of uniqueFiles) {
       const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(safeName);
+      if (hasHiddenPathSegment(rel)) {
+        errors.push({ filename: safeName, error: 'Forbidden' });
+        continue;
+      }
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       if (!isHostRequest(req) || isSimulatedPeer) {
         if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
@@ -2072,6 +2493,7 @@ function createFilesRouter(options) {
         const { deleted: ok, topFolder } = await deleteFileOrDirectory(safeName);
         if (ok) {
           deleted.push(safeName);
+          invalidateShareLinksForPath(relFromUploads);
           if (topFolder) {
             affectedFolders.add(topFolder);
           }
@@ -2079,10 +2501,10 @@ function createFilesRouter(options) {
             stateStore.removeTargetedFile(relFromUploads);
           }
         } else {
-          errors.push({ filename: name, error: 'Not found' });
+          errors.push({ filename: safeName, error: 'Not found' });
         }
       } catch (err) {
-        errors.push({ filename: name, error: err.message });
+        errors.push({ filename: safeName, error: err.message });
       }
     }
 
@@ -2158,6 +2580,9 @@ function createFilesRouter(options) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
       return res.status(403).json({ error: 'Access denied: Invalid path' });
     }
+    if (hasHiddenPathSegment(rel)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     if (!isSafeVaultPath(ROOT, targetPath)) {
       recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Reveal path blocked: ${cleanFilename.slice(0, 80)}` });
       return res.status(403).json({ error: 'Forbidden' });
@@ -2175,7 +2600,7 @@ function createFilesRouter(options) {
 
   // Open URL on host browser (host-only)
   router.post('/open-url', (req, res) => {
-    if (!isHostRequest(req)) {
+    if (!isHostRequest(req, true)) {
       return res.status(403).json({ error: 'Only the host machine can open URLs in the host browser' });
     }
 
@@ -2211,7 +2636,22 @@ function createFilesRouter(options) {
     }
   });
 
+  router.serveScopedFile = (req, res, targetRelPath, options = {}) =>
+    handleServeFile(req, res, {
+      ...options,
+      targetRelPath,
+      skipTargetedCheck: true,
+      cacheControl: 'no-store, no-cache, must-revalidate, private',
+    });
+
+  router.streamScopedFolderZip = (req, res, dirPath, downloadFilename, options = {}) =>
+    streamZipFiltered(req, res, dirPath, downloadFilename, true, {
+      ...options,
+      skipTargetedCheck: true,
+      cacheControl: 'no-store, no-cache, must-revalidate, private',
+    });
+
   return router;
 }
 
-module.exports = { createFilesRouter };
+module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES };
