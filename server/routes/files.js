@@ -7,7 +7,7 @@ const { execFile } = require('child_process');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { isSafeVaultPath, isSafeVaultPathAsync } = require('../lib/uploadPaths');
-const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
+const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
 const {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
@@ -523,6 +523,43 @@ function createFilesRouter(options) {
     newTransferTimestampsByIp.set(clientIp, recent);
   }
 
+  function getTransferOwner(req) {
+    const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+    const isHost = isHostRequest(req);
+    const ownerIp = (isHost && isLoopbackAddress(clientIp)) ? 'loopback' : clientIp;
+    const deviceId = getClientDeviceId(req) || null;
+    const verifiedSession = extractVerifiedSession(req);
+    const sessionId = (verifiedSession && isCurrentSession(verifiedSession) && typeof verifiedSession.sessionId === 'string')
+      ? verifiedSession.sessionId
+      : null;
+    return {
+      clientIp,
+      ownerIp,
+      isHost,
+      deviceId,
+      sessionId,
+    };
+  }
+
+  function isTransferOwner(record, req) {
+    if (!record) return false;
+    const caller = getTransferOwner(req);
+    if (Boolean(record.isHost) !== caller.isHost) {
+      return false;
+    }
+    const recordOwnerIp = record.ownerIp || ((record.isHost && isLoopbackAddress(record.clientIp)) ? 'loopback' : record.clientIp);
+    if (recordOwnerIp !== caller.ownerIp) {
+      return false;
+    }
+    if ((record.deviceId || null) !== caller.deviceId) {
+      return false;
+    }
+    if ((record.sessionId || null) !== caller.sessionId) {
+      return false;
+    }
+    return true;
+  }
+
   setInterval(() => {
     const now = Date.now();
     for (const [id, t] of completedTransfers.entries()) {
@@ -618,13 +655,17 @@ function createFilesRouter(options) {
         const completed = completedTransfers.get(safeFileId);
         if (completed) {
           cleanupTempChunk();
+          if (!isTransferOwner(completed, req)) {
+            return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+          }
           if (completed.filename !== String(filename) || completed.totalChunks !== tChunks || completed.chunkSize !== cSize || completed.relativePath !== requestedRelativePath || completed.fileSize !== declaredSize) {
             return res.status(409).json({ error: 'Conflicting upload parameters for completed fileId' });
           }
           return res.json({ success: true, completed: true, file: completed.file });
         }
 
-        const clientIp = getNormalizedRemoteAddress(req) || 'unknown';
+        const owner = getTransferOwner(req);
+        const clientIp = owner.clientIp;
         const now = Date.now();
         if (getActiveTransferCountForIp(clientIp) >= maxActiveTransfersPerIp) {
           cleanupTempChunk();
@@ -700,6 +741,10 @@ function createFilesRouter(options) {
 
         transfer = {
           clientIp,
+          ownerIp: owner.ownerIp,
+          isHost: owner.isHost,
+          deviceId: owner.deviceId,
+          sessionId: owner.sessionId,
           targetDir,
           baseName,
           partPath,
@@ -722,6 +767,10 @@ function createFilesRouter(options) {
         activeTransfers.set(safeFileId, transfer);
         recordNewTransferCreation(clientIp, now);
       } else {
+        if (!isTransferOwner(transfer, req)) {
+          cleanupTempChunk();
+          return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+        }
         if (transfer.filename !== String(filename) || transfer.totalChunks !== tChunks || transfer.chunkSize !== cSize || transfer.requestedRelativePath !== requestedRelativePath || transfer.fileSize !== declaredSize) {
           cleanupTempChunk();
           return res.status(409).json({ error: 'Conflicting upload parameters for active fileId' });
@@ -829,6 +878,11 @@ function createFilesRouter(options) {
         broadcastFilesUploaded([fileInfo], transfer.sender);
 
         completedTransfers.set(safeFileId, {
+          clientIp: transfer.clientIp,
+          ownerIp: transfer.ownerIp,
+          isHost: transfer.isHost,
+          deviceId: transfer.deviceId,
+          sessionId: transfer.sessionId,
           filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
           relativePath: transfer.requestedRelativePath, fileSize: transfer.fileSize, file: fileInfo, completedAt: Date.now(),
         });
@@ -852,7 +906,7 @@ function createFilesRouter(options) {
       cleanupTempChunk();
       const failedId = String(req.body?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
       const failedTransfer = activeTransfers.get(failedId);
-      if (failedTransfer?.finalizing) {
+      if (failedTransfer?.finalizing && isTransferOwner(failedTransfer, req)) {
         activeTransfers.delete(failedId);
         try { fs.unlinkSync(failedTransfer.partPath); } catch (_) {}
       }
