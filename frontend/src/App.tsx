@@ -195,7 +195,7 @@ export const App: React.FC = () => {
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
   const [selectedChatChannel, setSelectedChatChannel] = useState<string>(BROADCAST_CHANNEL_ID);
-  const [chatReadAtByChannel, setChatReadAtByChannel] = useState<Record<string, number>>({});
+  const [chatReadAtByChannel, setChatReadAtByChannel] = useState<Map<string, number>>(() => new Map());
   const [chatReadBaseline] = useState<number>(() => Date.now());
   const [encryptEnabled, setEncryptEnabled] = useState(false);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
@@ -930,11 +930,12 @@ export const App: React.FC = () => {
               onClearTargetDevices={() => setSelectedTargetIds([])}
               onMessagePeer={(peer) => {
                 const now = Date.now();
-                setChatReadAtByChannel((prev) => ({
-                  ...prev,
-                  [selectedChatChannel]: now,
-                  [peer.id]: now,
-                }));
+                setChatReadAtByChannel((prev) => {
+                  const next = new Map(prev);
+                  next.set(selectedChatChannel, now);
+                  next.set(peer.id, now);
+                  return next;
+                });
                 setSelectedChatChannel(peer.id);
                 handleTabChange('chat');
               }}
@@ -1119,11 +1120,12 @@ export const App: React.FC = () => {
               activeChannel={selectedChatChannel}
               onSelectChannel={(channelId) => {
                 const now = Date.now();
-                setChatReadAtByChannel((prev) => ({
-                  ...prev,
-                  [selectedChatChannel]: now,
-                  [channelId]: now,
-                }));
+                setChatReadAtByChannel((prev) => {
+                  const next = new Map(prev);
+                  next.set(selectedChatChannel, now);
+                  next.set(channelId, now);
+                  return next;
+                });
                 setSelectedChatChannel(channelId);
               }}
               chatReadAtByChannel={chatReadAtByChannel}

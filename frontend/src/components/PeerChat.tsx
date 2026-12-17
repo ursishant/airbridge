@@ -31,7 +31,7 @@ interface PeerChatProps {
   onConsumeDraft?: () => void;
   activeChannel?: string;
   onSelectChannel?: (channelId: string) => void;
-  chatReadAtByChannel?: Record<string, number>;
+  chatReadAtByChannel?: ReadonlyMap<string, number>;
   chatReadBaseline?: number;
 }
 
@@ -67,7 +67,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [internalChannel, setInternalChannel] = useState<string>(BROADCAST_CHANNEL_ID);
-  const [localReadAt, setLocalReadAt] = useState<Record<string, number>>({});
+  const [localReadAt, setLocalReadAt] = useState<Map<string, number>>(() => new Map());
   const [localBaseline] = useState<number>(() => Date.now());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -149,7 +149,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [chatMessages, isBroadcast, myDeviceId, selectedPeer]);
 
   const unreadByChannel = useMemo(() => {
-    const counts: Record<string, number> = {};
+    const counts = new Map<string, number>();
     for (const msg of chatMessages) {
       const isMine = msg.fromId
         ? msg.fromId === myDeviceId
@@ -161,9 +161,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           : msg.fromId
         : BROADCAST_CHANNEL_ID;
       if (!channelId || channelId === activeChannel) continue;
-      const cutoff = effectiveReadAt[channelId] ?? effectiveBaseline;
+      const cutoff = effectiveReadAt.get(channelId) ?? effectiveBaseline;
       if (msg.timestamp > cutoff) {
-        counts[channelId] = (counts[channelId] || 0) + 1;
+        counts.set(channelId, (counts.get(channelId) || 0) + 1);
       }
     }
     return counts;
@@ -176,11 +176,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const handleSelectChannel = (channelId: string) => {
     const now = Date.now();
     if (!chatReadAtByChannel) {
-      setLocalReadAt((prev) => ({
-        ...prev,
-        [activeChannel]: now,
-        [channelId]: now,
-      }));
+      setLocalReadAt((prev) => {
+        const next = new Map(prev);
+        next.set(activeChannel, now);
+        next.set(channelId, now);
+        return next;
+      });
     }
     if (onSelectChannel) {
       onSelectChannel(channelId);
@@ -246,7 +247,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     return match ? match[0] : null;
   };
 
-  const broadcastUnread = unreadByChannel[BROADCAST_CHANNEL_ID] || 0;
+  const broadcastUnread = unreadByChannel.get(BROADCAST_CHANNEL_ID) || 0;
   const connectedPeerCount = connectedPeers.length;
 
   return (
@@ -293,7 +294,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
           {channelPeers.map((peer) => {
             const isSelected = !isBroadcast && selectedPeer.id === peer.id;
-            const unreadCount = unreadByChannel[peer.id] || 0;
+            const unreadCount = unreadByChannel.get(peer.id) || 0;
             return (
               <button
                 key={peer.id}
