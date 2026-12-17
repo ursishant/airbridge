@@ -268,7 +268,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             )}
 
             {/* Wi-Fi IP Dropdown if multiple */}
-            {serverInfo && serverInfo.allIps.length > 1 && (
+            {serverInfo && Array.isArray(serverInfo.allIps) && serverInfo.allIps.length > 1 && (
               <div className="mt-3 flex items-center gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 <Wifi className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <span className="shrink-0">Network IP:</span>

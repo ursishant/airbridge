@@ -84,6 +84,7 @@ class StateStore {
       },
       approvedDevices: [], // Array of approved device IDs: ['dev_xxx', ...]
       pendingApprovalRequests: [], // Array of pending requests: [{ id, name, ip, os, requestedAt }]
+      trustedDevices: {}, // Map of ownerDeviceId -> array of trusted sender device IDs
     };
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
@@ -194,6 +195,30 @@ class StateStore {
         }
         break;
       }
+      case 'trusted_device_add': {
+        if (!payload || typeof payload !== 'object') return;
+        const ownerId = typeof payload.ownerId === 'string' ? payload.ownerId.trim() : '';
+        const trustedId = typeof payload.trustedDeviceId === 'string' ? payload.trustedDeviceId.trim() : '';
+        if (!ownerId || !trustedId || ownerId === trustedId) return;
+        if (!this.state.trustedDevices || typeof this.state.trustedDevices !== 'object' || Array.isArray(this.state.trustedDevices)) {
+          this.state.trustedDevices = {};
+        }
+        const current = Array.isArray(this.state.trustedDevices[ownerId]) ? this.state.trustedDevices[ownerId] : [];
+        if (!current.includes(trustedId)) {
+          this.state.trustedDevices[ownerId] = [...current, trustedId].slice(-100);
+        }
+        break;
+      }
+      case 'trusted_device_remove': {
+        if (!payload || typeof payload !== 'object') return;
+        const ownerId = typeof payload.ownerId === 'string' ? payload.ownerId.trim() : '';
+        const trustedId = typeof payload.trustedDeviceId === 'string' ? payload.trustedDeviceId.trim() : '';
+        if (!ownerId || !trustedId) return;
+        if (this.state.trustedDevices && Array.isArray(this.state.trustedDevices[ownerId])) {
+          this.state.trustedDevices[ownerId] = this.state.trustedDevices[ownerId].filter((id) => id !== trustedId);
+        }
+        break;
+      }
       default:
         break;
     }
@@ -287,6 +312,24 @@ class StateStore {
       if (Array.isArray(parsed.clipboardHistory)) this.state.clipboardHistory = parsed.clipboardHistory;
       if (Array.isArray(parsed.knownDevices)) this.state.knownDevices = parsed.knownDevices;
       if (Array.isArray(parsed.approvedDevices)) this.state.approvedDevices = parsed.approvedDevices;
+      if (parsed.trustedDevices && typeof parsed.trustedDevices === 'object' && !Array.isArray(parsed.trustedDevices)) {
+        const sanitizedTrusted = {};
+        for (const [ownerId, list] of Object.entries(parsed.trustedDevices)) {
+          const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+          if (!cleanOwner || !Array.isArray(list)) continue;
+          const cleanList = Array.from(
+            new Set(
+              list
+                .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                .filter((id) => Boolean(id) && id !== cleanOwner)
+            )
+          ).slice(-100);
+          if (cleanList.length > 0) {
+            sanitizedTrusted[cleanOwner] = cleanList;
+          }
+        }
+        this.state.trustedDevices = sanitizedTrusted;
+      }
       if (Array.isArray(parsed.targetedFiles)) {
         this.targetedFiles = new Map();
         for (const entry of parsed.targetedFiles) {
@@ -386,6 +429,35 @@ class StateStore {
     return this.appendMutation('targeted_download', { key: normalizedKey, downloadCount });
   }
 
+  getTrustedDevices(ownerId) {
+    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!cleanOwner) return [];
+    const map = this.state.trustedDevices;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
+    const list = map[cleanOwner];
+    return Array.isArray(list) ? [...list] : [];
+  }
+
+  addTrustedDevice(ownerId, trustedDeviceId) {
+    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    const cleanTrusted = typeof trustedDeviceId === 'string' ? trustedDeviceId.trim() : '';
+    if (!cleanOwner || !cleanTrusted || cleanOwner === cleanTrusted) return Promise.resolve();
+    return this.appendMutation('trusted_device_add', {
+      ownerId: cleanOwner,
+      trustedDeviceId: cleanTrusted,
+    });
+  }
+
+  removeTrustedDevice(ownerId, trustedDeviceId) {
+    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    const cleanTrusted = typeof trustedDeviceId === 'string' ? trustedDeviceId.trim() : '';
+    if (!cleanOwner || !cleanTrusted) return Promise.resolve();
+    return this.appendMutation('trusted_device_remove', {
+      ownerId: cleanOwner,
+      trustedDeviceId: cleanTrusted,
+    });
+  }
+
   _enqueueWalFlush() {
     if (!this._walBatchPromise) {
       this._walBatchPromise = Promise.resolve().then(() => this._drainWalBuffer());
@@ -481,6 +553,10 @@ class StateStore {
       clipboardHistory: Array.isArray(this.state.clipboardHistory) ? this.state.clipboardHistory : [],
       knownDevices: Array.isArray(this.state.knownDevices) ? this.state.knownDevices : [],
       approvedDevices: Array.isArray(this.state.approvedDevices) ? this.state.approvedDevices : [],
+      trustedDevices:
+        this.state.trustedDevices && typeof this.state.trustedDevices === 'object' && !Array.isArray(this.state.trustedDevices)
+          ? this.state.trustedDevices
+          : {},
       targetedFiles: Array.from(this.targetedFiles.entries()),
       officeSecurity: {
         enabled: Boolean(this.state.officeSecurity?.enabled),

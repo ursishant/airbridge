@@ -50,6 +50,13 @@ interface AirDropRadarProps {
   encryptPassphrase?: string;
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
+  waitingOffer?: {
+    offerId: string;
+    fileCount: number;
+    totalBytes: number;
+    recipientCount: number;
+  } | null;
+  onCancelWaitingOffer?: () => void;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -72,6 +79,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   encryptPassphrase = '',
   onToggleEncrypt,
   onChangeEncryptPassphrase,
+  waitingOffer = null,
+  onCancelWaitingOffer,
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
@@ -186,6 +195,47 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }`}
         style={{ border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}` }}
       >
+        {/* Waiting for Recipient Consent Overlay */}
+        <AnimatePresence>
+          {waitingOffer && !isUploading && (
+            <motion.div
+              role="status"
+              aria-live="polite"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 z-10 rounded-2xl flex flex-col items-center justify-center gap-3 px-6 text-center"
+              style={{ background: 'var(--surface)' }}
+              data-testid="waiting-for-consent-overlay"
+            >
+              <div
+                className="w-12 h-12 rounded-2xl flex items-center justify-center border"
+                style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)', color: 'var(--accent)' }}
+              >
+                <Clock className="w-5 h-5 animate-pulse" aria-hidden="true" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Waiting for recipient approval...
+                </p>
+                <p className="text-xs font-mono tabular-nums mt-1" style={{ color: 'var(--text-secondary)' }}>
+                  {waitingOffer.fileCount} {waitingOffer.fileCount === 1 ? 'file' : 'files'} · {formatByteCount(waitingOffer.totalBytes)}
+                  {waitingOffer.recipientCount > 0 ? ` · ${waitingOffer.recipientCount} ${waitingOffer.recipientCount === 1 ? 'device' : 'devices'}` : ''}
+                </p>
+              </div>
+              {onCancelWaitingOffer && (
+                <button
+                  type="button"
+                  onClick={onCancelWaitingOffer}
+                  className="ab-btn ab-btn-ghost h-8 px-4 text-xs mt-1"
+                >
+                  Cancel
+                </button>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Upload Progress Overlay */}
         <AnimatePresence>
           {isUploading && (

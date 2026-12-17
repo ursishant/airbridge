@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
@@ -26,6 +27,9 @@ const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+const DEFAULT_TRANSFER_OFFER_TIMEOUT_MS = 120 * 1000; // 120 seconds
+const ACCEPTED_OFFER_TTL_MS = 15 * 60 * 1000; // 15 minutes for approved upload completion
+const MAX_OFFER_FILES = 10000;
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
@@ -44,7 +48,455 @@ function createFilesRouter(options) {
     isMac,
     isWindows,
     stateStore,
+    getConnectedPeerIds,
+    registerPeerDisconnectHandler,
   } = options;
+
+  const transferOfferTimeoutMs = resolvePositiveInt(
+    options.offerTimeoutMs,
+    'AIRBRIDGE_OFFER_TIMEOUT_MS',
+    DEFAULT_TRANSFER_OFFER_TIMEOUT_MS
+  );
+  const requireTransferConsentAlways =
+    options.requireTransferConsent === true || process.env.AIRBRIDGE_REQUIRE_CONSENT === '1';
+
+  const transferOffers = new Map();
+
+  function normalizeOfferFilePath(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  }
+
+  function buildAcceptedFileMatcher(files, acceptedIndices) {
+    const allowedRelPaths = new Set();
+    const allowedNames = new Set();
+    const indexSet = new Set(acceptedIndices);
+    for (const f of files) {
+      if (!indexSet.has(f.index)) continue;
+      const normRel = normalizeOfferFilePath(f.relativePath || f.name);
+      const normName = normalizeOfferFilePath(f.name);
+      if (normRel) allowedRelPaths.add(normRel);
+      if (normName) allowedNames.add(normName);
+      const base = path.posix.basename(normRel || normName);
+      if (base) allowedNames.add(base);
+    }
+    return (rawRel, origName) => {
+      const normRel = normalizeOfferFilePath(rawRel || '');
+      const normOrig = normalizeOfferFilePath(origName || '');
+      if (normRel && (allowedRelPaths.has(normRel) || allowedNames.has(normRel))) return true;
+      if (normOrig && (allowedRelPaths.has(normOrig) || allowedNames.has(normOrig))) return true;
+      const baseRel = normRel ? path.posix.basename(normRel) : '';
+      if (baseRel && allowedNames.has(baseRel)) return true;
+      return false;
+    };
+  }
+
+  function clearOfferTimer(offer) {
+    if (offer && offer.timer) {
+      clearTimeout(offer.timer);
+      offer.timer = null;
+    }
+  }
+
+  function emitOfferResolved(offer, extra = {}) {
+    if (typeof broadcast !== 'function' || !offer) return;
+    broadcast({
+      type: 'transfer_offer_resolved',
+      offerId: offer.offerId,
+      status: offer.status,
+      senderId: offer.senderId,
+      recipientIds: offer.recipientIds,
+      acceptedIndices: offer.acceptedIndices || [],
+      responderId: offer.acceptedBy || extra.responderId || null,
+      responderName: offer.acceptedByName || extra.responderName || null,
+      reason: offer.reason || extra.reason || null,
+    });
+  }
+
+  function handlePeerDisconnected(disconnectedDeviceId) {
+    if (!disconnectedDeviceId) return;
+    for (const offer of transferOffers.values()) {
+      if (offer.status !== 'pending') continue;
+      if (offer.senderId && offer.senderId === disconnectedDeviceId) {
+        clearOfferTimer(offer);
+        offer.status = 'cancelled';
+        offer.reason = 'sender_disconnected';
+        emitOfferResolved(offer, { reason: 'sender_disconnected' });
+        continue;
+      }
+      if (offer.pendingRecipientIds && offer.pendingRecipientIds.has(disconnectedDeviceId)) {
+        offer.pendingRecipientIds.delete(disconnectedDeviceId);
+        if (offer.pendingRecipientIds.size === 0) {
+          clearOfferTimer(offer);
+          offer.status = 'cancelled';
+          offer.reason = 'recipient_disconnected';
+          emitOfferResolved(offer, { reason: 'recipient_disconnected' });
+        }
+      }
+    }
+  }
+
+  if (typeof registerPeerDisconnectHandler === 'function') {
+    registerPeerDisconnectHandler(handlePeerDisconnected);
+  }
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [id, offer] of transferOffers.entries()) {
+      if (offer.status === 'pending') continue;
+      const ttlEnd = offer.approvedUntil || (offer.createdAt + ACCEPTED_OFFER_TTL_MS);
+      if (now > ttlEnd) {
+        clearOfferTimer(offer);
+        transferOffers.delete(id);
+      }
+    }
+  }, 60000).unref?.();
+
+  function isConsentGatingActiveForRequest(req, senderId) {
+    const explicitOfferId = String(req.headers['x-airbridge-offer-id'] || req.query?.offerId || '').trim();
+    if (explicitOfferId) return true;
+    if (requireTransferConsentAlways) return true;
+    if (typeof getConnectedPeerIds === 'function') {
+      const otherPeers = getConnectedPeerIds(senderId || '');
+      if (otherPeers.length > 0) return true;
+    }
+    return false;
+  }
+
+  function checkTransferConsentMiddleware(req, res, next) {
+    const senderId = getClientDeviceId(req) || '';
+    if (!isConsentGatingActiveForRequest(req, senderId)) {
+      return next();
+    }
+
+    const offerId = String(req.headers['x-airbridge-offer-id'] || req.query?.offerId || '').trim();
+    if (!offerId) {
+      return res.status(403).json({
+        error: 'Transfer consent required: obtain an approved offerId before uploading',
+      });
+    }
+
+    const offer = transferOffers.get(offerId);
+    if (!offer) {
+      return res.status(403).json({ error: 'Invalid or unknown transfer offerId' });
+    }
+
+    if (offer.status !== 'accepted' && offer.status !== 'auto_approved') {
+      return res.status(403).json({
+        error: `Transfer offer is not approved (status: ${offer.status})`,
+      });
+    }
+
+    if (offer.approvedUntil && Date.now() > offer.approvedUntil) {
+      return res.status(403).json({ error: 'Transfer offer approval has expired' });
+    }
+
+    if (offer.senderId && senderId && offer.senderId !== senderId) {
+      return res.status(403).json({ error: 'Transfer offer does not belong to this sender' });
+    }
+
+    const headerFileIndex = req.headers['x-airbridge-offer-file-index'];
+    if (headerFileIndex !== undefined && headerFileIndex !== '') {
+      const idx = Number(headerFileIndex);
+      if (!Number.isInteger(idx) || !Array.isArray(offer.acceptedIndices) || !offer.acceptedIndices.includes(idx)) {
+        return res.status(403).json({ error: 'Forbidden: file index was not accepted in the transfer offer' });
+      }
+    }
+
+    req._approvedOffer = offer;
+    next();
+  }
+
+  // Pre-upload transfer offer endpoint: declares file metadata before streaming bytes
+  router.post('/transfers/offer', checkUploadAllowedMiddleware, (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const senderId = getClientDeviceId(req) || (typeof body.senderId === 'string' ? body.senderId.trim() : '');
+    const senderName = (typeof body.senderName === 'string' && body.senderName.trim().slice(0, 80)) || 'Unknown Device';
+    const rawFiles = Array.isArray(body.files) ? body.files : [];
+
+    if (rawFiles.length === 0) {
+      return res.status(400).json({ error: 'Transfer offer must include at least one file' });
+    }
+    if (rawFiles.length > MAX_OFFER_FILES) {
+      return res.status(400).json({ error: `Transfer offer exceeds maximum of ${MAX_OFFER_FILES} files` });
+    }
+
+    const files = [];
+    let totalSize = 0;
+    for (let i = 0; i < rawFiles.length; i++) {
+      const item = rawFiles[i];
+      if (!item || typeof item !== 'object') {
+        return res.status(400).json({ error: 'Invalid file metadata in transfer offer' });
+      }
+      const name = typeof item.name === 'string' ? item.name.trim().slice(0, 512) : '';
+      const relativePath = typeof item.relativePath === 'string' && item.relativePath.trim()
+        ? item.relativePath.trim().slice(0, 1024)
+        : name;
+      const size = Number(item.size);
+      if (!name || !Number.isFinite(size) || size < 0) {
+        return res.status(400).json({ error: 'Each offered file must include a valid name and non-negative size' });
+      }
+      const index = Number.isInteger(item.index) && item.index >= 0 ? item.index : i;
+      totalSize += size;
+      files.push({
+        index,
+        name,
+        relativePath,
+        size,
+        mimetype: typeof item.mimetype === 'string' ? item.mimetype.slice(0, 128) : 'application/octet-stream',
+      });
+    }
+
+    const requestedRecipients = Array.isArray(body.recipients)
+      ? Array.from(new Set(body.recipients.map((id) => String(id).trim()).filter((id) => Boolean(id) && id !== senderId)))
+      : [];
+    const isTargeted = requestedRecipients.length > 0;
+
+    const connectedPeers = typeof getConnectedPeerIds === 'function' ? getConnectedPeerIds(senderId) : [];
+    const connectedSet = new Set(connectedPeers);
+    const eligibleRecipients = isTargeted
+      ? requestedRecipients.filter((id) => connectedSet.has(id))
+      : connectedPeers;
+
+    if (isTargeted && eligibleRecipients.length === 0) {
+      return res.status(404).json({ error: 'Target recipient is not currently connected' });
+    }
+
+    const offerId = `offer_${crypto.randomBytes(12).toString('hex')}`;
+    const now = Date.now();
+    const allIndices = files.map((f) => f.index);
+
+    // If untargeted and no other peers are connected, auto-approve so solo vault uploads work without hanging
+    if (!isTargeted && eligibleRecipients.length === 0) {
+      const autoOffer = {
+        offerId,
+        senderId,
+        senderName,
+        recipientIds: [],
+        pendingRecipientIds: new Set(),
+        isTargeted: false,
+        files,
+        totalSize,
+        status: 'auto_approved',
+        reason: 'no_other_peers',
+        acceptedIndices: allIndices,
+        acceptedBy: null,
+        acceptedByName: null,
+        createdAt: now,
+        expiresAt: now + transferOfferTimeoutMs,
+        approvedUntil: now + ACCEPTED_OFFER_TTL_MS,
+        timer: null,
+        isFileAccepted: buildAcceptedFileMatcher(files, allIndices),
+      };
+      transferOffers.set(offerId, autoOffer);
+      return res.json({
+        success: true,
+        offerId,
+        status: 'auto_approved',
+        acceptedIndices: allIndices,
+        recipientIds: [],
+        reason: 'no_other_peers',
+      });
+    }
+
+    const expiresAt = now + transferOfferTimeoutMs;
+    const offer = {
+      offerId,
+      senderId,
+      senderName,
+      recipientIds: eligibleRecipients,
+      pendingRecipientIds: new Set(eligibleRecipients),
+      isTargeted,
+      files,
+      totalSize,
+      status: 'pending',
+      reason: null,
+      acceptedIndices: null,
+      acceptedBy: null,
+      acceptedByName: null,
+      createdAt: now,
+      expiresAt,
+      approvedUntil: null,
+      timer: null,
+      isFileAccepted: () => false,
+    };
+
+    offer.timer = setTimeout(() => {
+      if (offer.status !== 'pending') return;
+      offer.timer = null;
+      offer.status = 'expired';
+      offer.reason = 'timeout';
+      emitOfferResolved(offer, { reason: 'timeout' });
+    }, transferOfferTimeoutMs);
+    offer.timer.unref?.();
+
+    transferOffers.set(offerId, offer);
+
+    if (typeof broadcast === 'function') {
+      broadcast({
+        type: 'transfer_offer',
+        offerId,
+        senderId,
+        senderName,
+        recipientIds: eligibleRecipients,
+        isTargeted,
+        files,
+        totalSize,
+        createdAt: now,
+        expiresAt,
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      offerId,
+      status: 'pending',
+      recipientIds: eligibleRecipients,
+      expiresAt,
+    });
+  });
+
+  // Recipient decision endpoint: accept (with selected file indices) or decline an offer
+  router.post('/transfers/offer/:offerId/respond', async (req, res) => {
+    const offerId = String(req.params.offerId || '').trim();
+    const offer = transferOffers.get(offerId);
+    if (!offer) {
+      return res.status(404).json({ error: 'Transfer offer not found' });
+    }
+    if (offer.status !== 'pending') {
+      return res.status(409).json({
+        error: `Transfer offer already resolved (${offer.status})`,
+        status: offer.status,
+      });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const responderId = getClientDeviceId(req) || (typeof body.responderId === 'string' ? body.responderId.trim() : '');
+    const responderName = (typeof body.responderName === 'string' && body.responderName.trim().slice(0, 80)) || 'Recipient';
+
+    if (offer.senderId && responderId && responderId === offer.senderId) {
+      return res.status(403).json({ error: 'Sender cannot approve their own transfer offer' });
+    }
+    if (offer.recipientIds.length > 0 && responderId && !offer.recipientIds.includes(responderId)) {
+      return res.status(403).json({ error: 'Not an eligible recipient for this transfer offer' });
+    }
+
+    const accepted = Boolean(body.accepted);
+    const trustSender = Boolean(body.trustSender);
+
+    if (accepted) {
+      const validIndexSet = new Set(offer.files.map((f) => f.index));
+      let selectedIndices;
+      if (Array.isArray(body.acceptedIndices)) {
+        selectedIndices = Array.from(
+          new Set(body.acceptedIndices.map((idx) => Number(idx)).filter((idx) => Number.isInteger(idx) && validIndexSet.has(idx)))
+        );
+      } else {
+        selectedIndices = offer.files.map((f) => f.index);
+      }
+
+      if (selectedIndices.length === 0) {
+        return res.status(400).json({ error: 'Select at least one file to accept the transfer' });
+      }
+
+      clearOfferTimer(offer);
+      offer.status = 'accepted';
+      offer.acceptedIndices = selectedIndices;
+      offer.acceptedBy = responderId || null;
+      offer.acceptedByName = responderName;
+      offer.approvedUntil = Date.now() + ACCEPTED_OFFER_TTL_MS;
+      offer.isFileAccepted = buildAcceptedFileMatcher(offer.files, selectedIndices);
+
+      let trustedDevices = [];
+      if (trustSender && responderId && offer.senderId && typeof stateStore.addTrustedDevice === 'function') {
+        await stateStore.addTrustedDevice(responderId, offer.senderId);
+        trustedDevices = stateStore.getTrustedDevices(responderId);
+      } else if (responderId && typeof stateStore.getTrustedDevices === 'function') {
+        trustedDevices = stateStore.getTrustedDevices(responderId);
+      }
+
+      emitOfferResolved(offer, { responderId, responderName });
+
+      return res.json({
+        success: true,
+        offerId,
+        status: 'accepted',
+        acceptedIndices: selectedIndices,
+        trustedDevices,
+      });
+    }
+
+    // Declined by this recipient
+    if (responderId && offer.pendingRecipientIds) {
+      offer.pendingRecipientIds.delete(responderId);
+    }
+
+    if (!offer.pendingRecipientIds || offer.pendingRecipientIds.size === 0) {
+      clearOfferTimer(offer);
+      offer.status = 'declined';
+      offer.acceptedBy = responderId || null;
+      offer.acceptedByName = responderName;
+      offer.reason = 'declined_by_recipient';
+      emitOfferResolved(offer, { responderId, responderName, reason: 'declined_by_recipient' });
+    }
+
+    return res.json({
+      success: true,
+      offerId,
+      status: offer.status,
+    });
+  });
+
+  // Sender cancel endpoint for a pending offer
+  router.post('/transfers/offer/:offerId/cancel', (req, res) => {
+    const offerId = String(req.params.offerId || '').trim();
+    const offer = transferOffers.get(offerId);
+    if (!offer) {
+      return res.status(404).json({ error: 'Transfer offer not found' });
+    }
+    const requesterId = getClientDeviceId(req) || '';
+    if (offer.senderId && requesterId && offer.senderId !== requesterId && !isHostRequest(req)) {
+      return res.status(403).json({ error: 'Only the sender can cancel this transfer offer' });
+    }
+    if (offer.status === 'pending') {
+      clearOfferTimer(offer);
+      offer.status = 'cancelled';
+      offer.reason = 'sender_cancelled';
+      emitOfferResolved(offer, { reason: 'sender_cancelled' });
+    }
+    return res.json({ success: true, offerId, status: offer.status });
+  });
+
+  // Trusted devices list endpoints (persisted per recipient device in stateStore)
+  router.get('/transfers/trusted', (req, res) => {
+    const devId = getClientDeviceId(req) || '';
+    const trustedDevices = (devId && typeof stateStore.getTrustedDevices === 'function')
+      ? stateStore.getTrustedDevices(devId)
+      : [];
+    res.json({ trustedDevices });
+  });
+
+  router.post('/transfers/trusted', async (req, res) => {
+    const devId = getClientDeviceId(req) || '';
+    if (!devId) {
+      return res.status(400).json({ error: 'Device ID is required' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const targetDeviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+    const trusted = body.trusted !== false;
+    if (!targetDeviceId || targetDeviceId === devId) {
+      return res.status(400).json({ error: 'Valid target deviceId is required' });
+    }
+    if (trusted && typeof stateStore.addTrustedDevice === 'function') {
+      await stateStore.addTrustedDevice(devId, targetDeviceId);
+    } else if (!trusted && typeof stateStore.removeTrustedDevice === 'function') {
+      await stateStore.removeTrustedDevice(devId, targetDeviceId);
+    }
+    const trustedDevices = typeof stateStore.getTrustedDevices === 'function'
+      ? stateStore.getTrustedDevices(devId)
+      : [];
+    res.json({ success: true, trustedDevices });
+  });
 
   let cachedFilesList = null;
   let lastFilesListTime = 0;
@@ -399,8 +851,8 @@ function createFilesRouter(options) {
     return checkClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGrant);
   }
 
-  // Upload endpoint (supports targeted recipient list and ephemeral limits)
-  router.post('/upload', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, upload.array('files'), (req, res) => {
+  // Upload endpoint (supports targeted recipient list, ephemeral limits, and consent gating)
+  router.post('/upload', checkUploadAllowedMiddleware, checkTransferConsentMiddleware, checkDiskQuotaMiddleware, upload.array('files'), (req, res) => {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
@@ -455,7 +907,12 @@ function createFilesRouter(options) {
     invalidateCache(uploadedFiles.map((f) => f.folder).filter(Boolean));
 
     // Broadcast WebSocket notification only to targeted recipients (or everyone if untargeted)
-    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device');
+    const uploadSenderId = getClientDeviceId(req) || req._approvedOffer?.senderId || '';
+    const uploadOfferId = req._approvedOffer?.offerId || '';
+    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device', {
+      senderId: uploadSenderId,
+      offerId: uploadOfferId,
+    });
 
     res.json({
       success: true,
@@ -539,7 +996,7 @@ function createFilesRouter(options) {
     }
   }, 30000).unref?.();
 
-  router.post('/upload-parallel', checkUploadAllowedMiddleware, checkDiskQuotaMiddleware, chunkUpload.single('chunk'), async (req, res) => {
+  router.post('/upload-parallel', checkUploadAllowedMiddleware, checkTransferConsentMiddleware, checkDiskQuotaMiddleware, chunkUpload.single('chunk'), async (req, res) => {
     const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
     const chunkFileName = path.basename(req.file ? req.file.path : '');
     const safeChunkPath = path.resolve(safeChunksDir, chunkFileName);
@@ -575,6 +1032,13 @@ function createFilesRouter(options) {
       const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
       const declaredSize = fileSize === undefined ? null : Number(fileSize);
       const requestedRelativePath = String(relativePath || filename);
+
+      if (req._approvedOffer && typeof req._approvedOffer.isFileAccepted === 'function') {
+        if (!req._approvedOffer.isFileAccepted(requestedRelativePath, String(filename))) {
+          cleanupTempChunk();
+          return res.status(403).json({ error: 'Forbidden: file was not accepted in the transfer offer' });
+        }
+      }
 
       if (safeFileId.length < 4 || safeFileId.length > 128) {
         cleanupTempChunk();
@@ -711,6 +1175,8 @@ function createFilesRouter(options) {
           relativePath: cleanRel,
           requestedRelativePath,
           sender: sender || 'Unknown Device',
+          senderId: getClientDeviceId(req) || req._approvedOffer?.senderId || '',
+          offerId: req._approvedOffer?.offerId || '',
           fileSize: declaredSize,
           expectedSize: declaredSize,
           expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
@@ -826,7 +1292,10 @@ function createFilesRouter(options) {
         };
 
         invalidateCache(topFolder ? [topFolder] : []);
-        broadcastFilesUploaded([fileInfo], transfer.sender);
+        broadcastFilesUploaded([fileInfo], transfer.sender, {
+          senderId: transfer.senderId,
+          offerId: transfer.offerId,
+        });
 
         completedTransfers.set(safeFileId, {
           filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,

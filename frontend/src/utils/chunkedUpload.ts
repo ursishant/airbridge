@@ -79,6 +79,8 @@ export interface UploadOptions {
   recipients?: string[];
   maxDownloads?: number;
   expiresMinutes?: number;
+  offerId?: string;
+  fileIndices?: number[];
 }
 
 function appendUploadOptions(formData: FormData, options?: UploadOptions) {
@@ -92,6 +94,20 @@ function appendUploadOptions(formData: FormData, options?: UploadOptions) {
   if (options.expiresMinutes && options.expiresMinutes > 0) {
     formData.append('expiresMinutes', String(options.expiresMinutes));
   }
+  if (options.offerId) {
+    formData.append('offerId', options.offerId);
+  }
+}
+
+function getUploadHeaders(options?: UploadOptions, fileIndex?: number): Record<string, string> {
+  const headers = getAuthHeaders();
+  if (options?.offerId) {
+    headers['x-airbridge-offer-id'] = options.offerId;
+  }
+  if (fileIndex !== undefined && Number.isInteger(fileIndex)) {
+    headers['x-airbridge-offer-file-index'] = String(fileIndex);
+  }
+  return headers;
 }
 
 /**
@@ -106,7 +122,8 @@ function uploadOneChunk(
   totalChunks: number,
   chunkSize: number,
   onChunkProgress: (loaded: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  offerFileIndex?: number
 ): Promise<any> {
   const start = chunkIndex * chunkSize;
   const end = Math.min(file.size, start + chunkSize);
@@ -155,7 +172,7 @@ function uploadOneChunk(
       xhr.onerror = () => reject(new Error('Network error during chunk upload'));
       xhr.ontimeout = () => reject(new Error('Chunk upload timed out'));
 
-      Object.entries(getAuthHeaders()).forEach(([key, val]) => {
+      Object.entries(getUploadHeaders(options, offerFileIndex)).forEach(([key, val]) => {
         xhr.setRequestHeader(key, val);
       });
 
@@ -187,7 +204,8 @@ async function uploadSingleFileChunked(
   item: TraversedFile,
   sender: string,
   onChunkProgress: (totalLoadedBytes: number, totalChunks: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  offerFileIndex?: number
 ): Promise<any> {
   const file = item.file;
   const chunkSize = getOptimalChunkSize(file.size);
@@ -215,7 +233,8 @@ async function uploadSingleFileChunked(
           chunkLoaded[idx] = loaded;
           onChunkProgress(loadedBytes, totalChunks);
         },
-        options
+        options,
+        offerFileIndex
       );
       const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
       loadedBytes += thisChunkSize - chunkLoaded[idx];
@@ -281,7 +300,7 @@ function uploadSmallBatch(
     xhr.onerror = () => reject(new Error('Network error during batch upload'));
     xhr.ontimeout = () => reject(new Error('Batch upload timed out'));
 
-    Object.entries(getAuthHeaders()).forEach(([key, val]) => {
+    Object.entries(getUploadHeaders(options)).forEach(([key, val]) => {
       xhr.setRequestHeader(key, val);
     });
 
@@ -348,12 +367,14 @@ export async function uploadFilesSmartly(
   }
 
   // Partition files: large files stream chunked; small files are batched together
-  const largeFiles: TraversedFile[] = [];
+  const largeFiles: Array<{ item: TraversedFile; offerFileIndex?: number }> = [];
   const smallFiles: TraversedFile[] = [];
 
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const offerFileIndex = options?.fileIndices?.[i];
     if (item.file.size >= LARGE_FILE_THRESHOLD) {
-      largeFiles.push(item);
+      largeFiles.push({ item, offerFileIndex });
     } else {
       smallFiles.push(item);
     }
@@ -410,17 +431,17 @@ export async function uploadFilesSmartly(
 
   // 1. Process Large Files with Parallel Chunking (pipeline multiple large files simultaneously)
   if (largeFiles.length > 0) {
-    const largeQueue = largeFiles.map((item) => ({ item }));
+    const largeQueue = [...largeFiles];
     let completedLargeCount = 0;
 
     const largeWorker = async (): Promise<void> => {
       while (largeQueue.length > 0) {
-        const { item } = largeQueue.shift()!;
+        const { item, offerFileIndex } = largeQueue.shift()!;
         const key = `large:${item.relativePath}`;
         try {
           await uploadSingleFileChunked(item, sender, (loadedBytes, totalChunks) => {
             updateProgress(key, Math.min(item.file.size, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1);
-          }, options);
+          }, options, offerFileIndex);
         } catch (err) {
           console.warn(`Failed to upload ${item.file.name}, continuing rest of batch:`, err);
           failedFiles.push(item.relativePath || item.file.name);

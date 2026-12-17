@@ -339,6 +339,27 @@ const upload = multer({
   limits: {
     fieldSize: 100 * 1024 * 1024, // 100 MB limit for text fields/manifests; file size bounded only by free disk space
   },
+  fileFilter: function (req, file, cb) {
+    const approvedOffer = req._approvedOffer;
+    if (!approvedOffer || typeof approvedOffer.isFileAccepted !== 'function') {
+      return cb(null, true);
+    }
+    let rawRel = file.originalname || '';
+    const pathsArray = getCachedUploadPaths(req);
+    if (pathsArray) {
+      if (req._filterFileIndex === undefined) req._filterFileIndex = 0;
+      if (pathsArray[req._filterFileIndex]) {
+        rawRel = pathsArray[req._filterFileIndex];
+      }
+      req._filterFileIndex++;
+    }
+    if (!approvedOffer.isFileAccepted(rawRel, file.originalname)) {
+      const err = new Error('Forbidden: file was not accepted in the transfer offer');
+      err.status = 403;
+      return cb(err, false);
+    }
+    cb(null, true);
+  },
 });
 
 // Configure disk storage for temporary chunk streaming in private app data directory
@@ -485,6 +506,42 @@ function broadcast(message, excludeWs = null) {
     return;
   }
 
+  if (message.type === 'transfer_offer') {
+    const targetIds = Array.isArray(message.recipientIds) ? new Set(message.recipientIds) : null;
+    const senderId = typeof message.senderId === 'string' ? message.senderId : '';
+    const data = JSON.stringify(message);
+    for (const [clientWs, info] of connectedClients.entries()) {
+      if (clientWs === excludeWs || clientWs.readyState !== WebSocket.OPEN) continue;
+      if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+      if (!info || !info.id) continue;
+      if (senderId && info.id === senderId) continue;
+      if (targetIds && targetIds.size > 0 && !targetIds.has(info.id)) continue;
+      clientWs.send(data);
+    }
+    return;
+  }
+
+  if (message.type === 'transfer_offer_resolved') {
+    const targetIds = new Set();
+    if (typeof message.senderId === 'string' && message.senderId) {
+      targetIds.add(message.senderId);
+    }
+    if (Array.isArray(message.recipientIds)) {
+      for (const id of message.recipientIds) {
+        if (typeof id === 'string' && id) targetIds.add(id);
+      }
+    }
+    const data = JSON.stringify(message);
+    for (const [clientWs, info] of connectedClients.entries()) {
+      if (clientWs === excludeWs || clientWs.readyState !== WebSocket.OPEN) continue;
+      if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+      if (!info || !info.id) continue;
+      if (targetIds.size > 0 && !targetIds.has(info.id)) continue;
+      clientWs.send(data);
+    }
+    return;
+  }
+
   const data = JSON.stringify(message);
   wss.clients.forEach((client) => {
     if (client === excludeWs || client.readyState !== WebSocket.OPEN) return;
@@ -498,17 +555,29 @@ function broadcast(message, excludeWs = null) {
 // Coalescing broadcast for file uploads (filters targeted files per recipient)
 let pendingUploadFiles = [];
 let pendingUploadSender = '';
+let pendingUploadSenderId = '';
+let pendingUploadOfferId = '';
 let uploadBroadcastTimer = null;
 
-function broadcastFilesUploaded(files, sender) {
+function broadcastFilesUploaded(files, sender, meta = {}) {
   pendingUploadFiles.push(...files);
   pendingUploadSender = sender || pendingUploadSender || 'Unknown Device';
+  if (meta && typeof meta.senderId === 'string' && meta.senderId) {
+    pendingUploadSenderId = meta.senderId;
+  }
+  if (meta && typeof meta.offerId === 'string' && meta.offerId) {
+    pendingUploadOfferId = meta.offerId;
+  }
   if (!uploadBroadcastTimer) {
     uploadBroadcastTimer = setTimeout(() => {
       const batch = pendingUploadFiles;
       const batchSender = pendingUploadSender;
+      const batchSenderId = pendingUploadSenderId;
+      const batchOfferId = pendingUploadOfferId;
       pendingUploadFiles = [];
       pendingUploadSender = '';
+      pendingUploadSenderId = '';
+      pendingUploadOfferId = '';
       uploadBroadcastTimer = null;
 
       const state = stateStore.getState();
@@ -542,12 +611,49 @@ function broadcastFilesUploaded(files, sender) {
             type: 'files_uploaded',
             files: visibleFiles,
             sender: batchSender,
+            ...(batchSenderId ? { senderId: batchSenderId } : {}),
+            ...(batchOfferId ? { offerId: batchOfferId } : {}),
           }));
         }
       }
     }, 150);
     uploadBroadcastTimer.unref?.();
   }
+}
+
+const peerDisconnectHandlers = new Set();
+
+function registerPeerDisconnectHandler(handler) {
+  if (typeof handler === 'function') {
+    peerDisconnectHandlers.add(handler);
+  }
+}
+
+function notifyPeerDisconnected(deviceId) {
+  if (!deviceId) return;
+  for (const [otherWs, otherInfo] of connectedClients.entries()) {
+    if (otherWs.readyState === WebSocket.OPEN && otherInfo && otherInfo.id === deviceId) {
+      return; // Still has another open tab/connection
+    }
+  }
+  for (const handler of peerDisconnectHandlers) {
+    try {
+      handler(deviceId);
+    } catch (_) {}
+  }
+}
+
+function getConnectedPeerIds(excludeDeviceId = '') {
+  const state = stateStore.getState();
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const peerIds = new Set();
+  for (const [clientWs, info] of connectedClients.entries()) {
+    if (clientWs.readyState !== WebSocket.OPEN || !info || !info.id) continue;
+    if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+    if (excludeDeviceId && info.id === excludeDeviceId) continue;
+    peerIds.add(info.id);
+  }
+  return Array.from(peerIds);
 }
 
 function getUniqueDevices() {
@@ -881,6 +987,9 @@ wss.on('connection', (ws, req) => {
         enabled: Boolean(s.officeSecurity?.enabled),
         pin: (ws.isHost || ws.isAuthenticated) ? s.officeSecurity?.pin : undefined,
       },
+      trustedDevices: typeof stateStore.getTrustedDevices === 'function'
+        ? stateStore.getTrustedDevices(clientId)
+        : [],
     }));
   }
 
@@ -1151,6 +1260,9 @@ wss.on('connection', (ws, req) => {
         unregisterActiveDeviceIp(info.id, targetIp);
       }
     }
+    if (info && info.id) {
+      notifyPeerDisconnected(info.id);
+    }
     broadcastDevicesList();
   });
 });
@@ -1218,6 +1330,9 @@ const heartbeatInterval = setInterval(() => {
         unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
       }
       connectedClients.delete(clientWs);
+      if (info && info.id) {
+        notifyPeerDisconnected(info.id);
+      }
       try { clientWs.terminate(); } catch (e) {}
       continue;
     }
@@ -1282,6 +1397,8 @@ app.use('/api', requireOfficeAuth, createFilesRouter({
   isWindows,
   isLinux,
   stateStore,
+  getConnectedPeerIds,
+  registerPeerDisconnectHandler,
 }));
 
 // Serve frontend in production (static build)

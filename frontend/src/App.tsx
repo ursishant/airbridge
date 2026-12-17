@@ -31,6 +31,7 @@ import { OfficeLockModal } from './components/OfficeLockModal';
 import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettingsModal';
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { IncomingTransferModal } from './components/IncomingTransferModal';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useTheme } from './hooks/useTheme';
@@ -86,6 +87,15 @@ export const App: React.FC = () => {
     sendChatMessage,
     clearChat,
     showToast,
+    quickSaveMode,
+    setQuickSaveMode,
+    trustedDeviceIds,
+    incomingOffers,
+    createTransferOffer,
+    respondToTransferOffer,
+    cancelTransferOffer,
+    waitForOfferResolution,
+    isAcceptedOffer,
   } = useWebSocket({
     onToast: (toast) => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
@@ -165,6 +175,12 @@ export const App: React.FC = () => {
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [waitingOffer, setWaitingOffer] = useState<{
+    offerId: string;
+    fileCount: number;
+    totalBytes: number;
+    recipientCount: number;
+  } | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
@@ -443,13 +459,77 @@ export const App: React.FC = () => {
     }
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-    const hasFolder = uploadBatch.some((item) => item.relativePath.includes('/'));
-    const rootFolder = hasFolder ? uploadBatch[0].relativePath.split('/')[0] : '';
+    const offeredFilesMeta = uploadBatch.map((item, index) => ({
+      index,
+      name: item.file.name,
+      relativePath: item.relativePath || item.file.name,
+      size: item.file.size,
+      mimetype: item.file.type || 'application/octet-stream',
+    }));
+    const offeredTotalBytes = offeredFilesMeta.reduce((sum, f) => sum + (f.size || 0), 0);
+
+    let approvedOfferId: string | undefined;
+    let acceptedIndices: number[] = offeredFilesMeta.map((f) => f.index);
+
+    try {
+      const offerRes = await createTransferOffer(
+        offeredFilesMeta,
+        targetIds.length > 0 ? targetIds : undefined
+      );
+      approvedOfferId = offerRes.offerId;
+
+      if (offerRes.status === 'pending') {
+        setWaitingOffer({
+          offerId: offerRes.offerId,
+          fileCount: offeredFilesMeta.length,
+          totalBytes: offeredTotalBytes,
+          recipientCount: offerRes.recipientIds.length,
+        });
+        const resolution = await waitForOfferResolution(offerRes.offerId, offerRes.expiresAt);
+        setWaitingOffer((curr) => (curr?.offerId === offerRes.offerId ? null : curr));
+
+        if (resolution.status !== 'accepted' && resolution.status !== 'auto_approved') {
+          if (resolution.status === 'declined') {
+            showToast(`${resolution.responderName || 'Recipient'} declined the transfer`, 'warning');
+          } else if (resolution.status === 'expired') {
+            showToast('Transfer offer expired with no response', 'warning');
+          } else if (resolution.reason === 'recipient_disconnected') {
+            showToast('Transfer cancelled: recipient disconnected', 'warning');
+          } else {
+            showToast('Transfer cancelled', 'info');
+          }
+          return;
+        }
+        acceptedIndices = resolution.acceptedIndices;
+      } else if (Array.isArray(offerRes.acceptedIndices)) {
+        acceptedIndices = offerRes.acceptedIndices;
+      }
+    } catch (offerErr: any) {
+      setWaitingOffer(null);
+      showToast(offerErr?.message || 'Could not initiate transfer offer', 'error');
+      return;
+    }
+
+    const acceptedSet = new Set(acceptedIndices);
+    const filteredPairs = uploadBatch
+      .map((item, index) => ({ item, index }))
+      .filter(({ index }) => acceptedSet.has(index));
+
+    if (filteredPairs.length === 0) {
+      showToast('No files were selected for transfer', 'info');
+      return;
+    }
+
+    const finalUploadBatch = filteredPairs.map((p) => p.item);
+    const finalFileIndices = filteredPairs.map((p) => p.index);
+
+    const hasFolder = finalUploadBatch.some((item) => item.relativePath.includes('/'));
+    const rootFolder = hasFolder ? finalUploadBatch[0].relativePath.split('/')[0] : '';
     const label = hasFolder
-      ? `${rootFolder || 'folder'} (${uploadBatch.length.toLocaleString()} files)`
-      : uploadBatch.length === 1
-      ? uploadBatch[0].file.name
-      : `${uploadBatch.length} files`;
+      ? `${rootFolder || 'folder'} (${finalUploadBatch.length.toLocaleString()} files)`
+      : finalUploadBatch.length === 1
+      ? finalUploadBatch[0].file.name
+      : `${finalUploadBatch.length} files`;
 
     const progressTracker = createProgressTracker('upload', label);
     progressTracker.start();
@@ -458,21 +538,24 @@ export const App: React.FC = () => {
     setUploadProgress(5);
     setUploadProgressInfo({
       percent: 5,
-      currentFileName: uploadBatch[0].file.name,
+      currentFileName: finalUploadBatch[0].file.name,
       fileIndex: 1,
-      totalFiles: uploadBatch.length,
+      totalFiles: finalUploadBatch.length,
     });
 
     try {
       const result = await uploadFilesSmartly(
-        uploadBatch,
+        finalUploadBatch,
         deviceName,
         (progressInfo) => {
           setUploadProgress(progressInfo.percent);
           setUploadProgressInfo(progressInfo);
           progressTracker.update(progressInfo.percent);
         },
-        targetIds.length > 0 ? { recipients: targetIds } : undefined
+        {
+          ...(targetIds.length > 0 ? { recipients: targetIds } : {}),
+          ...(approvedOfferId ? { offerId: approvedOfferId, fileIndices: finalFileIndices } : {}),
+        }
       );
 
       setIsUploading(false);
@@ -494,7 +577,7 @@ export const App: React.FC = () => {
           totalBytes: result.totalBytes,
           durationMs: result.durationMs,
           avgSpeedMBs: result.avgSpeedMBs,
-          fileCount: uploadBatch.length,
+          fileCount: finalUploadBatch.length,
         });
         const timingRec: TransferTimingRecord = {
           kind: 'upload',
@@ -505,8 +588,8 @@ export const App: React.FC = () => {
           const next = { ...prev };
           if (hasFolder && rootFolder) {
             next[rootFolder] = timingRec;
-          } else if (uploadBatch.length <= 25) {
-            for (const f of uploadBatch) next[f.file.name] = timingRec;
+          } else if (finalUploadBatch.length <= 25) {
+            for (const f of finalUploadBatch) next[f.file.name] = timingRec;
           }
           return next;
         });
@@ -936,6 +1019,16 @@ export const App: React.FC = () => {
               encryptPassphrase={encryptPassphrase}
               onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
               onChangeEncryptPassphrase={setEncryptPassphrase}
+              waitingOffer={waitingOffer}
+              onCancelWaitingOffer={
+                waitingOffer
+                  ? () => {
+                      const id = waitingOffer.offerId;
+                      setWaitingOffer(null);
+                      void cancelTransferOffer(id);
+                    }
+                  : undefined
+              }
             />
 
             {/* Live Bidirectional Clipboard Strip */}
@@ -1051,6 +1144,11 @@ export const App: React.FC = () => {
                 setTransferTimings((prev) => ({ ...prev, [name]: timing }))
               }
               showToast={showToast}
+              quickSaveMode={quickSaveMode}
+              onChangeQuickSaveMode={setQuickSaveMode}
+              trustedDeviceIds={trustedDeviceIds}
+              myDeviceId={myDeviceId}
+              isAcceptedOffer={isAcceptedOffer}
             />
           </motion.div>
         )}
@@ -1252,6 +1350,21 @@ export const App: React.FC = () => {
           executeUpload(selectedFiles, explicitTargets);
         }}
         onClose={() => setPendingFolderUpload(null)}
+      />
+
+      <IncomingTransferModal
+        offer={incomingOffers[0] || null}
+        isAlreadyTrusted={Boolean(incomingOffers[0]?.senderId && trustedDeviceIds.includes(incomingOffers[0].senderId))}
+        onAccept={async (offerId, acceptedIndices, trustSender) => {
+          const ok = await respondToTransferOffer(offerId, true, acceptedIndices, trustSender);
+          if (!ok) {
+            showToast('Transfer offer is no longer available', 'warning');
+          }
+        }}
+        onDecline={async (offerId) => {
+          await respondToTransferOffer(offerId, false);
+          showToast('Transfer declined', 'info');
+        }}
       />
 
       <CommandPaletteModal

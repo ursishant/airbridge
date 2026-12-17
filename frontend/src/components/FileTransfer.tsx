@@ -26,7 +26,7 @@ import {
   Lock,
   EyeOff,
 } from 'lucide-react';
-import type { ServerInfo } from '../hooks/useWebSocket';
+import type { QuickSaveMode, ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { ConfirmModal } from './ConfirmModal';
@@ -64,6 +64,11 @@ interface FileTransferProps {
   onRecordTiming?: (name: string, timing: TransferTimingRecord) => void;
   showToast: (msg: string) => void;
   companionDeck?: React.ReactNode;
+  quickSaveMode?: QuickSaveMode;
+  onChangeQuickSaveMode?: (mode: QuickSaveMode) => void;
+  trustedDeviceIds?: string[];
+  myDeviceId?: string;
+  isAcceptedOffer?: (offerId?: string | null) => boolean;
 }
 
 type FilterCategory = 'all' | 'folders' | 'media' | 'docs';
@@ -78,6 +83,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   transferTimings = {},
   onRecordTiming,
   showToast,
+  quickSaveMode = 'off',
+  onChangeQuickSaveMode,
+  trustedDeviceIds = [],
+  myDeviceId = '',
+  isAcceptedOffer,
 }) => {
   const { createProgressTracker } = useAnnouncer();
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
@@ -92,13 +102,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
-  const [autoReceiveDrops, setAutoReceiveDrops] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('airbridge_auto_receive') === 'true';
-    } catch {
-      return false;
-    }
-  });
   const isMobile = isMobileDevice();
   const isIos = isIosDevice();
   const mobileSaveHint = getMobileSaveHint();
@@ -437,22 +440,44 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   React.useEffect(() => {
-    if (!autoReceiveDrops) return;
     const onFilesArrived = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ files?: VaultFileItem[]; sender?: string }>).detail;
+      const detail = (ev as CustomEvent<{
+        files?: VaultFileItem[];
+        sender?: string;
+        senderId?: string;
+        offerId?: string;
+      }>).detail;
       const arrived = Array.isArray(detail?.files) ? detail.files : [];
       if (arrived.length === 0) return;
-      let myName = '';
-      try { myName = localStorage.getItem('airbridge_device_name') || ''; } catch {}
-      if (detail?.sender && myName && detail.sender.toLowerCase() === myName.toLowerCase()) return;
-      const first = arrived.find((f) => f && f.path && f.name);
-      if (first) {
-        void handleSafeDownload(first.path, first.name, first.size);
+
+      if (detail?.senderId && myDeviceId && detail.senderId === myDeviceId) return;
+      if (!detail?.senderId) {
+        let myName = '';
+        try { myName = localStorage.getItem('airbridge_device_name') || ''; } catch {}
+        if (detail?.sender && myName && detail.sender.toLowerCase() === myName.toLowerCase()) return;
       }
+
+      const isTrustedSender = Boolean(detail?.senderId && trustedDeviceIds.includes(detail.senderId));
+      const wasAcceptedByMe = Boolean(detail?.offerId && isAcceptedOffer?.(detail.offerId));
+      const shouldAutoSave =
+        quickSaveMode === 'always' ||
+        (quickSaveMode === 'trusted' && isTrustedSender) ||
+        wasAcceptedByMe;
+
+      if (!shouldAutoSave) return;
+
+      const downloadable = arrived.filter((f) => f && f.path && f.name);
+      if (downloadable.length === 0) return;
+
+      void (async () => {
+        for (const item of downloadable) {
+          await handleSafeDownload(item.path, item.name, item.size);
+        }
+      })();
     };
     window.addEventListener('airbridge_files_arrived', onFilesArrived);
     return () => window.removeEventListener('airbridge_files_arrived', onFilesArrived);
-  }, [autoReceiveDrops]);
+  }, [quickSaveMode, trustedDeviceIds, myDeviceId, isAcceptedOffer]);
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
     if (isDirectory) return { icon: <FolderArchive className="w-4 h-4 text-amber-500" />, label: 'FOLDER', type: 'folder' };
@@ -550,24 +575,56 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              const next = !autoReceiveDrops;
-              setAutoReceiveDrops(next);
-              try {
-                localStorage.setItem('airbridge_auto_receive', next ? 'true' : 'false');
-              } catch {}
-              showToast(next ? 'Auto-Save ON: incoming drops download automatically' : 'Auto-Save OFF');
-            }}
-            aria-pressed={autoReceiveDrops}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-            style={autoReceiveDrops ? { borderColor: 'var(--success)', color: 'var(--success)' } : undefined}
-            title="Automatically download newly dropped files from other devices"
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-            <span>{autoReceiveDrops ? 'Auto-Save ON' : 'Auto-Save OFF'}</span>
-          </button>
+          <div className="flex items-center gap-2" data-purpose="quick-save-control">
+            <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+              Quick Save
+            </span>
+            <div
+              role="group"
+              aria-label="Quick Save mode"
+              className="inline-flex items-center rounded-full p-0.5"
+              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            >
+              {(['off', 'trusted', 'always'] as const).map((mode) => {
+                const active = quickSaveMode === mode;
+                const label = mode === 'off' ? 'Off' : mode === 'trusted' ? 'Trusted' : 'Always';
+                const activeStyle =
+                  mode === 'off'
+                    ? {
+                        background: 'var(--surface)',
+                        color: 'var(--text-primary)',
+                        borderColor: 'var(--border-hover)',
+                      }
+                    : {
+                        background: 'rgba(16, 185, 129, 0.14)',
+                        color: 'var(--success)',
+                        borderColor: 'rgba(16, 185, 129, 0.35)',
+                      };
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-quicksave={mode}
+                    aria-pressed={active}
+                    onClick={() => {
+                      onChangeQuickSaveMode?.(mode);
+                      showToast(
+                        mode === 'off'
+                          ? 'Quick Save Off: prompt before receiving transfers'
+                          : mode === 'trusted'
+                          ? 'Quick Save Trusted: auto-accept from trusted devices'
+                          : 'Quick Save Always: auto-accept all incoming drops'
+                      );
+                    }}
+                    className="px-3 py-1 rounded-full text-[11px] font-medium border border-transparent transition-colors"
+                    style={active ? activeStyle : { color: 'var(--text-secondary)' }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {isMobile && !isIos && (
             <button

@@ -108,6 +108,46 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export type QuickSaveMode = 'off' | 'trusted' | 'always';
+
+export interface TransferOfferFile {
+  index: number;
+  name: string;
+  relativePath: string;
+  size: number;
+  mimetype?: string;
+}
+
+export interface TransferOffer {
+  offerId: string;
+  senderId: string;
+  senderName: string;
+  recipientIds: string[];
+  isTargeted?: boolean;
+  files: TransferOfferFile[];
+  totalSize: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface TransferOfferResolution {
+  offerId: string;
+  status: 'accepted' | 'auto_approved' | 'declined' | 'expired' | 'cancelled';
+  acceptedIndices: number[];
+  responderId?: string | null;
+  responderName?: string | null;
+  reason?: string | null;
+}
+
+export interface CreateTransferOfferResult {
+  offerId: string;
+  status: 'pending' | 'auto_approved';
+  acceptedIndices?: number[];
+  recipientIds: string[];
+  expiresAt?: number;
+  reason?: string;
+}
+
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
   if (!Array.isArray(list)) return [];
   const map = new Map<string, ConnectedDevice>();
@@ -212,6 +252,188 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [ringSource, setRingSource] = useState<string>('');
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
+
+  const [quickSaveMode, setQuickSaveModeState] = useState<QuickSaveMode>(() => {
+    try {
+      const saved = localStorage.getItem('airbridge_quick_save_mode');
+      if (saved === 'off' || saved === 'trusted' || saved === 'always') {
+        return saved;
+      }
+    } catch (_) {}
+    return 'off';
+  });
+  const quickSaveModeRef = useRef<QuickSaveMode>(quickSaveMode);
+  quickSaveModeRef.current = quickSaveMode;
+
+  const setQuickSaveMode = useCallback((mode: QuickSaveMode) => {
+    setQuickSaveModeState(mode);
+    quickSaveModeRef.current = mode;
+    try {
+      localStorage.setItem('airbridge_quick_save_mode', mode);
+    } catch (_) {}
+  }, []);
+
+  const [trustedDeviceIds, setTrustedDeviceIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('airbridge_trusted_devices');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)));
+        }
+      }
+    } catch (_) {}
+    return [];
+  });
+  const trustedDeviceIdsRef = useRef<string[]>(trustedDeviceIds);
+  trustedDeviceIdsRef.current = trustedDeviceIds;
+
+  const mergeTrustedDeviceIds = useCallback((incomingIds: string[]) => {
+    if (!Array.isArray(incomingIds) || incomingIds.length === 0) return;
+    setTrustedDeviceIds((prev) => {
+      const merged = Array.from(new Set([...prev, ...incomingIds.filter((id) => typeof id === 'string' && id.trim().length > 0)]));
+      trustedDeviceIdsRef.current = merged;
+      try {
+        localStorage.setItem('airbridge_trusted_devices', JSON.stringify(merged));
+      } catch (_) {}
+      return merged;
+    });
+  }, []);
+
+  const [incomingOffers, setIncomingOffers] = useState<TransferOffer[]>([]);
+  const acceptedOfferIdsRef = useRef<Set<string>>(new Set());
+  const offerWaitersRef = useRef<Map<string, (resolution: TransferOfferResolution) => void>>(new Map());
+  const earlyResolutionsRef = useRef<Map<string, TransferOfferResolution>>(new Map());
+
+  const isAcceptedOffer = useCallback((offerId?: string | null) => {
+    if (!offerId) return false;
+    return acceptedOfferIdsRef.current.has(offerId);
+  }, []);
+
+  const respondToTransferOffer = useCallback(
+    async (
+      offerId: string,
+      accepted: boolean,
+      acceptedIndices?: number[],
+      trustSender = false
+    ): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl(`/api/transfers/offer/${encodeURIComponent(offerId)}/respond`), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            accepted,
+            acceptedIndices,
+            trustSender,
+            responderId: myDeviceIdRef.current,
+            responderName: deviceNameRef.current,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        setIncomingOffers((prev) => prev.filter((o) => o.offerId !== offerId));
+        if (res.ok) {
+          if (accepted) {
+            acceptedOfferIdsRef.current.add(offerId);
+          }
+          if (Array.isArray(data.trustedDevices) && data.trustedDevices.length > 0) {
+            mergeTrustedDeviceIds(data.trustedDevices);
+          }
+          return true;
+        }
+        return false;
+      } catch (_) {
+        setIncomingOffers((prev) => prev.filter((o) => o.offerId !== offerId));
+        return false;
+      }
+    },
+    [mergeTrustedDeviceIds]
+  );
+  const respondToTransferOfferRef = useRef(respondToTransferOffer);
+  respondToTransferOfferRef.current = respondToTransferOffer;
+
+  const createTransferOffer = useCallback(
+    async (
+      files: TransferOfferFile[],
+      recipients?: string[]
+    ): Promise<CreateTransferOfferResult> => {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(serverUrl('/api/transfers/offer'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          senderId: myDeviceIdRef.current,
+          senderName: deviceNameRef.current,
+          recipients: Array.isArray(recipients) && recipients.length > 0 ? recipients : undefined,
+          files,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to create transfer offer (HTTP ${res.status})`);
+      }
+      return {
+        offerId: data.offerId,
+        status: data.status,
+        acceptedIndices: Array.isArray(data.acceptedIndices) ? data.acceptedIndices : undefined,
+        recipientIds: Array.isArray(data.recipientIds) ? data.recipientIds : [],
+        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+        reason: data.reason,
+      };
+    },
+    []
+  );
+
+  const cancelTransferOffer = useCallback(async (offerId: string): Promise<void> => {
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      await fetch(serverUrl(`/api/transfers/offer/${encodeURIComponent(offerId)}/cancel`), {
+        method: 'POST',
+        headers,
+      });
+    } catch (_) {}
+    const waiter = offerWaitersRef.current.get(offerId);
+    if (waiter) {
+      offerWaitersRef.current.delete(offerId);
+      waiter({
+        offerId,
+        status: 'cancelled',
+        acceptedIndices: [],
+        reason: 'sender_cancelled',
+      });
+    }
+  }, []);
+
+  const waitForOfferResolution = useCallback(
+    (offerId: string, expiresAt?: number): Promise<TransferOfferResolution> => {
+      const early = earlyResolutionsRef.current.get(offerId);
+      if (early) {
+        earlyResolutionsRef.current.delete(offerId);
+        return Promise.resolve(early);
+      }
+
+      return new Promise<TransferOfferResolution>((resolve) => {
+        const timeoutMs = expiresAt ? Math.max(5000, expiresAt - Date.now() + 2000) : 122000;
+        const timer = setTimeout(() => {
+          if (offerWaitersRef.current.has(offerId)) {
+            offerWaitersRef.current.delete(offerId);
+            resolve({
+              offerId,
+              status: 'expired',
+              acceptedIndices: [],
+              reason: 'timeout',
+            });
+          }
+        }, timeoutMs);
+
+        offerWaitersRef.current.set(offerId, (resolution) => {
+          clearTimeout(timer);
+          resolve(resolution);
+        });
+      });
+    },
+    []
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<any>(null);
@@ -628,6 +850,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
                 } as ServerInfo));
               }
+              if (Array.isArray(data.trustedDevices) && data.trustedDevices.length > 0) {
+                mergeTrustedDeviceIds(data.trustedDevices);
+              }
               break;
             }
 
@@ -678,10 +903,78 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
               setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
-              window.dispatchEvent(new CustomEvent('airbridge_files_arrived', { detail: { files, sender: data.sender } }));
+              window.dispatchEvent(
+                new CustomEvent('airbridge_files_arrived', {
+                  detail: {
+                    files,
+                    sender: data.sender,
+                    senderId: data.senderId || '',
+                    offerId: data.offerId || '',
+                  },
+                })
+              );
               // Zero sound on file uploading / receiving
-              if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
-                showToast(`Received ${files.length} file(s) from ${data.sender}!`);
+              if (
+                data.senderId !== myDeviceIdRef.current &&
+                (!data.sender || data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase())
+              ) {
+                showToast(`Received ${files.length} file(s) from ${data.sender || 'Peer'}!`);
+              }
+              break;
+            }
+
+            case 'transfer_offer': {
+              const offer: TransferOffer = {
+                offerId: data.offerId,
+                senderId: data.senderId || '',
+                senderName: data.senderName || 'Unknown Device',
+                recipientIds: Array.isArray(data.recipientIds) ? data.recipientIds : [],
+                isTargeted: Boolean(data.isTargeted),
+                files: Array.isArray(data.files) ? data.files : [],
+                totalSize: Number(data.totalSize) || 0,
+                createdAt: Number(data.createdAt) || Date.now(),
+                expiresAt: Number(data.expiresAt) || (Date.now() + 120000),
+              };
+              if (!offer.offerId || offer.senderId === myDeviceIdRef.current) break;
+
+              const mode = quickSaveModeRef.current;
+              const isTrustedSender = Boolean(offer.senderId && trustedDeviceIdsRef.current.includes(offer.senderId));
+              if (mode === 'always' || (mode === 'trusted' && isTrustedSender)) {
+                const allIndices = offer.files.map((f) => f.index);
+                acceptedOfferIdsRef.current.add(offer.offerId);
+                void respondToTransferOfferRef.current(offer.offerId, true, allIndices, false);
+              } else {
+                setIncomingOffers((prev) => {
+                  if (prev.some((existing) => existing.offerId === offer.offerId)) return prev;
+                  return [...prev, offer];
+                });
+              }
+              break;
+            }
+
+            case 'transfer_offer_resolved': {
+              const offerId = typeof data.offerId === 'string' ? data.offerId : '';
+              if (!offerId) break;
+              setIncomingOffers((prev) => prev.filter((o) => o.offerId !== offerId));
+
+              const resolution: TransferOfferResolution = {
+                offerId,
+                status: data.status || 'cancelled',
+                acceptedIndices: Array.isArray(data.acceptedIndices) ? data.acceptedIndices : [],
+                responderId: data.responderId || null,
+                responderName: data.responderName || null,
+                reason: data.reason || null,
+              };
+
+              const waiter = offerWaitersRef.current.get(offerId);
+              if (waiter) {
+                offerWaitersRef.current.delete(offerId);
+                waiter(resolution);
+              } else {
+                earlyResolutionsRef.current.set(offerId, resolution);
+                setTimeout(() => {
+                  earlyResolutionsRef.current.delete(offerId);
+                }, 30000);
               }
               break;
             }
@@ -1339,6 +1632,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     clearChat,
     showToast,
     handleApproveDevice,
+    quickSaveMode,
+    setQuickSaveMode,
+    trustedDeviceIds,
+    incomingOffers,
+    createTransferOffer,
+    respondToTransferOffer,
+    cancelTransferOffer,
+    waitForOfferResolution,
+    isAcceptedOffer,
   };
 }
 
