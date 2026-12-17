@@ -53,7 +53,7 @@ const {
 
 const { createInfoRouter } = require('./routes/info');
 const { createOfficeRouter } = require('./routes/office');
-const { createChatRouter } = require('./routes/chat');
+const { createChatRouter, filterChatHistoryForClient } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
 
@@ -858,7 +858,7 @@ wss.on('connection', (ws, req) => {
       clientId,
       deviceInfo: initialDeviceInfo,
       devices: getUniqueDevices(),
-      chatHistory: s.chatHistory.slice(-200),
+      chatHistory: filterChatHistoryForClient(s.chatHistory, clientId).slice(-200),
       clipboardHistory: s.clipboardHistory.slice(-50),
       serverInfo: {
         downloadsDir: getSanitizedDownloadsDir(),
@@ -1088,6 +1088,72 @@ wss.on('connection', (ws, req) => {
           }
           const trimmedText = msg.payload.text.trim().slice(0, 16384);
           if (!trimmedText) break;
+
+          const rawTargetId = typeof msg.payload.targetId === 'string' ? msg.payload.targetId.trim().slice(0, 120) : '';
+          const rawTargetName = typeof msg.payload.targetName === 'string' ? msg.payload.targetName.trim().slice(0, 80) : '';
+
+          if (rawTargetId) {
+            if (rawTargetId === clientId) {
+              ws.send(JSON.stringify({
+                type: 'toast',
+                toastType: 'warning',
+                message: 'Cannot send a private message to your own device',
+              }));
+              break;
+            }
+
+            const isSecEnabled = Boolean(s.officeSecurity?.enabled);
+            const targetSockets = [];
+            let resolvedTargetName = rawTargetName;
+
+            for (const clientWs of wss.clients) {
+              if (clientWs.readyState !== WebSocket.OPEN) continue;
+              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+              const info = connectedClients.get(clientWs);
+              if (info && info.id === rawTargetId) {
+                targetSockets.push(clientWs);
+                if (info.name) {
+                  resolvedTargetName = info.name;
+                }
+              }
+            }
+
+            if (targetSockets.length === 0) {
+              ws.send(JSON.stringify({
+                type: 'toast',
+                toastType: 'warning',
+                message: `${rawTargetName || 'Selected peer'} is offline. Private message was not sent.`,
+              }));
+              break;
+            }
+
+            const chatMsg = {
+              id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+              text: trimmedText,
+              from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+              fromId: clientId,
+              targetId: rawTargetId,
+              targetName: resolvedTargetName || 'Peer',
+              timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
+            };
+
+            await stateStore.recordChatMessage(chatMsg);
+
+            const serialized = JSON.stringify({
+              type: 'chat_message',
+              payload: chatMsg,
+            });
+            for (const clientWs of wss.clients) {
+              if (clientWs.readyState !== WebSocket.OPEN) continue;
+              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+              const info = connectedClients.get(clientWs);
+              if (info && (info.id === clientId || info.id === rawTargetId)) {
+                clientWs.send(serialized);
+              }
+            }
+            break;
+          }
+
           const chatMsg = {
             id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
             text: trimmedText,
@@ -1111,7 +1177,7 @@ wss.on('connection', (ws, req) => {
             break;
           }
           await stateStore.recordChatClear();
-          broadcast({ type: 'chat_cleared' });
+          broadcast({ type: 'chat_cleared', scope: 'room' });
           break;
         }
 

@@ -19,6 +19,7 @@ import {
   CHAT_HISTORY_LIMIT,
   CLIPBOARD_HISTORY_LIMIT,
   clearChatHistory,
+  clearRoomChatHistory,
   clearClipboardHistory,
   hydrateHistory,
   putChatMessage,
@@ -106,6 +107,8 @@ export interface ChatMessage {
   from: string;
   fromId: string;
   timestamp: number;
+  targetId?: string;
+  targetName?: string;
 }
 
 export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
@@ -726,7 +729,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'toast': {
               if (data.message) {
-                showToast(data.message);
+                showToast(data.message, data.toastType);
               }
               break;
             }
@@ -815,11 +818,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'chat_cleared': {
-              chatClearEpochRef.current += 1;
-              chatMessagesRef.current = [];
-              setChatMessages([]);
-              void clearChatHistory();
-              showToast('Chat history cleared');
+              if (data.scope === 'room') {
+                const kept = chatMessagesRef.current.filter((m) => Boolean(m.targetId));
+                chatMessagesRef.current = kept;
+                setChatMessages((prev) => {
+                  const next = prev.filter((m) => Boolean(m.targetId));
+                  chatMessagesRef.current = next;
+                  return next;
+                });
+                void clearRoomChatHistory();
+                showToast('Room broadcast history cleared');
+              } else {
+                chatClearEpochRef.current += 1;
+                chatMessagesRef.current = [];
+                setChatMessages([]);
+                void clearChatHistory();
+                showToast('Chat history cleared');
+              }
               break;
             }
 
@@ -1183,7 +1198,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, []);
 
-  const sendChatMessage = useCallback((text: string) => {
+  const sendChatMessage = useCallback((text: string, target?: { targetId?: string; targetName?: string }) => {
     if (!text.trim()) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
       showToast('Peer chat is disabled by the room host', 'error');
@@ -1193,12 +1208,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       showToast('Not connected to the room', 'error');
       return false;
     }
+    const targetId = target?.targetId?.trim();
+    const targetName = target?.targetName?.trim();
     const newMsg: ChatMessage = {
       id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       text: text.trim(),
       from: deviceName,
       fromId: myDeviceId,
       timestamp: Date.now(),
+      ...(targetId ? { targetId, ...(targetName ? { targetName } : {}) } : {}),
     };
 
     wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
@@ -1214,15 +1232,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const res = await fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        chatClearEpochRef.current += 1;
-        chatMessagesRef.current = [];
-        setChatMessages([]);
-        void clearChatHistory();
+        const kept = chatMessagesRef.current.filter((m) => Boolean(m.targetId));
+        chatMessagesRef.current = kept;
+        setChatMessages((prev) => {
+          const next = prev.filter((m) => Boolean(m.targetId));
+          chatMessagesRef.current = next;
+          return next;
+        });
+        void clearRoomChatHistory();
         return true;
       }
       showToast(data.error || 'Failed to clear chat history', 'error');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Failed to clear chat history', 'error');
       return false;
     } finally {

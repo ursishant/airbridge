@@ -144,7 +144,9 @@ class StateStore {
         break;
       }
       case 'chat_clear': {
-        this.state.chatHistory = [];
+        this.state.chatHistory = this.state.chatHistory.filter(
+          (msg) => Boolean(msg && typeof msg.targetId === 'string' && msg.targetId.trim())
+        );
         break;
       }
       case 'clipboard_add': {

@@ -10,7 +10,7 @@ import { DevicePairingQR } from './components/DevicePairingQR';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import { UniversalClipboard } from './components/UniversalClipboard';
 import { DeviceRemoteTools } from './components/DeviceRemoteTools';
-import { PeerChat } from './components/PeerChat';
+import { PeerChat, BROADCAST_CHANNEL_ID } from './components/PeerChat';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
@@ -194,6 +194,9 @@ export const App: React.FC = () => {
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
+  const [selectedChatChannel, setSelectedChatChannel] = useState<string>(BROADCAST_CHANNEL_ID);
+  const [chatReadAtByChannel, setChatReadAtByChannel] = useState<Record<string, number>>({});
+  const [chatReadBaseline] = useState<number>(() => Date.now());
   const [encryptEnabled, setEncryptEnabled] = useState(false);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
@@ -925,6 +928,16 @@ export const App: React.FC = () => {
                 setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
               }
               onClearTargetDevices={() => setSelectedTargetIds([])}
+              onMessagePeer={(peer) => {
+                const now = Date.now();
+                setChatReadAtByChannel((prev) => ({
+                  ...prev,
+                  [selectedChatChannel]: now,
+                  [peer.id]: now,
+                }));
+                setSelectedChatChannel(peer.id);
+                handleTabChange('chat');
+              }}
               onOpenQR={() => setIsQrOpen(true)}
               onRingDevice={ringDevice}
               onDropFiles={handleGlobalUpload}
@@ -1103,6 +1116,18 @@ export const App: React.FC = () => {
               serverInfo={serverInfo}
               initialDraft={sharedChatDraft}
               onConsumeDraft={() => setSharedChatDraft('')}
+              activeChannel={selectedChatChannel}
+              onSelectChannel={(channelId) => {
+                const now = Date.now();
+                setChatReadAtByChannel((prev) => ({
+                  ...prev,
+                  [selectedChatChannel]: now,
+                  [channelId]: now,
+                }));
+                setSelectedChatChannel(channelId);
+              }}
+              chatReadAtByChannel={chatReadAtByChannel}
+              chatReadBaseline={chatReadBaseline}
             />
           </motion.div>
         )}
