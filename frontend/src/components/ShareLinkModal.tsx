@@ -267,7 +267,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           </h3>
           {target && (
             <p className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
-              {target.name} · {formatByteCount(target.size)} — Guest sees only this{' '}
+              {target.name} · {formatByteCount(target.size)} - Guest sees only this{' '}
               {target.isDirectory ? 'folder' : 'file'}
             </p>
           )}
