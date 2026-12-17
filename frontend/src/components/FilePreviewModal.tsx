@@ -99,7 +99,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [copiedText, setCopiedText] = useState(false);
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
-  const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
+  const currentIdx = file
+    ? previewableList.findIndex((f) => (f.path && file.path ? f.path === file.path : f.name === file.name))
+    : -1;
   const prevFile = currentIdx > 0 ? previewableList[currentIdx - 1] : null;
   const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
 

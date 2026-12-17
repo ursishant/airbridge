@@ -111,6 +111,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   });
   const [lastDownload, setLastDownload] = useState<{
     filename: string;
+    trackingKey?: string;
     path: string;
     size?: number;
     mode: DownloadStats['mode'];
@@ -225,13 +226,133 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const showToastRef = React.useRef(showToast);
+  const closedFolderNoticeRef = React.useRef<string | null>(null);
+  const openedFolderName = openedFolder?.name ?? null;
+
+  React.useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
+
+  React.useEffect(() => {
+    if (openedFolderName) {
+      closedFolderNoticeRef.current = null;
+    }
+  }, [openedFolderName]);
+
   React.useEffect(() => {
     if (!openedFolder) return;
     const stillExists = allFiles.some((f) => f.isDirectory && f.name === openedFolder.name);
     if (!stillExists) {
+      const removedName = openedFolder.name;
       setOpenedFolder(null);
+      setSearchQuery('');
+      setPreviewFile(null);
+      if (closedFolderNoticeRef.current !== removedName) {
+        closedFolderNoticeRef.current = removedName;
+        showToastRef.current(`Folder "${removedName}" was removed`);
+      }
     }
   }, [allFiles, openedFolder]);
+
+  React.useEffect(() => {
+    if (!openedFolderName) return;
+
+    let cancelled = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+    let requestSeq = 0;
+
+    const refreshManifest = async () => {
+      if (cancelled) return;
+      if (activeController) {
+        activeController.abort();
+      }
+      const controller = new AbortController();
+      activeController = controller;
+      const seq = ++requestSeq;
+
+      try {
+        const res = await fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(openedFolderName)}`), {
+          headers: getAuthHeaders({ Accept: 'application/json' }),
+          signal: controller.signal,
+        });
+
+        if (cancelled || seq !== requestSeq) return;
+
+        if (res.status === 404) {
+          setOpenedFolder((prev) => (prev && prev.name === openedFolderName ? null : prev));
+          setSearchQuery('');
+          setPreviewFile(null);
+          if (closedFolderNoticeRef.current !== openedFolderName) {
+            closedFolderNoticeRef.current = openedFolderName;
+            showToastRef.current(`Folder "${openedFolderName}" was removed`);
+          }
+          return;
+        }
+
+        if (!res.ok) return;
+
+        const data = (await res.json()) as {
+          folderName?: string;
+          totalBytes?: number;
+          files?: Array<{ relativePath: string; size: number; url: string }>;
+        };
+
+        if (cancelled || seq !== requestSeq) return;
+
+        const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map((entry) => ({
+          name: entry.relativePath,
+          size: entry.size,
+          path: entry.url,
+          isDirectory: false,
+        }));
+
+        setOpenedFolder((prev) => {
+          if (!prev || prev.name !== openedFolderName) return prev;
+          return {
+            ...prev,
+            totalBytes: Number(data.totalBytes) || 0,
+            files: mappedFiles,
+          };
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+      }
+    };
+
+    const scheduleRefresh = () => {
+      if (cancelled) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void refreshManifest();
+      }, 300);
+    };
+
+    window.addEventListener('airbridge_vault_changed', scheduleRefresh);
+    window.addEventListener('airbridge_file_deleted', scheduleRefresh);
+    window.addEventListener('airbridge_files_arrived', scheduleRefresh);
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+      window.removeEventListener('airbridge_vault_changed', scheduleRefresh);
+      window.removeEventListener('airbridge_file_deleted', scheduleRefresh);
+      window.removeEventListener('airbridge_files_arrived', scheduleRefresh);
+    };
+  }, [openedFolderName]);
 
   React.useEffect(() => {
     if (!lastDownload?.blobUrl) return;
@@ -267,9 +388,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       setOpenedFolder({
         name: data.folderName || folder.name,
         archivePath: folder.path,
-        totalBytes: Number(data.totalBytes) || folder.size || 0,
+        totalBytes: typeof data.totalBytes === 'number' ? data.totalBytes : (folder.size || 0),
         files: mappedFiles,
       });
+      setSelectedFiles(new Set());
+      setShowBulkConfirm(false);
       setSearchQuery('');
     } catch {
       showToast('Could not load folder contents');
@@ -301,9 +424,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const handleSafeDownload = async (url: string, filename: string, fileSize?: number) => {
+  const handleSafeDownload = async (
+    url: string,
+    filename: string,
+    fileSize?: number,
+    trackingKey: string = filename
+  ) => {
     const progressTracker = createProgressTracker('download', filename);
-    setDownloadingName(filename);
+    setDownloadingName(trackingKey);
     setDownloadProgress(null);
     progressTracker.start();
     showToast(`Downloading ${filename}...`);
@@ -330,9 +458,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           durationMs: captured.durationMs,
           speedMBs: captured.avgSpeedMBs,
         };
-        const rawKey = filename.endsWith('.zip') ? filename.slice(0, -4) : filename;
-        setLocalDownloadTimings((prev) => ({ ...prev, [filename]: rec, [rawKey]: rec }));
-        onRecordTiming?.(filename, rec);
+        const rawKey = trackingKey.endsWith('.zip') ? trackingKey.slice(0, -4) : trackingKey;
+        setLocalDownloadTimings((prev) => ({
+          ...prev,
+          [trackingKey]: rec,
+          ...(rawKey !== trackingKey ? { [rawKey]: rec } : {}),
+        }));
+        onRecordTiming?.(trackingKey, rec);
         const timeStr = formatDurationMs(captured.durationMs);
         const speedStr = captured.avgSpeedMBs ? ` (${captured.avgSpeedMBs} MB/s)` : '';
         const locationNote = isMobile ? ` -> ${captured.saveHint || mobileSaveHint}` : '';
@@ -341,6 +473,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(completeMessage);
         setLastDownload({
           filename,
+          trackingKey,
           path: url,
           size: fileSize,
           mode: captured.mode,
@@ -359,6 +492,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(startedMsg);
         setLastDownload({
           filename,
+          trackingKey,
           path: url,
           size: fileSize,
           mode: 'native',
@@ -488,6 +622,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     });
   }, [allFiles, activeCategory, searchQuery]);
 
+  const filteredFolderFiles = useMemo(() => {
+    if (!openedFolder) return [];
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return openedFolder.files;
+    return openedFolder.files.filter((f) => f.name.toLowerCase().includes(query));
+  }, [openedFolder, searchQuery]);
+
   const totalVaultSize = useMemo(
     () => allFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
     [allFiles]
@@ -594,7 +735,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          {allFiles.length > 0 && (
+          {!openedFolder && allFiles.length > 0 && (
             <div
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
@@ -640,54 +781,57 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       </div>
 
-      {/* Filter Tabs + Search (only shown when files exist) */}
-      {allFiles.length > 0 && (
+      {/* Filter Tabs + Search (only shown when files exist or a folder is open) */}
+      {(allFiles.length > 0 || openedFolder) && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div
-            className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            {(
-              [
-                { id: 'all', label: `All (${allFiles.length})` },
-                ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
-                ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
-                ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
-              ] as { id: FilterCategory; label: string }[]
-            ).map((tab) => {
-              const active = activeCategory === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveCategory(tab.id)}
-                  className="relative pb-2 text-xs transition-colors shrink-0"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {tab.label}
-                  {active && (
-                    <motion.div
-                      layoutId="vaultFilterUnderline"
-                      className="absolute bottom-0 inset-x-0 h-0.5 rounded-full"
-                      style={{ background: 'var(--text-primary)' }}
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {!openedFolder && (
+            <div
+              className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              {(
+                [
+                  { id: 'all', label: `All (${allFiles.length})` },
+                  ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
+                  ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
+                  ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
+                ] as { id: FilterCategory; label: string }[]
+              ).map((tab) => {
+                const active = activeCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveCategory(tab.id)}
+                    className="relative pb-2 text-xs transition-colors shrink-0"
+                    style={{
+                      color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    {tab.label}
+                    {active && (
+                      <motion.div
+                        layoutId="vaultFilterUnderline"
+                        className="absolute bottom-0 inset-x-0 h-0.5 rounded-full"
+                        style={{ background: 'var(--text-primary)' }}
+                        transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <div className="relative w-full sm:w-60 shrink-0">
+          <div className={`relative w-full sm:w-60 shrink-0${openedFolder ? ' sm:ml-auto' : ''}`}>
             <Search
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
               style={{ color: 'var(--text-tertiary)' }}
             />
             <input
               type="text"
-              placeholder="Search files..."
+              placeholder={openedFolder ? `Search in ${openedFolder.name}...` : 'Search files...'}
+              aria-label={openedFolder ? `Search files in ${openedFolder.name}` : 'Search files'}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="ab-input pl-9 pr-3 h-9 text-xs"
@@ -698,7 +842,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Contextual Bulk Action Bar */}
       <AnimatePresence>
-      {selectedFiles.size > 0 && (
+      {!openedFolder && selectedFiles.size > 0 && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -820,7 +964,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             )}
             <button
               type="button"
-              onClick={() => handleSafeDownload(lastDownload.path, lastDownload.filename, lastDownload.size)}
+              onClick={() => handleSafeDownload(lastDownload.path, lastDownload.filename, lastDownload.size, lastDownload.trackingKey)}
               className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
             >
               <Download className="w-3 h-3" />
@@ -887,7 +1031,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   {openedFolder.name}
                 </p>
                 <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                  {openedFolder.files.length} files · {formatByteCount(openedFolder.totalBytes)}
+                  {openedFolder.files.length} {openedFolder.files.length === 1 ? 'file' : 'files'} · {formatByteCount(openedFolder.totalBytes)}
                 </p>
               </div>
             </div>
@@ -907,15 +1051,59 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           </div>
 
-          <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
-            {openedFolder.files
-              .filter((f) => !searchQuery.trim() || f.name.toLowerCase().includes(searchQuery.toLowerCase()))
-              .map((entry) => {
+          {openedFolder.files.length === 0 ? (
+            <div
+              className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
+              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+            >
+              <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                This folder is empty
+              </p>
+              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                Files added to {openedFolder.name} will appear here automatically.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenedFolder(null);
+                  setSearchQuery('');
+                }}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-1"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to vault</span>
+              </button>
+            </div>
+          ) : filteredFolderFiles.length === 0 ? (
+            <div
+              className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
+              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+            >
+              <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                No files matching &ldquo;{searchQuery.trim()}&rdquo;
+              </p>
+              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                Try another search term or clear the filter to view all {openedFolder.files.length}{' '}
+                {openedFolder.files.length === 1 ? 'file' : 'files'}.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-1"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Clear search</span>
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
+              {filteredFolderFiles.map((entry) => {
                 const leafName = entry.name.split('/').pop() || entry.name;
+                const trackingKey = `${openedFolder.name}/${entry.name}`;
                 const canPreview = isPreviewableFile(leafName, false);
                 const badge = getFileBadge(leafName, false);
-                const isEntryDownloading = downloadingName === leafName;
-                const timing = localDownloadTimings[leafName];
+                const isEntryDownloading = downloadingName === trackingKey;
+                const timing = localDownloadTimings[trackingKey];
 
                 return (
                   <div
@@ -983,7 +1171,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => handleSafeDownload(entry.path, leafName, entry.size)}
+                        onClick={() => handleSafeDownload(entry.path, leafName, entry.size, trackingKey)}
                         disabled={isEntryDownloading}
                         className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
                       >
@@ -998,7 +1186,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   </div>
                 );
               })}
-          </div>
+            </div>
+          )}
         </div>
       ) : filteredFiles.length === 0 ? (
         <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
@@ -1351,7 +1540,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         file={previewFile}
         files={openedFolder ? openedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
         onSelectFile={setPreviewFile}
-        onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
+        onDownload={(f) => {
+          if (openedFolder) {
+            const matchedEntry = openedFolder.files.find((entry) => entry.path === f.path);
+            const leafName = f.name.split('/').pop() || f.name;
+            const trackingKey = matchedEntry
+              ? `${openedFolder.name}/${matchedEntry.name}`
+              : `${openedFolder.name}/${leafName}`;
+            void handleSafeDownload(f.path, leafName, f.size, trackingKey);
+          } else {
+            void handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size);
+          }
+        }}
         onClose={() => setPreviewFile(null)}
         showToast={showToast}
       />
@@ -1374,7 +1574,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       />
 
       <ConfirmModal
-        isOpen={showBulkConfirm}
+        isOpen={!openedFolder && showBulkConfirm}
         title={`Delete ${selectedFiles.size} Item${selectedFiles.size === 1 ? '' : 's'}?`}
         message={`Permanently delete ${selectedFiles.size} selected item(s) from AirBridge storage?`}
         itemName={`${selectedFiles.size} selected items`}
