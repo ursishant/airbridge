@@ -15,6 +15,7 @@ after(async () => {
 });
 
 const { app, stateStore, UPLOADS_DIR } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
 
 function createServer() {
   const testServer = http.createServer(app);
@@ -310,18 +311,19 @@ describe('Single-Flight Coalescing & Scoped Folder Cache Invalidation', () => {
       };
 
       // Fire 4 concurrent non-host requests (2 unauthorized peers, 2 authorized peer_alice)
+      const aliceToken = issueDeviceToken('peer_alice');
       const [bob1, bob2, alice1, alice2] = await Promise.all([
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_bob' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': issueDeviceToken('peer_bob') },
         }),
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_charlie' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': issueDeviceToken('peer_charlie') },
         }),
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_alice' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': aliceToken },
         }),
         fetch(`${baseUrl}/api/files`, {
-          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-id': 'peer_alice' },
+          headers: { 'x-airbridge-simulated-peer': 'true', 'x-airbridge-device-token': aliceToken },
         }),
       ]);
 

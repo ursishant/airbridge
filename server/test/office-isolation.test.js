@@ -14,6 +14,7 @@ after(async () => {
 });
 
 const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
 
 describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
   let testServer;
@@ -37,11 +38,13 @@ describe('Office Isolation & Targeted Group Sharing Security Tests', () => {
       state.targetedFiles = {};
 
       // 1. Unapproved colleague device with valid PIN gets pendingApproval response
+      const strangerDeviceToken = issueDeviceToken('dev_stranger_on_wifi');
       const unapprovedRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-device-token': strangerDeviceToken,
         },
         body: JSON.stringify({
           pin: '4545',
