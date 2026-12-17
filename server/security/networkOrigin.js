@@ -133,10 +133,6 @@ function setAllowedOriginPorts({ httpPort, httpsPort } = {}) {
   }
 }
 
-function getAllowedOriginPorts() {
-  return { ...allowedOriginPorts };
-}
-
 function isAllowedBrowserOrigin(req, ports = null) {
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
@@ -178,6 +174,5 @@ module.exports = {
   getHostAddresses,
   AIRBRIDGE_EXTENSION_ORIGIN,
   setAllowedOriginPorts,
-  getAllowedOriginPorts,
   isAllowedBrowserOrigin,
 };

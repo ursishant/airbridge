@@ -1,6 +1,5 @@
 const {
   BOOT_HOST_SECRET,
-  SESSION_SECRET,
   getNormalizedRemoteAddress,
   isLoopbackAddress,
   isHostAddress,
@@ -8,11 +7,8 @@ const {
   getHostAddresses,
   AIRBRIDGE_EXTENSION_ORIGIN,
   setAllowedOriginPorts,
-  getAllowedOriginPorts,
   isAllowedBrowserOrigin,
-  parseCookies,
   getCookie,
-  signSessionToken,
   verifySessionToken,
   issueSession,
   issueDownloadToken,
@@ -43,7 +39,6 @@ const {
 
 module.exports = {
   BOOT_HOST_SECRET,
-  SESSION_SECRET,
   getNormalizedRemoteAddress,
   isLoopbackAddress,
   isHostAddress,
@@ -51,11 +46,8 @@ module.exports = {
   getHostAddresses,
   AIRBRIDGE_EXTENSION_ORIGIN,
   setAllowedOriginPorts,
-  getAllowedOriginPorts,
   isAllowedBrowserOrigin,
-  parseCookies,
   getCookie,
-  signSessionToken,
   verifySessionToken,
   issueSession,
   issueDownloadToken,

@@ -267,6 +267,15 @@ describe('Security & Auth Unit Tests', () => {
       }
     });
 
+    it('does not export internal session secrets or dead helpers from middleware/auth or security', () => {
+      const authFacade = require('../middleware/auth');
+      const securityLayer = require('../security');
+      for (const name of ['SESSION_SECRET', 'signSessionToken', 'parseCookies', 'getAllowedOriginPorts']) {
+        assert.strictEqual(authFacade[name], undefined, `Expected middleware/auth.${name} to be undefined`);
+        assert.strictEqual(securityLayer[name], undefined, `Expected security.${name} to be undefined`);
+      }
+    });
+
     it('applies expected response hardening headers via applySecurityHeaders', () => {
       const { applySecurityHeaders, applyNoStoreHeaders } = require('../security');
       const headers = {};

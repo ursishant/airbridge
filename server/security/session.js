@@ -40,27 +40,6 @@ function verifyPinTimingSafe(candidatePin, expectedPin) {
 }
 
 /**
- * Parses cookies from header string into a safe Map (immune to property injection).
- */
-function parseCookies(header) {
-  const map = new Map();
-  if (!header || typeof header !== 'string') return map;
-  header.split(';').forEach((cookie) => {
-    const parts = cookie.split('=');
-    const name = parts[0]?.trim();
-    if (name) {
-      const val = parts.slice(1).join('=').trim();
-      try {
-        map.set(name, decodeURIComponent(val));
-      } catch {
-        map.set(name, val);
-      }
-    }
-  });
-  return map;
-}
-
-/**
  * Extracts a single cookie by name without object allocation or property access.
  */
 function getCookie(header, targetName) {
@@ -253,13 +232,10 @@ function extractVerifiedSession(req) {
 
 module.exports = {
   BOOT_HOST_SECRET,
-  SESSION_SECRET,
   rotateSessions,
   generateRoomPin,
   verifyPinTimingSafe,
-  parseCookies,
   getCookie,
-  signSessionToken,
   verifySessionToken,
   issueSession,
   issueDownloadToken,
