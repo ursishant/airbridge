@@ -4,14 +4,20 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: Verify, Test & Package Extension
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -22,12 +28,22 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
-          package-manager-cache: false
+          cache: 'npm' # zizmor: ignore[cache-poisoning] npm ci --ignore-scripts verifies lockfile integrity hashes
+          cache-dependency-path: |
+            server/package-lock.json
+            frontend/package-lock.json
 
       - name: Verify manifest version parity
         env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: node scripts/check-version-parity.mjs --tag "$GITHUB_REF_NAME"
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            node scripts/check-version-parity.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node scripts/check-version-parity.mjs
+          fi
 
       - name: Install server dependencies
         working-directory: server
@@ -37,13 +53,17 @@ jobs:
         working-directory: server
         run: npm test
 
+      - name: Audit server dependencies
+        working-directory: server
+        run: npm audit --audit-level=high
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci --ignore-scripts
 
       - name: Typecheck TypeScript
         working-directory: frontend
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Lint frontend code
         working-directory: frontend
@@ -59,10 +79,16 @@ jobs:
 
       - name: Package extension ZIP and SHA-256 checksums
         env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          node scripts/package-extension.mjs --version "$VERSION" --out-dir dist
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            node scripts/package-extension.mjs --version "$VERSION" --out-dir dist
+          else
+            env -u GITHUB_REF_NAME node scripts/package-extension.mjs --out-dir dist
+          fi
           (cd dist && sha256sum -c SHA256SUMS.txt)
 
       - name: Upload extension archive artifact
@@ -84,7 +110,9 @@ jobs:
   publish:
     name: Attest & Publish GitHub Release
     needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       id-token: write

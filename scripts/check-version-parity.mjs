@@ -50,7 +50,9 @@ function parseArgs(argv) {
 }
 
 function resolveExpectedVersion(options) {
-  const rawTag = options.tag ?? (options.version ? null : process.env.GITHUB_REF_NAME || null);
+  const envRefName =
+    process.env.GITHUB_REF_TYPE === 'branch' ? null : process.env.GITHUB_REF_NAME || null;
+  const rawTag = options.tag ?? (options.version ? null : envRefName);
   if (rawTag !== null) {
     if (!rawTag.startsWith('v')) {
       throw new Error(`Release tag "${rawTag}" must start with "v" (for example, v1.1.0)`);

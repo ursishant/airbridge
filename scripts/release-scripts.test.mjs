@@ -63,6 +63,7 @@ function createFixtureRepo(versions) {
 function runParity(args, envOverrides = {}) {
   const env = { ...process.env };
   delete env.GITHUB_REF_NAME;
+  delete env.GITHUB_REF_TYPE;
   Object.assign(env, envOverrides);
   return spawnSync(process.execPath, [PARITY_SCRIPT, ...args], {
     encoding: 'utf8',
@@ -129,6 +130,26 @@ test('check-version-parity supports GITHUB_REF_NAME env var and rejects invalid 
     const badTagResult = runParity(['--root', fixture], { GITHUB_REF_NAME: '2.0.0' });
     assert.notEqual(badTagResult.status, 0);
     assert.match(badTagResult.stderr, /must start with "v"/);
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('check-version-parity ignores GITHUB_REF_NAME when GITHUB_REF_TYPE is branch', () => {
+  const fixture = createFixtureRepo({
+    root: '1.1.0',
+    server: '1.1.0',
+    frontend: '1.1.0',
+    extension: '1.1.0',
+    plist: '1.1.0',
+  });
+  try {
+    const result = runParity(['--root', fixture], {
+      GITHUB_REF_TYPE: 'branch',
+      GITHUB_REF_NAME: 'main',
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /All 5 manifests match version 1\.1\.0/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }

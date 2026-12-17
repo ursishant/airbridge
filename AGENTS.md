@@ -31,6 +31,18 @@ npm test
 npm audit --audit-level=high
 ```
 
+### Release Scripts & Packaging (repo root)
+
+```bash
+npm run check:versions
+node --test scripts/release-scripts.test.mjs
+npm run package:extension
+```
+
+- `npm run check:versions`: Verifies version parity across all five manifests (`package.json`, `server/package.json`, `frontend/package.json`, `extension/manifest.json`, and `AirBridge.app/Contents/Info.plist`).
+- `node --test scripts/release-scripts.test.mjs`: Runs unit tests covering `scripts/check-version-parity.mjs` and `scripts/package-extension.mjs`.
+- `npm run package:extension`: Packages the extension ZIP archive and `SHA256SUMS.txt` into `dist/`.
+
 ## Conventions
 
 - Use clear, conventional commit messages without emojis.
