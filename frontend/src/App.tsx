@@ -32,8 +32,10 @@ import { OfficeSecuritySettingsModal } from './components/OfficeSecuritySettings
 import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { IncomingTransferModal } from './components/IncomingTransferModal';
+import { ShareDownloadPage } from './components/ShareDownloadPage';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
+import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
@@ -47,7 +49,7 @@ import {
   readAndClearShareQueryParams,
 } from './utils/shareTarget';
 
-export const App: React.FC = () => {
+const RoomDashboardApp: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
   const {
@@ -117,7 +119,7 @@ export const App: React.FC = () => {
       if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
         return saved;
       }
-    } catch (e) { }
+    } catch { }
     return 'files';
   };
 
@@ -142,7 +144,7 @@ export const App: React.FC = () => {
           compactStage: Boolean(parsed.compactStage),
         };
       }
-    } catch (_) {}
+    } catch {}
     return {
       accentColor: 'blue',
       confettiEnabled: true,
@@ -156,7 +158,7 @@ export const App: React.FC = () => {
       const next = { ...prev, ...patch };
       try {
         localStorage.setItem('airbridge_ui_prefs', JSON.stringify(next));
-      } catch (_) {}
+      } catch {}
       return next;
     });
   };
@@ -193,6 +195,20 @@ export const App: React.FC = () => {
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
 
+  const {
+    mobileTurboParallel,
+    toggleMobileTurboParallel,
+  } = useAutoSaveDrops({
+    myDeviceId,
+    showToast,
+    onRecordTiming: (name, timing) =>
+      setTransferTimings((prev) => ({ ...prev, [name]: timing })),
+    createProgressTracker,
+    quickSaveMode,
+    trustedDeviceIds,
+    isAcceptedOffer,
+  });
+
   // Folder Beam Confirmation Alert state
   const [pendingFolderUpload, setPendingFolderUpload] = useState<{
     folderName: string;
@@ -203,7 +219,7 @@ export const App: React.FC = () => {
   const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
     try {
       return localStorage.getItem('airbridge_auto_clip') !== 'false';
-    } catch (_) {
+    } catch {
       return true;
     }
   });
@@ -223,7 +239,7 @@ export const App: React.FC = () => {
       const next = !prev;
       try {
         localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
-      } catch (_) {}
+      } catch {}
       showToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
       return next;
     });
@@ -246,7 +262,7 @@ export const App: React.FC = () => {
         if (text && text.trim() && text !== lastSyncedClipRef.current) {
           if (sendClipboard(text)) lastSyncedClipRef.current = text;
         }
-      } catch (_) {}
+      } catch {}
     };
 
     const onFocusOrVisible = () => {
@@ -700,7 +716,7 @@ export const App: React.FC = () => {
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
-    } catch (e) { }
+    } catch { }
   };
 
   useEffect(() => {
@@ -712,7 +728,7 @@ export const App: React.FC = () => {
         } else if (hash === 'airdrop') {
           setActiveTab('files');
         }
-      } catch (e) { }
+      } catch { }
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -725,7 +741,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
-    } catch (e) { }
+    } catch { }
   }, [activeTab]);
 
   // Handle share_error query parameter on initial load
@@ -933,7 +949,7 @@ export const App: React.FC = () => {
                         setIsApprovingReq(false);
                       }
                     }}
-                    className="ab-btn flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 px-3.5"
+                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
                     {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
                     <span>Approve</span>
@@ -950,7 +966,7 @@ export const App: React.FC = () => {
                         setIsApprovingReq(false);
                       }
                     }}
-                    className="ab-btn bg-rose-600 hover:bg-rose-700 text-white text-xs h-8 px-3"
+                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
                     <UserX className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Deny</span>
@@ -973,7 +989,7 @@ export const App: React.FC = () => {
                 <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>Add to Home Screen</p>
               </div>
             </div>
-            <button onClick={handleInstallPwa} className="ab-btn bg-emerald-600 text-white text-xs h-8 px-3 shrink-0">
+            <button onClick={handleInstallPwa} className="ab-btn ab-btn-success text-xs h-8 px-3 shrink-0">
               Install
             </button>
           </div>
@@ -1143,12 +1159,11 @@ export const App: React.FC = () => {
               onRecordTiming={(name, timing) =>
                 setTransferTimings((prev) => ({ ...prev, [name]: timing }))
               }
+              mobileTurboParallel={mobileTurboParallel}
+              onToggleMobileTurboParallel={toggleMobileTurboParallel}
               showToast={showToast}
               quickSaveMode={quickSaveMode}
               onChangeQuickSaveMode={setQuickSaveMode}
-              trustedDeviceIds={trustedDeviceIds}
-              myDeviceId={myDeviceId}
-              isAcceptedOffer={isAcceptedOffer}
             />
           </motion.div>
         )}
@@ -1378,10 +1393,30 @@ export const App: React.FC = () => {
         onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
         onRingPhone={() => ringDevice('android')}
         onPingMac={pingMac}
-        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size)}
+        onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size, undefined, undefined, { mobileTurboParallel })}
       />
     </div>
     </MotionConfig>
   );
 };
+
+function getScopedShareTokenFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/s\/([^/?#]+)/);
+  if (!match || !match[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+export const App: React.FC = () => {
+  const shareToken = getScopedShareTokenFromLocation();
+  if (shareToken) {
+    return <ShareDownloadPage token={shareToken} />;
+  }
+  return <RoomDashboardApp />;
+};
+
 export default App;

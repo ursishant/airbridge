@@ -15,8 +15,18 @@ process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = DATA_DIR;
 
 const { server, stateStore } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
 const { StateStore } = require('../lib/stateStore');
 const { createFilesRouter } = require('../routes/files');
+
+function peerHeaders(deviceId, extra = {}) {
+  return {
+    'x-airbridge-device-id': deviceId,
+    'x-airbridge-device-token': issueDeviceToken(deviceId),
+    'x-airbridge-simulated-peer': '1',
+    ...extra,
+  };
+}
 
 after(async () => {
   try { await stateStore?.flush(); } catch (_) {}
@@ -34,7 +44,7 @@ function connectWsPeer(port, deviceId, name) {
     const waiters = [];
     const ws = new WebSocket(
       `ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}&name=${encodeURIComponent(name)}`,
-      { headers: { 'x-airbridge-simulated-peer': '1' } }
+      { headers: peerHeaders(deviceId) }
     );
 
     const pushMessage = (msg) => {
@@ -115,10 +125,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       unapprovedForm.append('files', new Blob(['hello world']), 'blocked.txt');
       const blockedUpload = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-        },
+        headers: peerHeaders(senderId),
         body: unapprovedForm,
       });
       assert.equal(blockedUpload.status, 403);
@@ -135,10 +142,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       unapprovedChunk.append('chunk', new Blob(['12345']), 'blocked-chunk.bin');
       const blockedParallel = await fetch(`${baseUrl}/api/upload-parallel`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-        },
+        headers: peerHeaders(senderId),
         body: unapprovedChunk,
       });
       assert.equal(blockedParallel.status, 403);
@@ -147,11 +151,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       // 2. Create offer -> recipient receives transfer_offer, sender does NOT; decline cancels cleanly
       const declineOfferRes = await fetch(`${baseUrl}/api/transfers/offer`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-        },
+        headers: peerHeaders(senderId, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           senderId,
           senderName: 'Sender Pixel',
@@ -177,11 +177,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       pendingForm.append('files', new Blob(['nope']), 'unwanted.pdf');
       const pendingUploadRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-          'x-airbridge-offer-id': declineOfferData.offerId,
-        },
+        headers: peerHeaders(senderId, { 'x-airbridge-offer-id': declineOfferData.offerId }),
         body: pendingForm,
       });
       assert.equal(pendingUploadRes.status, 403);
@@ -192,11 +188,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
         `${baseUrl}/api/transfers/offer/${encodeURIComponent(declineOfferData.offerId)}/respond`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-device-id': recipientId,
-            'x-airbridge-simulated-peer': '1',
-          },
+          headers: peerHeaders(recipientId, { 'Content-Type': 'application/json' }),
           body: JSON.stringify({ accepted: false, responderName: 'Recipient Mac' }),
         }
       );
@@ -213,11 +205,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
 
       const multiOfferRes = await fetch(`${baseUrl}/api/transfers/offer`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-        },
+        headers: peerHeaders(senderId, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           senderId,
           senderName: 'Sender Pixel',
@@ -239,11 +227,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
         `${baseUrl}/api/transfers/offer/${encodeURIComponent(multiOffer.offerId)}/respond`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-device-id': recipientId,
-            'x-airbridge-simulated-peer': '1',
-          },
+          headers: peerHeaders(recipientId, { 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             accepted: true,
             acceptedIndices: [0, 2],
@@ -278,11 +262,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       rejectedForm.append('files', new Blob(['rejected']), 'raw_notes_tmp.log');
       const rejectedFileRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-          'x-airbridge-offer-id': multiOffer.offerId,
-        },
+        headers: peerHeaders(senderId, { 'x-airbridge-offer-id': multiOffer.offerId }),
         body: rejectedForm,
       });
       assert.equal(rejectedFileRes.status, 403);
@@ -301,12 +281,10 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       okChunkForm.append('chunk', new Blob(['0123456789']), 'Product_Demo.mp4');
       const okParallelRes = await fetch(`${baseUrl}/api/upload-parallel`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
+        headers: peerHeaders(senderId, {
           'x-airbridge-offer-id': multiOffer.offerId,
           'x-airbridge-offer-file-index': '0',
-        },
+        }),
         body: okChunkForm,
       });
       assert.equal(okParallelRes.status, 200);
@@ -318,11 +296,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       okSmallForm.append('files', new Blob(['pdf123']), 'Q4_Roadmap.pdf');
       const okSmallRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-          'x-airbridge-offer-id': multiOffer.offerId,
-        },
+        headers: peerHeaders(senderId, { 'x-airbridge-offer-id': multiOffer.offerId }),
         body: okSmallForm,
       });
       assert.equal(okSmallRes.status, 200);
@@ -332,11 +306,7 @@ describe('Staged Transfer Consent Handshake & Trusted Peers', () => {
       // 4. Closing recipient tab cancels pending offer and notifies sender
       const disconnectOfferRes = await fetch(`${baseUrl}/api/transfers/offer`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': senderId,
-          'x-airbridge-simulated-peer': '1',
-        },
+        headers: peerHeaders(senderId, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           senderId,
           senderName: 'Sender Pixel',
