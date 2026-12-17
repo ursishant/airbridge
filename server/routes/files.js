@@ -1434,11 +1434,15 @@ function createFilesRouter(options) {
       }
 
       const requestedName = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
-      const cleanedName = requestedName
-        .replace(/\.zip$/i, '')
-        .replace(/[^a-zA-Z0-9._-]/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 120);
+      const withoutZipExt = requestedName.toLowerCase().endsWith('.zip')
+        ? requestedName.slice(0, -4)
+        : requestedName;
+      const sanitizedName = withoutZipExt.replace(/[^a-zA-Z0-9._-]/g, '_');
+      let startIdx = 0;
+      let endIdx = sanitizedName.length;
+      while (startIdx < endIdx && sanitizedName.charCodeAt(startIdx) === 95) startIdx += 1;
+      while (endIdx > startIdx && sanitizedName.charCodeAt(endIdx - 1) === 95) endIdx -= 1;
+      const cleanedName = sanitizedName.slice(startIdx, endIdx).slice(0, 120);
       const downloadFilename = cleanedName || `AirBridge_Drop_${Date.now()}`;
 
       return streamZipFiltered(req, res, UPLOADS_DIR, downloadFilename, true, {

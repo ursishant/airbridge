@@ -350,6 +350,26 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
         body: JSON.stringify({ paths: [] }),
       });
       assert.equal(emptyRes.status, 400);
+
+      // 6. Underscore-heavy filename sanitizes in linear time (no ReDoS backtracking)
+      const t0 = performance.now();
+      const redosRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({
+          paths: ['batch-a.txt'],
+          filename: `___a${'_'.repeat(80000)}b___.ZIP`,
+        }),
+      });
+      const elapsedMs = performance.now() - t0;
+      assert.equal(redosRes.status, 200);
+      assert.ok(elapsedMs < 2000, `Expected linear-time filename sanitization, took ${elapsedMs.toFixed(1)}ms`);
+      const disposition = redosRes.headers.get('content-disposition') || '';
+      assert.ok(disposition.includes(`filename="a${'_'.repeat(119)}.zip"`), `Unexpected Content-Disposition: ${disposition}`);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
