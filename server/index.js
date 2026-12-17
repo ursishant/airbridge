@@ -341,28 +341,6 @@ const upload = multer({
   },
 });
 
-// Configure disk storage for temporary chunk streaming in private app data directory
-const chunkStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    if (!fs.existsSync(CHUNKS_TEMP_DIR)) {
-      try { fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true, mode: 0o700 }); } catch (e) {}
-    }
-    if (process.platform !== 'win32') {
-      try { fs.chmodSync(CHUNKS_TEMP_DIR, 0o700); } catch (e) {}
-    }
-    cb(null, CHUNKS_TEMP_DIR);
-  },
-  filename: function (req, file, cb) {
-    const randomSuffix = crypto.randomBytes(16).toString('hex');
-    cb(null, `chunk_${Date.now()}_${randomSuffix}.tmp`);
-  },
-});
-
-const chunkUpload = multer({
-  storage: chunkStorage,
-  limits: { fileSize: 64 * 1024 * 1024 }, // 64MB max per individual chunk
-});
-
 // Create HTTP server with high-throughput socket buffers and disabled timeouts for LAN transfers
 const server = http.createServer({
   highWaterMark: 2 * 1024 * 1024,
@@ -1275,7 +1253,6 @@ app.use('/api', requireOfficeAuth, createFilesRouter({
   UPLOADS_DIR,
   CHUNKS_TEMP_DIR,
   upload,
-  chunkUpload,
   broadcastFilesUploaded,
   broadcast,
   isMac,
