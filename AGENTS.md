@@ -39,7 +39,7 @@ node --test scripts/release-scripts.test.mjs
 npm run package:extension
 ```
 
-- `npm run check:versions`: Verifies version parity across all five manifests (`package.json`, `server/package.json`, `frontend/package.json`, `extension/manifest.json`, and `AirBridge.app/Contents/Info.plist`).
+- `npm run check:versions`: Verifies version parity across all four manifests (`package.json`, `server/package.json`, `frontend/package.json`, and `extension/manifest.json`).
 - `node --test scripts/release-scripts.test.mjs`: Runs unit tests covering `scripts/check-version-parity.mjs` and `scripts/package-extension.mjs`.
 - `npm run package:extension`: Packages the extension ZIP archive and `SHA256SUMS.txt` into `dist/`.
 

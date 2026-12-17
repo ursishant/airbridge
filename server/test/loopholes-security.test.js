@@ -23,6 +23,7 @@ const {
   getClientDeviceId,
   resetPinAttempts,
   issueSession,
+  issueDeviceToken,
   verifySessionToken,
   setSessionApproval,
 } = require('../middleware/auth');
@@ -140,9 +141,19 @@ describe('Security Loophole Regression Tests', () => {
       };
       assert.equal(getClientDeviceId(spoofReq), null);
 
-      const legitReq = {
+      // Unsigned x-airbridge-device-id header is never trusted even from the same IP
+      const unsignedSameIpReq = {
         socket: { remoteAddress: '192.168.1.25' },
         headers: { 'x-airbridge-device-id': 'dev_alice_bound' },
+        query: {},
+      };
+      assert.equal(getClientDeviceId(unsignedSameIpReq), null);
+
+      // Verified signed device token resolves the bound deviceId
+      const aliceToken = issueDeviceToken('dev_alice_bound');
+      const legitReq = {
+        socket: { remoteAddress: '192.168.1.25' },
+        headers: { cookie: `airbridge_device=${encodeURIComponent(aliceToken)}` },
         query: {},
       };
       assert.equal(getClientDeviceId(legitReq), 'dev_alice_bound');
@@ -306,9 +317,10 @@ describe('Security Loophole Regression Tests', () => {
       assert.equal(zipBuf.includes(Buffer.from('private_contract_test.txt')), false);
 
       // Authorized recipient dev_alice can download multiple byte ranges under 1 credit lease
+      const aliceToken = issueDeviceToken('dev_alice');
       const aliceRange1 = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
           Range: 'bytes=0-3',
         },
@@ -318,7 +330,7 @@ describe('Security Loophole Regression Tests', () => {
 
       const aliceRange2 = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
           Range: 'bytes=4-7',
         },
@@ -331,7 +343,7 @@ describe('Security Loophole Regression Tests', () => {
 
       const repeatedRange = await fetch(`${baseUrl}/api/files-ranged/private_contract_test.txt`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
           Range: 'bytes=0-3',
         },
@@ -340,7 +352,7 @@ describe('Security Loophole Regression Tests', () => {
 
       const exhaustedZip = await fetch(`${baseUrl}/api/download-zip`, {
         headers: {
-          'x-airbridge-device-id': 'dev_alice',
+          'x-airbridge-device-token': aliceToken,
           'x-airbridge-simulated-peer': 'true',
         },
       });
@@ -350,7 +362,7 @@ describe('Security Loophole Regression Tests', () => {
         recipientIds: ['dev_alice'], maxDownloads: 1, downloadCount: 0,
       });
       const firstZip = await fetch(`${baseUrl}/api/download-zip`, {
-        headers: { 'x-airbridge-device-id': 'dev_alice', 'x-airbridge-simulated-peer': 'true' },
+        headers: { 'x-airbridge-device-token': aliceToken, 'x-airbridge-simulated-peer': 'true' },
       });
       assert.equal(Buffer.from(await firstZip.arrayBuffer()).includes(Buffer.from('private_contract_test.txt')), true);
       assert.equal(stateStore.getTargetedFile('private_contract_test.txt').downloadCount, 1);
@@ -727,12 +739,14 @@ describe('Security Loophole Regression Tests', () => {
     let peerBWs = null;
 
     try {
-      // 1. Peer A (127.0.0.1) connects via WebSocket as dev_peer_a_iso
+      // 1. Peer A (127.0.0.1) connects via WebSocket as dev_peer_a_iso with its signed device token
       const peerAId = 'dev_peer_a_iso';
+      const peerAToken = issueDeviceToken(peerAId);
+      const peerACookie = `airbridge_device=${encodeURIComponent(peerAToken)}`;
       peerAWs1 = await new Promise((resolve, reject) => {
         const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA`, {
           localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1' },
+          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
         });
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
@@ -748,7 +762,7 @@ describe('Security Loophole Regression Tests', () => {
       peerAWs2 = await new Promise((resolve, reject) => {
         const sock = new WebSocket(`ws://127.0.0.1:${port}/?id=${peerAId}&name=PeerA-Tab2`, {
           localAddress: '127.0.0.1',
-          headers: { 'x-airbridge-simulated-peer': '1' },
+          headers: { 'x-airbridge-simulated-peer': '1', cookie: peerACookie },
         });
         sock.on('message', (raw) => {
           const msg = JSON.parse(raw.toString());
@@ -840,11 +854,11 @@ describe('Security Loophole Regression Tests', () => {
         }), null);
       }
 
-      // Peer A (127.0.0.1) can still download its targeted file
+      // Peer A (127.0.0.1) can still download its targeted file using its signed device cookie
       const peerAFileRes = await httpRequestFromIp('127.0.0.1', `/api/files/${markerName}`, {
         headers: {
           'x-airbridge-simulated-peer': '1',
-          'x-airbridge-device-id': peerAId,
+          cookie: peerACookie,
         },
       });
       assert.equal(peerAFileRes.status, 200);
@@ -965,6 +979,7 @@ describe('Security Loophole Regression Tests', () => {
         { path: '/api/chat/clear', body: {} },
         { path: '/api/clipboard/clear', body: {} },
         { path: '/api/open-in-finder', body: { filename: 'nonexistent_host_token_check.txt' } },
+        { path: '/api/open-url', body: { url: 'invalid-url-for-token-check' } },
       ];
 
       // 1. Omitted or invalid X-AirBridge-Host-Token must return 403 for every route
@@ -1002,7 +1017,12 @@ describe('Security Loophole Regression Tests', () => {
           },
           body: JSON.stringify(route.body),
         });
-        const expectedStatus = route.path === '/api/open-in-finder' ? 404 : 200;
+        const expectedStatus =
+          route.path === '/api/open-in-finder'
+            ? 404
+            : route.path === '/api/open-url'
+              ? 400
+              : 200;
         assert.equal(validRes.status, expectedStatus, `Expected ${expectedStatus} with valid token on ${route.path}`);
       }
 
@@ -1017,6 +1037,220 @@ describe('Security Loophole Regression Tests', () => {
       state.chatHistory = prevChat;
       state.clipboardHistory = prevClip;
       await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('immediately revokes kicked device sessions across HTTP and WebSocket when requireApproval is false without affecting other peers', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevApproved = [...(state.approvedDevices || [])];
+    const prevPending = [...(state.pendingApprovalRequests || [])];
+
+    const kickedDeviceId = 'dev_kicked_peer_1';
+    const otherDeviceId = 'dev_unkicked_peer_2';
+    const sockets = [];
+
+    const extractSessionCookie = (res) => {
+      const setCookie = res.headers.get('set-cookie') || '';
+      const match = setCookie.match(/airbridge_session=([^;]+)/);
+      return match ? match[1] : null;
+    };
+
+    const connectWs = (deviceId, cookieToken) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          cookie: `airbridge_session=${cookieToken}`,
+        },
+      });
+      sockets.push(ws);
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for WS response')), 3000);
+      ws.once('message', (raw) => {
+        clearTimeout(timer);
+        resolve({ status: 101, type: JSON.parse(raw.toString()).type, ws });
+      });
+      ws.once('unexpected-response', (_req, res) => {
+        clearTimeout(timer);
+        res.resume();
+        resolve({ status: res.statusCode, type: null, ws });
+      });
+      ws.once('error', () => {
+        // Handled via unexpected-response or close
+      });
+    });
+
+    try {
+      resetPinAttempts('127.0.0.1');
+
+      // 1. Host enables Office Mode with requireApproval: false and PIN "4321"
+      const cfgRes = await fetch(`${baseUrl}/api/office/configure`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ enabled: true, requireApproval: false, pin: '4321' }),
+      });
+      assert.equal(cfgRes.status, 200);
+
+      // 2. Two simulated peers authenticate with PIN
+      const peer1AuthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          'x-airbridge-device-token': issueDeviceToken(kickedDeviceId),
+        },
+        body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
+      });
+      assert.equal(peer1AuthRes.status, 200);
+      const peer1Cookie = extractSessionCookie(peer1AuthRes);
+      const peer1Body = await peer1AuthRes.json();
+      assert.ok(peer1Cookie);
+      assert.ok(peer1Body.token);
+      assert.ok(peer1Body.downloadToken);
+
+      const peer2AuthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': otherDeviceId,
+          'x-airbridge-device-token': issueDeviceToken(otherDeviceId),
+        },
+        body: JSON.stringify({ pin: '4321', deviceId: otherDeviceId, deviceName: 'Remaining Peer' }),
+      });
+      assert.equal(peer2AuthRes.status, 200);
+      const peer2Cookie = extractSessionCookie(peer2AuthRes);
+      const peer2Body = await peer2AuthRes.json();
+      assert.ok(peer2Cookie);
+      assert.ok(peer2Body.token);
+
+      // Verify both peers have access before kick
+      const preKickFiles = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${peer1Cookie}`,
+        },
+      });
+      assert.equal(preKickFiles.status, 200);
+
+      const preKickWs = await connectWs(kickedDeviceId, peer1Cookie);
+      assert.equal(preKickWs.status, 101);
+      assert.equal(preKickWs.type, 'init');
+
+      // 3. Host kicks peer 1
+      const kickRes = await fetch(`${baseUrl}/api/office/kick-device`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ deviceId: kickedDeviceId }),
+      });
+      assert.equal(kickRes.status, 200);
+
+      // 4. Kicked peer's cookie, bearer token, download token, and WS reconnect must all fail with 401
+      const postKickCookieRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${peer1Cookie}`,
+        },
+      });
+      assert.equal(postKickCookieRes.status, 401);
+
+      const postKickBearerRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          authorization: `Bearer ${peer1Body.token}`,
+        },
+      });
+      assert.equal(postKickBearerRes.status, 401);
+
+      const postKickDlTokenRes = await fetch(`${baseUrl}/api/files?dlToken=${encodeURIComponent(peer1Body.downloadToken)}`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+        },
+      });
+      assert.equal(postKickDlTokenRes.status, 401);
+
+      const postKickWs = await connectWs(kickedDeviceId, peer1Cookie);
+      assert.equal(postKickWs.status, 401);
+
+      // 5. Un-kicked second peer retains HTTP (cookie & bearer) and WebSocket access
+      const peer2CookieRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': otherDeviceId,
+          cookie: `airbridge_session=${peer2Cookie}`,
+        },
+      });
+      assert.equal(peer2CookieRes.status, 200);
+
+      const peer2BearerRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': otherDeviceId,
+          authorization: `Bearer ${peer2Body.token}`,
+        },
+      });
+      assert.equal(peer2BearerRes.status, 200);
+
+      const peer2Ws = await connectWs(otherDeviceId, peer2Cookie);
+      assert.equal(peer2Ws.status, 101);
+      assert.equal(peer2Ws.type, 'init');
+
+      // 6. Kicked peer legitimately re-authenticating with the PIN receives a valid new session,
+      //    while its old pre-kick token remains revoked.
+      const reauthRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+        },
+        body: JSON.stringify({ pin: '4321', deviceId: kickedDeviceId, deviceName: 'Kicked Peer' }),
+      });
+      assert.equal(reauthRes.status, 200);
+      const newCookie = extractSessionCookie(reauthRes);
+      assert.ok(newCookie);
+
+      const reauthFilesRes = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${newCookie}`,
+        },
+      });
+      assert.equal(reauthFilesRes.status, 200);
+
+      const oldCookieStillRevoked = await fetch(`${baseUrl}/api/files`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': kickedDeviceId,
+          cookie: `airbridge_session=${peer1Cookie}`,
+        },
+      });
+      assert.equal(oldCookieStillRevoked.status, 401);
+    } finally {
+      sockets.forEach((ws) => {
+        try { ws.terminate(); } catch (_) {}
+      });
+      state.officeSecurity = prevSec;
+      state.approvedDevices = prevApproved;
+      state.pendingApprovalRequests = prevPending;
+      resetPinAttempts('127.0.0.1');
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });
