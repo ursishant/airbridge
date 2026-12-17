@@ -26,6 +26,7 @@ const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate = value !== undefined ? Number(value) : Number(process.env[envVar]);
@@ -455,7 +456,8 @@ function createFilesRouter(options) {
     invalidateCache(uploadedFiles.map((f) => f.folder).filter(Boolean));
 
     // Broadcast WebSocket notification only to targeted recipients (or everyone if untargeted)
-    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device');
+    const senderDeviceId = getClientDeviceId(req);
+    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device', senderDeviceId);
 
     res.json({
       success: true,
@@ -711,6 +713,7 @@ function createFilesRouter(options) {
           relativePath: cleanRel,
           requestedRelativePath,
           sender: sender || 'Unknown Device',
+          senderDeviceId: getClientDeviceId(req),
           fileSize: declaredSize,
           expectedSize: declaredSize,
           expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
@@ -732,6 +735,9 @@ function createFilesRouter(options) {
         }
         if (!transfer.targetedMeta) {
           transfer.targetedMeta = parseTargetedOptions(req.body);
+        }
+        if (!transfer.senderDeviceId) {
+          transfer.senderDeviceId = getClientDeviceId(req);
         }
       }
 
@@ -826,7 +832,7 @@ function createFilesRouter(options) {
         };
 
         invalidateCache(topFolder ? [topFolder] : []);
-        broadcastFilesUploaded([fileInfo], transfer.sender);
+        broadcastFilesUploaded([fileInfo], transfer.sender, transfer.senderDeviceId || getClientDeviceId(req));
 
         completedTransfers.set(safeFileId, {
           filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
@@ -909,7 +915,7 @@ function createFilesRouter(options) {
       const snapRelFromUploads = req.file.path ? path.relative(UPLOADS_DIR, req.file.path).replace(/\\/g, '/') : '';
       const snapTopFolder = getTopFolderFromRelativePath(snapRelFromUploads, false);
       invalidateCache(snapTopFolder ? [snapTopFolder] : []);
-      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera');
+      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera', getClientDeviceId(req));
 
       res.json({ success: true, file: fileInfo });
     } catch (err) {
@@ -1222,12 +1228,20 @@ function createFilesRouter(options) {
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
 
-  async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false) {
+  async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false, zipOptions = {}) {
     const isHost = isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
     const hasTargeted = Boolean(stateStore.targetedFiles && stateStore.targetedFiles.size > 0);
-    let { permitted, excludedCount } = (isHost || !hasTargeted)
-      ? { permitted: null, excludedCount: 0 }
-      : collectPermittedArchiveEntries(dirPath, req);
+    const hasExplicitEntries = Array.isArray(zipOptions.explicitEntries);
+    const shouldPrefixEntries = typeof zipOptions.prefixArchiveEntries === 'boolean'
+      ? zipOptions.prefixArchiveEntries
+      : enforceNonEmpty;
+    const forceStoreOnly = Boolean(zipOptions.storeOnly);
+
+    let { permitted, excludedCount } = hasExplicitEntries
+      ? { permitted: [...zipOptions.explicitEntries], excludedCount: 0 }
+      : (isHost || !hasTargeted)
+        ? { permitted: null, excludedCount: 0 }
+        : collectPermittedArchiveEntries(dirPath, req);
 
     let rangeInfo = null;
     const rawRangeHeader = req.headers && req.headers.range;
@@ -1272,13 +1286,13 @@ function createFilesRouter(options) {
           for (const entry of permitted) {
             zipEntries.push({
               fullPath: entry.fullPath,
-              archiveName: enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
+              archiveName: shouldPrefixEntries ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName,
               size: entry.size,
               mtimeMs: entry.mtimeMs,
             });
           }
         } else {
-          zipEntries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
+          zipEntries = await collectArchiveEntriesAsync(dirPath, shouldPrefixEntries ? downloadFilename : '');
         }
 
         const totalRawBytes = zipEntries.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0);
@@ -1287,7 +1301,7 @@ function createFilesRouter(options) {
         const isRemoteClient = Boolean(remoteIp && !isLoopbackAddress(remoteIp)) || Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
         const compressParam = req.query && req.query.compress;
         const hasRange = Boolean(rangeInfo || (typeof rawRangeHeader === 'string' && rawRangeHeader.length > 0));
-        const useCompression = !hasRange && (
+        const useCompression = !forceStoreOnly && !hasRange && (
           compressParam === '1' ||
           (compressParam !== '0' && isRemoteClient && totalRawBytes <= LARGE_FOLDER_STORED_THRESHOLD && req.method !== 'HEAD')
         );
@@ -1315,16 +1329,132 @@ function createFilesRouter(options) {
 
     if (permitted !== null) {
       for (const entry of permitted) {
-        const entryName = enforceNonEmpty ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
+        const entryName = shouldPrefixEntries ? `${downloadFilename}/${entry.archiveName}` : entry.archiveName;
         archive.file(entry.fullPath, { name: entryName });
       }
     } else {
-      const entries = await collectArchiveEntriesAsync(dirPath, enforceNonEmpty ? downloadFilename : '');
+      const entries = await collectArchiveEntriesAsync(dirPath, shouldPrefixEntries ? downloadFilename : '');
       for (const entry of entries) archive.file(entry.fullPath, { name: entry.archiveName });
     }
 
     archive.finalize();
   }
+
+  const maxBatchZipPaths = resolvePositiveInt(
+    options.maxBatchZipPaths,
+    'AIRBRIDGE_MAX_BATCH_ZIP_PATHS',
+    DEFAULT_MAX_BATCH_ZIP_PATHS
+  );
+
+  // Download a filtered batch of specific relative vault paths as a single store-only ZIP archive
+  router.post('/download-batch-zip', async (req, res) => {
+    try {
+      const rawPaths = req.body && req.body.paths;
+      if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+        return res.status(400).json({ error: 'paths must be a non-empty array' });
+      }
+      if (rawPaths.length > maxBatchZipPaths) {
+        return res.status(400).json({ error: `Batch archive request exceeds maximum of ${maxBatchZipPaths} files` });
+      }
+
+      const ROOT = path.resolve(UPLOADS_DIR);
+      const seenPaths = new Set();
+      const explicitEntries = [];
+
+      for (const rawPath of rawPaths) {
+        if (typeof rawPath !== 'string' || !rawPath.trim()) {
+          return res.status(400).json({ error: 'Each requested path must be a non-empty string' });
+        }
+
+        const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
+        const segments = normalizedRaw.split('/');
+        if (
+          normalizedRaw.includes('\0') ||
+          normalizedRaw.startsWith('/') ||
+          /^[a-zA-Z]:/.test(normalizedRaw) ||
+          segments.some((seg) => seg === '..')
+        ) {
+          return res.status(403).json({ error: 'Access denied: Invalid file path' });
+        }
+
+        const resolvedPath = path.resolve(ROOT, normalizedRaw);
+        const relFromVault = path.relative(ROOT, resolvedPath).replace(/\\/g, '/');
+        if (!relFromVault || relFromVault.startsWith('..') || path.isAbsolute(relFromVault) || !resolvedPath.startsWith(ROOT + path.sep)) {
+          return res.status(403).json({ error: 'Access denied: Path traversal detected' });
+        }
+
+        if (!isSafeVaultPath(ROOT, resolvedPath)) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Batch ZIP path blocked: ${relFromVault.slice(0, 80)}`,
+          });
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+
+        const access = isClientPermittedForFile(req, relFromVault);
+        if (!access.permitted) {
+          return res.status(403).json({ error: access.reason || 'Forbidden' });
+        }
+
+        if (seenPaths.has(relFromVault)) continue;
+        seenPaths.add(relFromVault);
+
+        let st;
+        try {
+          st = await fs.promises.lstat(resolvedPath);
+        } catch (err) {
+          if (err && err.code === 'ENOENT') continue;
+          throw err;
+        }
+
+        if (st.isSymbolicLink()) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Batch ZIP symlink blocked: ${relFromVault.slice(0, 80)}`,
+          });
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+        if (!st.isFile()) {
+          return res.status(400).json({ error: `Requested path is not a file: ${relFromVault}` });
+        }
+
+        explicitEntries.push({
+          fullPath: resolvedPath,
+          archiveName: relFromVault,
+          relFromUploads: relFromVault,
+          filename: path.basename(resolvedPath),
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          access,
+        });
+      }
+
+      if (explicitEntries.length === 0) {
+        return res.status(404).json({ error: 'None of the requested files were found' });
+      }
+
+      const requestedName = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
+      const cleanedName = requestedName
+        .replace(/\.zip$/i, '')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 120);
+      const downloadFilename = cleanedName || `AirBridge_Drop_${Date.now()}`;
+
+      return streamZipFiltered(req, res, UPLOADS_DIR, downloadFilename, true, {
+        explicitEntries,
+        prefixArchiveEntries: false,
+        storeOnly: true,
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        return res.status(500).json({ error: err?.message || 'Failed to create batch archive' });
+      }
+      if (!res.destroyed) {
+        res.destroy();
+      }
+    }
+  });
 
   // Download folder as ZIP (filters targeted files per recipient)
   router.get(/^\/download-folder\/(.*)/, (req, res) => {
