@@ -12,6 +12,16 @@ process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.AIRBRIDGE_MAX_BATCH_ZIP_PATHS = '5';
 
 const { server, stateStore } = require('../index');
+const { issueDeviceToken } = require('../middleware/auth');
+
+function peerHeaders(deviceId, extra = {}) {
+  return {
+    'x-airbridge-device-id': deviceId,
+    'x-airbridge-device-token': issueDeviceToken(deviceId),
+    'x-airbridge-simulated-peer': 'true',
+    ...extra,
+  };
+}
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -21,7 +31,7 @@ after(async () => {
 function connectSocket(port, deviceId) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${encodeURIComponent(deviceId)}`, {
-      headers: { 'x-airbridge-simulated-peer': 'true' },
+      headers: peerHeaders(deviceId),
     });
     const onInit = (raw) => {
       try {
@@ -121,10 +131,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
 
       const uploadRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
-        headers: {
-          'x-airbridge-device-id': 'dev_mac_uploader',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_mac_uploader'),
         body: form,
       });
       assert.equal(uploadRes.status, 200);
@@ -151,12 +158,12 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       const [resA, resB] = await Promise.all([
         fetch(`${baseUrl}/api/upload`, {
           method: 'POST',
-          headers: { 'x-airbridge-device-id': 'dev_mac_uploader', 'x-airbridge-simulated-peer': 'true' },
+          headers: peerHeaders('dev_mac_uploader'),
           body: formA,
         }),
         fetch(`${baseUrl}/api/upload`, {
           method: 'POST',
-          headers: { 'x-airbridge-device-id': 'dev_mac_peer', 'x-airbridge-simulated-peer': 'true' },
+          headers: peerHeaders('dev_mac_peer'),
           body: formB,
         }),
       ]);
@@ -194,7 +201,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
 
       const parallelRes = await fetch(`${baseUrl}/api/upload-parallel`, {
         method: 'POST',
-        headers: { 'x-airbridge-device-id': 'dev_mac_uploader', 'x-airbridge-simulated-peer': 'true' },
+        headers: peerHeaders('dev_mac_uploader'),
         body: parallelForm,
       });
       assert.equal(parallelRes.status, 200);
@@ -215,7 +222,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
 
       const snapRes = await fetch(`${baseUrl}/api/upload-snap`, {
         method: 'POST',
-        headers: { 'x-airbridge-device-id': 'dev_mac_uploader', 'x-airbridge-simulated-peer': 'true' },
+        headers: peerHeaders('dev_mac_uploader'),
         body: snapForm,
       });
       assert.equal(snapRes.status, 200);
@@ -261,11 +268,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 1. Valid filtered batch ZIP includes only requested files
       const validRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_alice',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           paths: ['batch-a.txt', 'album/batch-b.txt'],
           filename: 'AirBridge_Drop_Test.zip',
@@ -281,11 +284,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       for (const badPath of ['../outside-secret.txt', 'album/../../outside-secret.txt', '/etc/passwd', 'C:\\Windows\\win.ini', 'escape-link.txt']) {
         const res = await fetch(`${baseUrl}/api/download-batch-zip`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-airbridge-device-id': 'dev_alice',
-            'x-airbridge-simulated-peer': 'true',
-          },
+          headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
           body: JSON.stringify({ paths: ['batch-a.txt', badPath] }),
         });
         assert.equal(res.status, 403, `Expected 403 for bad path: ${badPath}`);
@@ -294,11 +293,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 3. Unauthorized peer requesting targeted file rejected with 403
       const unauthRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_alice',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ paths: ['batch-a.txt', 'targeted-secret.txt'] }),
       });
       assert.equal(unauthRes.status, 403);
@@ -306,11 +301,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 4. Permitted recipient (dev_bob) succeeds once, then 2nd attempt hits maxDownloads -> 403
       const bobFirst = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_bob',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_bob', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ paths: ['batch-a.txt', 'targeted-secret.txt'] }),
       });
       assert.equal(bobFirst.status, 200);
@@ -319,11 +310,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
 
       const bobSecond = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_bob',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_bob', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ paths: ['targeted-secret.txt'] }),
       });
       assert.equal(bobSecond.status, 403);
@@ -331,22 +318,14 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       // 5. Path count bound (AIRBRIDGE_MAX_BATCH_ZIP_PATHS=5) and invalid body -> 400
       const tooManyRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_alice',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ paths: ['a', 'b', 'c', 'd', 'e', 'f'] }),
       });
       assert.equal(tooManyRes.status, 400);
 
       const emptyRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_alice',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ paths: [] }),
       });
       assert.equal(emptyRes.status, 400);
@@ -355,11 +334,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       const t0 = performance.now();
       const redosRes = await fetch(`${baseUrl}/api/download-batch-zip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': 'dev_alice',
-          'x-airbridge-simulated-peer': 'true',
-        },
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           paths: ['batch-a.txt'],
           filename: `___a${'_'.repeat(80000)}b___.ZIP`,

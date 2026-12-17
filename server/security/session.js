@@ -3,17 +3,63 @@ const crypto = require('crypto');
 // Per-boot cryptographically secure random secrets for host-only routes and signed sessions
 const BOOT_HOST_SECRET = crypto.randomBytes(32).toString('hex');
 const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+// Persistent HMAC key for signed device identity tokens (initialized from StateStore on boot)
+let deviceIdentitySecret = crypto.randomBytes(32).toString('hex');
+
+const DEVICE_TOKEN_COOKIE = 'airbridge_device';
+const DEVICE_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+
+function setDeviceIdentitySecret(secret) {
+  if (typeof secret === 'string' && /^[0-9a-f]{64}$/i.test(secret)) {
+    deviceIdentitySecret = secret;
+  }
+}
+
+function generateDeviceId() {
+  return `dev_${crypto.randomBytes(12).toString('hex')}`;
+}
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Approval belongs to the signed browser session that requested it, not a public device ID.
 const approvedSessions = new Map();
 // Tracks consumed single-use QR join tickets by jti -> expiration timestamp.
 const consumedTickets = new Map();
+// Tracks per-device session revocation timestamps: deviceId -> revokedAtMs.
+const revokedDevices = new Map();
 let authVersion = 0;
+
+function normalizeDeviceId(deviceId) {
+  if (typeof deviceId !== 'string') return '';
+  return deviceId.trim();
+}
+
+function getIssuedAtForDevice(deviceId) {
+  const now = Date.now();
+  const cleanId = normalizeDeviceId(deviceId);
+  if (!cleanId) return now;
+  const revokedAt = revokedDevices.get(cleanId);
+  return typeof revokedAt === 'number' ? Math.max(now, revokedAt + 1) : now;
+}
+
+function revokeDeviceSessions(deviceId) {
+  const cleanId = normalizeDeviceId(deviceId);
+  if (!cleanId) return;
+  const now = Date.now();
+  for (const [id, revokedAt] of revokedDevices.entries()) {
+    if (now - revokedAt > SESSION_TTL_MS) {
+      revokedDevices.delete(id);
+    }
+  }
+  const prev = revokedDevices.get(cleanId);
+  revokedDevices.set(cleanId, typeof prev === 'number' ? Math.max(now, prev + 1) : now);
+}
 
 function rotateSessions() {
   authVersion++;
   approvedSessions.clear();
   consumedTickets.clear();
+  revokedDevices.clear();
 }
 
 /**
@@ -85,18 +131,18 @@ function getCookie(header, targetName) {
 }
 
 /**
- * Generates HMAC signature for session token.
+ * Generates HMAC signature for session or device identity token.
  */
-function signSessionToken(payload) {
+function signSessionToken(payload, secret = SESSION_SECRET) {
   const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(raw).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(raw).digest('base64url');
   return `${raw}.${sig}`;
 }
 
 /**
- * Verifies signed session token.
+ * Verifies signed session or device identity token.
  */
-function verifySessionToken(token) {
+function verifySessionToken(token, secret = SESSION_SECRET) {
   if (!token || typeof token !== 'string') return null;
   try {
     const parts = token.split('.');
@@ -104,7 +150,7 @@ function verifySessionToken(token) {
     const [raw, sig] = parts;
     if (!raw || !sig) return null;
 
-    const expected = crypto.createHmac('sha256', SESSION_SECRET).update(raw).digest('base64url');
+    const expected = crypto.createHmac('sha256', secret).update(raw).digest('base64url');
     const sigBuf = Buffer.from(sig, 'utf8');
     const expectedBuf = Buffer.from(expected, 'utf8');
 
@@ -124,17 +170,88 @@ function verifySessionToken(token) {
 }
 
 /**
+ * Issues a signed persistent device identity token bound to a server-assigned deviceId.
+ */
+function issueDeviceToken(deviceId = null) {
+  const cleanId = (typeof deviceId === 'string' && deviceId.trim())
+    ? deviceId.trim().slice(0, 64)
+    : generateDeviceId();
+  const payload = {
+    sub: 'device_identity',
+    deviceId: cleanId,
+    iat: Date.now(),
+    exp: Date.now() + DEVICE_TOKEN_TTL_MS,
+  };
+  return signSessionToken(payload, deviceIdentitySecret);
+}
+
+/**
+ * Verifies a signed persistent device identity token.
+ */
+function verifyDeviceToken(token) {
+  const payload = verifySessionToken(token, deviceIdentitySecret);
+  if (!payload || payload.sub !== 'device_identity') return null;
+  if (typeof payload.deviceId !== 'string' || !payload.deviceId.trim()) return null;
+  return {
+    ...payload,
+    deviceId: payload.deviceId.trim(),
+  };
+}
+
+/**
+ * Extracts and cryptographically verifies a device identity token from cookie or headers.
+ */
+function extractVerifiedDeviceToken(req) {
+  if (!req || !req.headers) return null;
+
+  const cookieToken = getCookie(req.headers.cookie, DEVICE_TOKEN_COOKIE);
+  const cookieIdentity = verifyDeviceToken(cookieToken);
+  if (cookieIdentity) return cookieIdentity;
+
+  const headerToken = typeof req.headers['x-airbridge-device-token'] === 'string'
+    ? req.headers['x-airbridge-device-token'].trim()
+    : '';
+  if (headerToken) {
+    const headerIdentity = verifyDeviceToken(headerToken);
+    if (headerIdentity) return headerIdentity;
+  }
+
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (bearerToken) {
+    const bearerIdentity = verifyDeviceToken(bearerToken);
+    if (bearerIdentity) return bearerIdentity;
+  }
+
+  return null;
+}
+
+/**
+ * Sets the signed HttpOnly, SameSite=Lax device identity cookie on an Express response.
+ */
+function setDeviceIdentityCookie(res, token) {
+  if (!res || typeof res.cookie !== 'function' || !token) return;
+  res.cookie(DEVICE_TOKEN_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: DEVICE_TOKEN_TTL_MS,
+  });
+}
+
+/**
  * Issues a signed session token (valid for 24 hours).
  */
 function issueSession(ip, deviceId = null) {
+  const iat = getIssuedAtForDevice(deviceId);
   const payload = {
     sub: 'office_user',
     ip,
     deviceId: deviceId || null,
     sessionId: crypto.randomBytes(32).toString('hex'),
     authVersion,
-    iat: Date.now(),
-    exp: Date.now() + 24 * 60 * 60 * 1000,
+    iat,
+    exp: iat + SESSION_TTL_MS,
   };
   return signSessionToken(payload);
 }
@@ -149,14 +266,15 @@ function normalizeTokenIp(ip) {
  * so Room PINs never appear in download or preview URLs.
  */
 function issueDownloadToken(ip, deviceId = null, approved = false, ttlMs = 2 * 60 * 1000) {
+  const iat = getIssuedAtForDevice(deviceId);
   const payload = {
     sub: 'download_grant',
     ip: normalizeTokenIp(ip) || null,
     deviceId: deviceId || null,
     approved: Boolean(approved),
     authVersion,
-    iat: Date.now(),
-    exp: Date.now() + ttlMs,
+    iat,
+    exp: iat + ttlMs,
   };
   return signSessionToken(payload);
 }
@@ -231,7 +349,15 @@ function isSessionApproved(session, state) {
 }
 
 function isCurrentSession(session) {
-  return Boolean(session && session.authVersion === authVersion);
+  if (!session || session.authVersion !== authVersion) return false;
+  const cleanDeviceId = normalizeDeviceId(session.deviceId);
+  if (cleanDeviceId) {
+    const revokedAt = revokedDevices.get(cleanDeviceId);
+    if (typeof revokedAt === 'number' && (typeof session.iat !== 'number' || session.iat <= revokedAt)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -254,13 +380,21 @@ function extractVerifiedSession(req) {
 module.exports = {
   BOOT_HOST_SECRET,
   SESSION_SECRET,
+  DEVICE_TOKEN_COOKIE,
+  setDeviceIdentitySecret,
+  generateDeviceId,
   rotateSessions,
+  revokeDeviceSessions,
   generateRoomPin,
   verifyPinTimingSafe,
   parseCookies,
   getCookie,
   signSessionToken,
   verifySessionToken,
+  issueDeviceToken,
+  verifyDeviceToken,
+  extractVerifiedDeviceToken,
+  setDeviceIdentityCookie,
   issueSession,
   issueDownloadToken,
   verifyDownloadToken,

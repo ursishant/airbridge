@@ -4,6 +4,7 @@ import { SoundEffects } from '../components/SoundEffects';
 import type { ToastInfo } from '../components/DynamicIsland';
 import {
   getDeviceId,
+  setDeviceId,
   getDeviceName,
   getHostToken,
   setHostToken,
@@ -11,6 +12,7 @@ import {
   setOfficePinSession,
   getSessionAuthToken,
   setSessionAuthToken,
+  setDeviceAuthToken,
   setDownloadToken,
   ensureDownloadToken,
   getAuthHeaders,
@@ -95,7 +97,6 @@ export interface UploadedFileItem {
   modifiedAt?: number;
   uploadedAt?: number;
   path: string;
-  fullPath?: string;
   mimetype?: string;
   isSnap?: boolean;
   note?: string;
@@ -196,8 +197,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const officePinRef = useRef(officePin);
   officePinRef.current = officePin;
   
-  // Persistent device ID - stable for the entire browser session
-  const [myDeviceId] = useState<string>(() => getDeviceId());
+  // Persistent device ID - synchronized with server-assigned signed device identity
+  const [myDeviceId, setMyDeviceId] = useState<string>(() => getDeviceId());
 
   // Cached devices hydrated asynchronously from IndexedDB
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
@@ -335,7 +336,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           if (JSON.stringify(prev) === JSON.stringify(next)) {
             return prev;
           }
-        } catch (_) {}
+        } catch {}
       }
       return next;
     });
@@ -349,13 +350,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       .then((info) => {
         if (!info) return;
         hasLoadedInfoRef.current = true;
+        if (typeof info.deviceId === 'string' && info.deviceId.trim()) {
+          const assignedId = info.deviceId.trim();
+          setDeviceId(assignedId);
+          myDeviceIdRef.current = assignedId;
+          setMyDeviceId(assignedId);
+        }
+        if (typeof info.deviceToken === 'string' && info.deviceToken.trim()) {
+          setDeviceAuthToken(info.deviceToken);
+        }
         applyServerInfo(() => info);
         if (info.roomSettings && typeof info.roomSettings === 'object' && inFlightRoomSettingsRef.current === 0) {
           confirmedRoomSettingsRef.current = info.roomSettings;
           setRoomSettings((prev) => {
             try {
               if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
-            } catch (_) {}
+            } catch {}
             return info.roomSettings;
           });
         }
@@ -437,7 +447,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               charging: b.charging,
             };
           }
-        } catch (e) {}
+        } catch {}
 
         // /api/battery reports the HOST machine, so only fetch it when this page
         // is opened on the host itself, never from a remote LAN browser.
@@ -450,7 +460,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const data = await res.json();
               if (data.battery) batteryInfo = data.battery;
             }
-          } catch (e) {}
+          } catch {}
         }
 
         // Refresh /api/info on reconnect (or if initial fetch failed) so hostToken stays valid across server restarts
@@ -571,6 +581,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'init': {
               setRoomFullInfo(null);
+              if (typeof data.clientId === 'string' && data.clientId.trim()) {
+                const assignedId = data.clientId.trim();
+                setDeviceId(assignedId);
+                myDeviceIdRef.current = assignedId;
+                setMyDeviceId(assignedId);
+              }
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
                 setRoomSettings(data.roomSettings);
@@ -662,7 +678,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const autoSync = (() => {
                 try {
                   return localStorage.getItem('airbridge_auto_clip') !== 'false';
-                } catch (_) {
+                } catch {
                   return true;
                 }
               })();
@@ -709,7 +725,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'vault_changed': {
-              window.dispatchEvent(new CustomEvent('airbridge_vault_changed'));
+              const affectedFolders: string[] | undefined = Array.isArray(data.affectedFolders)
+                ? data.affectedFolders.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                : undefined;
+              const fullRefresh = typeof data.fullRefresh === 'boolean' ? data.fullRefresh : undefined;
+              window.dispatchEvent(
+                new CustomEvent('airbridge_vault_changed', {
+                  detail: { affectedFolders, fullRefresh },
+                })
+              );
               break;
             }
 
@@ -781,7 +805,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                       : (prev.approvedDevices || []).filter(id => id !== data.deviceId),
                   };
                 });
-                if (data.deviceId === myDeviceId) {
+                if (data.deviceId === myDeviceIdRef.current) {
                   if (data.approved) {
                     setIsOfficeLocked(false);
                     setIsAuthenticated(true);
@@ -807,7 +831,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     approvedDevices: (prev.approvedDevices || []).filter(id => id !== data.deviceId),
                   };
                 });
-                if (data.deviceId === myDeviceId) {
+                if (data.deviceId === myDeviceIdRef.current) {
                   setIsOfficeLocked(true);
                   setIsAuthenticated(false);
                   showToast('Access revoked by host');
@@ -876,7 +900,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       ws.onerror = () => {
         ws.close();
       };
-    } catch (e) {
+    } catch {
       if (!reconnectTimeoutRef.current) {
         reconnectTimeoutRef.current = setTimeout(connect, 3000);
       }
@@ -885,8 +909,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   useEffect(() => {
     const startRealtime = () => {
-      connect();
-      void refreshInfo();
+      void refreshInfo().finally(() => {
+        connect();
+      });
     };
 
     if (initialQueryTicketRef.current) {
@@ -905,6 +930,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         .then(async (res) => {
           const data = await res.json().catch(() => null);
           if (res.ok && data?.success) {
+            if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
+              const assignedId = data.deviceId.trim();
+              setDeviceId(assignedId);
+              myDeviceIdRef.current = assignedId;
+              setMyDeviceId(assignedId);
+            }
+            if (data.deviceToken) setDeviceAuthToken(data.deviceToken);
             if (data.token) setSessionAuthToken(data.token);
             if (data.downloadToken) setDownloadToken(data.downloadToken, 120000);
             if (data.pendingApproval) {
@@ -932,6 +964,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       })
         .then((res) => (res.ok ? res.json().catch(() => null) : null))
         .then((data) => {
+          if (typeof data?.deviceId === 'string' && data.deviceId.trim()) {
+            const assignedId = data.deviceId.trim();
+            setDeviceId(assignedId);
+            myDeviceIdRef.current = assignedId;
+            setMyDeviceId(assignedId);
+          }
+          if (data?.deviceToken) setDeviceAuthToken(data.deviceToken);
           if (data?.token) setSessionAuthToken(data.token);
           if (data?.downloadToken) setDownloadToken(data.downloadToken, 120000);
         })
@@ -995,6 +1034,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setOfficePin(cleanPin);
         officePinRef.current = cleanPin;
         setOfficePinSession(cleanPin);
+        if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
+          const assignedId = data.deviceId.trim();
+          setDeviceId(assignedId);
+          myDeviceIdRef.current = assignedId;
+          setMyDeviceId(assignedId);
+        }
+        if (data.deviceToken) {
+          setDeviceAuthToken(data.deviceToken);
+        }
         if (data.token) {
           setSessionAuthToken(data.token);
         }
@@ -1026,7 +1074,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
       showToast(data.error || 'Incorrect Office PIN');
       return { success: false, message: data.error };
-    } catch (e) {
+    } catch {
       showToast('PIN Verification Failed');
       return { success: false, message: 'Connection error' };
     }
@@ -1076,7 +1124,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       }
       return false;
-    } catch (e) {
+    } catch {
       return false;
     }
   }, [showToast]);
@@ -1112,7 +1160,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
       showToast(data.error || 'Failed to approve device');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Error connecting to server');
       return false;
     }
@@ -1162,7 +1210,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
       showToast(data.error || 'Failed to clear clipboard history', 'error');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Failed to clear clipboard history', 'error');
       return false;
     } finally {
@@ -1244,7 +1292,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
       showToast(data.error || 'Failed to clear chat history', 'error');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Failed to clear chat history', 'error');
       return false;
     } finally {
@@ -1283,7 +1331,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(data.error || 'Failed to update room settings', 'error');
       }
       return false;
-    } catch (_) {
+    } catch {
       if (requestSeq === roomSettingsRequestSeqRef.current) {
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
@@ -1311,7 +1359,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const data = await res.json().catch(() => ({}));
       showToast(data.error || 'Failed to remove participant', 'error');
       return false;
-    } catch (_) {
+    } catch {
       showToast('Failed to remove participant', 'error');
       return false;
     }
