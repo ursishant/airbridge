@@ -19,6 +19,7 @@ const {
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunkUpload
 const MAX_TOTAL_CHUNKS = 1000000;
+const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
 const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
 const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
@@ -1535,14 +1536,27 @@ function createFilesRouter(options) {
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
       return res.status(400).json({ error: 'Array of filenames is required' });
     }
+    if (rawFiles.length > MAX_BULK_DELETE_FILES) {
+      return res.status(400).json({
+        error: `Cannot delete more than ${MAX_BULK_DELETE_FILES} items per request`,
+      });
+    }
+
+    const uniqueFiles = [];
+    const seenFiles = new Set();
+    for (const name of rawFiles) {
+      if (typeof name !== 'string') continue;
+      const safeName = name.trim();
+      if (!safeName || seenFiles.has(safeName)) continue;
+      seenFiles.add(safeName);
+      uniqueFiles.push(safeName);
+    }
 
     const deleted = [];
     const errors = [];
     const affectedFolders = new Set();
 
-    for (const name of rawFiles) {
-      if (typeof name !== 'string' || !name.trim()) continue;
-      const safeName = name.trim();
+    for (const safeName of uniqueFiles) {
       const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(safeName);
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       if (!isHostRequest(req) || isSimulatedPeer) {
@@ -1586,10 +1600,10 @@ function createFilesRouter(options) {
             stateStore.removeTargetedFile(relFromUploads);
           }
         } else {
-          errors.push({ filename: name, error: 'Not found' });
+          errors.push({ filename: safeName, error: 'Not found' });
         }
       } catch (err) {
-        errors.push({ filename: name, error: err.message });
+        errors.push({ filename: safeName, error: err.message });
       }
     }
 
@@ -1721,4 +1735,4 @@ function createFilesRouter(options) {
   return router;
 }
 
-module.exports = { createFilesRouter };
+module.exports = { createFilesRouter, MAX_BULK_DELETE_FILES };
