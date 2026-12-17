@@ -495,54 +495,82 @@ function broadcast(message, excludeWs = null) {
   });
 }
 
-// Coalescing broadcast for file uploads (filters targeted files per recipient)
-let pendingUploadFiles = [];
-let pendingUploadSender = '';
+// Coalescing broadcast for file uploads (filters targeted files per recipient and preserves sender groups)
+let pendingUploadGroups = new Map();
 let uploadBroadcastTimer = null;
 
-function broadcastFilesUploaded(files, sender) {
-  pendingUploadFiles.push(...files);
-  pendingUploadSender = sender || pendingUploadSender || 'Unknown Device';
+function broadcastFilesUploaded(files, sender, senderDeviceId = '') {
+  if (!Array.isArray(files) || files.length === 0) return;
+
+  const cleanSender = typeof sender === 'string' && sender.trim() ? sender.trim() : 'Unknown Device';
+  const cleanDeviceId = typeof senderDeviceId === 'string' ? senderDeviceId.trim().slice(0, 128) : '';
+  const groupKey = cleanDeviceId ? `id:${cleanDeviceId}` : `name:${cleanSender.toLowerCase()}`;
+
+  let group = pendingUploadGroups.get(groupKey);
+  if (!group) {
+    group = {
+      files: [],
+      sender: cleanSender,
+      senderDeviceId: cleanDeviceId,
+    };
+    pendingUploadGroups.set(groupKey, group);
+  }
+
+  const taggedFiles = files.map((file) =>
+    file && typeof file === 'object' && cleanDeviceId && !file.senderDeviceId
+      ? { ...file, senderDeviceId: cleanDeviceId }
+      : file
+  );
+  group.files.push(...taggedFiles);
+
   if (!uploadBroadcastTimer) {
     uploadBroadcastTimer = setTimeout(() => {
-      const batch = pendingUploadFiles;
-      const batchSender = pendingUploadSender;
-      pendingUploadFiles = [];
-      pendingUploadSender = '';
+      const groups = Array.from(pendingUploadGroups.values());
+      pendingUploadGroups = new Map();
       uploadBroadcastTimer = null;
 
       const state = stateStore.getState();
       const isSecEnabled = Boolean(state.officeSecurity?.enabled);
 
-      for (const clientWs of wss.clients) {
-        if (clientWs.readyState !== WebSocket.OPEN) continue;
-        if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+      for (const groupEntry of groups) {
+        const batch = groupEntry.files;
+        const batchSender = groupEntry.sender;
+        const batchSenderDeviceId = groupEntry.senderDeviceId || undefined;
 
-        const info = connectedClients.get(clientWs);
-        const visibleFiles = clientWs.isHost
-          ? batch
-          : batch.filter((file) => {
-              const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
-                ? file.relativePath
-                : file.name;
-              const targetInfo = stateStore.getTargetedFile
-                ? stateStore.getTargetedFile(fileKey)
-                : null;
-              if (!targetInfo) return true;
-              if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
-              if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
-              if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
-                return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
-              }
-              return true;
-            });
+        for (const clientWs of wss.clients) {
+          if (clientWs.readyState !== WebSocket.OPEN) continue;
+          if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
 
-        if (visibleFiles.length > 0) {
-          clientWs.send(JSON.stringify({
-            type: 'files_uploaded',
-            files: visibleFiles,
-            sender: batchSender,
-          }));
+          const info = connectedClients.get(clientWs);
+          const visibleFiles = clientWs.isHost
+            ? batch
+            : batch.filter((file) => {
+                const fileKey = (typeof file.relativePath === 'string' && file.relativePath.length > 0)
+                  ? file.relativePath
+                  : file.name;
+                const targetInfo = stateStore.getTargetedFile
+                  ? stateStore.getTargetedFile(fileKey)
+                  : null;
+                if (!targetInfo) return true;
+                if (targetInfo.expiresAt && Date.now() > targetInfo.expiresAt) return false;
+                if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) return false;
+                if (Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0) {
+                  return Boolean(info?.id && targetInfo.recipientIds.includes(info.id));
+                }
+                return true;
+              });
+
+          if (visibleFiles.length > 0) {
+            const payload = {
+              type: 'files_uploaded',
+              files: visibleFiles,
+              sender: batchSender,
+            };
+            if (batchSenderDeviceId) {
+              payload.senderDeviceId = batchSenderDeviceId;
+            }
+            clientWs.send(JSON.stringify(payload));
+          }
         }
       }
     }, 150);
@@ -1486,6 +1514,7 @@ module.exports = {
   app,
   server,
   broadcast,
+  broadcastFilesUploaded,
   stateStore,
   BOOT_HOST_SECRET,
   UPLOADS_DIR,

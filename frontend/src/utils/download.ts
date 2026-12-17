@@ -20,6 +20,7 @@ export interface DownloadStats {
 
 export interface DownloadOptions {
   mobileTurboParallel?: boolean;
+  skipFilePicker?: boolean;
 }
 
 const isMobile =
@@ -580,7 +581,13 @@ export async function downloadFileSafely(
   }
 
   // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead
-  if (isArchiveUrl && !isMobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+  if (
+    isArchiveUrl &&
+    !isMobile &&
+    !options?.skipFilePicker &&
+    typeof window !== 'undefined' &&
+    'showDirectoryPicker' in window
+  ) {
     try {
       const directRes = await withTransferGuard(() => downloadFolderDirect(url, onProgress));
       if (directRes.status === 'done') {
@@ -638,6 +645,7 @@ export async function downloadFileSafely(
 
   // Tier 1 (Desktop LAN >= 64MB): 6-channel parallel writes directly to disk via File System Access API
   if (
+    !options?.skipFilePicker &&
     typeof window !== 'undefined' &&
     'showSaveFilePicker' in window &&
     rangedTargetSize &&

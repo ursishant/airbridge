@@ -33,6 +33,7 @@ import { FolderBeamModal } from './components/FolderBeamModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
+import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
@@ -176,6 +177,23 @@ export const App: React.FC = () => {
   } | null>(null);
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+
+  const handleRecordTiming = React.useCallback((name: string, timing: TransferTimingRecord) => {
+    setTransferTimings((prev) => ({ ...prev, [name]: timing }));
+  }, []);
+
+  const {
+    autoReceiveDrops,
+    toggleAutoReceiveDrops,
+    mobileTurboParallel,
+    toggleMobileTurboParallel,
+    autoSaveStatus,
+  } = useAutoSaveDrops({
+    myDeviceId,
+    deviceName,
+    showToast,
+    onRecordTiming: handleRecordTiming,
+  });
 
   // Folder Beam Confirmation Alert state
   const [pendingFolderUpload, setPendingFolderUpload] = useState<{
@@ -1047,10 +1065,13 @@ export const App: React.FC = () => {
               onOptimisticRemove={removeFilesOptimistically}
               onRefreshFiles={refreshVaultFiles}
               transferTimings={transferTimings}
-              onRecordTiming={(name, timing) =>
-                setTransferTimings((prev) => ({ ...prev, [name]: timing }))
-              }
+              onRecordTiming={handleRecordTiming}
               showToast={showToast}
+              autoReceiveDrops={autoReceiveDrops}
+              onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
+              mobileTurboParallel={mobileTurboParallel}
+              onToggleMobileTurboParallel={toggleMobileTurboParallel}
+              autoSaveStatus={autoSaveStatus}
             />
           </motion.div>
         )}

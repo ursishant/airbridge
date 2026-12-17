@@ -32,6 +32,13 @@ function resolvePositiveInt(value, envVar, fallback) {
   return Number.isInteger(candidate) && candidate > 0 ? candidate : fallback;
 }
 
+function getRequestDeviceId(req) {
+  const raw = req?.headers?.['x-airbridge-device-id'];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, 128);
+}
+
 function createFilesRouter(options) {
   const router = express.Router();
   const {
@@ -455,7 +462,7 @@ function createFilesRouter(options) {
     invalidateCache(uploadedFiles.map((f) => f.folder).filter(Boolean));
 
     // Broadcast WebSocket notification only to targeted recipients (or everyone if untargeted)
-    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device');
+    broadcastFilesUploaded(uploadedFiles, req.body.sender || 'Unknown Device', getRequestDeviceId(req));
 
     res.json({
       success: true,
@@ -711,6 +718,7 @@ function createFilesRouter(options) {
           relativePath: cleanRel,
           requestedRelativePath,
           sender: sender || 'Unknown Device',
+          senderDeviceId: getRequestDeviceId(req),
           fileSize: declaredSize,
           expectedSize: declaredSize,
           expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
@@ -732,6 +740,9 @@ function createFilesRouter(options) {
         }
         if (!transfer.targetedMeta) {
           transfer.targetedMeta = parseTargetedOptions(req.body);
+        }
+        if (!transfer.senderDeviceId) {
+          transfer.senderDeviceId = getRequestDeviceId(req);
         }
       }
 
@@ -826,7 +837,7 @@ function createFilesRouter(options) {
         };
 
         invalidateCache(topFolder ? [topFolder] : []);
-        broadcastFilesUploaded([fileInfo], transfer.sender);
+        broadcastFilesUploaded([fileInfo], transfer.sender, transfer.senderDeviceId);
 
         completedTransfers.set(safeFileId, {
           filename: transfer.filename, totalChunks: transfer.totalChunks, chunkSize: transfer.chunkSize,
@@ -909,7 +920,7 @@ function createFilesRouter(options) {
       const snapRelFromUploads = req.file.path ? path.relative(UPLOADS_DIR, req.file.path).replace(/\\/g, '/') : '';
       const snapTopFolder = getTopFolderFromRelativePath(snapRelFromUploads, false);
       invalidateCache(snapTopFolder ? [snapTopFolder] : []);
-      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera');
+      broadcastFilesUploaded([fileInfo], req.body.sender || 'Mobile Camera', getRequestDeviceId(req));
 
       res.json({ success: true, file: fileInfo });
     } catch (err) {

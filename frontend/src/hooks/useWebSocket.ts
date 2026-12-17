@@ -98,6 +98,7 @@ export interface UploadedFileItem {
   mimetype?: string;
   isSnap?: boolean;
   note?: string;
+  senderDeviceId?: string;
 }
 
 export interface ChatMessage {
@@ -625,6 +626,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 applyServerInfo((prev) => ({
                   ...prev,
                   ...data.serverInfo,
+                  allIps: Array.isArray(data.serverInfo.allIps)
+                    ? data.serverInfo.allIps
+                    : (prev?.allIps ?? []),
                   isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
                 } as ServerInfo));
               }
@@ -677,10 +681,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
+              const senderDeviceId = typeof data.senderDeviceId === 'string' ? data.senderDeviceId.trim() : '';
               setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
-              window.dispatchEvent(new CustomEvent('airbridge_files_arrived', { detail: { files, sender: data.sender } }));
+              window.dispatchEvent(
+                new CustomEvent('airbridge_files_arrived', {
+                  detail: {
+                    files,
+                    sender: data.sender,
+                    senderDeviceId: senderDeviceId || undefined,
+                  },
+                })
+              );
               // Zero sound on file uploading / receiving
-              if (data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase()) {
+              const isSelfUpload = senderDeviceId
+                ? senderDeviceId === myDeviceIdRef.current
+                : Boolean(
+                    data.sender &&
+                    deviceNameRef.current &&
+                    data.sender.toLowerCase() === deviceNameRef.current.toLowerCase()
+                  );
+              if (!isSelfUpload && data.sender) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
               }
               break;
