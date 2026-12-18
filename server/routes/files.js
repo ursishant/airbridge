@@ -3838,6 +3838,7 @@ function createFilesRouter(options) {
 
   router.hasSufficientDiskSpace = hasSufficientDiskSpace;
   router.invalidateCache = invalidateCache;
+  router.parseTargetedOptions = parseTargetedOptions;
 
   return router;
 }

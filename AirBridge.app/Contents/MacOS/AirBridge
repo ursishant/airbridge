@@ -19,6 +19,19 @@ if [ ! -x "$NODE_BIN" ]; then
     exit 1
 fi
 
+# Collect dropped file/folder arguments while ignoring macOS LaunchServices -psn_* args
+SEND_ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        -psn_*)
+            continue
+            ;;
+        *)
+            SEND_ARGS+=("$arg")
+            ;;
+    esac
+done
+
 # Check if server is already running
 if ! curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
     # Start server in background
@@ -34,6 +47,11 @@ if ! curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
         fi
         sleep 0.25
     done
+fi
+
+# When invoked with files/folders (Dock drop or Finder Services), stage directly without opening a browser tab
+if [ "${#SEND_ARGS[@]}" -gt 0 ] && [ -f "$APP_DIR/bin/airbridge.js" ]; then
+    exec "$NODE_BIN" "$APP_DIR/bin/airbridge.js" send --notify -- "${SEND_ARGS[@]}"
 fi
 
 URL="http://localhost:5050"
