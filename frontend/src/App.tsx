@@ -39,10 +39,9 @@ import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
-import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
-import { downloadFileSafely } from './utils/download';
+import { TransferManagerProvider, useTransferManager } from './contexts/TransferManagerContext';
+import { TransferTray } from './components/TransferTray';
 import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
-import { formatDurationMs, formatByteCount } from './utils/formatDuration';
 import {
   consumeStagedShares,
   formatSharedText,
@@ -167,9 +166,6 @@ const RoomDashboardApp: React.FC = () => {
 
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -181,6 +177,43 @@ const RoomDashboardApp: React.FC = () => {
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
 
   const {
+    jobs: transferJobs,
+    enqueueUpload,
+    enqueueDownload,
+    enqueueBatchZipDownload,
+    setCallbacks: setTransferCallbacks,
+  } = useTransferManager();
+
+  useEffect(() => {
+    setTransferCallbacks({
+      onToast: showToast,
+      createProgressTracker,
+      onRecordTiming: (key, timing) => {
+        setTransferTimings((prev) => ({ ...prev, [key]: timing }));
+      },
+      onUploadComplete: ({ job, result, items }) => {
+        if (result.status !== 'completed') return;
+        if (uiPrefs.soundEnabled && 'vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
+        if (uiPrefs.confettiEnabled) {
+          confetti({
+            particleCount: 40,
+            spread: 50,
+            origin: { y: 0.25 },
+            colors: ['#3B82F6', '#10B981', '#60A5FA'],
+          });
+        }
+        setLastUploadSummary({
+          label: job.label,
+          totalBytes: result.totalBytes,
+          durationMs: result.durationMs,
+          avgSpeedMBs: result.avgSpeedMBs,
+          fileCount: result.uploadedCount || items.length,
+        });
+      },
+    });
+  }, [setTransferCallbacks, showToast, createProgressTracker, uiPrefs.soundEnabled, uiPrefs.confettiEnabled]);
+
+  const {
     autoReceiveDrops,
     toggleAutoReceiveDrops,
     mobileTurboParallel,
@@ -188,9 +221,8 @@ const RoomDashboardApp: React.FC = () => {
   } = useAutoSaveDrops({
     myDeviceId,
     showToast,
-    onRecordTiming: (name, timing) =>
-      setTransferTimings((prev) => ({ ...prev, [name]: timing })),
-    createProgressTracker,
+    enqueueDownload,
+    enqueueBatchZipDownload,
   });
 
   // Folder Beam Confirmation Alert state
@@ -467,82 +499,12 @@ const RoomDashboardApp: React.FC = () => {
       ? uploadBatch[0].file.name
       : `${uploadBatch.length} files`;
 
-    const progressTracker = createProgressTracker('upload', label);
-    progressTracker.start();
-
-    setIsUploading(true);
-    setUploadProgress(5);
-    setUploadProgressInfo({
-      percent: 5,
-      currentFileName: uploadBatch[0].file.name,
-      fileIndex: 1,
-      totalFiles: uploadBatch.length,
+    enqueueUpload({
+      items: uploadBatch,
+      sender: deviceName,
+      label,
+      targetIds,
     });
-
-    try {
-      const result = await uploadFilesSmartly(
-        uploadBatch,
-        deviceName,
-        (progressInfo) => {
-          setUploadProgress(progressInfo.percent);
-          setUploadProgressInfo(progressInfo);
-          progressTracker.update(progressInfo.percent);
-        },
-        targetIds.length > 0 ? { recipients: targetIds } : undefined
-      );
-
-      setIsUploading(false);
-      setUploadProgress(0);
-      setUploadProgressInfo(null);
-      if (uiPrefs.soundEnabled && 'vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
-      if (uiPrefs.confettiEnabled) {
-        confetti({
-          particleCount: 40,
-          spread: 50,
-          origin: { y: 0.25 },
-          colors: ['#3B82F6', '#10B981', '#60A5FA'],
-        });
-      }
-
-      if (result.ok) {
-        setLastUploadSummary({
-          label,
-          totalBytes: result.totalBytes,
-          durationMs: result.durationMs,
-          avgSpeedMBs: result.avgSpeedMBs,
-          fileCount: uploadBatch.length,
-        });
-        const timingRec: TransferTimingRecord = {
-          kind: 'upload',
-          durationMs: result.durationMs,
-          speedMBs: result.avgSpeedMBs,
-        };
-        setTransferTimings((prev) => {
-          const next = { ...prev };
-          if (hasFolder && rootFolder) {
-            next[rootFolder] = timingRec;
-          } else if (uploadBatch.length <= 25) {
-            for (const f of uploadBatch) next[f.file.name] = timingRec;
-          }
-          return next;
-        });
-      }
-
-      const privateSuffix = targetIds.length > 0 ? ` privately to ${targetIds.length} peer${targetIds.length > 1 ? 's' : ''}` : '';
-      const timingSuffix = result.ok
-        ? ` (${formatByteCount(result.totalBytes)}) in ${formatDurationMs(result.durationMs)}${result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''}`
-        : '';
-      const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
-      progressTracker.complete(completionMessage);
-      showToast(completionMessage, 'success');
-    } catch (err: any) {
-      setIsUploading(false);
-      setUploadProgress(0);
-      setUploadProgressInfo(null);
-      const errorMessage = err.message || 'Transfer failed';
-      progressTracker.fail(errorMessage);
-      showToast(errorMessage, 'error');
-    }
   };
 
   useEffect(() => {
@@ -738,6 +700,10 @@ const RoomDashboardApp: React.FC = () => {
   }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, showToast]);
 
   const isDark = theme === 'dark';
+  const activeTransferJob =
+    transferJobs.find((job) => job.status === 'active') ||
+    transferJobs.find((job) => job.status === 'queued') ||
+    null;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -773,11 +739,11 @@ const RoomDashboardApp: React.FC = () => {
         chatCount={chatMessages.length}
         clipboardCount={clipboardItems.length}
         latestClipboard={clipboardItems[0] || null}
-        isTransferring={isUploading}
-        transferProgress={uploadProgress}
-        transferFileName={uploadProgressInfo?.currentFileName}
-        transferSpeedMBs={uploadProgressInfo?.speedMBs}
-        transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
+        isTransferring={Boolean(activeTransferJob)}
+        transferProgress={activeTransferJob?.percent ?? 0}
+        transferFileName={activeTransferJob?.currentFileName || activeTransferJob?.label}
+        transferSpeedMBs={activeTransferJob?.speedMBs}
+        transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
@@ -794,7 +760,7 @@ const RoomDashboardApp: React.FC = () => {
       <main
         id="main-content"
         tabIndex={-1}
-        className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 pb-28 md:pb-12 space-y-6 focus:outline-none"
+        className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
         {/* Room Full Capacity Notice */}
         {roomFullInfo && (
@@ -932,9 +898,6 @@ const RoomDashboardApp: React.FC = () => {
               officePin={officePin}
               onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
               deviceName={deviceName}
-              isUploading={isUploading}
-              uploadProgress={uploadProgress}
-              uploadProgressInfo={uploadProgressInfo}
               lastUploadSummary={lastUploadSummary}
               selectedTargetIds={selectedTargetIds}
               onToggleTargetDevice={(id) =>
@@ -1212,6 +1175,9 @@ const RoomDashboardApp: React.FC = () => {
         </div>
       </nav>
 
+      {/* Collapsible Dockable Transfer Queue Tray */}
+      <TransferTray />
+
       {/* Modals */}
       <Suspense fallback={null}>
         {isQrOpen && (
@@ -1305,7 +1271,15 @@ const RoomDashboardApp: React.FC = () => {
             onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
             onRingPhone={() => ringDevice('android')}
             onPingMac={pingMac}
-            onDownloadFile={(f) => downloadFileSafely(f.path, f.name, f.size, undefined, undefined, { mobileTurboParallel })}
+            onDownloadFile={(f) => {
+              enqueueDownload({
+                path: f.path,
+                filename: f.name,
+                fileSize: f.size,
+                trackingKey: f.name,
+                mobileTurboParallel,
+              });
+            }}
           />
         )}
       </Suspense>
@@ -1334,7 +1308,11 @@ export const App: React.FC = () => {
       </Suspense>
     );
   }
-  return <RoomDashboardApp />;
+  return (
+    <TransferManagerProvider>
+      <RoomDashboardApp />
+    </TransferManagerProvider>
+  );
 };
 
 export default App;
