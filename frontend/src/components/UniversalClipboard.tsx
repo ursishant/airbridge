@@ -216,7 +216,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     </div>
 
                     <div
-                      className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
+                      tabIndex={0}
+                      role="group"
+                      aria-label={`Clipboard item from ${item.from}`}
+                      className="ab-focus-inset text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
                       style={{
                         background: 'var(--surface-alt)',
                         border: '1px solid var(--border)',

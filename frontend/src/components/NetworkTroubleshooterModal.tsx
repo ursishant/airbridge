@@ -539,7 +539,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                   </button>
                 </div>
                 <pre
-                  className="text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
+                  tabIndex={0}
+                  role="region"
+                  aria-label={`${entry.label} command`}
+                  className="ab-focus-inset text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
                   style={{
                     background: 'var(--surface-alt)',
                     color: 'var(--text-primary)',

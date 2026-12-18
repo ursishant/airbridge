@@ -349,7 +349,12 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               )}
 
               {kind === 'code' && (
-                <div className="w-full h-[76vh] overflow-auto p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label={`File preview: ${file.name}`}
+                  className="ab-focus-inset rounded-3xl w-full h-[76vh] overflow-auto p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
+                >
                   {textLoading ? (
                     <div className="h-full flex items-center justify-center gap-2 text-slate-400">
                       <Loader2 className="w-4 h-4 animate-spin" />

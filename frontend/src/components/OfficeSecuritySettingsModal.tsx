@@ -584,7 +584,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     No security blocks or alerts recorded in this session.
                   </p>
                 ) : (
-                  <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Security audit log"
+                    className="ab-focus-inset max-h-36 overflow-y-auto space-y-1.5 pr-1 rounded-lg"
+                  >
                     {auditEvents.map((ev) => (
                       <div
                         key={ev.id}
