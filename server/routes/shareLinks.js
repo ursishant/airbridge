@@ -18,6 +18,7 @@ const {
   getNormalizedRemoteAddress,
   getClientDeviceId,
   isClientPermittedForFile,
+  isRestrictedTargetedMeta,
   getPinLockoutInfo,
   recordFailedPinAttempt,
   resetPinAttempts,
@@ -48,12 +49,12 @@ const {
   writeSseStatusEvent,
 } = require('../security/shareLinks');
 
-function isRestrictedTargetedMeta(targetInfo) {
-  if (!targetInfo || typeof targetInfo !== 'object') return false;
-  const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
-  const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
-  const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
-  return hasRecipients || hasMaxDownloads || hasExpiresAt;
+function initSseResponse(res) {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
 }
 
 const MAX_BUNDLE_ITEMS = 500;
@@ -809,6 +810,21 @@ function createShareLinksPublicRouter({
   broadcastFilesUploaded,
 }) {
   const router = express.Router();
+  router.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return next();
+  });
+
+  const shareGuardContextMap = new WeakMap();
+  const getGuardContext = (req) => {
+    let ctx = shareGuardContextMap.get(req);
+    if (!ctx) {
+      ctx = {};
+      shareGuardContextMap.set(req, ctx);
+    }
+    return ctx;
+  };
+
   const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
   const verifyPinStore = new rateLimit.MemoryStore();
   createShareLinkRateLimitStores.add(verifyPinStore);
@@ -993,25 +1009,123 @@ function createShareLinksPublicRouter({
     return { ok: true, items: validatedItems };
   }
 
-  // Public metadata endpoint (strictly scoped to shared items or receive dropbox)
-  router.get('/:token/meta', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
+  const sendJsonError = (req, res, { httpStatus, status, error, requirePin = false }) => {
+    if (requirePin) {
+      return res.status(httpStatus).json({
+        error,
+        requirePin: true,
       });
     }
+    return res.status(httpStatus).json({
+      error,
+      status,
+    });
+  };
 
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
+  const sendDownloadError = (req, res, { httpStatus, status, error, requirePin = false }) => {
+    if (wantsHtmlResponse(req)) {
+      return res
+        .status(httpStatus)
+        .type('html')
+        .send(
+          renderShareErrorHtml({
+            status: requirePin ? 'pin_required' : status,
+            message: error,
+            token: req.params.token,
+          })
+        );
+    }
+    return sendJsonError(req, res, { httpStatus, status, error, requirePin });
+  };
+
+  const createSseErrorResponder = ({ onlyOn410 = false } = {}) => (req, res, payload) => {
+    const acceptsSse = String(req.headers?.accept || '').toLowerCase().includes('text/event-stream');
+    if ((!onlyOn410 || payload.httpStatus === 410) && acceptsSse) {
+      initSseResponse(res);
+      writeSseStatusEvent(res, { status: payload.status });
+      return res.end();
+    }
+    return sendJsonError(req, res, payload);
+  };
+
+  const requireShareToken = ({ allowExhaustedWithLease = false, onError = sendJsonError } = {}) => (req, res, next) => {
+    const resolvedToken = allowExhaustedWithLease
+      ? resolveShareToken(req.params.token, { allowExhaustedWithLease: true, req })
+      : resolveShareToken(req.params.token);
+    if (!resolvedToken.ok) {
+      return onError(req, res, {
+        httpStatus: resolvedToken.httpStatus,
+        status: resolvedToken.status,
+        error: resolvedToken.error,
       });
     }
+    const ctx = getGuardContext(req);
+    ctx.link = resolvedToken.link;
+    return next();
+  };
+
+  const requireShareMode = (expectedMode, { error, requireDropFolder = false } = {}) => (req, res, next) => {
+    const { link } = getGuardContext(req);
+    if (link.mode !== expectedMode || (requireDropFolder && !link.dropFolder)) {
+      return res.status(400).json({ error });
+    }
+    return next();
+  };
+
+  const requireLiveTarget = ({ onError = sendJsonError } = {}) => async (req, res, next) => {
+    const ctx = getGuardContext(req);
+    const live = await validateLiveTarget(ctx.link, req);
+    if (!live.ok) {
+      return onError(req, res, {
+        httpStatus: live.httpStatus,
+        status: live.status,
+        error: live.error,
+      });
+    }
+    ctx.live = live;
+    return next();
+  };
+
+  const requirePinAccess = ({ onError = sendJsonError } = {}) => (req, res, next) => {
+    const ctx = getGuardContext(req);
+    const { link } = ctx;
+    const clientIp = getNormalizedRemoteAddress(req);
+    ctx.clientIp = clientIp;
+    if (link.requirePin) {
+      const pinAccess = extractSharePinAccess(req, link.id);
+      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
+        return onError(req, res, {
+          httpStatus: 401,
+          status: 'pin_required',
+          error: 'PIN verification required',
+          requirePin: true,
+        });
+      }
+    }
+    return next();
+  };
+
+  const requirePinNotLocked = (req, res, next) => {
+    const ctx = getGuardContext(req);
+    const clientIp = getNormalizedRemoteAddress(req);
+    const lockoutScope = `share:${ctx.link.id}`;
+    const lockout = getPinLockoutInfo(clientIp, lockoutScope);
+    if (lockout.locked) {
+      return res.status(429).json({
+        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
+        locked: true,
+        waitSeconds: lockout.waitSeconds,
+        remainingAttempts: 0,
+      });
+    }
+    ctx.clientIp = clientIp;
+    ctx.lockoutScope = lockoutScope;
+    return next();
+  };
+
+  // Public metadata endpoint (strictly scoped to shared items or receive dropbox)
+  router.get('/:token/meta', requireShareToken(), requireLiveTarget(), async (req, res) => {
+    const { link, live } = getGuardContext(req);
 
     const clientIp = getNormalizedRemoteAddress(req);
     const pinAccess = extractSharePinAccess(req, link.id);
@@ -1095,334 +1209,185 @@ function createShareLinksPublicRouter({
   });
 
   // Public SSE endpoint pushing minimal lifecycle status updates to open guest pages
-  router.get('/:token/events', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const acceptsSse = String(req.headers?.accept || '').toLowerCase().includes('text/event-stream');
-
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      if (resolvedToken.httpStatus === 410 && acceptsSse) {
-        res.status(200);
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Connection', 'keep-alive');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders?.();
-        writeSseStatusEvent(res, { status: resolvedToken.status });
-        return res.end();
+  router.get(
+    '/:token/events',
+    requireShareToken({ onError: createSseErrorResponder({ onlyOn410: true }) }),
+    requireLiveTarget({ onError: createSseErrorResponder() }),
+    (req, res) => {
+      const { link } = getGuardContext(req);
+      const clientIp = getNormalizedRemoteAddress(req);
+      const sub = subscribeShareLinkSse(link, clientIp, res);
+      if (!sub.ok) {
+        return res.status(sub.status).json({ error: sub.error });
       }
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
 
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      if (acceptsSse) {
-        res.status(200);
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Connection', 'keep-alive');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders?.();
-        writeSseStatusEvent(res, { status: live.status });
-        return res.end();
+      initSseResponse(res);
+      res.write(': connected\n\n');
+      if (typeof res.flush === 'function') {
+        res.flush();
       }
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
 
-    const clientIp = getNormalizedRemoteAddress(req);
-    const sub = subscribeShareLinkSse(link, clientIp, res);
-    if (!sub.ok) {
-      return res.status(sub.status).json({ error: sub.error });
+      const cleanup = () => sub.unsubscribe();
+      req.on('close', cleanup);
+      res.on('close', cleanup);
     }
-
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-    res.write(': connected\n\n');
-    if (typeof res.flush === 'function') {
-      res.flush();
-    }
-
-    const cleanup = () => sub.unsubscribe();
-    req.on('close', cleanup);
-    res.on('close', cleanup);
-  });
+  );
 
   // Public PIN verification endpoint with per-IP, per-link rate limiting & lockout matching office.js
-  router.post('/:token/verify', verifyPinLimiter, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const ip = getNormalizedRemoteAddress(req);
+  router.post(
+    '/:token/verify',
+    verifyPinLimiter,
+    requireShareToken(),
+    requirePinNotLocked,
+    requireLiveTarget(),
+    (req, res) => {
+      const { link, clientIp: ip, lockoutScope } = getGuardContext(req);
 
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
+      if (!link.requirePin) {
+        return res.json({ verified: true });
+      }
+
+      const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
+      if (verifyShareLinkPin(link, rawPin)) {
+        resetPinAttempts(ip, lockoutScope);
+        const accessToken = issueSharePinAccessToken(link, ip);
+        const remainingMs = Math.max(1000, Math.min(15 * 60 * 1000, link.expiresAt - Date.now()));
+        res.cookie(`airbridge_share_${link.id}`, accessToken, {
+          httpOnly: true,
+          sameSite: 'strict',
+          path: `/api/share/${encodeURIComponent(link.token)}`,
+          maxAge: remainingMs,
+        });
+        return res.json({ verified: true, accessToken });
+      }
+
+      const updatedLockout = recordFailedPinAttempt(ip, lockoutScope);
+      if (updatedLockout.failedAttempts >= 5) {
+        return res.status(429).json({
+          error: 'Too many PIN verification attempts. Please wait 15 minutes.',
+          locked: true,
+          remainingAttempts: 0,
+        });
+      }
+
+      return res.status(401).json({
+        error: 'Incorrect PIN',
+        verified: false,
+        remainingAttempts: Math.max(0, 5 - updatedLockout.failedAttempts),
       });
     }
-
-    const { link } = resolvedToken;
-    const lockoutScope = `share:${link.id}`;
-    const lockout = getPinLockoutInfo(ip, lockoutScope);
-
-    if (lockout.locked) {
-      return res.status(429).json({
-        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
-        locked: true,
-        waitSeconds: lockout.waitSeconds,
-        remainingAttempts: 0,
-      });
-    }
-
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
-
-    if (!link.requirePin) {
-      return res.json({ verified: true });
-    }
-
-    const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
-    if (verifyShareLinkPin(link, rawPin)) {
-      resetPinAttempts(ip, lockoutScope);
-      const accessToken = issueSharePinAccessToken(link, ip);
-      const remainingMs = Math.max(1000, Math.min(15 * 60 * 1000, link.expiresAt - Date.now()));
-      res.cookie(`airbridge_share_${link.id}`, accessToken, {
-        httpOnly: true,
-        sameSite: 'strict',
-        path: `/api/share/${encodeURIComponent(link.token)}`,
-        maxAge: remainingMs,
-      });
-      return res.json({ verified: true, accessToken });
-    }
-
-    const updatedLockout = recordFailedPinAttempt(ip, lockoutScope);
-    if (updatedLockout.failedAttempts >= 5) {
-      return res.status(429).json({
-        error: 'Too many PIN verification attempts. Please wait 15 minutes.',
-        locked: true,
-        remainingAttempts: 0,
-      });
-    }
-
-    return res.status(401).json({
-      error: 'Incorrect PIN',
-      verified: false,
-      remainingAttempts: Math.max(0, 5 - updatedLockout.failedAttempts),
-    });
-  });
-
-  const sendDownloadError = (req, res, { httpStatus, status, error, requirePin = false }) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    if (wantsHtmlResponse(req)) {
-      return res
-        .status(httpStatus)
-        .type('html')
-        .send(
-          renderShareErrorHtml({
-            status: requirePin ? 'pin_required' : status,
-            message: error,
-            token: req.params.token,
-          })
-        );
-    }
-    if (requirePin) {
-      return res.status(httpStatus).json({
-        error,
-        requirePin: true,
-      });
-    }
-    return res.status(httpStatus).json({
-      error,
-      status,
-    });
-  };
+  );
 
   // Public guest request-access endpoint for host approval queue
-  router.post('/:token/request-access', requestAccessLimiter, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
+  router.post(
+    '/:token/request-access',
+    requestAccessLimiter,
+    requireShareToken(),
+    requireLiveTarget(),
+    requirePinAccess(),
+    (req, res) => {
+      const { link, live, clientIp } = getGuardContext(req);
 
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
+      const body = req.body || {};
+      const action = link.mode === 'receive' ? 'upload' : 'download';
+      let itemIndex = null;
+      let summary = '';
 
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return res.status(401).json({
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
-    }
-
-    const body = req.body || {};
-    const action = link.mode === 'receive' ? 'upload' : 'download';
-    let itemIndex = null;
-    let summary = '';
-
-    if (action === 'download') {
-      if (body.itemIndex !== undefined && body.itemIndex !== null && body.itemIndex !== '') {
-        const parsedIdx = Number(body.itemIndex);
-        if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= live.items.length) {
-          return res.status(400).json({ error: 'Invalid item index' });
+      if (action === 'download') {
+        if (body.itemIndex !== undefined && body.itemIndex !== null && body.itemIndex !== '') {
+          const parsedIdx = Number(body.itemIndex);
+          if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= live.items.length) {
+            return res.status(400).json({ error: 'Invalid item index' });
+          }
+          itemIndex = parsedIdx;
+          const targetEntry = live.items[parsedIdx];
+          summary = `${targetEntry.item.name} (${formatBytesCompact(targetEntry.item.size)})`;
+        } else if (link.isBundle) {
+          summary = `Download All (${live.items.length} ${live.items.length === 1 ? 'file' : 'files'})`;
+        } else {
+          const single = live.items[0];
+          summary = `${single.item.name} (${formatBytesCompact(single.item.size)})`;
         }
-        itemIndex = parsedIdx;
-        const targetEntry = live.items[parsedIdx];
-        summary = `${targetEntry.item.name} (${formatBytesCompact(targetEntry.item.size)})`;
-      } else if (link.isBundle) {
-        summary = `Download All (${live.items.length} ${live.items.length === 1 ? 'file' : 'files'})`;
       } else {
-        const single = live.items[0];
-        summary = `${single.item.name} (${formatBytesCompact(single.item.size)})`;
+        const fileNames = Array.isArray(body.fileNames)
+          ? body.fileNames.filter((n) => typeof n === 'string' && n.trim()).slice(0, 50)
+          : [];
+        const fileCount = fileNames.length || (Number.isInteger(body.fileCount) && body.fileCount > 0 ? body.fileCount : 1);
+        const totalSize = Number(body.totalSize) || 0;
+        if (fileCount === 1 && fileNames.length === 1) {
+          summary = totalSize > 0
+            ? `Upload ${fileNames[0].slice(0, 60)} (${formatBytesCompact(totalSize)})`
+            : `Upload ${fileNames[0].slice(0, 60)}`;
+        } else {
+          summary = totalSize > 0
+            ? `Upload ${fileCount} files (${formatBytesCompact(totalSize)})`
+            : `Upload ${fileCount} files`;
+        }
       }
-    } else {
-      const fileNames = Array.isArray(body.fileNames)
-        ? body.fileNames.filter((n) => typeof n === 'string' && n.trim()).slice(0, 50)
-        : [];
-      const fileCount = fileNames.length || (Number.isInteger(body.fileCount) && body.fileCount > 0 ? body.fileCount : 1);
-      const totalSize = Number(body.totalSize) || 0;
-      if (fileCount === 1 && fileNames.length === 1) {
-        summary = totalSize > 0
-          ? `Upload ${fileNames[0].slice(0, 60)} (${formatBytesCompact(totalSize)})`
-          : `Upload ${fileNames[0].slice(0, 60)}`;
-      } else {
-        summary = totalSize > 0
-          ? `Upload ${fileCount} files (${formatBytesCompact(totalSize)})`
-          : `Upload ${fileCount} files`;
+
+      const deviceLabel = typeof body.deviceLabel === 'string' && body.deviceLabel.trim()
+        ? body.deviceLabel.trim().slice(0, 80)
+        : parseDeviceLabelFromUserAgent(req.headers['user-agent']);
+
+      const created = createShareAccessRequest(link, {
+        clientIp,
+        deviceLabel,
+        action,
+        itemIndex,
+        summary,
+      });
+
+      if (!created.ok) {
+        return res.status(created.status).json({ error: created.error });
       }
+
+      emitShareLinksChanged({
+        type: 'share_links_updated',
+        action: 'updated',
+        id: link.id,
+        path: link.relPath,
+      });
+
+      return res.status(created.request.status === 'approved' ? 200 : 202).json(created.request);
     }
-
-    const deviceLabel = typeof body.deviceLabel === 'string' && body.deviceLabel.trim()
-      ? body.deviceLabel.trim().slice(0, 80)
-      : parseDeviceLabelFromUserAgent(req.headers['user-agent']);
-
-    const created = createShareAccessRequest(link, {
-      clientIp,
-      deviceLabel,
-      action,
-      itemIndex,
-      summary,
-    });
-
-    if (!created.ok) {
-      return res.status(created.status).json({ error: created.error });
-    }
-
-    emitShareLinksChanged({
-      type: 'share_links_updated',
-      action: 'updated',
-      id: link.id,
-      path: link.relPath,
-    });
-
-    return res.status(created.request.status === 'approved' ? 200 : 202).json(created.request);
-  });
+  );
 
   // Public guest request-status polling endpoint
-  router.get('/:token/request-status/:requestId', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
-      });
-    }
-
-    const { link } = resolvedToken;
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return res.status(live.httpStatus).json({
-        error: live.error,
-        status: live.status,
-      });
-    }
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return res.status(401).json({
-          error: 'PIN verification required',
-          requirePin: true,
-        });
+  router.get(
+    '/:token/request-status/:requestId',
+    requireShareToken(),
+    requireLiveTarget(),
+    requirePinAccess(),
+    (req, res) => {
+      const { link, clientIp } = getGuardContext(req);
+      const statusResult = getShareAccessRequestStatus(link, req.params.requestId, clientIp);
+      if (!statusResult.ok) {
+        return res.status(statusResult.status).json({ error: statusResult.error });
       }
-    }
 
-    const statusResult = getShareAccessRequestStatus(link, req.params.requestId, clientIp);
-    if (!statusResult.ok) {
-      return res.status(statusResult.status).json({ error: statusResult.error });
+      return res.json(statusResult.request);
     }
-
-    return res.json(statusResult.request);
-  });
+  );
 
   // Public scoped download endpoint (supports single file, single folder ZIP, multi-file bundle ZIP, and ?item=<index>)
-  const handleScopedDownload = async (req, res) => {
-    const resolvedToken = resolveShareToken(req.params.token, {
+  const downloadGuards = [
+    requireShareToken({
       allowExhaustedWithLease: true,
-      req,
-    });
-    if (!resolvedToken.ok) {
-      return sendDownloadError(req, res, {
-        httpStatus: resolvedToken.httpStatus,
-        status: resolvedToken.status,
-        error: resolvedToken.error,
-      });
-    }
+      onError: sendDownloadError,
+    }),
+    requireShareMode('send', {
+      error: 'This link is configured for receiving uploads only',
+    }),
+    requireLiveTarget({
+      onError: sendDownloadError,
+    }),
+    requirePinAccess({
+      onError: sendDownloadError,
+    }),
+  ];
 
-    const { link } = resolvedToken;
-    if (link.mode === 'receive') {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-      return res.status(400).json({ error: 'This link is configured for receiving uploads only' });
-    }
-
-    const live = await validateLiveTarget(link, req);
-    if (!live.ok) {
-      return sendDownloadError(req, res, {
-        httpStatus: live.httpStatus,
-        status: live.status,
-        error: live.error,
-      });
-    }
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return sendDownloadError(req, res, {
-          httpStatus: 401,
-          status: 'pin_required',
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
-    }
+  const handleScopedDownload = async (req, res) => {
+    const { link, live, clientIp } = getGuardContext(req);
 
     let requestedItemIndex = null;
     if (req.query && req.query.item !== undefined && req.query.item !== '') {
@@ -1536,72 +1501,58 @@ function createShareLinksPublicRouter({
     return serveScopedFile(req, res, single.item.relPath, { onConsumeDownload });
   };
 
-  router.get('/:token/download', handleScopedDownload);
-  router.head('/:token/download', handleScopedDownload);
+  router.get('/:token/download', ...downloadGuards, handleScopedDownload);
+  router.head('/:token/download', ...downloadGuards, handleScopedDownload);
 
   // Public scoped Receive-via-Link upload endpoint (strictly isolated drop folder, never mints office_user session)
-  router.post('/:token/upload', async (req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const resolvedToken = resolveShareToken(req.params.token);
-    if (!resolvedToken.ok) {
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
-        status: resolvedToken.status,
+  router.post(
+    '/:token/upload',
+    requireShareToken(),
+    requireShareMode('receive', {
+      requireDropFolder: true,
+      error: 'This share link does not accept uploads',
+    }),
+    requirePinAccess(),
+    async (req, res, next) => {
+      const { link, clientIp } = getGuardContext(req);
+
+      if (!link.autoAccept) {
+        const approvalToken = extractShareApproval(req);
+        if (!verifyShareApprovalToken(approvalToken, link.id, clientIp, 'upload', null)) {
+          return res.status(403).json({
+            error: 'Host approval required before uploading',
+            requireApproval: true,
+          });
+        }
+      }
+
+      const contentLength = parseInt(req.headers['content-length'] || '0', 10) || 0;
+      if (typeof hasSufficientDiskSpace === 'function' && !(await hasSufficientDiskSpace(contentLength))) {
+        return res.status(507).json({ error: 'Insufficient disk space on host storage' });
+      }
+
+      const ROOT = path.resolve(resolveUploadsDir());
+      const dropDir = path.resolve(ROOT, link.dropFolder);
+      if (!dropDir.startsWith(ROOT + path.sep) || !(await isSafeVaultPathAsync(ROOT, dropDir))) {
+        return res.status(403).json({ error: 'Forbidden: invalid drop folder' });
+      }
+
+      shareUploadContextMap.set(req, {
+        link,
+        ROOT,
+        dropDir,
+        fileCounter: 0,
       });
-    }
 
-    const { link } = resolvedToken;
-    if (link.mode !== 'receive' || !link.dropFolder) {
-      return res.status(400).json({ error: 'This share link does not accept uploads' });
-    }
-
-    const clientIp = getNormalizedRemoteAddress(req);
-    if (link.requirePin) {
-      const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
-        return res.status(401).json({
-          error: 'PIN verification required',
-          requirePin: true,
-        });
-      }
-    }
-
-    if (!link.autoAccept) {
-      const approvalToken = extractShareApproval(req);
-      if (!verifyShareApprovalToken(approvalToken, link.id, clientIp, 'upload', null)) {
-        return res.status(403).json({
-          error: 'Host approval required before uploading',
-          requireApproval: true,
-        });
-      }
-    }
-
-    const contentLength = parseInt(req.headers['content-length'] || '0', 10) || 0;
-    if (typeof hasSufficientDiskSpace === 'function' && !(await hasSufficientDiskSpace(contentLength))) {
-      return res.status(507).json({ error: 'Insufficient disk space on host storage' });
-    }
-
-    const ROOT = path.resolve(resolveUploadsDir());
-    const dropDir = path.resolve(ROOT, link.dropFolder);
-    if (!dropDir.startsWith(ROOT + path.sep) || !(await isSafeVaultPathAsync(ROOT, dropDir))) {
-      return res.status(403).json({ error: 'Forbidden: invalid drop folder' });
-    }
-
-    shareUploadContextMap.set(req, {
-      link,
-      ROOT,
-      dropDir,
-      fileCounter: 0,
-    });
-
-    return shareDropUpload.array('files')(req, res, (err) => {
-      if (err) {
-        const status = err.status || (err.code === 'LIMIT_FILE_COUNT' ? 400 : 400);
-        return res.status(status).json({ error: err.message || 'Upload failed' });
-      }
-      return next();
-    });
-  }, async (req, res) => {
+      return shareDropUpload.array('files')(req, res, (err) => {
+        if (err) {
+          const status = err.status || (err.code === 'LIMIT_FILE_COUNT' ? 400 : 400);
+          return res.status(status).json({ error: err.message || 'Upload failed' });
+        }
+        return next();
+      });
+    },
+    async (req, res) => {
     const ctx = shareUploadContextMap.get(req);
     if (!ctx) {
       return res.status(500).json({ error: 'Upload session context unavailable' });
