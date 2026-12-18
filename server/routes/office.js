@@ -1,6 +1,10 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const {
+  isValidCollisionPolicy,
+  normalizeCollisionPolicy,
+} = require('../lib/collisionPolicy');
+const {
   isHostRequest,
   recordFailedPinAttempt,
   resetPinAttempts,
@@ -125,7 +129,7 @@ function createOfficeRouter(options) {
       return res.json({ success: true, enabled: false, approved: true, token, downloadToken, deviceId, ...(deviceToken ? { deviceToken } : {}) });
     }
 
-    resetPinAttempts(ip);
+    resetPinAttempts(ip, 'office');
 
     if (state.officeSecurity.requireApproval && !isHost) {
       const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
@@ -250,7 +254,7 @@ function createOfficeRouter(options) {
   // Strict PIN verification & Approval check
   router.post('/verify-pin', verifyPinLimiter, async (req, res) => {
     const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip);
+    const lockout = getPinLockoutInfo(ip, 'office');
 
     if (lockout.locked) {
       return res.status(429).json({
@@ -287,7 +291,7 @@ function createOfficeRouter(options) {
       return completeRoomJoin(req, res, state, { deviceId, deviceToken, deviceName, isHost, ip, viaTicket: false });
     }
 
-    const updatedLockout = recordFailedPinAttempt(ip);
+    const updatedLockout = recordFailedPinAttempt(ip, 'office');
     if (updatedLockout.failedAttempts >= 5) {
       return res.status(429).json({
         error: 'Too many PIN verification attempts. Please wait 15 minutes.',
@@ -316,7 +320,7 @@ function createOfficeRouter(options) {
   // Exchange a single-use QR join ticket for an authenticated session cookie/token
   router.post('/redeem-ticket', redeemTicketLimiter, async (req, res) => {
     const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip);
+    const lockout = getPinLockoutInfo(ip, 'office');
     if (lockout.locked) {
       return res.status(429).json({
         error: `Too many verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
@@ -519,10 +523,11 @@ function createOfficeRouter(options) {
         allowUploads: true,
         allowChat: true,
         allowClipboard: true,
+        collisionPolicy: 'auto_suffix',
       };
     }
 
-    const { roomName, maxParticipants, allowUploads, allowChat, allowClipboard } = req.body || {};
+    const { roomName, maxParticipants, allowUploads, allowChat, allowClipboard, collisionPolicy } = req.body || {};
 
     if (typeof roomName === 'string') {
       const cleanName = roomName.trim().slice(0, 40);
@@ -540,6 +545,13 @@ function createOfficeRouter(options) {
     if (typeof allowUploads === 'boolean') state.roomSettings.allowUploads = allowUploads;
     if (typeof allowChat === 'boolean') state.roomSettings.allowChat = allowChat;
     if (typeof allowClipboard === 'boolean') state.roomSettings.allowClipboard = allowClipboard;
+
+    if (collisionPolicy !== undefined) {
+      if (!isValidCollisionPolicy(collisionPolicy)) {
+        return res.status(400).json({ error: 'collisionPolicy must be auto_suffix, overwrite, or skip' });
+      }
+      state.roomSettings.collisionPolicy = normalizeCollisionPolicy(collisionPolicy);
+    }
 
     await stateStore.save();
 

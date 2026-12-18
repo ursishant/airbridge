@@ -287,14 +287,19 @@ async function testShareDownloadPage(browser, baseUrl) {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
+          mode: 'send',
           name: 'quarterly-report.pdf',
           isDirectory: false,
+          isBundle: false,
           size: 245760,
           fileCount: null,
+          items: [],
           expiresAt: Date.now() + 3600000,
           requirePin: true,
           singleUse: true,
+          autoAccept: true,
           downloadCount: 0,
+          uploadCount: 0,
           verified: false,
         }),
       });
@@ -306,6 +311,22 @@ async function testShareDownloadPage(browser, baseUrl) {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ verified: true, accessToken: 'acc-123' }),
+      });
+    });
+
+    await page.route('**/api/share/tok-pin/download**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf', 'Content-Length': '245760' },
+        body: '',
+      });
+    });
+
+    await page.route('**/api/share/tok-pin/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
       });
     });
 
@@ -354,18 +375,29 @@ async function testShareLinkModal(browser, baseUrl) {
   try {
     const page = await context.newPage();
     let pinCallCount = 0;
+    let currentLink = null;
 
     await page.route('**/api/share-links**', async (route) => {
       const req = route.request();
+      const pathname = new URL(req.url()).pathname;
       if (req.method() === 'GET') {
+        if (pathname !== '/api/share-links' && currentLink) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(currentLink),
+          });
+          return;
+        }
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ links: [] }),
+          body: JSON.stringify({ links: currentLink ? [currentLink] : [] }),
         });
         return;
       }
       if (req.method() === 'DELETE') {
+        currentLink = null;
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
         return;
       }
@@ -375,31 +407,39 @@ async function testShareLinkModal(browser, baseUrl) {
         pinCallCount += 1;
         pin = pinCallCount === 1 ? '4281' : '9037';
       }
+      currentLink = {
+        id: `link-${pinCallCount}-${body.requirePin ? 'pin' : 'open'}`,
+        token: `tok-${pinCallCount}`,
+        sharePath: `/s/tok-${pinCallCount}`,
+        path: body.path || 'quarterly-report.pdf',
+        name: 'quarterly-report.pdf',
+        isDirectory: false,
+        size: 245760,
+        fileCount: null,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 3600000,
+        expiresIn: body.expiresIn,
+        requirePin: Boolean(body.requirePin),
+        pin,
+        singleUse: Boolean(body.singleUse),
+        autoAccept: Boolean(body.autoAccept),
+        downloadCount: 0,
+        revoked: false,
+        pendingRequests: [],
+      };
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          id: `link-${pinCallCount}-${body.requirePin ? 'pin' : 'open'}`,
-          token: `tok-${pinCallCount}`,
-          sharePath: `/s/tok-${pinCallCount}`,
-          path: body.path,
-          name: 'quarterly-report.pdf',
-          isDirectory: false,
-          size: 245760,
-          fileCount: null,
-          createdAt: Date.now(),
-          expiresAt: Date.now() + 3600000,
-          expiresIn: body.expiresIn,
-          requirePin: Boolean(body.requirePin),
-          pin,
-          singleUse: Boolean(body.singleUse),
-          downloadCount: 0,
-          revoked: false,
-        }),
+        body: JSON.stringify(currentLink),
       });
     });
 
     await page.goto(`${baseUrl}/a11y-flows-harness.html?flow=share-link`);
+
+    const createBtn = page.getByRole('button', { name: 'Create Share Link' });
+    await createBtn.waitFor({ state: 'visible' });
+    await createBtn.click();
+    await waitForPoliteMessage(page, 'Share link created');
 
     const pinSwitch = page.getByRole('switch', { name: 'Require 4-digit PIN' });
     await pinSwitch.waitFor({ state: 'visible' });
