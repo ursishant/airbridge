@@ -19,9 +19,9 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
 const { createStorageManager } = require('./lib/storageManager');
-const { normalizeCollisionPolicy, findAvailableSuffixedNameSync } = require('./lib/collisionPolicy');
+const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync } = require('./lib/collisionPolicy');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPath, canonicalizeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
@@ -72,6 +72,7 @@ const {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
+const { setShareLinksChangeListener } = require('./security/shareLinks');
 
 const PORT = process.env.PORT || 5050;
 const REQUESTED_HTTPS_PORT = Number(process.env.HTTPS_PORT || (Number(PORT) + 393));
@@ -283,12 +284,12 @@ app.use(createCorsMiddleware(getActiveOriginPorts));
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
 app.use(applySecurityHeaders);
 
-// Performance: Selective compression skipping binary transfer and files endpoints
+// Performance: Selective compression skipping binary transfer, files, and SSE endpoints
 if (compression) {
   app.use(compression({
     filter: (req, res) => {
       const url = req.originalUrl || req.url || '';
-      if (url.includes('/api/files') || url.includes('/api/download') || url.includes('/api/upload')) {
+      if (url.includes('/api/files') || url.includes('/api/download') || url.includes('/api/upload') || url.includes('/events')) {
         return false;
       }
       return compression.filter(req, res);
@@ -322,130 +323,152 @@ function getUploadMetaMap(req) {
 
 // Configure multer for file uploads (resolves active save folder & collision policy dynamically per request)
 const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    const uploadsRoot = path.resolve(getUploadsDir());
-    let rawRel = file.originalname || '';
-    const pathsArray = getCachedUploadPaths(req);
-    if (pathsArray) {
-      if (req._fileIndex === undefined) req._fileIndex = 0;
-      if (pathsArray[req._fileIndex]) {
-        rawRel = pathsArray[req._fileIndex];
-      }
-    }
-    const normalizedRaw = rawRel
-      ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
-      : '';
-    const target = resolveUploadTarget(uploadsRoot, rawRel);
-    const metaMap = getUploadMetaMap(req);
+  destination: async function (req, file, cb) {
+    // Advance the per-request file counter synchronously before awaiting so parallel multipart parts keep distinct indices.
     const fileIndex = req._fileIndex || 0;
+    req._fileIndex = fileIndex + 1;
+    const uploadsRoot = path.resolve(getUploadsDir());
+    const metaMap = getUploadMetaMap(req);
 
     try {
+      let rawRel = file.originalname || '';
+      const pathsArray = getCachedUploadPaths(req);
+      if (pathsArray && pathsArray[fileIndex]) {
+        rawRel = pathsArray[fileIndex];
+      }
+      const normalizedRaw = rawRel
+        ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
+        : '';
+      const target = resolveUploadTarget(uploadsRoot, rawRel);
+      file._cleanRelPath = target.cleanRel;
+
       if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
         const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
         err.status = 403;
         return cb(err);
       }
+
       const initialDestPath = path.resolve(target.targetDir, target.fileName);
       if (!initialDestPath.startsWith(uploadsRoot + path.sep)) {
         const err = new Error('Access denied: Path traversal detected');
         err.status = 403;
         return cb(err);
       }
-      if (!isSafeVaultPath(uploadsRoot, initialDestPath)) {
+      if (!(await isSafeVaultPathAsync(uploadsRoot, initialDestPath))) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
         return cb(err);
       }
 
       const policy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-      if (policy === 'skip' && fs.existsSync(initialDestPath)) {
-        if (!fs.existsSync(CHUNKS_TEMP_DIR)) {
-          fs.mkdirSync(CHUNKS_TEMP_DIR, { recursive: true });
+      let destExists = false;
+      try {
+        await fs.promises.access(initialDestPath);
+        destExists = true;
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          return cb(err);
         }
+      }
+
+      if (policy === 'skip' && destExists) {
+        await fs.promises.mkdir(CHUNKS_TEMP_DIR, { recursive: true });
         const tempName = `.skip_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`;
-        metaMap.set(fileIndex, {
+        const entry = {
           uploadsRoot,
           cleanRel: target.cleanRel,
           skipped: true,
           tempName,
           existingRelPath: target.cleanRel,
           existingFileName: target.fileName,
-        });
+        };
+        metaMap.set(fileIndex, entry);
+        metaMap.set(file, entry);
         return cb(null, CHUNKS_TEMP_DIR);
       }
 
-      metaMap.set(fileIndex, {
+      const entry = {
         uploadsRoot,
         cleanRel: target.cleanRel,
         skipped: false,
         policy,
-      });
+      };
+      metaMap.set(fileIndex, entry);
+      metaMap.set(file, entry);
 
-      if (!fs.existsSync(target.targetDir)) {
-        fs.mkdirSync(target.targetDir, { recursive: true });
-      }
-      cb(null, target.targetDir);
+      await fs.promises.mkdir(target.targetDir, { recursive: true });
+      return cb(null, target.targetDir);
     } catch (err) {
-      cb(err, uploadsRoot);
-    }
-  },
-  filename: function (req, file, cb) {
-    const fileIndex = req._fileIndex || 0;
-    const metaMap = getUploadMetaMap(req);
-    const entry = metaMap.get(fileIndex);
-    const uploadsRoot = entry?.uploadsRoot || path.resolve(getUploadsDir());
-
-    if (entry && entry.skipped) {
-      req._fileIndex = fileIndex + 1;
-      metaMap.set(entry.tempName, entry);
-      return cb(null, entry.tempName);
-    }
-
-    const target = resolveUploadTarget(uploadsRoot, entry?.cleanRel || file.originalname || 'file');
-    const targetDir = target.targetDir;
-    const policy = entry?.policy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-
-    let finalName = target.fileName;
-    const destPath = path.resolve(targetDir, finalName);
-    if (!destPath.startsWith(uploadsRoot + path.sep)) {
-      const err = new Error('Access denied: Path traversal detected');
-      err.status = 403;
       return cb(err);
     }
+  },
+  filename: async function (req, file, cb) {
+    try {
+      const metaMap = getUploadMetaMap(req);
+      const entry = metaMap.get(file);
+      const uploadsRoot = entry?.uploadsRoot || path.resolve(getUploadsDir());
 
-    if (fs.existsSync(destPath) && (target.isNested || policy === 'overwrite')) {
-      const canonical = canonicalizeVaultPath(uploadsRoot, destPath);
-      if (!canonical.ok) {
-        const err = new Error('Access denied: symbolic links are not allowed');
+      if (entry && entry.skipped) {
+        metaMap.set(entry.tempName, entry);
+        return cb(null, entry.tempName);
+      }
+
+      const target = resolveUploadTarget(
+        uploadsRoot,
+        entry?.cleanRel || file._cleanRelPath || file.originalname || 'file'
+      );
+      const targetDir = target.targetDir;
+      const policy = entry?.policy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+
+      let finalName = target.fileName;
+      const destPath = path.resolve(targetDir, finalName);
+      if (!destPath.startsWith(uploadsRoot + path.sep)) {
+        const err = new Error('Access denied: Path traversal detected');
         err.status = 403;
         return cb(err);
       }
-      const relFromUploads = canonical.relFromUploads || path.relative(uploadsRoot, destPath).replace(/\\/g, '/');
-      const access = isClientPermittedForFile(req, stateStore, relFromUploads);
-      if (!access.permitted) {
-        const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
-        err.status = 403;
-        return cb(err);
-      }
-    }
 
-    if (policy === 'auto_suffix') {
+      let destExists = false;
       try {
-        const available = findAvailableSuffixedNameSync(uploadsRoot, targetDir, finalName);
+        await fs.promises.access(destPath);
+        destExists = true;
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          return cb(err);
+        }
+      }
+
+      if (destExists && (target.isNested || policy === 'overwrite')) {
+        const canonical = await canonicalizeVaultPathAsync(uploadsRoot, destPath);
+        if (!canonical.ok) {
+          const err = new Error('Access denied: symbolic links are not allowed');
+          err.status = 403;
+          return cb(err);
+        }
+        const relFromUploads = canonical.relFromUploads || path.relative(uploadsRoot, destPath).replace(/\\/g, '/');
+        const access = isClientPermittedForFile(req, stateStore, relFromUploads);
+        if (!access.permitted) {
+          const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+          err.status = 403;
+          return cb(err);
+        }
+      }
+
+      if (policy === 'auto_suffix') {
+        const available = await findAvailableSuffixedNameAsync(uploadsRoot, targetDir, finalName);
         finalName = available.fileName;
         if (entry) {
           entry.suffixed = available.suffixed;
         }
-      } catch (err) {
-        return cb(err);
       }
-    }
 
-    if (entry) {
-      metaMap.set(path.resolve(targetDir, finalName), entry);
+      if (entry) {
+        metaMap.set(path.resolve(targetDir, finalName), entry);
+      }
+      return cb(null, finalName);
+    } catch (err) {
+      return cb(err);
     }
-    req._fileIndex = fileIndex + 1;
-    cb(null, finalName);
   },
 });
 
@@ -797,7 +820,7 @@ function handleUpgradeRequest(req, socket, head) {
   });
 
   if (state.officeSecurity?.enabled && !authInfo.isHost) {
-    const lockout = getPinLockoutInfo(authInfo.remoteIp);
+    const lockout = getPinLockoutInfo(authInfo.remoteIp, 'office');
     if (lockout.locked) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -808,10 +831,10 @@ function handleUpgradeRequest(req, socket, head) {
   let hasPinAuth = authInfo.isHost || !state.officeSecurity?.enabled || authInfo.hasCookieAuth;
   if (state.officeSecurity?.enabled && !hasPinAuth) {
     if (authInfo.hasValidQueryPin) {
-      resetPinAttempts(authInfo.remoteIp);
+      resetPinAttempts(authInfo.remoteIp, 'office');
       hasPinAuth = true;
     } else if (authInfo.queryPin !== null && authInfo.queryPin !== '') {
-      recordFailedPinAttempt(authInfo.remoteIp);
+      recordFailedPinAttempt(authInfo.remoteIp, 'office');
     }
 
     if (!hasPinAuth) {
@@ -1043,7 +1066,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
       if (msg.type === 'authenticate') {
         if (!ws.isHost) {
-          const lockout = getPinLockoutInfo(ip);
+          const lockout = getPinLockoutInfo(ip, 'office');
           if (lockout.locked) {
             ws.send(JSON.stringify({
               type: 'auth_failed',
@@ -1070,7 +1093,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           ws.session = activeSession;
         }
         if (!s.officeSecurity?.enabled || ws.isHost || hasValidSessionToken || verifyPinTimingSafe(clientPin, s.officeSecurity?.pin)) {
-          if (!ws.isHost) resetPinAttempts(ip);
+          if (!ws.isHost) resetPinAttempts(ip, 'office');
           ws.hasPinAuth = true;
 
           if (s.officeSecurity?.enabled && s.officeSecurity?.requireApproval && !ws.isHost) {
@@ -1111,7 +1134,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           sendClientInit(ws);
           broadcastDevicesList();
         } else {
-          if (!ws.isHost) recordFailedPinAttempt(ip);
+          if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
           ws.send(JSON.stringify({ type: 'auth_failed', error: 'Invalid PIN' }));
         }
         return;
@@ -1401,6 +1424,11 @@ app.use('/api/chat', requireOfficeAuth, createChatRouter({
 app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   stateStore,
   broadcast,
+  getDefaultSenderName: () => getSanitizedHostname(),
+  writeOsClipboard,
+  setLastSyncedOsClip: (text) => {
+    lastSyncedOsClip = text;
+  },
 }));
 
 const filesRouter = createFilesRouter({
@@ -1417,17 +1445,30 @@ const filesRouter = createFilesRouter({
   stateStore,
 });
 
+// Broadcast share-link lifecycle updates over the authenticated room WebSocket
+setShareLinksChangeListener((event) => {
+  broadcast(event);
+});
+
 // Public scoped share-via-link routes (strictly outside requireOfficeAuth; never mint office_user sessions)
 app.use('/api/share', createShareLinksPublicRouter({
   getUploadsDir,
+  stateStore,
   serveScopedFile: filesRouter.serveScopedFile,
   streamScopedFolderZip: filesRouter.streamScopedFolderZip,
+  getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
+  getHttpsPort: (req) => getActiveOriginPorts(req).httpsPort,
+  streamScopedBundleZip: filesRouter.streamScopedBundleZip,
+  hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
+  invalidateCache: filesRouter.invalidateCache,
+  broadcastFilesUploaded,
 }));
 
 // Authenticated share-via-link management routes
 app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter({
   getUploadsDir,
   stateStore,
+  getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
 }));
 
 app.use('/api', requireOfficeAuth, filesRouter);

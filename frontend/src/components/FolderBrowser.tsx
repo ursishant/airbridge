@@ -8,6 +8,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  MoreVertical,
   Search,
   SquarePen,
   X,
@@ -15,6 +16,7 @@ import {
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TransferTimingRecord } from './FileTransfer';
 import type { ShareLinkTarget } from './ShareLinkModal';
+import { normalizeShareRelPath } from '../hooks/useShareLinks';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { isPreviewableFile } from '../utils/filePreview';
@@ -23,6 +25,7 @@ import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -66,11 +69,13 @@ interface FolderBrowserProps {
   onPreviewFile: (file: VaultFileItem) => void;
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
+  activeLinkPaths?: Set<string>;
   showToast?: (msg: string) => void;
   onRefreshVault?: () => void;
 }
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
+const SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
 
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
@@ -82,16 +87,38 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onPreviewFile,
   onDecryptFile,
   onShareFile,
+  activeLinkPaths,
   showToast,
   onRefreshVault,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [isRenaming, setIsRenaming] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const { announcePolite } = useAnnouncer();
+  const hasSearchedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!openEncryptedMenuKey) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-folder-encrypted-menu]')) return;
+      setOpenEncryptedMenuKey(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenEncryptedMenuKey(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openEncryptedMenuKey]);
 
   const onBackRef = useRef(onBack);
   const onUpdateFolderRef = useRef(onUpdateFolder);
@@ -216,6 +243,32 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     const needle = trimmedQuery.toLowerCase();
     return folder.files.filter((f) => f.name.toLowerCase().includes(needle));
   }, [folder.files, trimmedQuery]);
+
+  useEffect(() => {
+    if (!trimmedQuery) {
+      if (!hasSearchedRef.current) return;
+      const timer = window.setTimeout(() => {
+        hasSearchedRef.current = false;
+        announcePolite(
+          `Search cleared. Showing all ${folder.files.length} ${folder.files.length === 1 ? 'file' : 'files'} in ${folder.name}`
+        );
+      }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    hasSearchedRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (filteredEntries.length === 0) {
+        announcePolite(`No matching files in ${folder.name} for "${trimmedQuery}"`);
+      } else {
+        announcePolite(
+          `${filteredEntries.length} matching ${filteredEntries.length === 1 ? 'file' : 'files'} in ${folder.name}`
+        );
+      }
+    }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name, announcePolite]);
 
   const isZipDownloading = Boolean(getActiveDownload(`${folder.name}.zip`));
 
@@ -346,13 +399,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             aria-label={`Search files in ${folder.name}`}
             value={folderSearchQuery}
             onChange={(e) => setFolderSearchQuery(e.target.value)}
-            className="ab-input pl-9 pr-8 h-9 text-xs w-full"
+            className="ab-input pl-9 pr-9 h-9 text-xs w-full"
           />
           {folderSearchQuery && (
             <button
               type="button"
               onClick={() => setFolderSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center"
+              className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 min-w-6 min-h-6 rounded-md flex items-center justify-center"
               style={{ color: 'var(--text-tertiary)' }}
               aria-label="Clear folder search"
             >
@@ -416,11 +469,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         </div>
       ) : (
         <div
-          className="rounded-2xl overflow-hidden divide-y"
+          className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
           {filteredEntries.map((entry) => {
             const leafName = entry.name.split('/').pop() || entry.name;
+            const isEncrypted = isEncryptedPayloadFilename(leafName);
             const trackingKey = `${folder.name}/${entry.name}`;
             const canPreview = isPreviewableFile(leafName, false);
             const typeLabel = getFileTypeLabel(leafName);
@@ -431,20 +485,28 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               ? entry.name.slice(0, entry.name.lastIndexOf('/') + 1)
               : '';
             const timing = localDownloadTimings[trackingKey];
+            const isMenuOpen = openEncryptedMenuKey === entry.name;
 
             return (
               <div
                 key={entry.name}
-                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
               >
                 {isEditingThis ? (
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                      style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      style={{
+                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                      }}
                     >
-                      <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      {isEncrypted ? (
+                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                      ) : (
+                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <form
@@ -510,7 +572,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         </button>
                       </form>
                       <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        <span>{typeLabel}</span>
+                        <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
                         <span>·</span>
                         <span>{formatByteCount(entry.size)}</span>
                       </span>
@@ -524,18 +586,35 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   >
                     <div
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                      style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      style={{
+                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                      }}
                     >
-                      <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      {isEncrypted ? (
+                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                      ) : (
+                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                         {entry.name}
                       </span>
                       <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        <span>{typeLabel}</span>
-                        <span>·</span>
-                        <span>{formatByteCount(entry.size)}</span>
+                        {isEncrypted ? (
+                          <>
+                            <span>{formatByteCount(entry.size)}</span>
+                            <span>·</span>
+                            <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>{typeLabel}</span>
+                            <span>·</span>
+                            <span>{formatByteCount(entry.size)}</span>
+                          </>
+                        )}
                         {timing && (
                           <>
                             <span>·</span>
@@ -573,51 +652,114 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       <Eye className="w-4 h-4" />
                     </button>
                   )}
-                  {isEncryptedPayloadFilename(leafName) && (
+                  {isEncrypted ? (
                     <button
                       type="button"
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
                       className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Decrypt encrypted file locally in browser"
+                      title="Unlock and save decrypted file"
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt</span>
+                      <span>Decrypt &amp; Save</span>
                     </button>
-                  )}
-                  {onShareFile && (
+                  ) : (
                     <button
                       type="button"
-                      onClick={() =>
-                        onShareFile({
-                          relPath: `${folder.name}/${entry.name}`.replace(/\/+/g, '/'),
-                          name: leafName,
-                          size: entry.size,
-                          isDirectory: false,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${leafName} via Link`}
+                      onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                      disabled={isEntryDownloading}
+                      className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
                     >
-                      <Link2 className="w-4 h-4" />
+                      {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>
+                        {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
+                          ? `${Math.round(activeEntryDownload.percent)}%`
+                          : isEntryDownloading
+                            ? 'Queued'
+                            : 'Save'}
+                      </span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                    disabled={isEntryDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
-                  >
-                    {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
-                        ? `${Math.round(activeEntryDownload.percent)}%`
-                        : isEntryDownloading
-                          ? 'Queued'
-                          : 'Save'}
-                    </span>
-                  </button>
+                  {onShareFile && (() => {
+                    const entryRelPath = normalizeShareRelPath(`${folder.name}/${entry.name}`);
+                    const hasActiveLink = Boolean(activeLinkPaths?.has(entryRelPath));
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onShareFile({
+                            relPath: entryRelPath,
+                            name: leafName,
+                            size: entry.size,
+                            isDirectory: false,
+                          })
+                        }
+                        className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={
+                          hasActiveLink
+                            ? {
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                              }
+                            : { color: 'var(--text-secondary)' }
+                        }
+                        title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+                        aria-label={
+                          hasActiveLink
+                            ? `Manage active share link for ${leafName}`
+                            : `Share ${leafName} via Link`
+                        }
+                      >
+                        <Link2 className="w-4 h-4" />
+                        {hasActiveLink && (
+                          <span
+                            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })()}
+                  {isEncrypted && (
+                    <div className="relative" data-folder-encrypted-menu>
+                      <button
+                        type="button"
+                        onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : entry.name)}
+                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title="More options"
+                        aria-label={`More options for ${leafName}`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+                      {isMenuOpen && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
+                          style={{
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={isEntryDownloading}
+                            onClick={() => {
+                              setOpenEncryptedMenuKey(null);
+                              onDownload(entry.path, leafName, entry.size, trackingKey);
+                            }}
+                            className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                            <span>Download encrypted file</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 )}
               </div>

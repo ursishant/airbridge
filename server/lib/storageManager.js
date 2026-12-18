@@ -19,8 +19,22 @@ function expandHomeDir(rawPath) {
 function sanitizeDisplayPath(dirPath) {
   if (!dirPath || typeof dirPath !== 'string') return '~/Downloads/AirBridge';
   const home = os.homedir();
-  if (home && (dirPath === home || dirPath.startsWith(home + path.sep))) {
-    return '~' + dirPath.slice(home.length);
+  const homeCandidates = [];
+  if (home) {
+    homeCandidates.push(home);
+    try {
+      const realHome = fs.realpathSync(home);
+      if (realHome && realHome !== home) {
+        homeCandidates.push(realHome);
+      }
+    } catch (_) {
+      // Fall back to raw os.homedir()
+    }
+  }
+  for (const candidateHome of homeCandidates) {
+    if (dirPath === candidateHome || dirPath.startsWith(candidateHome + path.sep)) {
+      return '~' + dirPath.slice(candidateHome.length);
+    }
   }
   return dirPath;
 }

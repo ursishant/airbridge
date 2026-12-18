@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useId, useRef, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useRef, useEffect, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -25,12 +25,14 @@ import {
   Lock,
   EyeOff,
   Link2,
+  MoreVertical,
   Folder,
   SquarePen,
   Check,
   ChevronDown,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
+import { useTabList } from '../hooks/useTabList';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
@@ -38,13 +40,30 @@ import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { FilePreviewModal } from './FilePreviewModal';
 import { isPreviewableFile } from '../utils/filePreview';
-import type { ShareLinkTarget } from './ShareLinkModal';
+import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
+import { useShareLinks, normalizeShareRelPath } from '../hooks/useShareLinks';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
+const ActiveLinksDrawer = lazy(() => import('./ActiveLinksDrawer').then((m) => ({ default: m.ActiveLinksDrawer })));
 import { InteractiveSurface } from './InteractiveSurface';
-import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
-import { decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
+import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
+import {
+  GRID_THUMBNAIL_WIDTH,
+  GRID_THUMBNAIL_HEIGHT,
+  canRequestGridThumbnail,
+  canFallbackToRawThumbnail,
+  buildGridThumbnailPath,
+  getGridImageKey,
+} from '../utils/thumbnailGuard';
+import {
+  buildHttpsSwitchUrl,
+  decryptBufferAesGcm,
+  isEncryptedPayloadFilename,
+  isWebCryptoAvailable,
+  readResponseWithProgress,
+  type DownloadProgress,
+} from '../utils/e2ee';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -74,6 +93,7 @@ interface FileTransferProps {
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
+  encryptEnabled?: boolean;
   showToast: (msg: string) => void;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
@@ -97,12 +117,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onToggleAutoReceiveDrops,
   mobileTurboParallel,
   onToggleMobileTurboParallel,
+  encryptEnabled = false,
   showToast,
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
 }) => {
   const { enqueueDownload, getActiveDownloadForKey } = useTransferManager();
+  const { links: activeShareLinks, activeLinkPaths, revokeLink } = useShareLinks();
+  const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
@@ -111,6 +134,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
+  const [rawFallbackImages, setRawFallbackImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
   const isMobile = isMobileDevice();
@@ -131,11 +155,77 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [openedFolder, setOpenedFolder] = useState<OpenedFolderState | null>(null);
   const [loadingFolderName, setLoadingFolderName] = useState<string | null>(null);
   const [decryptTarget, setDecryptTarget] = useState<{ path: string; name: string; size?: number } | null>(null);
-  const [shareTarget, setShareTarget] = useState<ShareLinkTarget | null>(null);
+  const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
+
+  const openSingleShareModal = (item: ShareLinkTarget) => {
+    setShareModalConfig({ mode: 'send', items: [item] });
+  };
+
+  const openBulkShareModal = () => {
+    const selectedItems: ShareLinkTarget[] = allFiles
+      .filter((f) => selectedFiles.has(f.name))
+      .map((f) => ({
+        relPath: f.name,
+        name: f.name,
+        size: f.size,
+        isDirectory: f.isDirectory,
+        fileCount: f.fileCount,
+      }));
+    if (selectedItems.length === 0) return;
+    setShareModalConfig({ mode: 'send', items: selectedItems });
+  };
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
   const [showDecryptPass, setShowDecryptPass] = useState(false);
   const [isDecrypting, setIsDecrypting] = useState(false);
+  const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
+  const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
+  const [openEncryptedMenuKey, setOpenEncryptedMenuKey] = useState<string | null>(null);
+  const decryptCacheRef = useRef<{ path: string; bytes: Uint8Array<ArrayBuffer> } | null>(null);
+  const webCryptoReady = isWebCryptoAvailable();
+  const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
+  const hasEncryptedFiles = useMemo(
+    () => allFiles.some((f) => !f.isDirectory && isEncryptedPayloadFilename(f.name)),
+    [allFiles]
+  );
+
+  useEffect(() => {
+    if (!openEncryptedMenuKey) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-encrypted-menu]')) return;
+      setOpenEncryptedMenuKey(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenEncryptedMenuKey(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openEncryptedMenuKey]);
+
+  const openDecryptModal = (target: { path: string; name: string; size?: number }) => {
+    setOpenEncryptedMenuKey(null);
+    setDecryptError('');
+    setDecryptPassphrase('');
+    setDecryptStage('idle');
+    setDecryptProgress(null);
+    decryptCacheRef.current = null;
+    setDecryptTarget(target);
+  };
+
+  const closeDecryptModal = () => {
+    if (isDecrypting) return;
+    setDecryptTarget(null);
+    setDecryptError('');
+    setDecryptPassphrase('');
+    setDecryptStage('idle');
+    setDecryptProgress(null);
+    decryptCacheRef.current = null;
+  };
 
   // Dynamic host save-folder modal state
   const [showFolderModal, setShowFolderModal] = useState(false);
@@ -485,7 +575,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     e.preventDefault();
     if (!decryptTarget) return;
     if (!isWebCryptoAvailable()) {
-      setDecryptError('Browser Web Crypto requires HTTPS or localhost. Open via HTTPS (PWA) to decrypt.');
+      setDecryptError('Private decryption requires a secure HTTPS connection.');
       return;
     }
     if (!decryptPassphrase) {
@@ -497,18 +587,37 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     setDecryptError('');
     try {
       const startedAt = performance.now();
-      const dlToken = await ensureDownloadToken().catch(() => '');
-      const separator = decryptTarget.path.includes('?') ? '&' : '?';
-      const fetchPath = dlToken
-        ? `${decryptTarget.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
-        : decryptTarget.path;
-      const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
-      if (!res.ok) {
-        throw new Error(`Failed to fetch encrypted payload (${res.status})`);
+      let cipherBytes =
+        decryptCacheRef.current?.path === decryptTarget.path
+          ? decryptCacheRef.current.bytes
+          : null;
+
+      if (!cipherBytes) {
+        setDecryptStage('downloading');
+        setDecryptProgress({
+          loaded: 0,
+          total: decryptTarget.size || 0,
+          percent: decryptTarget.size ? 0 : null,
+        });
+        const dlToken = await ensureDownloadToken().catch(() => '');
+        const separator = decryptTarget.path.includes('?') ? '&' : '?';
+        const fetchPath = dlToken
+          ? `${decryptTarget.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
+          : decryptTarget.path;
+        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
+        if (!res.ok) {
+          throw new Error(`Failed to fetch encrypted file (${res.status})`);
+        }
+        cipherBytes = await readResponseWithProgress(res, decryptTarget.size, (progress) => {
+          setDecryptProgress(progress);
+        });
+        decryptCacheRef.current = { path: decryptTarget.path, bytes: cipherBytes };
       }
-      const cipherBuf = await res.arrayBuffer();
-      const decrypted = await decryptBufferAesGcm(cipherBuf, decryptPassphrase, decryptTarget.name);
-      const blob = new Blob([new Uint8Array(decrypted.bytes).buffer], { type: decrypted.mimeType });
+      setDecryptStage('decrypting');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const decrypted = await decryptBufferAesGcm(cipherBytes, decryptPassphrase, decryptTarget.name);
+      const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
       const blobUrl = URL.createObjectURL(blob);
 
       const anchor = document.createElement('a');
@@ -530,13 +639,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         mimeType: decrypted.mimeType,
         saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
       });
-      showToast(`Decrypted & saved ${decrypted.name}`);
+      showToast(`Unlocked & saved ${decrypted.name}`);
+      decryptCacheRef.current = null;
       setDecryptTarget(null);
       setDecryptPassphrase('');
+      setDecryptStage('idle');
+      setDecryptProgress(null);
     } catch (err: any) {
       setDecryptError(err?.message || 'Decryption failed');
     } finally {
       setIsDecrypting(false);
+      setDecryptStage('idle');
     }
   };
 
@@ -558,12 +671,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     return { icon: <FileText className="w-4 h-4 text-blue-500" />, label: ext?.toUpperCase() || 'FILE', type: 'docs' };
   };
 
-  const isImageFile = (name: string, isDirectory?: boolean) => {
-    if (isDirectory) return false;
-    const ext = name.split('.').pop()?.toLowerCase();
-    return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'svg'].includes(ext || '');
-  };
-
   const filteredFiles = useMemo(() => {
     return allFiles.filter((f) => {
       if (activeCategory === 'folders' && !f.isDirectory) return false;
@@ -583,37 +690,40 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
   const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
-  const idPrefix = useId();
-  const filterTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const filterTabs: { id: FilterCategory; label: string }[] = [
     { id: 'all', label: `All (${allFiles.length})` },
     ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
     ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
     ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
   ];
-  const activeFilterTabId: FilterCategory = filterTabs.some((t) => t.id === activeCategory)
+  const hasFolders = folderCount > 0;
+  const hasMedia = mediaCount > 0;
+  const hasDocs = docCount > 0;
+  const filterTabIds = useMemo<FilterCategory[]>(
+    () => [
+      'all',
+      ...(hasFolders ? (['folders'] as const) : []),
+      ...(hasMedia ? (['media'] as const) : []),
+      ...(hasDocs ? (['docs'] as const) : []),
+    ],
+    [hasFolders, hasMedia, hasDocs]
+  );
+  const activeFilterTabId: FilterCategory = filterTabIds.includes(activeCategory)
     ? activeCategory
     : 'all';
-  const vaultPanelId = `${idPrefix}-vault-panel`;
   const hasFilterTabs = !activeOpenedFolder && allFiles.length > 0;
 
-  const handleFilterTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight') {
-      nextIndex = (currentIndex + 1) % filterTabs.length;
-    } else if (e.key === 'ArrowLeft') {
-      nextIndex = (currentIndex - 1 + filterTabs.length) % filterTabs.length;
-    } else if (e.key === 'Home') {
-      nextIndex = 0;
-    } else if (e.key === 'End') {
-      nextIndex = filterTabs.length - 1;
-    }
-    if (nextIndex !== null) {
-      e.preventDefault();
-      setActiveCategory(filterTabs[nextIndex].id);
-      filterTabRefs.current[nextIndex]?.focus();
-    }
-  };
+  const {
+    getTabListProps: getFilterTabListProps,
+    getTabProps: getFilterTabProps,
+    getTabPanelProps: getFilterTabPanelProps,
+  } = useTabList<FilterCategory>({
+    tabs: filterTabIds,
+    activeTab: activeFilterTabId,
+    onChange: setActiveCategory,
+    label: 'Filter shared files',
+    panelMode: 'shared',
+  });
 
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')
@@ -681,6 +791,35 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setIsActiveLinksOpen((prev) => !prev)}
+            aria-expanded={isActiveLinksOpen}
+            className="apple-press inline-flex items-center gap-2 h-8 px-3 rounded-full text-xs font-semibold transition-colors"
+            style={
+              activeShareLinks.length > 0 || isActiveLinksOpen
+                ? {
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                    border: '1px solid var(--accent)',
+                  }
+                : {
+                    background: 'var(--surface-alt)',
+                    color: 'var(--text-secondary)',
+                    border: '1px solid var(--border)',
+                  }
+            }
+            title="Manage active share links"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                activeShareLinks.length > 0 ? 'bg-emerald-500' : 'bg-zinc-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Active Links ({activeShareLinks.length})</span>
+          </button>
+
           {serverInfo?.isHost && onUpdateRoomSettings && (
             <label
               data-testid="collision-policy-control"
@@ -743,6 +882,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               </button>
             );
           })()}
+
+          <button
+            type="button"
+            onClick={() => setShareModalConfig({ mode: 'receive' })}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            title="Generate an isolated upload link so a guest can send files into the vault"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>Receive via Link</span>
+          </button>
 
           <button
             type="button"
@@ -820,27 +969,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {hasFilterTabs && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
-            role="tablist"
-            aria-label="Filter shared files"
+            {...getFilterTabListProps()}
             className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
             style={{ borderColor: 'var(--border)' }}
           >
-            {filterTabs.map((tab, idx) => {
+            {filterTabs.map((tab) => {
               const active = activeFilterTabId === tab.id;
               return (
                 <button
                   key={tab.id}
-                  ref={(el) => {
-                    filterTabRefs.current[idx] = el;
-                  }}
-                  id={`${idPrefix}-vault-tab-${tab.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-controls={vaultPanelId}
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => setActiveCategory(tab.id)}
-                  onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
+                  {...getFilterTabProps(tab.id)}
                   className="relative pb-2 text-xs transition-colors shrink-0"
                   style={{
                     color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
@@ -904,6 +1042,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               style={{ color: 'var(--text-secondary)' }}
             >
               Clear
+            </button>
+            <button
+              type="button"
+              onClick={openBulkShareModal}
+              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Share Link ({selectedFiles.size})</span>
             </button>
             <button
               onClick={() => setShowBulkConfirm(true)}
@@ -979,27 +1125,39 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       )}
 
-      {/* HTTP Speed Tip for Mobile HTTPS */}
+      {/* HTTP Speed Tip for Mobile HTTPS (encryption-aware) */}
       {typeof window !== 'undefined' &&
         window.location.protocol === 'https:' &&
         !serverInfo?.isHost &&
         serverInfo?.primaryIp &&
         /^\d{1,3}(?:\.\d{1,3}){3}$/.test(serverInfo.primaryIp) &&
         Number.isInteger(Number(serverInfo.port)) && (
-        <div
-          className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <span style={{ color: 'var(--text-secondary)' }}>
-            Using self-signed HTTPS (slower over LAN & may block phone OS Downloads). Switch to HTTP for full speed.
-          </span>
-          <a
-            href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
-            className="font-semibold text-ab-accent hover:underline flex-shrink-0"
+        encryptEnabled || hasEncryptedFiles ? (
+          <div
+            className="mb-3 px-3 py-2 rounded-xl flex items-center gap-2 text-xs"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
           >
-            Switch to HTTP
-          </a>
-        </div>
+            <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+            <span style={{ color: 'var(--text-secondary)' }}>
+              HTTPS stays active for encrypted transfers.
+            </span>
+          </div>
+        ) : (
+          <div
+            className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <span style={{ color: 'var(--text-secondary)' }}>
+              Using self-signed HTTPS (slower over LAN & may block phone OS Downloads). Switch to HTTP for full speed.
+            </span>
+            <a
+              href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
+              className="font-semibold text-ab-accent hover:underline flex-shrink-0"
+            >
+              Switch to HTTP
+            </a>
+          </div>
+        )
       )}
 
       {/* Folder Browser (extracted self-contained component) */}
@@ -1014,20 +1172,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onUpdateFolder={setOpenedFolder}
             onDownload={handleSafeDownload}
             onPreviewFile={setPreviewFile}
-            onDecryptFile={(target) => {
-              setDecryptError('');
-              setDecryptTarget(target);
-            }}
-            onShareFile={(target) => setShareTarget(target)}
+            onDecryptFile={openDecryptModal}
+            onShareFile={(target) => openSingleShareModal(target)}
+            activeLinkPaths={activeLinkPaths}
             showToast={showToast}
             onRefreshVault={onRefreshFiles}
           />
         </Suspense>
       ) : filteredFiles.length === 0 ? (
         <div
-          id={hasFilterTabs ? vaultPanelId : undefined}
-          role={hasFilterTabs ? 'tabpanel' : undefined}
-          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="py-10 text-center rounded-2xl"
           style={{ border: '1px solid var(--border)' }}
         >
@@ -1040,280 +1194,384 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       ) : viewMode === 'table' ? (
         <div
-          id={hasFilterTabs ? vaultPanelId : undefined}
-          role={hasFilterTabs ? 'tabpanel' : undefined}
-          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
-          className="rounded-2xl overflow-hidden divide-y"
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
+          className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
+            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
             const isSelected = selectedFiles.has(file.name);
             const isEditingThis = renamingItem === file.name;
             const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
+            const menuKey = `table:${file.name}`;
+            const isMenuOpen = openEncryptedMenuKey === menuKey;
 
             return (
               <div
                 key={file.name}
-                className="px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 transition-colors group"
+                className="px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-2 transition-colors group first:rounded-t-2xl last:rounded-b-2xl"
                 style={{
                   background: isSelected ? 'var(--accent-soft)' : 'var(--surface)',
                   borderColor: 'var(--border)',
                 }}
               >
-                <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-                  <button
-                    onClick={() => toggleSelectFile(file.name)}
-                    className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
-                      isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
-                    }`}
-                    style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-                    title={isSelected ? 'Deselect' : 'Select'}
-                  >
-                    {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
-                  </button>
+                <div className="flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                    <button
+                      onClick={() => toggleSelectFile(file.name)}
+                      className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
+                        isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
+                      }`}
+                      style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
+                      title={isSelected ? 'Deselect' : 'Select'}
+                    >
+                      {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+                    </button>
 
-                  <div
-                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
-                    {isDirectory ? (
-                      <M3FolderIcon className="w-4 h-4 text-amber-500" />
+                    <div
+                      className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                      }}
+                    >
+                      {isDirectory ? (
+                        <M3FolderIcon className="w-4 h-4 text-amber-500" />
+                      ) : isEncrypted ? (
+                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                      ) : (
+                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      )}
+                    </div>
+
+                    {isEditingThis ? (
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void submitInlineRename(file.name);
+                          }}
+                          className="flex items-center gap-1.5 min-w-0"
+                        >
+                          <input
+                            ref={renameInputRef}
+                            type="text"
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelInlineRename();
+                              }
+                            }}
+                            disabled={isRenaming}
+                            aria-label={`Rename ${file.name}`}
+                            data-testid="inline-rename-input"
+                            className="h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md"
+                            style={{
+                              background: 'var(--surface-alt)',
+                              color: 'var(--text-primary)',
+                              border: '1.5px solid var(--accent)',
+                              boxShadow: '0 0 0 3px var(--accent-soft)',
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            disabled={isRenaming}
+                            data-testid="inline-rename-save"
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50"
+                            style={{ background: 'var(--accent)', color: '#ffffff' }}
+                            title="Save name"
+                            aria-label="Save name"
+                          >
+                            {isRenaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelInlineRename}
+                            disabled={isRenaming}
+                            data-testid="inline-rename-cancel"
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
+                            style={{
+                              background: 'var(--surface-alt)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-secondary)',
+                            }}
+                            title="Cancel rename"
+                            aria-label="Cancel rename"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </form>
+                        <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                          <span>{isEncrypted ? 'Encrypted' : badge.label}</span>
+                          <span>·</span>
+                          {isDirectory ? (
+                            <span className="truncate">
+                              {file.fileCount || 0} items · {formatByteCount(file.size)}
+                            </span>
+                          ) : (
+                            <span>{formatByteCount(file.size)}</span>
+                          )}
+                        </span>
+                      </div>
                     ) : (
-                      <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <InteractiveSurface
+                        onClick={
+                          isDirectory
+                            ? () => handleOpenFolder(file)
+                            : canPreview
+                              ? () => setPreviewFile(file)
+                              : undefined
+                        }
+                        aria-label={
+                          isDirectory
+                            ? `Open folder ${file.name}`
+                            : canPreview
+                              ? `Preview ${file.name}`
+                              : undefined
+                        }
+                        className="min-w-0 flex-1 rounded-lg"
+                      >
+                        <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {file.name}
+                        </span>
+                        <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                          {isEncrypted ? (
+                            <>
+                              <span>{formatByteCount(file.size)}</span>
+                              <span>·</span>
+                              <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>{badge.label}</span>
+                              <span>·</span>
+                              {isDirectory ? (
+                                <span className="truncate">
+                                  {file.fileCount || 0} items · {formatByteCount(file.size)}
+                                </span>
+                              ) : (
+                                <span>{formatByteCount(file.size)}</span>
+                              )}
+                            </>
+                          )}
+                          {timing && (
+                            <>
+                              <span>·</span>
+                              <span style={{ color: 'var(--success)' }}>
+                                {timing.kind === 'upload' ? 'Up' : 'Down'} {formatDurationMs(timing.durationMs)}
+                                {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                              </span>
+                            </>
+                          )}
+                        </span>
+                      </InteractiveSurface>
                     )}
                   </div>
 
-                  {isEditingThis ? (
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void submitInlineRename(file.name);
-                        }}
-                        className="flex items-center gap-1.5 min-w-0"
+                  {!isEditingThis && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startInlineRename(file.name, isDirectory)}
+                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title={isDirectory ? 'Rename folder' : 'Rename file'}
+                        aria-label={`Rename ${file.name}`}
                       >
-                        <input
-                          ref={renameInputRef}
-                          type="text"
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelInlineRename();
-                            }
-                          }}
-                          disabled={isRenaming}
-                          aria-label={`Rename ${file.name}`}
-                          data-testid="inline-rename-input"
-                          className="h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md"
-                          style={{
-                            background: 'var(--surface-alt)',
-                            color: 'var(--text-primary)',
-                            border: '1.5px solid var(--accent)',
-                            boxShadow: '0 0 0 3px var(--accent-soft)',
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          disabled={isRenaming}
-                          data-testid="inline-rename-save"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50"
-                          style={{ background: 'var(--accent)', color: '#ffffff' }}
-                          title="Save name"
-                          aria-label="Save name"
-                        >
-                          {isRenaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                        </button>
+                        <SquarePen className="w-4 h-4" />
+                      </button>
+
+                      {isDirectory && (
                         <button
                           type="button"
-                          onClick={cancelInlineRename}
-                          disabled={isRenaming}
-                          data-testid="inline-rename-cancel"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors"
-                          style={{
-                            background: 'var(--surface-alt)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-secondary)',
-                          }}
-                          title="Cancel rename"
-                          aria-label="Cancel rename"
+                          onClick={() => handleOpenFolder(file)}
+                          disabled={loadingFolderName === file.name}
+                          className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+                          title="Open folder to browse or save individual files"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          {loadingFolderName === file.name ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          )}
+                          <span>Open</span>
                         </button>
-                      </form>
-                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        <span>{badge.label}</span>
-                        <span>·</span>
-                        {isDirectory ? (
-                          <span className="truncate">
-                            {file.fileCount || 0} items · {formatByteCount(file.size)}
-                          </span>
-                        ) : (
-                          <span>{formatByteCount(file.size)}</span>
-                        )}
-                      </span>
-                    </div>
-                  ) : (
-                    <InteractiveSurface
-                      onClick={
-                        isDirectory
-                          ? () => handleOpenFolder(file)
-                          : canPreview
-                            ? () => setPreviewFile(file)
-                            : undefined
-                      }
-                      aria-label={
-                        isDirectory
-                          ? `Open folder ${file.name}`
-                          : canPreview
-                            ? `Preview ${file.name}`
-                            : undefined
-                      }
-                      className="min-w-0 flex-1 rounded-lg"
-                    >
-                      <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                        {file.name}
-                      </span>
-                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        <span>{badge.label}</span>
-                        <span>·</span>
-                        {isDirectory ? (
-                          <span className="truncate">
-                            {file.fileCount || 0} items · {formatByteCount(file.size)}
-                          </span>
-                        ) : (
-                          <span>{formatByteCount(file.size)}</span>
-                        )}
-                        {timing && (
-                          <>
-                            <span>·</span>
-                            <span style={{ color: 'var(--success)' }}>
-                              {timing.kind === 'upload' ? 'Up' : 'Down'} {formatDurationMs(timing.durationMs)}
-                              {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
-                            </span>
-                          </>
-                        )}
-                      </span>
-                    </InteractiveSurface>
-                  )}
-                </div>
-
-                {!isEditingThis && (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => startInlineRename(file.name, isDirectory)}
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                    title={isDirectory ? 'Rename folder' : 'Rename file'}
-                    aria-label={`Rename ${file.name}`}
-                  >
-                    <SquarePen className="w-4 h-4" />
-                  </button>
-
-                  {isDirectory && (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenFolder(file)}
-                      disabled={loadingFolderName === file.name}
-                      className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                      title="Open folder to browse or save individual files"
-                    >
-                      {loadingFolderName === file.name ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <FolderOpen className="w-3.5 h-3.5" />
                       )}
-                      <span>Open</span>
-                    </button>
+
+                      {isPreviewableFile(file.name, isDirectory) && (
+                        <button
+                          onClick={() => setPreviewFile(file)}
+                          className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                          style={{ color: 'var(--text-secondary)' }}
+                          title="Preview"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {isEncrypted ? (
+                        <button
+                          type="button"
+                          onClick={() => openDecryptModal({ path: file.path, name: file.name, size: file.size })}
+                          className="ab-btn ab-btn-success h-8 px-2.5 sm:px-3 text-xs"
+                          title="Unlock and save decrypted file"
+                        >
+                          {isThisDecrypting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5" />
+                          )}
+                          <span className="tabular-nums">
+                            {isThisDecrypting
+                              ? decryptStage === 'decrypting'
+                                ? 'Decrypting file...'
+                                : decryptProgress && decryptProgress.percent !== null
+                                  ? `Downloading ${decryptProgress.percent}% · ${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                                  : `Downloading ${formatByteCount(decryptProgress?.loaded || 0)}`
+                              : 'Decrypt & Save'}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                          disabled={isThisDownloading}
+                          className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
+                        >
+                          {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                          <span>
+                            {isThisDownloading && activeDownload && activeDownload.status === 'active'
+                              ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
+                              : isThisDownloading
+                                ? 'Queued'
+                                : (isDirectory ? 'ZIP' : 'Save')}
+                          </span>
+                        </button>
+                      )}
+
+                      {(() => {
+                        const hasActiveLink = activeLinkPaths.has(normalizeShareRelPath(file.name));
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openSingleShareModal({
+                                relPath: file.name,
+                                name: file.name,
+                                size: file.size,
+                                isDirectory,
+                                fileCount: file.fileCount,
+                              })
+                            }
+                            className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                            style={
+                              hasActiveLink
+                                ? {
+                                    background: 'var(--accent-soft)',
+                                    color: 'var(--accent)',
+                                  }
+                                : { color: 'var(--text-secondary)' }
+                            }
+                            title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+                            aria-label={
+                              hasActiveLink
+                                ? `Manage active share link for ${file.name}`
+                                : `Share ${file.name} via Link`
+                            }
+                          >
+                            <Link2 className="w-4 h-4" />
+                            {hasActiveLink && (
+                              <span
+                                className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        );
+                      })()}
+
+                      {isEncrypted && (
+                        <div className="relative" data-encrypted-menu>
+                          <button
+                            type="button"
+                            onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : menuKey)}
+                            className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                            style={{ color: 'var(--text-secondary)' }}
+                            title="More options"
+                            aria-label={`More options for ${file.name}`}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                          {isMenuOpen && (
+                            <div
+                              role="menu"
+                              className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
+                              style={{
+                                background: 'var(--surface)',
+                                border: '1px solid var(--border)',
+                              }}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={isThisDownloading}
+                                onClick={() => {
+                                  setOpenEncryptedMenuKey(null);
+                                  handleSafeDownload(file.path, file.name, file.size);
+                                }}
+                                className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
+                                style={{ color: 'var(--text-primary)' }}
+                              >
+                                <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                                <span>Download encrypted file</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(isMac || isWindows || serverInfo?.isWindows) && (
+                        <button
+                          onClick={() => handleOpenInFinder(file.name)}
+                          className="apple-press hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors"
+                          style={{ color: 'var(--text-secondary)' }}
+                          title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
+                        >
+                          <FolderOpen className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
+                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
+                        title={file.isDirectory ? 'Delete folder' : 'Delete file'}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   )}
-
-                  {isPreviewableFile(file.name, isDirectory) && (
-                    <button
-                      onClick={() => setPreviewFile(file)}
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Preview"
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
-                  )}
-
-                  {!isDirectory && isEncryptedPayloadFilename(file.name) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDecryptError('');
-                        setDecryptTarget({ path: file.path, name: file.name, size: file.size });
-                      }}
-                      className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Decrypt encrypted file locally in browser"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setShareTarget({
-                        relPath: file.name,
-                        name: file.name,
-                        size: file.size,
-                        isDirectory,
-                        fileCount: file.fileCount,
-                      })
-                    }
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                    title="Share via Link"
-                    aria-label={`Share ${file.name} via Link`}
-                  >
-                    <Link2 className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                    disabled={isThisDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
-                  >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isThisDownloading && activeDownload && activeDownload.status === 'active'
-                        ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
-                        : isThisDownloading
-                          ? 'Queued'
-                          : (isDirectory ? 'ZIP' : 'Save')}
-                    </span>
-                  </button>
-
-                  {(isMac || isWindows || serverInfo?.isWindows) && (
-                    <button
-                      onClick={() => handleOpenInFinder(file.name)}
-                      className="apple-press hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title={isWindows || serverInfo?.isWindows ? 'Reveal in Explorer' : 'Reveal in Finder'}
-                    >
-                      <FolderOpen className="w-4 h-4" />
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
-                    title={file.isDirectory ? 'Delete folder' : 'Delete file'}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
                 </div>
+
+                {isThisDecrypting && (
+                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{
+                        background: 'var(--success)',
+                        width: decryptStage === 'decrypting' ? '100%' : `${decryptProgress?.percent ?? 15}%`,
+                      }}
+                    />
+                  </div>
                 )}
               </div>
             );
@@ -1321,22 +1579,31 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </div>
       ) : (
         <div
-          id={hasFilterTabs ? vaultPanelId : undefined}
-          role={hasFilterTabs ? 'tabpanel' : undefined}
-          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
         >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
-            const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
+            const gridImageKey = getGridImageKey(file.name, file.modifiedAt, file.size);
+            const useRawFallback = rawFallbackImages.has(gridImageKey);
+            const isImg = canRequestGridThumbnail(file.name, isDirectory) && !brokenImages.has(gridImageKey);
+            const thumbnailSrc = useRawFallback
+              ? appendAuthQueryParams(serverUrl(file.path))
+              : appendAuthQueryParams(
+                  serverUrl(buildGridThumbnailPath(file.name, file.modifiedAt, file.size, GRID_THUMBNAIL_WIDTH))
+                );
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
+            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
             const isSelected = selectedFiles.has(file.name);
             const isEditingThis = renamingItem === file.name;
             const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
+            const menuKey = `grid:${file.name}`;
+            const isMenuOpen = openEncryptedMenuKey === menuKey;
 
             return (
               <div
@@ -1356,14 +1623,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
-                      src={serverUrl(file.path)}
+                      src={thumbnailSrc}
                       alt={file.name}
                       className="w-full h-full object-cover"
                       loading="lazy"
+                      decoding="async"
+                      width={GRID_THUMBNAIL_WIDTH}
+                      height={GRID_THUMBNAIL_HEIGHT}
                       onError={() => {
+                        if (!useRawFallback && canFallbackToRawThumbnail(file.name, file.size, isDirectory)) {
+                          setRawFallbackImages((prev) => {
+                            const next = new Set(prev);
+                            next.add(gridImageKey);
+                            return next;
+                          });
+                          return;
+                        }
                         setBrokenImages((prev) => {
                           const next = new Set(prev);
-                          next.add(file.name);
+                          next.add(gridImageKey);
                           return next;
                         });
                       }}
@@ -1390,6 +1668,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   >
                     {isDirectory ? (
                       <M3FolderIcon className="w-7 h-7 text-amber-500" />
+                    ) : isEncrypted ? (
+                      <Lock className="w-7 h-7" style={{ color: 'var(--success)' }} />
                     ) : (
                       <M3DocumentIcon className="w-7 h-7" style={{ color: 'var(--accent)' }} />
                     )}
@@ -1501,20 +1781,44 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <span>Open</span>
                       </button>
                     )}
-                    <button
-                      onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                      disabled={isThisDownloading}
-                      className="ab-btn ab-btn-primary h-8 px-3 text-xs"
-                    >
-                      {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>
-                        {isThisDownloading && activeDownload && activeDownload.status === 'active'
-                          ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
-                          : isThisDownloading
-                            ? 'Queued'
-                            : (isDirectory ? 'ZIP' : 'Save')}
-                      </span>
-                    </button>
+                    {isEncrypted ? (
+                      <button
+                        type="button"
+                        onClick={() => openDecryptModal({ path: file.path, name: file.name, size: file.size })}
+                        className="ab-btn ab-btn-success h-8 px-3 text-xs"
+                        title="Unlock and save decrypted file"
+                      >
+                        {isThisDecrypting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isThisDecrypting
+                            ? decryptStage === 'decrypting'
+                              ? 'Decrypting...'
+                              : decryptProgress && decryptProgress.percent !== null
+                                ? `${decryptProgress.percent}%`
+                                : 'Downloading...'
+                            : 'Decrypt & Save'}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                        disabled={isThisDownloading}
+                        className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+                      >
+                        {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                        <span>
+                          {isThisDownloading && activeDownload && activeDownload.status === 'active'
+                            ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
+                            : isThisDownloading
+                              ? 'Queued'
+                              : (isDirectory ? 'ZIP' : 'Save')}
+                        </span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">
@@ -1528,19 +1832,46 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     >
                       <SquarePen className="w-4 h-4" />
                     </button>
-                    {!isDirectory && isEncryptedPayloadFilename(file.name) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDecryptError('');
-                          setDecryptTarget({ path: file.path, name: file.name, size: file.size });
-                        }}
-                        className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                        title="Decrypt encrypted file locally"
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>Decrypt</span>
-                      </button>
+                    {isEncrypted && (
+                      <div className="relative" data-encrypted-menu>
+                        <button
+                          type="button"
+                          onClick={() => setOpenEncryptedMenuKey(isMenuOpen ? null : menuKey)}
+                          className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                          style={{ color: 'var(--text-secondary)' }}
+                          title="More options"
+                          aria-label={`More options for ${file.name}`}
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+                        {isMenuOpen && (
+                          <div
+                            role="menu"
+                            className="absolute right-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
+                            style={{
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
+                            }}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isThisDownloading}
+                              onClick={() => {
+                                setOpenEncryptedMenuKey(null);
+                                handleSafeDownload(file.path, file.name, file.size);
+                              }}
+                              className="w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-50"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                              <span>Download encrypted file</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
                     {isPreviewableFile(file.name, isDirectory) && (
                       <button
@@ -1552,24 +1883,46 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <Eye className="w-4 h-4" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareTarget({
-                          relPath: file.name,
-                          name: file.name,
-                          size: file.size,
-                          isDirectory,
-                          fileCount: file.fileCount,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${file.name} via Link`}
-                    >
-                      <Link2 className="w-4 h-4" />
-                    </button>
+                    {(() => {
+                      const hasActiveLink = activeLinkPaths.has(normalizeShareRelPath(file.name));
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openSingleShareModal({
+                              relPath: file.name,
+                              name: file.name,
+                              size: file.size,
+                              isDirectory,
+                              fileCount: file.fileCount,
+                            })
+                          }
+                          className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                          style={
+                            hasActiveLink
+                              ? {
+                                  background: 'var(--accent-soft)',
+                                  color: 'var(--accent)',
+                                }
+                              : { color: 'var(--text-secondary)' }
+                          }
+                          title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+                          aria-label={
+                            hasActiveLink
+                              ? `Manage active share link for ${file.name}`
+                              : `Share ${file.name} via Link`
+                          }
+                        >
+                          <Link2 className="w-4 h-4" />
+                          {hasActiveLink && (
+                            <span
+                              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })()}
                     <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
@@ -1594,16 +1947,52 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast={showToast}
       />
 
-      {shareTarget && (
+      {shareModalConfig && (
         <Suspense fallback={null}>
           <ShareLinkModal
-            target={shareTarget}
-            onClose={() => setShareTarget(null)}
+            config={shareModalConfig}
+            onClose={() => setShareModalConfig(null)}
             serverInfo={serverInfo}
             showToast={showToast}
           />
         </Suspense>
       )}
+
+      <Suspense fallback={null}>
+        <ActiveLinksDrawer
+          isOpen={isActiveLinksOpen}
+          onClose={() => setIsActiveLinksOpen(false)}
+          links={activeShareLinks}
+          serverInfo={serverInfo}
+          onEditLink={(item) => {
+            setIsActiveLinksOpen(false);
+            if (item.mode === 'receive') {
+              setShareModalConfig({ mode: 'receive', linkId: item.id });
+            } else {
+              const items = Array.isArray(item.items) && item.items.length > 0
+                ? item.items.map((entry) => ({
+                    relPath: entry.relPath,
+                    name: entry.name,
+                    size: entry.size,
+                    isDirectory: entry.isDirectory,
+                    fileCount: entry.fileCount ?? undefined,
+                  }))
+                : [
+                    {
+                      relPath: item.path,
+                      name: item.name,
+                      size: item.size,
+                      isDirectory: item.isDirectory,
+                      fileCount: item.fileCount ?? undefined,
+                    },
+                  ];
+              setShareModalConfig({ mode: 'send', items });
+            }
+          }}
+          onRevokeLink={revokeLink}
+          showToast={showToast}
+        />
+      </Suspense>
 
       <ConfirmModal
         isOpen={!!deleteTarget}
@@ -1635,12 +2024,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <AccessibleModal
         isOpen={!!decryptTarget}
-        onClose={() => {
-          if (!isDecrypting) {
-            setDecryptTarget(null);
-            setDecryptError('');
-          }
-        }}
+        onClose={closeDecryptModal}
         role="dialog"
         ariaLabelledBy="decrypt-modal-title"
         wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -1649,17 +2033,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 id="decrypt-modal-title" className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-              <Lock className="w-4 h-4 text-emerald-500" />
-              <span>Decrypt File (AES-256-GCM)</span>
+              <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+              <span>Unlock &amp; Save</span>
             </h3>
             <button
               type="button"
-              onClick={() => {
-                if (!isDecrypting) {
-                  setDecryptTarget(null);
-                  setDecryptError('');
-                }
-              }}
+              onClick={closeDecryptModal}
               className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
               aria-label="Close"
             >
@@ -1671,52 +2050,125 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             {decryptTarget?.name}
           </p>
 
-          <form onSubmit={handleDecryptAndSave} className="space-y-3">
-            <div className="relative flex items-center">
-              <input
-                type={showDecryptPass ? 'text' : 'password'}
-                value={decryptPassphrase}
-                onChange={(e) => setDecryptPassphrase(e.target.value)}
-                placeholder="Enter sender passphrase"
-                autoFocus
-                className="ab-input h-9 text-xs pr-9 w-full"
-              />
-              <button
-                type="button"
-                onClick={() => setShowDecryptPass((p) => !p)}
-                className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
+          {!webCryptoReady ? (
+            <div className="space-y-4">
+              <div
+                className="rounded-xl p-3.5 text-xs space-y-1.5"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
               >
-                {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
+                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Secure connection required
+                </p>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  {httpsSwitchUrl
+                    ? 'Private decryption only runs over HTTPS so your passphrase stays on this device.'
+                    : 'Private decryption requires HTTPS. Enable HTTPS on the host to unlock encrypted files.'}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeDecryptModal}
+                  className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
+                >
+                  Cancel
+                </button>
+                {httpsSwitchUrl && (
+                  <a
+                    href={httpsSwitchUrl}
+                    className="ab-btn ab-btn-success h-9 px-4 text-xs"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Switch to HTTPS</span>
+                  </a>
+                )}
+              </div>
             </div>
+          ) : (
+            <form onSubmit={handleDecryptAndSave} className="space-y-3">
+              <div className="relative flex items-center">
+                <input
+                  type={showDecryptPass ? 'text' : 'password'}
+                  value={decryptPassphrase}
+                  onChange={(e) => setDecryptPassphrase(e.target.value)}
+                  placeholder="Enter a passphrase"
+                  aria-label="Decryption passphrase"
+                  autoFocus
+                  disabled={isDecrypting}
+                  className="ab-input h-9 text-xs pr-9 w-full"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDecryptPass((p) => !p)}
+                  className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                  aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
+                >
+                  {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
 
-            {decryptError && (
-              <p className="text-xs text-rose-500 font-medium">{decryptError}</p>
-            )}
+              {isDecrypting && (
+                <div className="space-y-1.5" role="status" aria-live="polite">
+                  <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    <span>
+                      {decryptStage === 'decrypting'
+                        ? 'Decrypting file...'
+                        : decryptProgress && decryptProgress.percent !== null
+                          ? `Downloading ${decryptProgress.percent}%`
+                          : 'Downloading...'}
+                    </span>
+                    {decryptStage === 'downloading' && decryptProgress && (
+                      <span>
+                        {decryptProgress.total > 0
+                          ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                          : formatByteCount(decryptProgress.loaded)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{
+                        background: 'var(--success)',
+                        width: decryptStage === 'decrypting' ? '100%' : `${decryptProgress?.percent ?? 15}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
 
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setDecryptTarget(null);
-                  setDecryptError('');
-                }}
-                disabled={isDecrypting}
-                className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isDecrypting || !decryptPassphrase}
-                className="ab-btn ab-btn-success h-9 px-4 text-xs"
-              >
-                {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
-                <span>{isDecrypting ? 'Decrypting...' : 'Decrypt & Save'}</span>
-              </button>
-            </div>
-          </form>
+              {decryptError && (
+                <p role="alert" className="text-xs font-medium" style={{ color: 'var(--status-danger-text)' }}>
+                  {decryptError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeDecryptModal}
+                  disabled={isDecrypting}
+                  className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDecrypting || !decryptPassphrase}
+                  className="ab-btn ab-btn-success h-9 px-4 text-xs"
+                >
+                  {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                  <span>
+                    {isDecrypting
+                      ? decryptStage === 'decrypting'
+                        ? 'Decrypting file...'
+                        : 'Downloading...'
+                      : 'Unlock & Save'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </AccessibleModal>
 

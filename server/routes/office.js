@@ -129,7 +129,7 @@ function createOfficeRouter(options) {
       return res.json({ success: true, enabled: false, approved: true, token, downloadToken, deviceId, ...(deviceToken ? { deviceToken } : {}) });
     }
 
-    resetPinAttempts(ip);
+    resetPinAttempts(ip, 'office');
 
     if (state.officeSecurity.requireApproval && !isHost) {
       const approvedList = Array.isArray(state.approvedDevices) ? state.approvedDevices : [];
@@ -254,7 +254,7 @@ function createOfficeRouter(options) {
   // Strict PIN verification & Approval check
   router.post('/verify-pin', verifyPinLimiter, async (req, res) => {
     const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip);
+    const lockout = getPinLockoutInfo(ip, 'office');
 
     if (lockout.locked) {
       return res.status(429).json({
@@ -291,7 +291,7 @@ function createOfficeRouter(options) {
       return completeRoomJoin(req, res, state, { deviceId, deviceToken, deviceName, isHost, ip, viaTicket: false });
     }
 
-    const updatedLockout = recordFailedPinAttempt(ip);
+    const updatedLockout = recordFailedPinAttempt(ip, 'office');
     if (updatedLockout.failedAttempts >= 5) {
       return res.status(429).json({
         error: 'Too many PIN verification attempts. Please wait 15 minutes.',
@@ -320,7 +320,7 @@ function createOfficeRouter(options) {
   // Exchange a single-use QR join ticket for an authenticated session cookie/token
   router.post('/redeem-ticket', redeemTicketLimiter, async (req, res) => {
     const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip);
+    const lockout = getPinLockoutInfo(ip, 'office');
     if (lockout.locked) {
       return res.status(429).json({
         error: `Too many verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
