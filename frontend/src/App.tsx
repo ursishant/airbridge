@@ -1,11 +1,14 @@
-import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
-import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff } from 'lucide-react';
+import { Header } from './components/Header';
+import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
+import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
+import { FirstRunPairingStage } from './components/FirstRunPairingStage';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -13,7 +16,7 @@ import {
   M3ChatIcon,
   M3ToolsIcon,
 } from './components/M3Icons';
-import { getHostLabel } from './components/DeviceOsIcon';
+import { getHostLabel } from './utils/deviceOs';
 import {
   copyToClipboard,
   extractFilesFromClipboardData,
@@ -29,6 +32,7 @@ const PeerChat = lazy(() => import('./components/PeerChat').then((m) => ({ defau
 const CameraRapidSnap = lazy(() => import('./components/CameraRapidSnap').then((m) => ({ default: m.CameraRapidSnap })));
 const RingingModal = lazy(() => import('./components/RingingModal').then((m) => ({ default: m.RingingModal })));
 const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => ({ default: m.OnTheGoModal })));
+const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
 const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
 const FolderBeamModal = lazy(() => import('./components/FolderBeamModal').then((m) => ({ default: m.FolderBeamModal })));
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
@@ -37,9 +41,10 @@ import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
-import { useAnnouncer } from './components/LiveAnnouncer';
+import { useAnnouncer } from './hooks/useAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
-import { TransferManagerProvider, useTransferManager } from './contexts/TransferManagerContext';
+import { TransferManagerProvider } from './contexts/TransferManagerContext';
+import { useTransferManager } from './hooks/useTransferManager';
 import { TransferTray } from './components/TransferTray';
 import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
 import {
@@ -53,6 +58,10 @@ const RoomDashboardApp: React.FC = () => {
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
   const {
     isConnected,
+    connectionState,
+    lastCloseEvent,
+    kickedInfo,
+    reconnectAttempt,
     devices,
     myDeviceId,
     deviceName,
@@ -114,10 +123,18 @@ const RoomDashboardApp: React.FC = () => {
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
+  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab>('install');
+  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
+
+  const openOnTheGo = (tab: OnTheGoTab = 'install') => {
+    setOnTheGoTab(tab);
+    setIsOnTheGoOpen(true);
+  };
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -303,6 +320,55 @@ const RoomDashboardApp: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
+  const handleGlobalUpload = useCallback(async (
+    items: TraversedFile[] | FileList | File[],
+    isFromInput = false,
+    explicitTargetIds?: string[]
+  ) => {
+    if (!items || (items as any).length === 0) return;
+
+    let normalized: TraversedFile[] = [];
+    if (items instanceof FileList) {
+      normalized = extractFilesFromList(items);
+    } else if (Array.isArray(items)) {
+      if (items.length > 0 && 'relativePath' in items[0]) {
+        normalized = items as TraversedFile[];
+      } else {
+        normalized = (items as File[]).map((f) => ({
+          file: f,
+          relativePath: (f as any).webkitRelativePath || f.name,
+        }));
+      }
+    }
+
+    if (normalized.length === 0) return;
+
+    if (isFromInput) {
+      await executeUploadRef.current?.(normalized, explicitTargetIds);
+      return;
+    }
+
+    const hasDirectoryStructure = normalized.some((item) => item.relativePath.includes('/'));
+    if (hasDirectoryStructure || normalized.length > 15) {
+      let rootFolderName = 'Beam Folder';
+      const sample = normalized.find((item) => item.relativePath.includes('/'));
+      if (sample) {
+        rootFolderName = sample.relativePath.split('/')[0];
+      } else if (normalized.length > 0) {
+        rootFolderName = `${normalized.length} Items`;
+      }
+
+      setPendingFolderUpload({
+        folderName: rootFolderName,
+        files: normalized,
+        targetIds: explicitTargetIds,
+      });
+      return;
+    }
+
+    await executeUploadRef.current?.(normalized, explicitTargetIds);
+  }, []);
+
   // Window-level Drag & Drop detection
   useEffect(() => {
     let dragCounter = 0;
@@ -362,7 +428,7 @@ const RoomDashboardApp: React.FC = () => {
       window.removeEventListener('drop', clearGlobalDragging, true);
       window.removeEventListener('drop', handleDrop);
     };
-  }, [deviceName]);
+  }, [handleGlobalUpload, showToast]);
 
   const lastAnnouncedRoomFullRef = useRef<string | null>(null);
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
@@ -511,55 +577,6 @@ const RoomDashboardApp: React.FC = () => {
     executeUploadRef.current = executeUpload;
   });
 
-  const handleGlobalUpload = async (
-    items: TraversedFile[] | FileList | File[],
-    isFromInput = false,
-    explicitTargetIds?: string[]
-  ) => {
-    if (!items || (items as any).length === 0) return;
-
-    let normalized: TraversedFile[] = [];
-    if (items instanceof FileList) {
-      normalized = extractFilesFromList(items);
-    } else if (Array.isArray(items)) {
-      if (items.length > 0 && 'relativePath' in items[0]) {
-        normalized = items as TraversedFile[];
-      } else {
-        normalized = (items as File[]).map((f) => ({
-          file: f,
-          relativePath: (f as any).webkitRelativePath || f.name,
-        }));
-      }
-    }
-
-    if (normalized.length === 0) return;
-
-    if (isFromInput) {
-      await executeUpload(normalized, explicitTargetIds);
-      return;
-    }
-
-    const hasDirectoryStructure = normalized.some((item) => item.relativePath.includes('/'));
-    if (hasDirectoryStructure || normalized.length > 15) {
-      let rootFolderName = 'Beam Folder';
-      const sample = normalized.find((item) => item.relativePath.includes('/'));
-      if (sample) {
-        rootFolderName = sample.relativePath.split('/')[0];
-      } else if (normalized.length > 0) {
-        rootFolderName = `${normalized.length} Items`;
-      }
-
-      setPendingFolderUpload({
-        folderName: rootFolderName,
-        files: normalized,
-        targetIds: explicitTargetIds,
-      });
-      return;
-    }
-
-    await executeUpload(normalized, explicitTargetIds);
-  };
-
   useEffect(() => {
     const handler = (e: Event) => {
       e.preventDefault();
@@ -583,6 +600,33 @@ const RoomDashboardApp: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
+  const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
+  const isUploading = transferJobs.some(
+    (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
+  );
+  const showFirstRunPairingStage = remoteDevices.length === 0 && !pairingStageDismissed && !isUploading;
+
+  const wasWaitingForFirstPeerRef = useRef(false);
+  useEffect(() => {
+    if (isConnected && remoteDevices.length === 0) {
+      wasWaitingForFirstPeerRef.current = true;
+      return;
+    }
+    if (remoteDevices.length > 0 && wasWaitingForFirstPeerRef.current) {
+      wasWaitingForFirstPeerRef.current = false;
+      const joinedPeer = remoteDevices[0];
+      const msg =
+        remoteDevices.length === 1 && joinedPeer?.name
+          ? `${joinedPeer.name} connected, ready to transfer`
+          : `${remoteDevices.length} devices connected, ready to transfer`;
+      showToast(msg, 'success');
+    }
+  }, [isConnected, remoteDevices, showToast]);
+
+  const handleReopenPairingStage = () => {
+    setPairingStageDismissed(false);
+    handleTabChange('files');
+  };
 
   const {
     files: vaultFilesList,
@@ -611,15 +655,15 @@ const RoomDashboardApp: React.FC = () => {
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    if (!window.location.hash) {
-      window.history.replaceState(null, '', `#${activeTab}`);
-    }
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
+      if (!window.location.hash) {
+        window.history.replaceState(null, '', `#${activeTab}`);
+      }
     } catch { }
   }, [activeTab]);
 
@@ -719,6 +763,7 @@ const RoomDashboardApp: React.FC = () => {
       {/* Floating Apple Dynamic Island */}
       <Header
         isConnected={isConnected}
+        connectionState={connectionState}
         devices={cleanDevices}
         myDeviceId={myDeviceId}
         serverInfo={serverInfo}
@@ -747,7 +792,9 @@ const RoomDashboardApp: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => setIsOnTheGoOpen(true)}
+        onOpenOnTheGo={() => openOnTheGo('install')}
+        onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+        onReconnect={retryConnection}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
@@ -762,30 +809,145 @@ const RoomDashboardApp: React.FC = () => {
         tabIndex={-1}
         className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
-        {/* Room Full Capacity Notice */}
-        {roomFullInfo && (
+        {/* Persistent Removed by Host (4004) Banner */}
+        {!isConnected && connectionState === 'kicked' && (
+          <div
+            role="alert"
+            aria-label="Removed by host"
+            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' }}
+              >
+                <UserX className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Removed by host
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {kickedInfo?.message || lastCloseEvent?.reason || 'The room host removed this device from the session.'}{' '}
+                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Rejoin</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Run Diagnostics</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Room Full Capacity Notice (4003) */}
+        {(roomFullInfo || (!isConnected && connectionState === 'room_full')) && (
           <div
             role="region"
             aria-label="Room capacity reached"
             className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' }}
+              >
                 <Users className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Room Capacity Reached ({roomFullInfo.currentCount}/{roomFullInfo.maxParticipants})
+                  {roomFullInfo
+                    ? `Room Capacity Reached (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
+                    : 'Room Capacity Reached'}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  This AirBridge room is currently limited to {roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.
+                  {roomFullInfo
+                    ? `This AirBridge room is currently limited to ${roomFullInfo.maxParticipants} people. Ask the host to raise the limit in Dynamic Island.`
+                    : lastCloseEvent?.reason || 'This AirBridge room is currently full. Ask the host to raise the participant limit.'}
                 </p>
               </div>
             </div>
-            <button onClick={retryConnection} className="ab-btn ab-btn-primary text-xs h-9 px-4 shrink-0">
-              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Retry</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Run Diagnostics</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Persistent Offline / Reconnecting Recovery Banner */}
+        {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
+          <div
+            role="status"
+            aria-label="Connection disconnected"
+            className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  background: connectionState === 'offline' ? 'rgba(225, 29, 72, 0.1)' : 'rgba(245, 158, 11, 0.12)',
+                  color: connectionState === 'offline' ? 'var(--status-danger-text)' : 'var(--status-warning-text)',
+                }}
+              >
+                <WifiOff className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {connectionState === 'offline' ? 'Offline — Local network unavailable' : 'Reconnecting to AirBridge'}
+                </h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {lastCloseEvent?.reason || 'Live WebSocket connection is currently unavailable.'}
+                  {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
+                  {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · Attempt ${reconnectAttempt}` : ''}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+              <button
+                type="button"
+                onClick={retryConnection}
+                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reconnect</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDiagnosticsOpen(true)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+              >
+                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Run Diagnostics</span>
+              </button>
+            </div>
           </div>
         )}
         {/* Live Host Connection Approval Banner */}
@@ -887,35 +1049,45 @@ const RoomDashboardApp: React.FC = () => {
             transition={{ duration: 0.14, ease: 'easeOut' }}
             className="space-y-8"
           >
-            <AirDropRadar
-              devices={cleanDevices}
-              myDeviceId={myDeviceId}
-              serverInfo={serverInfo}
-              isMac={isMac}
-              isAndroid={isAndroid}
-              isWindows={isWindows}
-              officeSecurityEnabled={officeSecurityEnabled}
-              officePin={officePin}
-              onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-              deviceName={deviceName}
-              lastUploadSummary={lastUploadSummary}
-              selectedTargetIds={selectedTargetIds}
-              onToggleTargetDevice={(id) =>
-                setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-              }
-              onClearTargetDevices={() => setSelectedTargetIds([])}
-              onOpenQR={() => setIsQrOpen(true)}
-              onRingDevice={ringDevice}
-              onDropFiles={handleGlobalUpload}
-              showToast={(message) => showToast(message, 'error')}
-              onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
-              compactStage={uiPrefs.compactStage}
-              uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
-              encryptEnabled={encryptEnabled}
-              encryptPassphrase={encryptPassphrase}
-              onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
-              onChangeEncryptPassphrase={setEncryptPassphrase}
-            />
+            {showFirstRunPairingStage ? (
+              <FirstRunPairingStage
+                serverInfo={serverInfo}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                onSkipToDropzone={() => setPairingStageDismissed(true)}
+                showToast={showToast}
+              />
+            ) : (
+              <AirDropRadar
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                serverInfo={serverInfo}
+                isMac={isMac}
+                isAndroid={isAndroid}
+                isWindows={isWindows}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+                deviceName={deviceName}
+                lastUploadSummary={lastUploadSummary}
+                selectedTargetIds={selectedTargetIds}
+                onToggleTargetDevice={(id) =>
+                  setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+                }
+                onClearTargetDevices={() => setSelectedTargetIds([])}
+                onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
+                onRingDevice={ringDevice}
+                onDropFiles={handleGlobalUpload}
+                showToast={(message) => showToast(message, 'error')}
+                onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
+                compactStage={uiPrefs.compactStage}
+                uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
+                encryptEnabled={encryptEnabled}
+                encryptPassphrase={encryptPassphrase}
+                onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
+                onChangeEncryptPassphrase={setEncryptPassphrase}
+              />
+            )}
 
             {/* Live Bidirectional Clipboard Strip */}
             {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
@@ -923,6 +1095,8 @@ const RoomDashboardApp: React.FC = () => {
                 <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={autoClipSync}
                     onClick={toggleAutoClipSync}
                     className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
                     style={{
@@ -932,7 +1106,7 @@ const RoomDashboardApp: React.FC = () => {
                     }}
                     title="Toggle automatic clipboard sync"
                   >
-                    <span className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                    <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? 'Live Clip ON' : 'Live Clip OFF'}</span>
                   </button>
                   {clipboardItems[0] && (
@@ -1080,6 +1254,7 @@ const RoomDashboardApp: React.FC = () => {
                 onSendMessage={sendChatMessage}
                 onPasteFiles={handleClipboardFilePaste}
                 onRingDevice={ringDevice}
+                onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}
                 isHost={Boolean(serverInfo?.isHost)}
                 showToast={showToast}
@@ -1103,13 +1278,17 @@ const RoomDashboardApp: React.FC = () => {
           >
             <Suspense fallback={null}>
               <DeviceRemoteTools
+                isConnected={isConnected}
                 devices={cleanDevices}
+                myDeviceId={myDeviceId}
                 chatMessages={chatMessages}
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('android')}
                 onPingMac={pingMac}
                 onSendMessage={sendChatMessage}
                 onOpenChat={() => handleTabChange('chat')}
+                onOpenPairing={handleReopenPairingStage}
+                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
               />
             </Suspense>
@@ -1141,7 +1320,9 @@ const RoomDashboardApp: React.FC = () => {
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => handleTabChange(tab.id)}
+                aria-current={active ? 'page' : undefined}
                 className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
                 style={{
                   color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
@@ -1228,12 +1409,28 @@ const RoomDashboardApp: React.FC = () => {
 
         {isOnTheGoOpen && (
           <OnTheGoModal
+            key={onTheGoTab}
             isOpen={isOnTheGoOpen}
             onClose={() => setIsOnTheGoOpen(false)}
             deferredPrompt={deferredPrompt}
             onInstallPwa={handleInstallPwa}
             isAndroid={isAndroid}
             isMac={isMac}
+            initialTab={onTheGoTab}
+          />
+        )}
+
+        {isDiagnosticsOpen && (
+          <NetworkTroubleshooterModal
+            isOpen={isDiagnosticsOpen}
+            onClose={() => setIsDiagnosticsOpen(false)}
+            isConnected={isConnected}
+            connectionState={connectionState}
+            lastCloseEvent={lastCloseEvent}
+            serverInfo={serverInfo}
+            onReconnect={retryConnection}
+            onOpenOnTheGo={openOnTheGo}
+            showToast={showToast}
           />
         )}
 

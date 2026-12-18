@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useId, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -29,11 +29,12 @@ import {
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
-import { type OpenedFolderState } from './FolderBrowser';
+import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
-import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
-import { type ShareLinkTarget } from './ShareLinkModal';
+import { FilePreviewModal } from './FilePreviewModal';
+import { isPreviewableFile } from '../utils/filePreview';
+import type { ShareLinkTarget } from './ShareLinkModal';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
@@ -46,7 +47,7 @@ import {
   isMobileDevice,
   type DownloadStats,
 } from '../utils/download';
-import { useTransferManager } from '../contexts/TransferManagerContext';
+import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -258,13 +259,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  React.useEffect(() => {
-    if (!openedFolder) return;
-    const stillExists = allFiles.some((f) => f.isDirectory && f.name === openedFolder.name);
-    if (!stillExists) {
-      setOpenedFolder(null);
-    }
-  }, [allFiles, openedFolder]);
+  const activeOpenedFolder =
+    openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
+      ? openedFolder
+      : null;
 
   React.useEffect(() => {
     if (!lastDownload?.blobUrl) return;
@@ -452,6 +450,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
   const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
+  const idPrefix = useId();
+  const filterTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const filterTabs: { id: FilterCategory; label: string }[] = [
+    { id: 'all', label: `All (${allFiles.length})` },
+    ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
+    ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
+    ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
+  ];
+  const activeFilterTabId: FilterCategory = filterTabs.some((t) => t.id === activeCategory)
+    ? activeCategory
+    : 'all';
+  const vaultPanelId = `${idPrefix}-vault-panel`;
+  const hasFilterTabs = !activeOpenedFolder && allFiles.length > 0;
+
+  const handleFilterTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % filterTabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + filterTabs.length) % filterTabs.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = filterTabs.length - 1;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      setActiveCategory(filterTabs[nextIndex].id);
+      filterTabRefs.current[nextIndex]?.focus();
+    }
+  };
+
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')
     .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~');
@@ -534,7 +564,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          {!openedFolder && allFiles.length > 0 && (
+          {!activeOpenedFolder && allFiles.length > 0 && (
             <div
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
@@ -581,25 +611,30 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       </div>
 
       {/* Filter Tabs + Search (only shown in root vault when files exist) */}
-      {!openedFolder && allFiles.length > 0 && (
+      {hasFilterTabs && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
+            role="tablist"
+            aria-label="Filter shared files"
             className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
             style={{ borderColor: 'var(--border)' }}
           >
-            {(
-              [
-                { id: 'all', label: `All (${allFiles.length})` },
-                ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
-                ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
-                ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
-              ] as { id: FilterCategory; label: string }[]
-            ).map((tab) => {
-              const active = activeCategory === tab.id;
+            {filterTabs.map((tab, idx) => {
+              const active = activeFilterTabId === tab.id;
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    filterTabRefs.current[idx] = el;
+                  }}
+                  id={`${idPrefix}-vault-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={vaultPanelId}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setActiveCategory(tab.id)}
+                  onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
                   className="relative pb-2 text-xs transition-colors shrink-0"
                   style={{
                     color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
@@ -638,7 +673,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Contextual Bulk Action Bar (root vault only) */}
       <AnimatePresence>
-      {!openedFolder && selectedFiles.size > 0 && (
+      {!activeOpenedFolder && selectedFiles.size > 0 && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -762,11 +797,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* Folder Browser (extracted self-contained component) */}
-      {openedFolder ? (
+      {activeOpenedFolder ? (
         <Suspense fallback={null}>
           <FolderBrowser
-            key={openedFolder.name}
-            folder={openedFolder}
+            key={activeOpenedFolder.name}
+            folder={activeOpenedFolder}
             getActiveDownload={getActiveDownloadForKey}
             localDownloadTimings={{ ...transferTimings, ...localDownloadTimings }}
             onBack={() => setOpenedFolder(null)}
@@ -781,7 +816,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           />
         </Suspense>
       ) : filteredFiles.length === 0 ? (
-        <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
+        <div
+          id={hasFilterTabs ? vaultPanelId : undefined}
+          role={hasFilterTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          className="py-10 text-center rounded-2xl"
+          style={{ border: '1px solid var(--border)' }}
+        >
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             {searchQuery ? 'No matching files' : 'No shared files yet'}
           </p>
@@ -790,7 +831,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           </p>
         </div>
       ) : viewMode === 'table' ? (
-        <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
+        <div
+          id={hasFilterTabs ? vaultPanelId : undefined}
+          role={hasFilterTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          className="rounded-2xl overflow-hidden divide-y"
+          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+        >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
             const canPreview = isPreviewableFile(file.name, isDirectory);
@@ -978,7 +1025,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           })}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div
+          id={hasFilterTabs ? vaultPanelId : undefined}
+          role={hasFilterTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+        >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
             const canPreview = isPreviewableFile(file.name, isDirectory);
@@ -1172,7 +1224,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <FilePreviewModal
         file={previewFile}
-        files={openedFolder ? openedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
+        files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
         onSelectFile={setPreviewFile}
         onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
         onClose={() => setPreviewFile(null)}
