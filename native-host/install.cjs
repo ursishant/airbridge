@@ -118,6 +118,7 @@ function installMacOS({
   selectedOrigin,
   homeDir,
   execFileSyncFn,
+  applicationsDirectories,
 }) {
   const supportDirectory = path.join(homeDir, 'Library', 'Application Support');
   const nativeDirectory = path.join(supportDirectory, 'AirBridge', 'native-host');
@@ -183,8 +184,9 @@ function installMacOS({
   ];
   const registered = [];
   const manifestPaths = [];
+  const searchAppDirs = applicationsDirectories || ['/Applications', path.join(homeDir, 'Applications')];
   for (const browser of browserDirectories) {
-    if (!browser.required && !['/Applications', path.join(homeDir, 'Applications')]
+    if (!browser.required && !searchAppDirs
       .some(directory => fs.existsSync(path.join(directory, browser.app)))) continue;
     try {
       const registrationDirectory = path.join(supportDirectory, ...browser.directory, 'NativeMessagingHosts');
@@ -405,6 +407,7 @@ function install(options = {}) {
     homeDir,
     env,
     execFileSyncFn,
+    applicationsDirectories: options.applicationsDirectories,
   };
 
   let result;

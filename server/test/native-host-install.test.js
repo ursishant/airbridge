@@ -115,6 +115,7 @@ test('native-host/install.cjs installs and validates manifest + LaunchAgent plis
       skipDependencyCheck: true,
       silent: true,
       execFileSyncFn: () => '',
+      applicationsDirectories: [path.join(homeDir, 'Applications')],
     });
 
     assert.ok(result.registered.includes('Chrome'));
