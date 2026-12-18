@@ -1349,12 +1349,14 @@ app.use('/api/share', createShareLinksPublicRouter({
   UPLOADS_DIR,
   serveScopedFile: filesRouter.serveScopedFile,
   streamScopedFolderZip: filesRouter.streamScopedFolderZip,
+  getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
 }));
 
 // Authenticated share-via-link management routes
 app.use('/api/share-links', requireOfficeAuth, createShareLinksManagementRouter({
   UPLOADS_DIR,
   stateStore,
+  getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
 }));
 
 app.use('/api', requireOfficeAuth, filesRouter);
