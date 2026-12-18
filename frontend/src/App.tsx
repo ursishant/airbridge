@@ -51,7 +51,7 @@ import {
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import { TransferTray } from './components/TransferTray';
-import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
+import { isWebCryptoAvailable } from './utils/e2ee';
 import {
   consumeStagedShares,
   formatSharedText,
@@ -75,6 +75,7 @@ const RoomDashboardApp: React.FC = () => {
     roomSettings,
     roomFullInfo,
     updateRoomSettings,
+    updateVaultDestination,
     kickDevice,
     retryConnection,
     isAndroid,
@@ -574,51 +575,32 @@ const RoomDashboardApp: React.FC = () => {
   const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]): Promise<boolean> => {
     if (!files || files.length === 0) return false;
 
-    let uploadBatch = files;
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
-        showToast('AES-256-GCM encryption requires HTTPS or localhost. Switch QR/URL to HTTPS first.', 'error');
+        showToast('Private encryption requires a secure HTTPS connection. Switch to HTTPS first.', 'error');
         return false;
       }
       if (!encryptPassphrase) {
-        showToast('Enter an encryption passphrase before uploading with E2EE ON.', 'error');
-        return false;
-      }
-      try {
-        showToast(`Encrypting ${files.length} item${files.length === 1 ? '' : 's'} with AES-256-GCM...`, 'info');
-        uploadBatch = await Promise.all(
-          files.map(async (item) => {
-            if (isEncryptedPayloadFilename(item.file.name)) return item;
-            const encryptedFile = await encryptFileAesGcm(item.file, encryptPassphrase);
-            const nextRel = item.relativePath
-              ? (isEncryptedPayloadFilename(item.relativePath) ? item.relativePath : `${item.relativePath}.abenc`)
-              : encryptedFile.name;
-            return {
-              file: encryptedFile,
-              relativePath: nextRel,
-            };
-          })
-        );
-      } catch (encErr: any) {
-        showToast(encErr?.message || 'Client-side encryption failed', 'error');
+        showToast('Enter a passphrase before uploading encrypted files.', 'error');
         return false;
       }
     }
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-    const hasFolder = uploadBatch.some((item) => item.relativePath.includes('/'));
-    const rootFolder = hasFolder ? uploadBatch[0].relativePath.split('/')[0] : '';
+    const hasFolder = files.some((item) => item.relativePath.includes('/'));
+    const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
     const label = hasFolder
-      ? `${rootFolder || 'folder'} (${uploadBatch.length.toLocaleString()} files)`
-      : uploadBatch.length === 1
-      ? uploadBatch[0].file.name
-      : `${uploadBatch.length} files`;
+      ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
+      : files.length === 1
+      ? files[0].file.name
+      : `${files.length} files`;
 
     enqueueUpload({
-      items: uploadBatch,
+      items: files,
       sender: deviceName,
       label,
       targetIds,
+      options: encryptEnabled ? { e2ee: { passphrase: encryptPassphrase } } : undefined,
     });
     return true;
   };
@@ -803,7 +785,7 @@ const RoomDashboardApp: React.FC = () => {
           handleTabChange('files');
           stageIncomingFilesRef.current?.(stagedFiles);
           showToast(
-            `Staged ${stagedFiles.length.toLocaleString()} shared ${stagedFiles.length === 1 ? 'file' : 'files'} — review and click Send`,
+            `Staged ${stagedFiles.length.toLocaleString()} shared ${stagedFiles.length === 1 ? 'file' : 'files'}: review and click Send`,
             'info',
           );
         }
@@ -991,7 +973,7 @@ const RoomDashboardApp: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {connectionState === 'offline' ? 'Offline — Local network unavailable' : 'Reconnecting to AirBridge'}
+                  {connectionState === 'offline' ? 'Offline: Local network unavailable' : 'Reconnecting to AirBridge'}
                 </h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   {lastCloseEvent?.reason || 'Live WebSocket connection is currently unavailable.'}
@@ -1272,6 +1254,9 @@ const RoomDashboardApp: React.FC = () => {
               isMac={isMac}
               isWindows={isWindows}
               serverInfo={serverInfo}
+              roomSettings={roomSettings}
+              onUpdateRoomSettings={updateRoomSettings}
+              onUpdateVaultDestination={updateVaultDestination}
               files={vaultFilesList}
               onOptimisticRemove={removeFilesOptimistically}
               onRefreshFiles={refreshVaultFiles}
@@ -1283,6 +1268,7 @@ const RoomDashboardApp: React.FC = () => {
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
               mobileTurboParallel={mobileTurboParallel}
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
+              encryptEnabled={encryptEnabled}
               showToast={showToast}
             />
           </motion.div>
