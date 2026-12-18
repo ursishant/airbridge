@@ -215,9 +215,16 @@ describe('Per-user OS context-menu installers', () => {
       path.join(fakeHome, '.local', 'share', 'nautilus', 'scripts', 'Send with AirBridge')
     );
 
-    const stat = fs.statSync(installed.path);
+    const fd = fs.openSync(installed.path, 'r');
+    let stat;
+    let script;
+    try {
+      stat = fs.fstatSync(fd);
+      script = fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
     assert.equal(Boolean(stat.mode & 0o111), true);
-    const script = fs.readFileSync(installed.path, 'utf8');
     assert.ok(script.includes('NAUTILUS_SCRIPT_SELECTED_FILE_PATHS'));
     assert.ok(script.includes('send --notify -- "$@"'));
 
