@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
@@ -57,6 +58,7 @@ function getFileExtensionLabel(name: string, isDirectory: boolean): string {
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
+  const { announcePolite } = useAnnouncer();
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -79,6 +81,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    announcePolite('Loading shared item');
     fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -116,7 +119,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       controller.abort();
     };
-  }, [token]);
+  }, [token, announcePolite]);
 
   const handleVerifyPin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -164,6 +167,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setAccessToken(data.accessToken);
       }
       setVerified(true);
+      announcePolite('PIN verified. Ready to download.');
     } catch {
       setPinError('Could not verify PIN. Check your connection.');
     } finally {
@@ -182,6 +186,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const handleDownload = () => {
     if (!meta) return;
     setDownloadStarted(true);
+    announcePolite(
+      meta.singleUse
+        ? 'Download started. This single-use link is now used.'
+        : 'Download started'
+    );
     const linkEl = document.createElement('a');
     linkEl.href = buildDownloadUrl();
     linkEl.download = meta.isDirectory ? `${meta.name}.zip` : meta.name;
@@ -347,9 +356,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     <button
                       type="submit"
                       disabled={verifyingPin || pinInput.length < 4}
+                      aria-busy={verifyingPin}
+                      aria-label={verifyingPin ? 'Verifying PIN' : undefined}
                       className="ab-btn ab-btn-primary h-10 px-5 shrink-0"
                     >
-                      {verifyingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Unlock'}
+                      {verifyingPin ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          <span className="sr-only">Verifying PIN</span>
+                        </>
+                      ) : (
+                        'Unlock'
+                      )}
                     </button>
                   </div>
 

@@ -7,6 +7,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -57,6 +58,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   showToast,
 }) => {
   const titleId = useId();
+  const { announcePolite } = useAnnouncer();
   const [link, setLink] = useState<ShareLinkRecord | null>(null);
   const [expiresIn, setExpiresIn] = useState<ExpiryOption>('1h');
   const [requirePin, setRequirePin] = useState(false);
@@ -188,12 +190,17 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     };
   }, [target, createLink]);
 
-  const applySettings = async (next: {
-    expiresIn: ExpiryOption;
-    requirePin: boolean;
-    singleUse: boolean;
-  }) => {
+  const applySettings = async (
+    next: {
+      expiresIn: ExpiryOption;
+      requirePin: boolean;
+      singleUse: boolean;
+    },
+    options?: { regeneratePin?: boolean }
+  ) => {
     if (!target) return;
+    const wasPinRequired = requirePin;
+    const previousPin = link?.pin ?? null;
     setExpiresIn(next.expiresIn);
     setRequirePin(next.requirePin);
     setSingleUse(next.singleUse);
@@ -202,6 +209,17 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       const created = await createLink(target.relPath, next, activeLinkIdRef.current);
       setLink(created);
       activeLinkIdRef.current = created.id;
+
+      if (next.requirePin && created.pin) {
+        const spokenPin = created.pin.split('').join(' ');
+        if (!wasPinRequired) {
+          announcePolite(`PIN protection enabled. PIN is ${spokenPin}`);
+        } else if (options?.regeneratePin || created.pin !== previousPin) {
+          announcePolite(`New share PIN generated: ${spokenPin}`);
+        }
+      } else if (wasPinRequired && !next.requirePin) {
+        announcePolite('PIN protection disabled');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update share link');
     } finally {
@@ -466,7 +484,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <button
                     type="button"
                     disabled={isUpdating}
-                    onClick={() => void applySettings({ expiresIn, requirePin: true, singleUse })}
+                    onClick={() =>
+                      void applySettings(
+                        { expiresIn, requirePin: true, singleUse },
+                        { regeneratePin: true }
+                      )
+                    }
                     className="text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
                     title="Regenerate PIN"
                     aria-label="Regenerate PIN"
