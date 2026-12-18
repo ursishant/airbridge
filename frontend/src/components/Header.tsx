@@ -1,4 +1,3 @@
-import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useId } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
@@ -47,7 +46,12 @@ import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
-import { getAuthHeaders } from '../utils/device';
+import {
+  appendJoinTicket,
+  buildPairingBaseUrl,
+  formatPairingQrLabel,
+  mintJoinTicket,
+} from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
 
 interface HeaderProps {
@@ -182,20 +186,11 @@ export const Header: React.FC<HeaderProps> = ({
     if (!shouldFetchIslandTicket) return;
     let cancelled = false;
     const controller = new AbortController();
-    fetch(serverUrl('/api/office/join-ticket'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json().catch(() => null) : null))
-      .then((data) => {
-        if (!cancelled) {
-          setIslandTicket(typeof data?.ticket === 'string' ? data.ticket : '');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setIslandTicket('');
-      });
+    void mintJoinTicket(controller.signal).then((ticket) => {
+      if (!cancelled) {
+        setIslandTicket(ticket);
+      }
+    });
     return () => {
       cancelled = true;
       controller.abort();
@@ -218,22 +213,12 @@ export const Header: React.FC<HeaderProps> = ({
   const hasHttps = Boolean(serverInfo?.httpsPort);
   const useHttps = hasHttps && pairingProtocol === 'https';
 
-  const rawPairingUrl = serverInfo
-    ? useHttps
-      ? `https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`
-      : `http://${serverInfo.primaryIp}:${serverInfo.port}`
-    : typeof window !== 'undefined'
-    ? serverOrigin()
-    : '';
-
-  const pairingUrl =
-    officeSecurityEnabled && isHost && islandTicket
-      ? `${rawPairingUrl}/?ticket=${encodeURIComponent(islandTicket)}`
-      : rawPairingUrl;
-
-  const quickQrLabel = pairingUrl
-    ? `QR code to connect to AirBridge at ${pairingUrl}`
-    : 'QR code to connect to AirBridge';
+  const rawPairingUrl = buildPairingBaseUrl(serverInfo, { useHttps });
+  const pairingUrl = appendJoinTicket(
+    rawPairingUrl,
+    officeSecurityEnabled && isHost ? islandTicket : ''
+  );
+  const quickQrLabel = formatPairingQrLabel(pairingUrl);
 
   useEffect(() => {
     if (!isExpanded) return;
