@@ -58,12 +58,15 @@ export interface ConnectedDevice {
   } | null;
 }
 
+export type CollisionPolicy = 'auto_suffix' | 'overwrite' | 'skip';
+
 export interface RoomSettings {
   roomName: string;
   maxParticipants: number;
   allowUploads: boolean;
   allowChat: boolean;
   allowClipboard: boolean;
+  collisionPolicy?: CollisionPolicy;
 }
 
 export interface ServerInfo {
@@ -213,6 +216,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowUploads: true,
     allowChat: true,
     allowClipboard: true,
+    collisionPolicy: 'auto_suffix',
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
@@ -617,12 +621,21 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'room_settings_updated': {
+              const nextDownloadsDir = typeof data.downloadsDir === 'string' && data.downloadsDir.trim()
+                ? data.downloadsDir.trim()
+                : null;
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
                 if (inFlightRoomSettingsRef.current === 0) {
                   setRoomSettings(data.roomSettings);
                 }
-                setServerInfo((prev) => prev ? { ...prev, roomSettings: data.roomSettings } : prev);
+                setServerInfo((prev) => prev ? {
+                  ...prev,
+                  roomSettings: data.roomSettings,
+                  ...(nextDownloadsDir ? { downloadsDir: nextDownloadsDir } : {}),
+                } : prev);
+              } else if (nextDownloadsDir) {
+                setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
               break;
             }
@@ -801,9 +814,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? data.affectedFolders.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
                 : undefined;
               const fullRefresh = typeof data.fullRefresh === 'boolean' ? data.fullRefresh : undefined;
+              if (typeof data.downloadsDir === 'string' && data.downloadsDir.trim()) {
+                const updatedDir = data.downloadsDir.trim();
+                setServerInfo((prev) => prev ? { ...prev, downloadsDir: updatedDir } : prev);
+              }
               window.dispatchEvent(
                 new CustomEvent('airbridge_vault_changed', {
                   detail: { affectedFolders, fullRefresh },
+                })
+              );
+              break;
+            }
+
+            case 'share_links_updated': {
+              window.dispatchEvent(
+                new CustomEvent('airbridge_share_links_updated', {
+                  detail: {
+                    action: typeof data.action === 'string' ? data.action : undefined,
+                    id: typeof data.id === 'string' ? data.id : undefined,
+                    path: typeof data.path === 'string' ? data.path : undefined,
+                    downloadCount: typeof data.downloadCount === 'number' ? data.downloadCount : undefined,
+                  },
                 })
               );
               break;
@@ -1508,6 +1539,34 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  // Switch active host save folder at runtime (Host-only)
+  const updateVaultDestination = useCallback(async (destination: string): Promise<{ ok: boolean; downloadsDir?: string; error?: string }> => {
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(serverUrl('/api/vault/destination'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ destination }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (typeof data.downloadsDir === 'string' && data.downloadsDir.trim()) {
+          const nextDir = data.downloadsDir.trim();
+          setServerInfo((prev) => (prev ? { ...prev, downloadsDir: nextDir } : prev));
+        }
+        showToast(`Save folder updated to ${data.downloadsDir || destination}`, 'success');
+        return { ok: true, downloadsDir: data.downloadsDir };
+      }
+      const errMsg = data.error || 'Failed to update save folder';
+      showToast(errMsg, 'error');
+      return { ok: false, error: errMsg };
+    } catch {
+      const errMsg = 'Failed to update save folder';
+      showToast(errMsg, 'error');
+      return { ok: false, error: errMsg };
+    }
+  }, [showToast]);
+
   // Kick/Disconnect participant from room (Host-only)
   const kickDevice = useCallback(async (deviceId: string): Promise<boolean> => {
     try {
@@ -1580,6 +1639,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     roomSettings,
     roomFullInfo,
     updateRoomSettings,
+    updateVaultDestination,
     kickDevice,
     retryConnection,
     isAndroid,

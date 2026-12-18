@@ -42,7 +42,19 @@ const {
   revokeShareLink,
   listShareLinks,
   serializeShareLinkForOwner,
+  emitShareLinksChanged,
+  subscribeShareLinkSse,
+  notifyShareLinkSubscribers,
+  writeSseStatusEvent,
 } = require('../security/shareLinks');
+
+function isRestrictedTargetedMeta(targetInfo) {
+  if (!targetInfo || typeof targetInfo !== 'object') return false;
+  const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
+  const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
+  const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
+  return hasRecipients || hasMaxDownloads || hasExpiresAt;
+}
 
 const MAX_BUNDLE_ITEMS = 500;
 const shareUploadContextMap = new WeakMap();
@@ -77,41 +89,246 @@ function parseDeviceLabelFromUserAgent(uaHeader) {
   return `${osLabel} · ${browserLabel}`;
 }
 
-async function computeDirectoryStats(dirPath, rootDir) {
-  let totalSize = 0;
-  let fileCount = 0;
-  const stack = [dirPath];
+function escapeHtml(str) {
+  return String(str || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
 
-  while (stack.length > 0) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = await fs.promises.readdir(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'Thumbs.db' || entry.name.endsWith('.part')) {
-        continue;
-      }
-      const fullPath = path.join(current, entry.name);
-      if (!(await isSafeVaultPathAsync(rootDir, fullPath))) continue;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-      } else if (entry.isFile()) {
-        try {
-          const st = await fs.promises.stat(fullPath);
-          totalSize += st.size;
-          fileCount += 1;
-        } catch {
-          // Ignore unreadable entry
-        }
-      }
+function wantsHtmlResponse(req) {
+  if (!req || req.method !== 'GET') return false;
+  const accept = String(req.headers?.accept || '').toLowerCase();
+  return accept.includes('text/html');
+}
+
+function getShareErrorHeading(status) {
+  switch (status) {
+    case 'revoked':
+      return 'Share link revoked';
+    case 'expired':
+      return 'Share link expired';
+    case 'exhausted':
+      return 'Download limit reached';
+    case 'unavailable':
+      return 'Item no longer available';
+    case 'pin_required':
+      return 'PIN verification required';
+    case 'not_found':
+      return 'Share link not found';
+    default:
+      return 'Unable to download item';
+  }
+}
+
+function renderShareErrorHtml({ status, message, token }) {
+  const heading = getShareErrorHeading(status);
+  const rawMessage = String(message || 'This share link is no longer active').replace(/\.+$/, '');
+  const guidance = status === 'pin_required'
+    ? 'Open the share page to enter the 4-digit PIN and start your download.'
+    : 'Ask the sender to generate a new share link if you still need this item.';
+  const actionMarkup = status === 'pin_required' && token
+    ? `<a class="btn" href="/s/${encodeURIComponent(token)}">Enter PIN to download</a>`
+    : '';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(heading)} - AirBridge</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f9f9fb;
+    --card: #ffffff;
+    --border: #e5e7eb;
+    --text: #111827;
+    --muted: #4b5563;
+    --danger-bg: rgba(225, 29, 72, 0.08);
+    --danger-border: rgba(225, 29, 72, 0.22);
+    --danger-text: #be123c;
+    --btn-bg: #111827;
+    --btn-text: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111113;
+      --card: #18181b;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --danger-bg: rgba(244, 63, 94, 0.12);
+      --danger-border: rgba(244, 63, 94, 0.28);
+      --danger-text: #fb7185;
+      --btn-bg: #fafafa;
+      --btn-text: #111113;
     }
   }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 20px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 36px 24px;
+    text-align: center;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+  }
+  .icon {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 16px;
+    border-radius: 14px;
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger-text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  h1 {
+    margin: 0 0 10px;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  p {
+    margin: 0 auto;
+    max-width: 320px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 20px;
+    padding: 10px 18px;
+    border-radius: 10px;
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .footer {
+    margin-top: 18px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+    </span>
+    <span>AirBridge</span>
+  </div>
+  <main class="card" role="main">
+    <div class="icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+    </div>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(rawMessage)}. ${escapeHtml(guidance)}</p>
+    ${actionMarkup}
+  </main>
+  <p class="footer">Direct local network transfer</p>
+</body>
+</html>`;
+}
 
-  return { totalSize, fileCount };
+async function resolveDirectoryStatsAsync(
+  dirPath,
+  rootMtimeMs,
+  getDirectoryStatsAsync,
+  { rootDir = null, stateStore = null, excludeTargeted = false } = {}
+) {
+  let baseStats;
+  if (typeof getDirectoryStatsAsync === 'function') {
+    const stats = await getDirectoryStatsAsync(dirPath, rootMtimeMs);
+    baseStats = {
+      totalSize: stats.totalBytes,
+      fileCount: stats.count,
+      entries: Array.isArray(stats.entries) ? stats.entries : [],
+    };
+  } else {
+    const entries = await collectArchiveEntriesAsync(dirPath, '');
+    let totalSize = 0;
+    for (const entry of entries) {
+      totalSize += entry.size;
+    }
+    baseStats = {
+      totalSize,
+      fileCount: entries.length,
+      entries,
+    };
+  }
+
+  if (
+    !excludeTargeted ||
+    !stateStore ||
+    typeof stateStore.getTargetedFile !== 'function' ||
+    !stateStore.targetedFiles ||
+    stateStore.targetedFiles.size === 0
+  ) {
+    return baseStats;
+  }
+
+  const resolvedRoot = rootDir ? path.resolve(rootDir) : null;
+  const filteredEntries = [];
+  let filteredSize = 0;
+  for (const entry of baseStats.entries) {
+    const entryRel = entry.relFromUploads || (resolvedRoot ? path.relative(resolvedRoot, entry.fullPath).replace(/\\/g, '/') : '');
+    const targetInfo = entryRel ? stateStore.getTargetedFile(entryRel) : null;
+    if (isRestrictedTargetedMeta(targetInfo)) {
+      continue;
+    }
+    filteredEntries.push(entry);
+    filteredSize += entry.size;
+  }
+  return {
+    totalSize: filteredSize,
+    fileCount: filteredEntries.length,
+    entries: filteredEntries,
+  };
 }
 
 async function resolveVaultTarget(uploadsDir, rawRelPath) {
@@ -137,9 +354,6 @@ async function resolveVaultTarget(uploadsDir, rawRelPath) {
   const rel = path.relative(ROOT, fullPath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || fullPath === ROOT || !fullPath.startsWith(ROOT + path.sep)) {
     return { ok: false, status: 403, error: 'Access denied: Invalid path' };
-  }
-  if (!(await isSafeVaultPathAsync(ROOT, fullPath))) {
-    return { ok: false, status: 403, error: 'Forbidden: symbolic links are not allowed', symlinkBlocked: true };
   }
   const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath);
   if (!canonical.ok) {
@@ -174,6 +388,16 @@ function extractSharePinAccess(req, linkId) {
   return cookieVal || '';
 }
 
+const createShareLinkRateLimitStores = new Set();
+
+function resetShareLinkRateLimiters() {
+  for (const store of createShareLinkRateLimitStores) {
+    if (typeof store.resetAll === 'function') {
+      store.resetAll();
+    }
+  }
+}
+
 function extractShareApproval(req) {
   if (req.query && typeof req.query.approval === 'string' && req.query.approval.trim()) {
     return req.query.approval.trim();
@@ -184,11 +408,34 @@ function extractShareApproval(req) {
   return '';
 }
 
-function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
+function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateStore, getDirectoryStatsAsync }) {
   const router = express.Router();
+  const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
+  const createShareLinkStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(createShareLinkStore);
+
+  const createShareLinkLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    store: createShareLinkStore,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    skip: (req) => isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']),
+    handler: (req, res) => {
+      recordSecurityEvent('share_link_rate_limited', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: 'Share link creation rate limit exceeded',
+      });
+      return res.status(429).json({
+        error: 'Too many share link creation requests. Please wait a minute and try again.',
+        code: 'SHARE_LINK_RATE_LIMITED',
+      });
+    },
+  });
 
   // Create a new scoped share link (send single, send bundle, or receive dropbox; requires office auth)
-  router.post('/', async (req, res) => {
+  router.post('/', createShareLinkLimiter, async (req, res) => {
     const body = req.body || {};
     const mode = body.mode === 'receive' ? 'receive' : 'send';
 
@@ -202,25 +449,55 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     const isHost = isHostRequest(req) && !isSimulatedPeer;
     const autoAccept = body.autoAccept === undefined ? true : Boolean(body.autoAccept);
 
-    if (mode === 'receive') {
-      const link = createShareLink({
-        mode: 'receive',
-        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Guest Dropbox',
-        expiresIn: body.expiresIn,
-        requirePin,
-        pin: customPin,
-        singleUse: Boolean(body.singleUse),
-        autoAccept,
-        createdBy: {
-          isHost,
-          deviceId: getClientDeviceId(req),
+    const handleShareCreateError = (err, label) => {
+      if (err && err.code === 'SHARE_LINK_QUOTA_EXCEEDED') {
+        recordSecurityEvent('share_link_quota_exceeded', {
           ip: getNormalizedRemoteAddress(req),
-        },
-      });
+          detail: `Share link per-client quota exceeded for ${label}`,
+        });
+        return res.status(429).json({ error: err.message, code: err.code });
+      }
+      if (err && err.code === 'SHARE_LINK_CAPACITY_REACHED') {
+        recordSecurityEvent('share_link_capacity_reached', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Share link global capacity reached for ${label}`,
+        });
+        return res.status(503).json({ error: err.message, code: err.code });
+      }
+      throw err;
+    };
+
+    if (mode === 'receive') {
+      let link;
+      try {
+        link = createShareLink({
+          mode: 'receive',
+          name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Guest Dropbox',
+          expiresIn: body.expiresIn,
+          requirePin,
+          pin: customPin,
+          singleUse: Boolean(body.singleUse),
+          autoAccept,
+          createdBy: {
+            isHost,
+            deviceId: getClientDeviceId(req),
+            ip: getNormalizedRemoteAddress(req),
+          },
+        });
+      } catch (err) {
+        return handleShareCreateError(err, 'receive-dropbox');
+      }
 
       recordSecurityEvent('share_link_created', {
         ip: getNormalizedRemoteAddress(req),
         detail: `Created Receive-via-Link dropbox (${link.dropFolder})`,
+      });
+
+      emitShareLinksChanged({
+        type: 'share_links_updated',
+        action: 'created',
+        id: link.id,
+        path: link.relPath,
       });
 
       return res.status(201).json(serializeShareLinkForOwner(link));
@@ -245,7 +522,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
 
     for (const candidatePath of rawPaths) {
       const rawPath = typeof candidatePath === 'string' ? candidatePath : '';
-      const resolved = await resolveVaultTarget(UPLOADS_DIR, rawPath);
+      const resolved = await resolveVaultTarget(resolveUploadsDir(), rawPath);
       if (!resolved.ok) {
         if (resolved.symlinkBlocked) {
           recordSecurityEvent('symlink_blocked', {
@@ -273,11 +550,23 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
         return res.status(403).json({ error: 'Only regular files and folders can be shared' });
       }
 
+      let size = stat.size;
+      let fileCount = null;
+      let dirStats = null;
+      if (stat.isDirectory()) {
+        dirStats = await resolveDirectoryStatsAsync(resolved.fullPath, stat.mtimeMs, getDirectoryStatsAsync, {
+          rootDir: resolved.ROOT,
+          stateStore,
+          excludeTargeted: isHost,
+        });
+        size = dirStats.totalSize;
+        fileCount = dirStats.fileCount;
+      }
+
       if (!isHost) {
         if (stat.isDirectory()) {
-          const entries = await collectArchiveEntriesAsync(resolved.fullPath, '');
-          for (const entry of entries) {
-            const entryRel = path.relative(resolved.ROOT, entry.fullPath).replace(/\\/g, '/');
+          for (const entry of dirStats.entries) {
+            const entryRel = entry.relFromUploads || path.relative(resolved.ROOT, entry.fullPath).replace(/\\/g, '/');
             const entryAccess = isClientPermittedForFile(req, stateStore, entryRel);
             if (!entryAccess.permitted) {
               return res.status(403).json({ error: entryAccess.reason || 'Folder contains restricted targeted files' });
@@ -297,14 +586,6 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
         }
       }
 
-      let size = stat.size;
-      let fileCount = null;
-      if (stat.isDirectory()) {
-        const stats = await computeDirectoryStats(resolved.fullPath, resolved.ROOT);
-        size = stats.totalSize;
-        fileCount = stats.fileCount;
-      }
-
       resolvedItems.push({
         relPath: resolved.relPath,
         name: path.basename(resolved.fullPath),
@@ -318,26 +599,38 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
       return res.status(400).json({ error: 'Target path is required' });
     }
 
-    const link = createShareLink({
-      mode: 'send',
-      items: resolvedItems,
-      expiresIn: body.expiresIn,
-      requirePin,
-      pin: customPin,
-      singleUse: Boolean(body.singleUse),
-      autoAccept,
-      createdBy: {
-        isHost,
-        deviceId: getClientDeviceId(req),
-        ip: getNormalizedRemoteAddress(req),
-      },
-    });
+    let link;
+    try {
+      link = createShareLink({
+        mode: 'send',
+        items: resolvedItems,
+        expiresIn: body.expiresIn,
+        requirePin,
+        pin: customPin,
+        singleUse: Boolean(body.singleUse),
+        autoAccept,
+        createdBy: {
+          isHost,
+          deviceId: getClientDeviceId(req),
+          ip: getNormalizedRemoteAddress(req),
+        },
+      });
+    } catch (err) {
+      return handleShareCreateError(err, resolvedItems[0].relPath.slice(0, 80));
+    }
 
     recordSecurityEvent('share_link_created', {
       ip: getNormalizedRemoteAddress(req),
       detail: resolvedItems.length > 1
         ? `Created scoped share bundle (${resolvedItems.length} items)`
         : `Created scoped share link for ${resolvedItems[0].relPath.slice(0, 80)}`,
+    });
+
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'created',
+      id: link.id,
+      path: link.relPath,
     });
 
     return res.status(201).json(serializeShareLinkForOwner(link));
@@ -368,25 +661,79 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId)) {
       return res.status(403).json({ error: 'Only the host or link creator can inspect this share link' });
     }
-    if (link.revoked || Date.now() > link.expiresAt) {
+    const isExhausted = link.mode === 'receive'
+      ? (link.singleUse && link.uploadCount >= 1)
+      : (link.singleUse && link.downloadCount >= 1);
+    if (link.revoked || Date.now() > link.expiresAt || isExhausted) {
       return res.status(410).json({ error: 'This share link is no longer active' });
     }
 
     return res.json(serializeShareLinkForOwner(link));
   });
 
-  // Update share link settings in place (preserves link URL & QR code)
+  // Update a share link in place without rotating its token or changing QR code
   router.patch('/:id', (req, res) => {
     const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
     const isHost = isHostRequest(req) && !isSimulatedPeer;
     const deviceId = getClientDeviceId(req);
-    const result = updateShareLink(req.params.id, req.body || {}, { isHost, deviceId });
+    const body = req.body || {};
+
+    const result = updateShareLink(
+      req.params.id,
+      {
+        expiresIn: body.expiresIn,
+        requirePin: body.requirePin,
+        pin: body.pin,
+        regeneratePin: Boolean(body.regeneratePin),
+        singleUse: body.singleUse,
+        autoAccept: body.autoAccept,
+      },
+      { isHost, deviceId }
+    );
 
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
 
-    return res.json(serializeShareLinkForOwner(result.link));
+    const { link, pinChanged, expiryChanged, singleUseChanged, autoAcceptChanged } = result;
+
+    recordSecurityEvent('share_link_updated', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Updated scoped share link ${link.id}`,
+    });
+
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'updated',
+      id: link.id,
+      path: link.relPath,
+    });
+
+    if (pinChanged) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'pin_updated',
+          requirePin: Boolean(link.requirePin),
+          expiresAt: link.expiresAt,
+          singleUse: Boolean(link.singleUse),
+        },
+        { nextExpiresAt: expiryChanged ? link.expiresAt : null }
+      );
+    } else if (expiryChanged || singleUseChanged || autoAcceptChanged) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'updated',
+          requirePin: Boolean(link.requirePin),
+          expiresAt: link.expiresAt,
+          singleUse: Boolean(link.singleUse),
+        },
+        { nextExpiresAt: expiryChanged ? link.expiresAt : null }
+      );
+    }
+
+    return res.json(serializeShareLinkForOwner(link));
   });
 
   // Accept or decline an incoming guest request for a share link
@@ -404,6 +751,13 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
+
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'updated',
+      id: result.link.id,
+      path: result.link.relPath,
+    });
 
     return res.json({
       success: true,
@@ -428,6 +782,13 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
       detail: `Revoked scoped share link ${result.link.id}`,
     });
 
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'revoked',
+      id: result.link.id,
+      path: result.link.relPath,
+    });
+
     return res.json({ success: true, id: result.link.id });
   });
 
@@ -436,27 +797,39 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
 
 function createShareLinksPublicRouter({
   UPLOADS_DIR,
+  getUploadsDir,
+  stateStore = null,
   serveScopedFile,
   streamScopedFolderZip,
+  getDirectoryStatsAsync,
+  getHttpsPort,
   streamScopedBundleZip,
   hasSufficientDiskSpace,
   invalidateCache,
   broadcastFilesUploaded,
 }) {
   const router = express.Router();
+  const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
+  const verifyPinStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(verifyPinStore);
 
   const verifyPinLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 20,
+    store: verifyPinStore,
     standardHeaders: true,
     legacyHeaders: false,
     validate: { trustProxy: false },
     skip: (req) => isHostRequest(req) && !Boolean(req.headers && req.headers['x-airbridge-simulated-peer']),
   });
 
+  const requestAccessStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(requestAccessStore);
+
   const requestAccessLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 60,
+    store: requestAccessStore,
     standardHeaders: true,
     legacyHeaders: false,
     validate: { trustProxy: false },
@@ -581,7 +954,7 @@ function createShareLinksPublicRouter({
     const validatedItems = [];
 
     for (const item of itemsToCheck) {
-      const resolved = await resolveVaultTarget(UPLOADS_DIR, item.relPath);
+      const resolved = await resolveVaultTarget(resolveUploadsDir(), item.relPath);
       if (!resolved.ok) {
         if (resolved.symlinkBlocked) {
           recordSecurityEvent('symlink_blocked', {
@@ -604,6 +977,14 @@ function createShareLinksPublicRouter({
       if (stat.isSymbolicLink() || (item.isDirectory ? !stat.isDirectory() : !stat.isFile())) {
         revokeShareLink(link.id, { isHost: true, reason: 'target_removed' });
         return { ok: false, httpStatus: 410, status: 'unavailable', error: 'The shared item is no longer available' };
+      }
+
+      if (!item.isDirectory && stateStore && typeof stateStore.getTargetedFile === 'function') {
+        const targetInfo = stateStore.getTargetedFile(resolved.relPath);
+        if (isRestrictedTargetedMeta(targetInfo)) {
+          revokeShareLink(link.id, { isHost: true, reason: 'target_removed' });
+          return { ok: false, httpStatus: 410, status: 'unavailable', error: 'The shared item is no longer available' };
+        }
       }
 
       validatedItems.push({ item, resolved, stat });
@@ -634,7 +1015,11 @@ function createShareLinksPublicRouter({
 
     const clientIp = getNormalizedRemoteAddress(req);
     const pinAccess = extractSharePinAccess(req, link.id);
-    const verified = !link.requirePin || verifySharePinAccessToken(pinAccess, link.id, clientIp);
+    const verified = !link.requirePin || verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion);
+    const rawHttpsPort = typeof getHttpsPort === 'function' ? Number(getHttpsPort(req)) : null;
+    const httpsPort = Number.isInteger(rawHttpsPort) && rawHttpsPort > 0 && rawHttpsPort <= 65535
+      ? rawHttpsPort
+      : null;
 
     if (link.mode === 'receive') {
       return res.json({
@@ -652,6 +1037,7 @@ function createShareLinksPublicRouter({
         downloadCount: 0,
         uploadCount: link.uploadCount || 0,
         verified,
+        ...(httpsPort ? { httpsPort } : {}),
       });
     }
 
@@ -664,7 +1050,11 @@ function createShareLinksPublicRouter({
       let itemSize = entry.stat.size;
       let itemFileCount = entry.item.fileCount;
       if (entry.item.isDirectory) {
-        const stats = await computeDirectoryStats(entry.resolved.fullPath, entry.resolved.ROOT);
+        const stats = await resolveDirectoryStatsAsync(entry.resolved.fullPath, entry.stat.mtimeMs, getDirectoryStatsAsync, {
+          rootDir: entry.resolved.ROOT,
+          stateStore,
+          excludeTargeted: true,
+        });
         itemSize = stats.totalSize;
         itemFileCount = stats.fileCount;
         totalFileCount += itemFileCount;
@@ -700,23 +1090,75 @@ function createShareLinksPublicRouter({
       downloadCount: link.downloadCount,
       uploadCount: 0,
       verified,
+      ...(httpsPort ? { httpsPort } : {}),
     });
   });
 
-  // Public PIN verification endpoint with per-IP rate limiting & lockout matching office.js
+  // Public SSE endpoint pushing minimal lifecycle status updates to open guest pages
+  router.get('/:token/events', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const acceptsSse = String(req.headers?.accept || '').toLowerCase().includes('text/event-stream');
+
+    const resolvedToken = resolveShareToken(req.params.token);
+    if (!resolvedToken.ok) {
+      if (resolvedToken.httpStatus === 410 && acceptsSse) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        writeSseStatusEvent(res, { status: resolvedToken.status });
+        return res.end();
+      }
+      return res.status(resolvedToken.httpStatus).json({
+        error: resolvedToken.error,
+        status: resolvedToken.status,
+      });
+    }
+
+    const { link } = resolvedToken;
+    const live = await validateLiveTarget(link, req);
+    if (!live.ok) {
+      if (acceptsSse) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        writeSseStatusEvent(res, { status: live.status });
+        return res.end();
+      }
+      return res.status(live.httpStatus).json({
+        error: live.error,
+        status: live.status,
+      });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    const sub = subscribeShareLinkSse(link, clientIp, res);
+    if (!sub.ok) {
+      return res.status(sub.status).json({ error: sub.error });
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+    if (typeof res.flush === 'function') {
+      res.flush();
+    }
+
+    const cleanup = () => sub.unsubscribe();
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
+
+  // Public PIN verification endpoint with per-IP, per-link rate limiting & lockout matching office.js
   router.post('/:token/verify', verifyPinLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const ip = getNormalizedRemoteAddress(req);
-    const lockout = getPinLockoutInfo(ip);
-
-    if (lockout.locked) {
-      return res.status(429).json({
-        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
-        locked: true,
-        waitSeconds: lockout.waitSeconds,
-        remainingAttempts: 0,
-      });
-    }
 
     const resolvedToken = resolveShareToken(req.params.token);
     if (!resolvedToken.ok) {
@@ -727,6 +1169,18 @@ function createShareLinksPublicRouter({
     }
 
     const { link } = resolvedToken;
+    const lockoutScope = `share:${link.id}`;
+    const lockout = getPinLockoutInfo(ip, lockoutScope);
+
+    if (lockout.locked) {
+      return res.status(429).json({
+        error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
+        locked: true,
+        waitSeconds: lockout.waitSeconds,
+        remainingAttempts: 0,
+      });
+    }
+
     const live = await validateLiveTarget(link, req);
     if (!live.ok) {
       return res.status(live.httpStatus).json({
@@ -741,7 +1195,7 @@ function createShareLinksPublicRouter({
 
     const rawPin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
     if (verifyShareLinkPin(link, rawPin)) {
-      resetPinAttempts(ip);
+      resetPinAttempts(ip, lockoutScope);
       const accessToken = issueSharePinAccessToken(link, ip);
       const remainingMs = Math.max(1000, Math.min(15 * 60 * 1000, link.expiresAt - Date.now()));
       res.cookie(`airbridge_share_${link.id}`, accessToken, {
@@ -753,7 +1207,7 @@ function createShareLinksPublicRouter({
       return res.json({ verified: true, accessToken });
     }
 
-    const updatedLockout = recordFailedPinAttempt(ip);
+    const updatedLockout = recordFailedPinAttempt(ip, lockoutScope);
     if (updatedLockout.failedAttempts >= 5) {
       return res.status(429).json({
         error: 'Too many PIN verification attempts. Please wait 15 minutes.',
@@ -768,6 +1222,32 @@ function createShareLinksPublicRouter({
       remainingAttempts: Math.max(0, 5 - updatedLockout.failedAttempts),
     });
   });
+
+  const sendDownloadError = (req, res, { httpStatus, status, error, requirePin = false }) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    if (wantsHtmlResponse(req)) {
+      return res
+        .status(httpStatus)
+        .type('html')
+        .send(
+          renderShareErrorHtml({
+            status: requirePin ? 'pin_required' : status,
+            message: error,
+            token: req.params.token,
+          })
+        );
+    }
+    if (requirePin) {
+      return res.status(httpStatus).json({
+        error,
+        requirePin: true,
+      });
+    }
+    return res.status(httpStatus).json({
+      error,
+      status,
+    });
+  };
 
   // Public guest request-access endpoint for host approval queue
   router.post('/:token/request-access', requestAccessLimiter, async (req, res) => {
@@ -792,7 +1272,7 @@ function createShareLinksPublicRouter({
     const clientIp = getNormalizedRemoteAddress(req);
     if (link.requirePin) {
       const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp)) {
+      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
         return res.status(401).json({
           error: 'PIN verification required',
           requirePin: true,
@@ -853,6 +1333,13 @@ function createShareLinksPublicRouter({
       return res.status(created.status).json({ error: created.error });
     }
 
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'updated',
+      id: link.id,
+      path: link.relPath,
+    });
+
     return res.status(created.request.status === 'approved' ? 200 : 202).json(created.request);
   });
 
@@ -879,7 +1366,7 @@ function createShareLinksPublicRouter({
     const clientIp = getNormalizedRemoteAddress(req);
     if (link.requirePin) {
       const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp)) {
+      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
         return res.status(401).json({
           error: 'PIN verification required',
           requirePin: true,
@@ -902,10 +1389,10 @@ function createShareLinksPublicRouter({
       req,
     });
     if (!resolvedToken.ok) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-      return res.status(resolvedToken.httpStatus).json({
-        error: resolvedToken.error,
+      return sendDownloadError(req, res, {
+        httpStatus: resolvedToken.httpStatus,
         status: resolvedToken.status,
+        error: resolvedToken.error,
       });
     }
 
@@ -917,19 +1404,20 @@ function createShareLinksPublicRouter({
 
     const live = await validateLiveTarget(link, req);
     if (!live.ok) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-      return res.status(live.httpStatus).json({
-        error: live.error,
+      return sendDownloadError(req, res, {
+        httpStatus: live.httpStatus,
         status: live.status,
+        error: live.error,
       });
     }
 
     const clientIp = getNormalizedRemoteAddress(req);
     if (link.requirePin) {
       const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp)) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-        return res.status(401).json({
+      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
+        return sendDownloadError(req, res, {
+          httpStatus: 401,
+          status: 'pin_required',
           error: 'PIN verification required',
           requirePin: true,
         });
@@ -940,8 +1428,11 @@ function createShareLinksPublicRouter({
     if (req.query && req.query.item !== undefined && req.query.item !== '') {
       const parsed = Number(req.query.item);
       if (!Number.isInteger(parsed) || parsed < 0 || parsed >= live.items.length) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-        return res.status(400).json({ error: 'Invalid item index' });
+        return sendDownloadError(req, res, {
+          httpStatus: 400,
+          status: 'bad_request',
+          error: 'Invalid item index',
+        });
       }
       requestedItemIndex = parsed;
     }
@@ -949,15 +1440,40 @@ function createShareLinksPublicRouter({
     if (!link.autoAccept) {
       const approvalToken = extractShareApproval(req);
       if (!verifyShareApprovalToken(approvalToken, link.id, clientIp, 'download', requestedItemIndex)) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-        return res.status(403).json({
+        return sendDownloadError(req, res, {
+          httpStatus: 403,
+          status: 'approval_required',
           error: 'Host approval required before downloading',
-          requireApproval: true,
         });
       }
     }
 
-    const onConsumeDownload = (request, rangeInfo) => consumeShareDownload(request, link, rangeInfo);
+    const onConsumeDownload = (request, rangeInfo) => {
+      const allowed = consumeShareDownload(request, link, rangeInfo);
+      if (!allowed) {
+        if (wantsHtmlResponse(request)) {
+          sendDownloadError(request, res, {
+            httpStatus: 410,
+            status: 'exhausted',
+            error: 'This single-use share link has already been downloaded',
+          });
+        }
+        return false;
+      }
+      if (request && request.method !== 'HEAD') {
+        emitShareLinksChanged({
+          type: 'share_links_updated',
+          action: 'consumed',
+          id: link.id,
+          path: link.relPath,
+          downloadCount: link.downloadCount,
+        });
+        if (link.singleUse && link.downloadCount >= 1) {
+          notifyShareLinkSubscribers(link.id, { status: 'exhausted' }, { close: true });
+        }
+      }
+      return true;
+    };
 
     if (requestedItemIndex !== null) {
       const selected = live.items[requestedItemIndex];
@@ -971,13 +1487,18 @@ function createShareLinksPublicRouter({
       const explicitEntries = [];
       for (const entry of live.items) {
         if (entry.item.isDirectory) {
-          const dirEntries = await collectArchiveEntriesAsync(entry.resolved.fullPath, '');
-          for (const nested of dirEntries) {
+          const stats = await resolveDirectoryStatsAsync(entry.resolved.fullPath, entry.stat.mtimeMs, getDirectoryStatsAsync, {
+            rootDir: entry.resolved.ROOT,
+            stateStore,
+            excludeTargeted: true,
+          });
+          for (const nested of stats.entries) {
             if (!(await isSafeVaultPathAsync(entry.resolved.ROOT, nested.fullPath))) continue;
+            const nestedRel = nested.relFromUploads || `${entry.item.relPath}/${nested.archiveName}`;
             explicitEntries.push({
               fullPath: nested.fullPath,
               archiveName: `${entry.item.relPath}/${nested.archiveName}`,
-              relFromUploads: `${entry.item.relPath}/${nested.archiveName}`,
+              relFromUploads: nestedRel,
               filename: path.basename(nested.fullPath),
               size: nested.size,
               mtimeMs: nested.mtimeMs,
@@ -996,8 +1517,11 @@ function createShareLinksPublicRouter({
       }
 
       if (explicitEntries.length === 0) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-        return res.status(404).json({ error: 'No files available in shared bundle' });
+        return sendDownloadError(req, res, {
+          httpStatus: 404,
+          status: 'unavailable',
+          error: 'No files available in shared bundle',
+        });
       }
 
       const bundleZipName = `AirBridge_Share_${link.id}`;
@@ -1034,7 +1558,7 @@ function createShareLinksPublicRouter({
     const clientIp = getNormalizedRemoteAddress(req);
     if (link.requirePin) {
       const pinAccess = extractSharePinAccess(req, link.id);
-      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp)) {
+      if (!verifySharePinAccessToken(pinAccess, link.id, clientIp, link.pinVersion)) {
         return res.status(401).json({
           error: 'PIN verification required',
           requirePin: true,
@@ -1057,7 +1581,7 @@ function createShareLinksPublicRouter({
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
     }
 
-    const ROOT = path.resolve(UPLOADS_DIR);
+    const ROOT = path.resolve(resolveUploadsDir());
     const dropDir = path.resolve(ROOT, link.dropFolder);
     if (!dropDir.startsWith(ROOT + path.sep) || !(await isSafeVaultPathAsync(ROOT, dropDir))) {
       return res.status(403).json({ error: 'Forbidden: invalid drop folder' });
@@ -1149,6 +1673,17 @@ function createShareLinksPublicRouter({
       broadcastFilesUploaded(uploadedFiles, senderLabel, null);
     }
 
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'consumed',
+      id: link.id,
+      path: link.relPath,
+      uploadCount: link.uploadCount,
+    });
+    if (link.singleUse && link.uploadCount >= 1) {
+      notifyShareLinkSubscribers(link.id, { status: 'exhausted' }, { close: true });
+    }
+
     return res.status(201).json({
       success: true,
       uploadedCount: uploadedFiles.length,
@@ -1166,4 +1701,5 @@ function createShareLinksPublicRouter({
 module.exports = {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
+  resetShareLinkRateLimiters,
 };

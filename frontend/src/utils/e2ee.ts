@@ -2,7 +2,14 @@ const ABENC_MAGIC = new Uint8Array([0x41, 0x42, 0x45, 0x4e, 0x43, 0x31]); // "AB
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const HEADER_BYTES = ABENC_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
+const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
+
+export interface DownloadProgress {
+  loaded: number;
+  total: number;
+  percent: number | null;
+}
 
 export function isWebCryptoAvailable(): boolean {
   return Boolean(
@@ -16,13 +23,142 @@ export function isEncryptedPayloadFilename(filename: string): boolean {
   return String(filename || '').trim().toLowerCase().endsWith('.abenc');
 }
 
+function encodeFileMetadata(file: File): Uint8Array {
+  return new TextEncoder().encode(
+    JSON.stringify({
+      name: file.name || 'file',
+      mimeType: file.type || 'application/octet-stream',
+    })
+  );
+}
+
+/**
+ * Returns the exact byte length of a file after ABENC1 AES-256-GCM encryption
+ * (34-byte header + 4-byte metadata length + JSON metadata + plaintext + 16-byte GCM tag).
+ * Files already ending in `.abenc` are not re-encrypted.
+ */
+export function getEncryptedFileSize(file: File): number {
+  if (isEncryptedPayloadFilename(file.name)) {
+    return file.size || 0;
+  }
+  const metaBytes = encodeFileMetadata(file);
+  return HEADER_BYTES + 4 + metaBytes.byteLength + (file.size || 0) + GCM_TAG_BYTES;
+}
+
+async function buildPlaintextFrame(
+  file: File,
+  metaBytes: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const fileBytes = new Uint8Array(await file.arrayBuffer());
+  const plaintextFrame = new Uint8Array(4 + metaBytes.length + fileBytes.length);
+  const view = new DataView(plaintextFrame.buffer);
+  view.setUint32(0, metaBytes.length, false);
+  plaintextFrame.set(metaBytes, 4);
+  plaintextFrame.set(fileBytes, 4 + metaBytes.length);
+  return plaintextFrame;
+}
+
+export function stripEncryptedExtension(filename: string): string {
+  const trimmed = String(filename || '').trim();
+  if (trimmed.toLowerCase().endsWith('.abenc') && trimmed.length > 6) {
+    return trimmed.slice(0, -6);
+  }
+  return trimmed;
+}
+
+export function buildHttpsSwitchUrl(
+  httpsPort?: number | null,
+  loc?: Pick<Location, 'hostname' | 'pathname' | 'search' | 'hash'>
+): string | null {
+  const port = Number(httpsPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  const targetLoc = loc || (typeof window !== 'undefined' ? window.location : null);
+  if (!targetLoc || !targetLoc.hostname) {
+    return null;
+  }
+  const rawHost = targetLoc.hostname;
+  const formattedHost =
+    rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+  const pathname = targetLoc.pathname || '/';
+  const search = targetLoc.search || '';
+  const hash = targetLoc.hash || '';
+  return `https://${formattedHost}:${port}${pathname}${search}${hash}`;
+}
+
+export async function readResponseWithProgress(
+  response: Response,
+  fallbackTotalBytes?: number,
+  onProgress?: (progress: DownloadProgress) => void
+): Promise<Uint8Array<ArrayBuffer>> {
+  const headerLen = Number(response.headers.get('content-length'));
+  const total =
+    Number.isFinite(headerLen) && headerLen > 0
+      ? headerLen
+      : Number.isFinite(fallbackTotalBytes) && (fallbackTotalBytes as number) > 0
+        ? (fallbackTotalBytes as number)
+        : 0;
+
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    const finalTotal = total || buf.byteLength;
+    onProgress?.({
+      loaded: buf.byteLength,
+      total: finalTotal,
+      percent: finalTotal > 0 ? 100 : null,
+    });
+    return buf;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  onProgress?.({
+    loaded: 0,
+    total,
+    percent: total > 0 ? 0 : null,
+  });
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress?.({
+        loaded,
+        total,
+        percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null,
+      });
+    }
+  }
+
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const finalTotal = total || loaded;
+  onProgress?.({
+    loaded,
+    total: finalTotal,
+    percent: finalTotal > 0 ? 100 : null,
+  });
+
+  return merged;
+}
+
 async function deriveAesGcmKey(
   passphrase: string,
   salt: Uint8Array,
   usage: KeyUsage[]
 ): Promise<CryptoKey> {
   if (!isWebCryptoAvailable()) {
-    throw new Error('Web Crypto API requires HTTPS or localhost');
+    throw new Error('Private encryption requires HTTPS or localhost');
   }
   const encoder = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
@@ -55,10 +191,10 @@ async function deriveAesGcmKey(
 export async function encryptFileAesGcm(file: File, passphrase: string): Promise<File> {
   const cleanPass = passphrase;
   if (!cleanPass) {
-    throw new Error('Passphrase is required for E2EE encryption');
+    throw new Error('Enter a passphrase to encrypt this file');
   }
   if (!isWebCryptoAvailable()) {
-    throw new Error('Client-side encryption requires HTTPS or localhost');
+    throw new Error('Private encryption requires HTTPS or localhost');
   }
 
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
@@ -68,21 +204,10 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
   header.set(salt, ABENC_MAGIC.length);
   header.set(iv, ABENC_MAGIC.length + SALT_BYTES);
 
-  const metaBytes = new TextEncoder().encode(
-    JSON.stringify({
-      name: file.name || 'file',
-      mimeType: file.type || 'application/octet-stream',
-    })
-  );
-  const fileBytes = new Uint8Array(await file.arrayBuffer());
-
-  const plaintextFrame = new Uint8Array(4 + metaBytes.length + fileBytes.length);
-  const view = new DataView(plaintextFrame.buffer);
-  view.setUint32(0, metaBytes.length, false);
-  plaintextFrame.set(metaBytes, 4);
-  plaintextFrame.set(fileBytes, 4 + metaBytes.length);
-
   const key = await deriveAesGcmKey(cleanPass, salt, ['encrypt']);
+  const metaBytes = encodeFileMetadata(file);
+  const plaintextFrame = await buildPlaintextFrame(file, metaBytes);
+
   const ciphertext = await crypto.subtle.encrypt(
     {
       name: 'AES-GCM',
@@ -94,15 +219,11 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
     plaintextFrame
   );
 
-  const output = new Uint8Array(HEADER_BYTES + ciphertext.byteLength);
-  output.set(header, 0);
-  output.set(new Uint8Array(ciphertext), HEADER_BYTES);
-
   const encryptedName = isEncryptedPayloadFilename(file.name)
     ? file.name
     : `${file.name || 'file'}.abenc`;
 
-  return new File([output], encryptedName, {
+  return new File([header, ciphertext], encryptedName, {
     type: 'application/octet-stream',
     lastModified: Date.now(),
   });
@@ -111,14 +232,14 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
 export interface DecryptedPayload {
   name: string;
   mimeType: string;
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
 }
 
 /**
  * Decrypts an ABENC1 AES-256-GCM payload and returns original filename, MIME type, and bytes.
  */
 export async function decryptBufferAesGcm(
-  encryptedInput: ArrayBuffer | Uint8Array,
+  encryptedInput: ArrayBuffer | Uint8Array<ArrayBuffer>,
   passphrase: string,
   fallbackName = 'decrypted-file'
 ): Promise<DecryptedPayload> {
@@ -130,7 +251,7 @@ export async function decryptBufferAesGcm(
   }
 
   const raw = encryptedInput instanceof Uint8Array ? encryptedInput : new Uint8Array(encryptedInput);
-  if (raw.byteLength < HEADER_BYTES + 16) {
+  if (raw.byteLength < HEADER_BYTES + GCM_TAG_BYTES) {
     throw new Error('Invalid or truncated encrypted payload');
   }
 
@@ -140,10 +261,10 @@ export async function decryptBufferAesGcm(
     }
   }
 
-  const header = raw.slice(0, HEADER_BYTES);
-  const salt = raw.slice(ABENC_MAGIC.length, ABENC_MAGIC.length + SALT_BYTES);
-  const iv = raw.slice(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
-  const ciphertext = raw.slice(HEADER_BYTES);
+  const header = raw.subarray(0, HEADER_BYTES);
+  const salt = raw.subarray(ABENC_MAGIC.length, ABENC_MAGIC.length + SALT_BYTES);
+  const iv = raw.subarray(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
+  const ciphertext = raw.subarray(HEADER_BYTES);
 
   let decrypted: ArrayBuffer;
   try {
@@ -175,7 +296,7 @@ export async function decryptBufferAesGcm(
   let parsedName = fallbackName.replace(/\.abenc$/i, '') || 'decrypted-file';
   let parsedMime = 'application/octet-stream';
   try {
-    const metaStr = new TextDecoder().decode(plainBytes.slice(4, 4 + metaLen));
+    const metaStr = new TextDecoder().decode(plainBytes.subarray(4, 4 + metaLen));
     const meta = JSON.parse(metaStr);
     if (typeof meta?.name === 'string' && meta.name.trim()) {
       parsedName = meta.name.trim();
@@ -190,6 +311,6 @@ export async function decryptBufferAesGcm(
   return {
     name: parsedName,
     mimeType: parsedMime,
-    bytes: plainBytes.slice(4 + metaLen),
+    bytes: plainBytes.subarray(4 + metaLen),
   };
 }

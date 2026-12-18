@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -17,6 +17,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { useTabList } from '../hooks/useTabList';
+import { ScrollableRegion } from './ScrollableRegion';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import {
@@ -29,6 +31,7 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import { copyToClipboard } from '../utils/clipboard';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -41,6 +44,13 @@ interface NetworkTroubleshooterModalProps {
   onOpenOnTheGo: (tab: OnTheGoTab) => void;
   showToast?: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
+
+const FIREWALL_OS_TABS: readonly { id: FirewallOsKey; label: string }[] = [
+  { id: 'macos', label: 'macOS' },
+  { id: 'windows', label: 'Windows' },
+  { id: 'linux', label: 'Linux' },
+];
+const FIREWALL_OS_TAB_IDS: readonly FirewallOsKey[] = ['macos', 'windows', 'linux'];
 
 function inferDefaultOs(serverInfo: ServerInfo | null): FirewallOsKey {
   if (serverInfo?.isWindows) return 'windows';
@@ -66,6 +76,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   showToast,
 }) => {
   const titleId = useId();
+  const { announcePolite } = useAnnouncer();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -91,6 +102,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       setIsRunning(true);
       setDurationMs(null);
       setProbes(createInitialProbes());
+      announcePolite('Running network diagnostics');
 
       const { isConnected: curConnected, connectionState: curState, lastCloseEvent: curClose } = latestStateRef.current;
       void runNetworkDiagnostics({
@@ -111,6 +123,17 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         setServerDiag(result.serverDiagnostics);
         setDurationMs(result.durationMs);
         setIsRunning(false);
+
+        const failedCount = result.probes.filter((p) => p.status === 'fail').length;
+        const warnCount = result.probes.filter((p) => p.status === 'warn').length;
+        const outcome =
+          failedCount > 0 ? 'Issues Detected' : warnCount > 0 ? 'Attention Needed' : 'All Checks Passed';
+        const counts: string[] = [];
+        if (failedCount > 0) counts.push(`${failedCount} failed`);
+        if (warnCount > 0) counts.push(`${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`);
+        const countSuffix = counts.length > 0 ? ` (${counts.join(', ')})` : '';
+        const seconds = (result.durationMs / 1000).toFixed(2);
+        announcePolite(`Network diagnostics complete: ${outcome}${countSuffix}. Completed in ${seconds}s.`);
       });
     }, 0);
 
@@ -119,11 +142,28 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       window.clearTimeout(startTimer);
       controller.abort();
     };
-  }, [isOpen, runNonce]);
+  }, [isOpen, runNonce, announcePolite]);
 
   const effectiveOs: FirewallOsKey = hasUserPickedOs
     ? selectedOs
     : serverDiag?.firewall?.hostOs || inferDefaultOs(serverInfo);
+
+  const handleSelectFirewallOs = useCallback((osId: FirewallOsKey) => {
+    setHasUserPickedOs(true);
+    setSelectedOs(osId);
+  }, []);
+
+  const {
+    getTabListProps: getFirewallTabListProps,
+    getTabProps: getFirewallTabProps,
+    getTabPanelProps: getFirewallTabPanelProps,
+  } = useTabList<FirewallOsKey>({
+    tabs: FIREWALL_OS_TAB_IDS,
+    activeTab: effectiveOs,
+    onChange: handleSelectFirewallOs,
+    label: 'Host operating system',
+    panelMode: 'shared',
+  });
 
   const activeHttpPort = serverDiag?.ports?.http ?? serverInfo?.port ?? 5050;
   const activeHttpsPort = serverDiag?.ports?.https ?? serverInfo?.httpsPort ?? null;
@@ -477,27 +517,14 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           <div
             className="inline-flex items-center p-0.5 rounded-lg border text-[11px]"
             style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
-            role="tablist"
-            aria-label="Host operating system"
+            {...getFirewallTabListProps()}
           >
-            {(
-              [
-                { id: 'macos', label: 'macOS' },
-                { id: 'windows', label: 'Windows' },
-                { id: 'linux', label: 'Linux' },
-              ] as const
-            ).map((osTab) => {
+            {FIREWALL_OS_TABS.map((osTab) => {
               const active = effectiveOs === osTab.id;
               return (
                 <button
                   key={osTab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setHasUserPickedOs(true);
-                    setSelectedOs(osTab.id);
-                  }}
+                  {...getFirewallTabProps(osTab.id)}
                   className="px-2.5 py-1 rounded-md font-medium transition-colors"
                   style={
                     active
@@ -512,7 +539,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div {...getFirewallTabPanelProps()} className="space-y-2">
           {activeOsCommands.map((entry, idx) => {
             const cmdKey = `fw_${effectiveOs}_${idx}`;
             return (
@@ -538,7 +565,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     <span>{copiedKey === cmdKey ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
-                <pre
+                <ScrollableRegion
+                  as="pre"
+                  role="region"
+                  aria-label={`${entry.label} command`}
                   className="text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
                   style={{
                     background: 'var(--surface-alt)',
@@ -547,7 +577,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                   }}
                 >
                   <code>{entry.command}</code>
-                </pre>
+                </ScrollableRegion>
               </div>
             );
           })}
