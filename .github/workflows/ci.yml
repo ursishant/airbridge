@@ -84,6 +84,10 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
+
       - name: Build production bundle
         working-directory: frontend
         run: npm run build
@@ -177,3 +181,7 @@ jobs:
       - name: Run scrollable-region accessibility audit
         working-directory: frontend
         run: npm run test:scrollable
+
+      - name: Run live-announcer accessibility flows
+        working-directory: frontend
+        run: npm run test:a11y-flows

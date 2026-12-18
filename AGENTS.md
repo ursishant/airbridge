@@ -23,14 +23,20 @@ npm run check:syntax
 cd frontend
 npm run typecheck
 npm run lint
+npm test
 npm run build
 npm run test:contrast
+npm run test:scrollable
+npm run test:a11y-flows
 ```
 
-- `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json` and `tsconfig.node.json`).
+- `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
 - `npm run lint`: Runs `oxlint --deny-warnings` with strict React correctness rules (`react/rules-of-hooks`, `react/refs`, `react/immutability`, `react/purity`, `react-hooks/exhaustive-deps`, `react/set-state-in-effect` at `error` level); must exit 0 with 0 warnings and 0 errors.
+- `npm test`: Runs all TypeScript unit tests in `test/*.test.ts` via `node --import tsx --test` (compatible with both Node.js 20 and Node.js 22).
 - `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
+- `npm run test:scrollable`: Runs the Playwright scrollable-region accessibility audit (`contrast` job in CI).
+- `npm run test:a11y-flows`: Runs the Playwright `LiveAnnouncerProvider` accessibility flow tests (`contrast` job in CI).
 - `npm run build:extension`: Rebuilds `extension/assets/` when frontend sources change so the extension drift check in CI passes.
 
 ### Server (`server/`)
