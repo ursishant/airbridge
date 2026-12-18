@@ -151,6 +151,10 @@ function isClientPermittedForFile(req, stateStore, fileKey, hasActiveDownloadGra
     if (!clientDevId || !targetInfo.recipientIds.includes(clientDevId)) {
       return { permitted: false, reason: 'This file is targeted to specific recipients only' };
     }
+    const remoteIp = getNormalizedRemoteAddress(req);
+    if (remoteIp && isDeviceIdBoundToOtherIp(clientDevId, remoteIp)) {
+      return { permitted: false, reason: 'Device ID is bound to another IP address' };
+    }
   }
 
   if (targetInfo.maxDownloads && targetInfo.downloadCount >= targetInfo.maxDownloads) {

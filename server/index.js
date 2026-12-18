@@ -18,7 +18,7 @@ const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore, detectCaseInsensitiveFilesystem } = require('./lib/stateStore');
 const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
-const { resolveUploadTarget, isSafeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
+const { resolveUploadTarget, isSafeVaultPath, canonicalizeVaultPath, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   BOOT_HOST_SECRET,
@@ -39,12 +39,15 @@ const {
   recordFailedPinAttempt,
   resetPinAttempts,
   verifyPinTimingSafe,
+  bindDeviceRegistryStateStore,
+  checkAndRecordDeviceRegistrationRate,
   isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
   isCurrentSession,
   isSessionApproved,
   isClientPermittedForFile,
+  recordSecurityEvent,
 } = require('./middleware/auth');
 const {
   ensureSelfSignedCert,
@@ -114,6 +117,16 @@ const stateStore = new StateStore({
   caseInsensitive: isUploadsCaseInsensitive,
 });
 setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
+bindDeviceRegistryStateStore(stateStore);
+
+setInterval(() => {
+  if (typeof stateStore.pruneExpiredTargetedFiles === 'function') {
+    const pruned = stateStore.pruneExpiredTargetedFiles();
+    if (pruned > 0) {
+      stateStore.save();
+    }
+  }
+}, 5 * 60 * 1000).unref?.();
 
 // Start startup + periodic 15-min chunk reaper (cleans abandoned chunks older than 2 hours)
 startChunkReaper(CHUNKS_TEMP_DIR);
@@ -137,7 +150,9 @@ function getNetworkIps() {
 
   for (const name of Object.keys(interfaces)) {
     const lowerName = name.toLowerCase();
-    const isVirtual = /vethernet|virtual|vmnet|wsl|tailscale|zerotier|docker|loopback|tap|tun|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
+    const isVpn = /(^utun\d*$|^tun\d*$|^tap\d*$|^wg\d*$|tailscale|zerotier|wireguard|openvpn|nordlynx|mullvad|cloudflare|anyconnect|cisco|vpn|^ppp\d*$)/i.test(lowerName);
+    const isVirtual = isVpn
+      || /vethernet|virtual|vmnet|wsl|docker|loopback|awdl|llw|anpi|^gif|^stf/i.test(lowerName)
       || (lowerName.startsWith('bridge') && lowerName !== 'bridge100');
 
     for (const iface of interfaces[name]) {
@@ -167,6 +182,7 @@ function getNetworkIps() {
         isEthernet,
         isHotspot,
         isVirtual,
+        isVpn,
         score,
       });
     }
@@ -343,7 +359,13 @@ const storage = multer.diskStorage({
         finalName = `${base}_${Date.now()}${ext}`;
       }
     } else if (fs.existsSync(destPath)) {
-      const relFromUploads = path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
+      const canonical = canonicalizeVaultPath(UPLOADS_DIR, destPath);
+      if (!canonical.ok) {
+        const err = new Error('Access denied: symbolic links are not allowed');
+        err.status = 403;
+        return cb(err);
+      }
+      const relFromUploads = canonical.relFromUploads || path.relative(UPLOADS_DIR, destPath).replace(/\\/g, '/');
       const access = isClientPermittedForFile(req, stateStore, relFromUploads);
       if (!access.permitted) {
         const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
@@ -732,6 +754,20 @@ function handleUpgradeRequest(req, socket, head) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
+  }
+
+  if (!authInfo.isHost) {
+    const regRate = checkAndRecordDeviceRegistrationRate(authInfo.remoteIp, authInfo.verifiedDeviceId);
+    if (!regRate.allowed) {
+      recordSecurityEvent('ws_device_reg_rate_limited', {
+        ip: authInfo.remoteIp,
+        detail: `Rate-limited new WebSocket deviceId registrations from ${authInfo.remoteIp}`,
+      });
+      const retryAfter = Number.isInteger(regRate.retryAfterSeconds) ? regRate.retryAfterSeconds : 60;
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${retryAfter}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
   }
 
   if (!authInfo.isHost && !authInfo.verifiedDeviceId) {
@@ -1263,6 +1299,7 @@ const requireOfficeAuth = createRequireOfficeAuth(() => stateStore.getState());
 app.use('/api', createInfoRouter({
   getNetworkIps,
   PORT,
+  getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
   getSanitizedHostname,
@@ -1271,6 +1308,8 @@ app.use('/api', createInfoRouter({
   isLinux,
   getSanitizedDownloadsDir,
   getUniqueDevices,
+  getWsClientCount: () => wss.clients.size,
+  maxWsClients: MAX_WS_CLIENTS,
   stateStore,
   getHostBattery,
 }));
