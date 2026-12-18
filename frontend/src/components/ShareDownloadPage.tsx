@@ -9,6 +9,7 @@ import {
   FolderArchive,
   FileText,
   Sparkles,
+  RefreshCw,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { AirBridgeEmblem } from './AirBridgeLogo';
@@ -33,8 +34,8 @@ interface ShareDownloadPageProps {
   token: string;
 }
 
-function formatExpiryRemaining(expiresAt: number): string {
-  const diffMs = expiresAt - Date.now();
+function formatExpiryRemaining(expiresAt: number, now: number): string {
+  const diffMs = expiresAt - now;
   if (diffMs <= 0) return 'Expired';
   const totalMinutes = Math.ceil(diffMs / 60000);
   if (totalMinutes < 60) {
@@ -54,6 +55,10 @@ function getFileExtensionLabel(name: string, isDirectory: boolean): string {
   return 'FILE';
 }
 
+function stripTrailingPeriods(message: string): string {
+  return message.trim().replace(/\.+$/, '');
+}
+
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
@@ -61,19 +66,29 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorState, setErrorState] = useState<{ status: ShareErrorStatus; message: string } | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
 
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
   const [pinError, setPinError] = useState('');
   const [accessToken, setAccessToken] = useState('');
   const [verified, setVerified] = useState(false);
+  const [checkingDownload, setCheckingDownload] = useState(false);
   const [downloadStarted, setDownloadStarted] = useState(false);
 
   const [prevToken, setPrevToken] = useState(token);
   if (token !== prevToken) {
     setPrevToken(token);
+    setMeta(null);
     setLoading(true);
     setErrorState(null);
+    setPinInput('');
+    setPinError('');
+    setAccessToken('');
+    setVerified(false);
+    setCheckingDownload(false);
+    setDownloadStarted(false);
   }
 
   useEffect(() => {
@@ -99,14 +114,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         const data = (await res.json()) as ShareMeta;
         if (!cancelled) {
           setMeta(data);
+          setNow(Date.now());
           setVerified(Boolean(data.verified || !data.requirePin));
+          setErrorState(null);
         }
       })
       .catch((err) => {
         if (cancelled || err?.name === 'AbortError') return;
         setErrorState({
           status: 'error',
-          message: 'Could not reach the AirBridge host on this network.',
+          message: 'Could not reach the AirBridge host on this network',
         });
       })
       .finally(() => {
@@ -116,7 +133,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       controller.abort();
     };
-  }, [token]);
+  }, [token, retryCount]);
+
+  useEffect(() => {
+    if (!meta) return;
+    const intervalId = window.setInterval(() => {
+      setNow(Date.now());
+    }, 30_000);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [meta]);
+
+  const handleRetryLoad = () => {
+    setLoading(true);
+    setErrorState(null);
+    setRetryCount((c) => c + 1);
+  };
 
   const handleVerifyPin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,15 +212,67 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     return base;
   };
 
-  const handleDownload = () => {
-    if (!meta) return;
-    setDownloadStarted(true);
-    const linkEl = document.createElement('a');
-    linkEl.href = buildDownloadUrl();
-    linkEl.download = meta.isDirectory ? `${meta.name}.zip` : meta.name;
-    document.body.appendChild(linkEl);
-    linkEl.click();
-    linkEl.remove();
+  const handleDownload = async () => {
+    if (!meta || checkingDownload || (meta.singleUse && downloadStarted)) return;
+
+    setCheckingDownload(true);
+    try {
+      const metaBase = serverUrl(`/api/share/${encodeURIComponent(token)}/meta`);
+      const metaUrl = accessToken
+        ? `${metaBase}?access=${encodeURIComponent(accessToken)}`
+        : metaBase;
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (accessToken) {
+        headers['x-airbridge-share-access'] = accessToken;
+      }
+
+      const res = await fetch(metaUrl, { headers });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          setVerified(false);
+          setAccessToken('');
+          setPinError(errBody.error || 'Please enter the 4-digit PIN to unlock this download.');
+          return;
+        }
+        const status =
+          (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired');
+        setMeta(null);
+        setErrorState({
+          status,
+          message:
+            errBody.error ||
+            (res.status === 404 ? 'Share link not found' : 'This share link is no longer active'),
+        });
+        return;
+      }
+
+      const freshMeta = (await res.json()) as ShareMeta;
+      setMeta(freshMeta);
+      setNow(Date.now());
+
+      if (freshMeta.requirePin && !freshMeta.verified) {
+        setVerified(false);
+        setAccessToken('');
+        setPinError('PIN session expired. Enter the 4-digit PIN to unlock this download.');
+        return;
+      }
+
+      setDownloadStarted(true);
+      const linkEl = document.createElement('a');
+      linkEl.href = buildDownloadUrl();
+      linkEl.download = freshMeta.isDirectory ? `${freshMeta.name}.zip` : freshMeta.name;
+      document.body.appendChild(linkEl);
+      linkEl.click();
+      linkEl.remove();
+    } catch {
+      setErrorState({
+        status: 'error',
+        message: 'Could not reach the AirBridge host on this network',
+      });
+    } finally {
+      setCheckingDownload(false);
+    }
   };
 
   const getErrorHeading = (status: ShareErrorStatus) => {
@@ -206,6 +291,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         return 'Unable to load share link';
     }
   };
+
+  const isSingleUseConsumed = Boolean(meta?.singleUse && downloadStarted);
 
   return (
     <div
@@ -226,7 +313,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             color: 'var(--text-secondary)',
           }}
         >
-          Scoped Share
+          Shared Link
         </span>
       </div>
 
@@ -257,8 +344,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               {getErrorHeading(errorState.status)}
             </h1>
             <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>
-              {errorState.message}. Ask the sender to generate a new share link if you still need this item.
+              {errorState.status === 'error'
+                ? `${stripTrailingPeriods(errorState.message)}.`
+                : `${stripTrailingPeriods(errorState.message)}. Ask the sender to generate a new share link if you still need this item.`}
             </p>
+            {errorState.status === 'error' && (
+              <button
+                type="button"
+                onClick={handleRetryLoad}
+                className="ab-btn ab-btn-primary mt-2 h-9 px-4 text-xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
           </div>
         ) : meta ? (
           <>
@@ -301,7 +400,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   }}
                 >
                   <Clock className="w-3 h-3" />
-                  <span>{formatExpiryRemaining(meta.expiresAt)}</span>
+                  <span>{formatExpiryRemaining(meta.expiresAt, now)}</span>
                 </span>
 
                 {meta.singleUse && (
@@ -367,11 +466,26 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 <div className="flex flex-col gap-3">
                   <button
                     type="button"
-                    onClick={handleDownload}
+                    disabled={checkingDownload || isSingleUseConsumed}
+                    onClick={() => void handleDownload()}
                     className="ab-btn ab-btn-primary w-full h-11 text-sm"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>{meta.isDirectory ? 'Download ZIP' : 'Download'}</span>
+                    {checkingDownload ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Checking link…</span>
+                      </>
+                    ) : isSingleUseConsumed ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Download started</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4" />
+                        <span>{meta.isDirectory ? 'Download ZIP' : 'Download'}</span>
+                      </>
+                    )}
                   </button>
 
                   {downloadStarted && (
@@ -395,7 +509,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       </main>
 
       <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-        Direct LAN transfer · Access scoped strictly to this shared item
+        Direct local transfer · Only this shared item is accessible
       </p>
     </div>
   );
