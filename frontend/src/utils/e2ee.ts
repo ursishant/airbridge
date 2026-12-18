@@ -3,6 +3,35 @@ const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const HEADER_BYTES = ABENC_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
 const PBKDF2_ITERATIONS = 310000;
+export const E2EE_UPLOAD_CONCURRENCY = 2;
+
+export async function mapWithConcurrencyLimit<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  const runWorker = async () => {
+    while (!failed) {
+      const currentIndex = nextIndex++;
+      if (currentIndex >= items.length) return;
+      try {
+        results[currentIndex] = await mapper(items[currentIndex], currentIndex);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
 
 export function isWebCryptoAvailable(): boolean {
   return Boolean(
@@ -47,6 +76,19 @@ async function deriveAesGcmKey(
   );
 }
 
+async function buildPlaintextFrame(
+  file: File,
+  metaBytes: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const fileBytes = new Uint8Array(await file.arrayBuffer());
+  const plaintextFrame = new Uint8Array(4 + metaBytes.length + fileBytes.length);
+  const view = new DataView(plaintextFrame.buffer);
+  view.setUint32(0, metaBytes.length, false);
+  plaintextFrame.set(metaBytes, 4);
+  plaintextFrame.set(fileBytes, 4 + metaBytes.length);
+  return plaintextFrame;
+}
+
 /**
  * Encrypts a File locally in the browser using PBKDF2-SHA256 + AES-256-GCM.
  * Original filename and MIME type are packed inside the authenticated ciphertext
@@ -74,13 +116,7 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
       mimeType: file.type || 'application/octet-stream',
     })
   );
-  const fileBytes = new Uint8Array(await file.arrayBuffer());
-
-  const plaintextFrame = new Uint8Array(4 + metaBytes.length + fileBytes.length);
-  const view = new DataView(plaintextFrame.buffer);
-  view.setUint32(0, metaBytes.length, false);
-  plaintextFrame.set(metaBytes, 4);
-  plaintextFrame.set(fileBytes, 4 + metaBytes.length);
+  const plaintextFrame = await buildPlaintextFrame(file, metaBytes);
 
   const key = await deriveAesGcmKey(cleanPass, salt, ['encrypt']);
   const ciphertext = await crypto.subtle.encrypt(
@@ -94,15 +130,11 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
     plaintextFrame
   );
 
-  const output = new Uint8Array(HEADER_BYTES + ciphertext.byteLength);
-  output.set(header, 0);
-  output.set(new Uint8Array(ciphertext), HEADER_BYTES);
-
   const encryptedName = isEncryptedPayloadFilename(file.name)
     ? file.name
     : `${file.name || 'file'}.abenc`;
 
-  return new File([output], encryptedName, {
+  return new File([header, ciphertext], encryptedName, {
     type: 'application/octet-stream',
     lastModified: Date.now(),
   });
@@ -111,7 +143,7 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
 export interface DecryptedPayload {
   name: string;
   mimeType: string;
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
 }
 
 /**
@@ -140,10 +172,10 @@ export async function decryptBufferAesGcm(
     }
   }
 
-  const header = raw.slice(0, HEADER_BYTES);
-  const salt = raw.slice(ABENC_MAGIC.length, ABENC_MAGIC.length + SALT_BYTES);
-  const iv = raw.slice(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
-  const ciphertext = raw.slice(HEADER_BYTES);
+  const header = raw.subarray(0, HEADER_BYTES);
+  const salt = raw.subarray(ABENC_MAGIC.length, ABENC_MAGIC.length + SALT_BYTES);
+  const iv = raw.subarray(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
+  const ciphertext = raw.subarray(HEADER_BYTES);
 
   let decrypted: ArrayBuffer;
   try {
@@ -151,12 +183,12 @@ export async function decryptBufferAesGcm(
     decrypted = await crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
-        iv,
-        additionalData: header,
+        iv: iv as BufferSource,
+        additionalData: header as BufferSource,
         tagLength: 128,
       },
       key,
-      ciphertext
+      ciphertext as BufferSource
     );
   } catch {
     throw new Error('Incorrect passphrase or tampered encrypted file');
@@ -175,7 +207,7 @@ export async function decryptBufferAesGcm(
   let parsedName = fallbackName.replace(/\.abenc$/i, '') || 'decrypted-file';
   let parsedMime = 'application/octet-stream';
   try {
-    const metaStr = new TextDecoder().decode(plainBytes.slice(4, 4 + metaLen));
+    const metaStr = new TextDecoder().decode(plainBytes.subarray(4, 4 + metaLen));
     const meta = JSON.parse(metaStr);
     if (typeof meta?.name === 'string' && meta.name.trim()) {
       parsedName = meta.name.trim();
@@ -190,6 +222,6 @@ export async function decryptBufferAesGcm(
   return {
     name: parsedName,
     mimeType: parsedMime,
-    bytes: plainBytes.slice(4 + metaLen),
+    bytes: plainBytes.subarray(4 + metaLen),
   };
 }

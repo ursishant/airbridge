@@ -46,7 +46,13 @@ import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from 
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import { TransferTray } from './components/TransferTray';
-import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
+import {
+  E2EE_UPLOAD_CONCURRENCY,
+  encryptFileAesGcm,
+  isEncryptedPayloadFilename,
+  isWebCryptoAvailable,
+  mapWithConcurrencyLimit,
+} from './utils/e2ee';
 import {
   consumeStagedShares,
   formatSharedText,
@@ -537,8 +543,10 @@ const RoomDashboardApp: React.FC = () => {
       }
       try {
         showToast(`Encrypting ${files.length} item${files.length === 1 ? '' : 's'} with AES-256-GCM...`, 'info');
-        uploadBatch = await Promise.all(
-          files.map(async (item) => {
+        uploadBatch = await mapWithConcurrencyLimit(
+          files,
+          E2EE_UPLOAD_CONCURRENCY,
+          async (item) => {
             if (isEncryptedPayloadFilename(item.file.name)) return item;
             const encryptedFile = await encryptFileAesGcm(item.file, encryptPassphrase);
             const nextRel = item.relativePath
@@ -548,7 +556,7 @@ const RoomDashboardApp: React.FC = () => {
               file: encryptedFile,
               relativePath: nextRel,
             };
-          })
+          }
         );
       } catch (encErr: any) {
         showToast(encErr?.message || 'Client-side encryption failed', 'error');
