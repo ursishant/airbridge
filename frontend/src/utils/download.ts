@@ -158,7 +158,9 @@ function getMimeTypeForFilename(filename: string): string {
 
 function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): number {
   if (mobileMode) {
-    if (fileSize >= 32 * 1024 * 1024) return 4 * 1024 * 1024; // 4MB slices avoid mobile RAM/GC thrash
+    if (fileSize >= 512 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices (64 reqs for 1GB)
+    if (fileSize >= 128 * 1024 * 1024) return 8 * 1024 * 1024;  // 8MB slices cut HTTP overhead
+    if (fileSize >= 32 * 1024 * 1024) return 4 * 1024 * 1024;   // 4MB slices avoid mobile RAM/GC thrash
     return 2 * 1024 * 1024; // 2MB slices
   }
   if (fileSize >= 2 * 1024 * 1024 * 1024) return 64 * 1024 * 1024; // 64MB slices for multi-GB transfers
@@ -169,14 +171,17 @@ function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): n
 }
 
 const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Desktop
-const SHARED_TRANSFER_SOCKETS = isMobile ? 3 : 4; // Keep >= 2 sockets free for API calls (listing, deletion, abort)
+const SHARED_TRANSFER_SOCKETS = isMobile ? 4 : 6; // Full HTTP parallel socket utilization on mobile (4) and desktop (6)
 const MAX_QUEUED_DISK_WRITES = 3; // Bound queued SSD write slices across a transfer
 const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radios and RAM
-const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;   // 2MB threshold for mobile range fallback/turbo
-const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;     // 128MB cap prevents mobile WebKit/Chrome OOM
-const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;  // 4MB threshold for desktop LAN acceleration
-const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;     // 64MB threshold for direct disk write when available
-const DESKTOP_MAX_BLOB_SIZE = 768 * 1024 * 1024;    // 768MB incremental Blob cap when save picker unavailable
+const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;     // 2MB threshold for mobile range fallback/turbo
+const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;       // 128MB cap prevents mobile WebKit/Chrome OOM
+const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;    // 4MB threshold for desktop LAN acceleration
+const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;       // 64MB threshold for direct disk write when available
+const DIRECT_FOLDER_PARALLEL_MIN_SIZE = 32 * 1024 * 1024; // Use single GET when folder workers already saturate sockets
+const DESKTOP_MAX_BLOB_SIZE = 1280 * 1024 * 1024;     // 1.25 GiB Blob cap so 1GB HTTP transfers run 6x parallel
+const SW_STREAM_REGISTER_TIMEOUT_MS = 500;
+const SW_STREAM_START_TIMEOUT_MS = 6000;
 
 function toCompressedRangeUrl(url: string): string {
   const isArchive = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
@@ -461,7 +466,8 @@ async function runParallelRangeDownloads(
   ) => Promise<void> | void,
   onProgress?: (info: DownloadProgressInfo) => void,
   transferSemaphore?: AsyncSemaphore,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeRangeFetch?: (range: DownloadRange) => Promise<void> | void
 ): Promise<void> {
   if (signal?.aborted) throw createAbortError();
 
@@ -485,6 +491,9 @@ async function runParallelRangeDownloads(
       const range = ranges[idx];
       let acquired = false;
       try {
+        if (beforeRangeFetch) {
+          await beforeRangeFetch(range);
+        }
         if (transferSemaphore) {
           await transferSemaphore.acquire(signal);
           acquired = true;
@@ -728,7 +737,7 @@ async function downloadFolderDirect(
           segments.length > 0 ? await getOrCreateSubdir(targetRoot, segments, dirCache) : targetRoot;
         const fileHandle = await parentDir.getFileHandle(fileName, { create: true });
 
-        if (entry.size >= 16 * 1024 * 1024) {
+        if (entry.size >= DIRECT_FOLDER_PARALLEL_MIN_SIZE) {
           await downloadParallelToDisk(
             serverUrl(entry.url),
             fileHandle,
@@ -745,7 +754,9 @@ async function downloadFolderDirect(
           const writable = await fileHandle.createWritable();
           try {
             if (entry.size > 0) {
+              let transferHeld = false;
               await transferSemaphore.acquire(signal);
+              transferHeld = true;
               try {
                 const resp = await fetch(serverUrl(entry.url), { headers: authHeaders, signal });
                 if (!resp.ok) {
@@ -757,20 +768,26 @@ async function downloadFolderDirect(
                   }
                   throw new Error(`Failed to fetch ${entry.relativePath}`);
                 }
-                if (resp.body && typeof resp.body.pipeTo === 'function') {
-                  await resp.body.pipeTo(writable, signal ? { signal } : undefined);
+                if (entry.size > 4 * 1024 * 1024 && resp.body && typeof resp.body.pipeTo === 'function') {
+                  // Keep writable open across pipeTo so socket permits release before atomic swap-file close() flush
+                  await resp.body.pipeTo(
+                    writable,
+                    signal ? { signal, preventClose: true } : { preventClose: true }
+                  );
                 } else {
                   const buf = await resp.arrayBuffer();
                   if (signal?.aborted) throw createAbortError();
+                  transferSemaphore.release();
+                  transferHeld = false;
                   await writable.write(buf);
-                  await writable.close();
                 }
               } finally {
-                transferSemaphore.release();
+                if (transferHeld) {
+                  transferSemaphore.release();
+                }
               }
-            } else {
-              await writable.close();
             }
+            await writable.close();
           } catch (err) {
             try { await writable.abort?.(); } catch {}
             throw err;
@@ -785,7 +802,7 @@ async function downloadFolderDirect(
   };
 
   try {
-    const workers = Math.min(MAX_PARALLEL_RANGES, manifest.files.length);
+    const workers = Math.min(MAX_PARALLEL_RANGES + 2, manifest.files.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
     if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
     if (onProgress) onProgress({ percent: 100 });
@@ -834,6 +851,258 @@ async function downloadFileParallel(
 
   if (onProgress) onProgress({ percent: 100 });
   return { blobUrl, mimeType };
+}
+
+export function supportsServiceWorkerStream(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return Boolean(
+    'serviceWorker' in navigator &&
+    navigator.serviceWorker?.controller &&
+    typeof MessageChannel !== 'undefined' &&
+    typeof ReadableStream !== 'undefined'
+  );
+}
+
+function generateStreamId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return `sw_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Streams 4x-6x parallel HTTP Range fetches through the local Service Worker directly
+ * into the OS Downloads manager so multi-GB downloads bypass JS Blob RAM caps offline.
+ */
+export async function downloadParallelViaServiceWorker(
+  url: string,
+  filename: string,
+  fileSize: number,
+  onProgress?: (info: DownloadProgressInfo) => void,
+  signal?: AbortSignal,
+  socketSemaphore?: AsyncSemaphore
+): Promise<{ ok: boolean; mimeType?: string }> {
+  if (signal?.aborted) throw createAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false };
+  }
+
+  const streamId = generateStreamId();
+  const mimeType = getMimeTypeForFilename(filename);
+  const channel = new MessageChannel();
+  const port = channel.port1;
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const combinedSignal = internalAbort.signal;
+  const maxReorderWindow = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES + 2;
+
+  let swStarted = false;
+  let swCancelled = false;
+  let swCredits = 0;
+  let nextFlushIdx = 0;
+  const completedSlices = new Map<number, ArrayBuffer>();
+  const waiters: Array<() => void> = [];
+
+  const notifyWaiters = () => {
+    while (waiters.length > 0) {
+      const wake = waiters.shift();
+      wake?.();
+    }
+  };
+
+  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    if (combinedSignal.aborted) return Promise.reject(createAbortError());
+    return new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        combinedSignal.removeEventListener('abort', onAbort);
+        const idx = waiters.indexOf(check);
+        if (idx !== -1) waiters.splice(idx, 1);
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(createAbortError());
+      };
+      const check = () => {
+        if (predicate()) {
+          cleanup();
+          resolve();
+        }
+      };
+      if (timeoutMs) {
+        timer = setTimeout(() => {
+          cleanup();
+          reject(new Error('Service worker download stream timed out'));
+        }, timeoutMs);
+      }
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      waiters.push(check);
+    });
+  };
+
+  let readyReceived = false;
+  let swDone = false;
+  let activeFlush: Promise<void> | null = null;
+  let activeFlushToken = 0;
+  let cleanupStreamFrame: (() => void) | null = null;
+
+  const flushContiguous = async (): Promise<void> => {
+    while (activeFlush) {
+      await activeFlush;
+    }
+    if (!completedSlices.has(nextFlushIdx) || combinedSignal.aborted) return;
+    const myToken = ++activeFlushToken;
+    activeFlush = (async () => {
+      try {
+        while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
+          await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+          if (combinedSignal.aborted) break;
+          const buf = completedSlices.get(nextFlushIdx)!;
+          completedSlices.delete(nextFlushIdx);
+          swCredits--;
+          nextFlushIdx++;
+          port.postMessage({ type: 'chunk', data: buf }, [buf]);
+          notifyWaiters();
+        }
+      } finally {
+        if (activeFlushToken === myToken) activeFlush = null;
+      }
+    })();
+    await activeFlush;
+  };
+
+  port.onmessage = (msgEvent) => {
+    const msg = msgEvent.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ready') {
+      readyReceived = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'start') {
+      swStarted = true;
+      swCredits += 2;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'pull') {
+      swCredits = Math.min(2, swCredits + 1);
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'done') {
+      swDone = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'cancel') {
+      swCancelled = true;
+      internalAbort.abort();
+      notifyWaiters();
+    }
+  };
+
+  try {
+    controller.postMessage(
+      {
+        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
+        id: streamId,
+        filename,
+        size: fileSize,
+        mimeType,
+      },
+      [channel.port2]
+    );
+
+    try {
+      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
+    } catch {
+      return { ok: false };
+    }
+
+    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
+    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
+
+    await runParallelRangeDownloads(
+      url,
+      fileSize,
+      async (range, parts, totalLength) => {
+        const buf = concatUint8Arrays(parts, totalLength);
+        completedSlices.set(range.index, buf);
+        await flushContiguous();
+      },
+      onProgress,
+      socketSemaphore,
+      combinedSignal,
+      (range) => waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
+    );
+
+    while (!combinedSignal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
+      await flushContiguous();
+    }
+    if (combinedSignal.aborted) throw createAbortError();
+    port.postMessage({ type: 'end' });
+    await waitUntil(() => swDone, 3000).catch(() => {});
+    if (onProgress) onProgress({ percent: 100 });
+    return { ok: true, mimeType };
+  } catch (err) {
+    if (swCancelled || signal?.aborted || isAbortError(err)) {
+      throw createAbortError();
+    }
+    if (swStarted) {
+      try {
+        port.postMessage({ type: 'error', message: err instanceof Error ? err.message : 'Download failed' });
+      } catch {}
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    completedSlices.clear();
+    try { cleanupStreamFrame?.(); } catch {}
+    try { port.onmessage = null; } catch {}
+    try { port.close(); } catch {}
+  }
+}
+
+/**
+ * Navigates a hidden same-origin iframe (never `<a download>`, which Chromium
+ * routes past Service Worker `fetch` interception) so the Service Worker responds
+ * with `Content-Disposition: attachment` directly into the OS Download Manager.
+ */
+function triggerServiceWorkerDownload(swUrl: string): () => void {
+  const iframe = document.createElement('iframe');
+  if (iframe.style) {
+    iframe.style.display = 'none';
+  }
+  if (typeof iframe.setAttribute === 'function') {
+    iframe.setAttribute('aria-hidden', 'true');
+  }
+  iframe.tabIndex = -1;
+  iframe.src = swUrl;
+  document.body.appendChild(iframe);
+  let cleaned = false;
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      iframe.src = 'about:blank';
+    } catch {}
+    try {
+      if (typeof iframe.remove === 'function') {
+        iframe.remove();
+      } else {
+        document.body.removeChild(iframe);
+      }
+    } catch {}
+  };
 }
 
 function triggerNativeDownload(
@@ -931,11 +1200,15 @@ export async function downloadFileSafely(
   // Fast synchronous mobile path: over HTTP (and always on iOS), invoke OS download manager immediately
   // inside the user tap gesture so downloads show native progress notifications and save straight to Downloads.
   const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const canSwStream = supportsServiceWorkerStream();
   const wantsMobileParallel =
     isMobile &&
     !isIos &&
     (Boolean(options?.mobileTurboParallel) || isHttpsPage) &&
-    (!fileSize || (fileSize >= MOBILE_PARALLEL_MIN_SIZE && fileSize <= MOBILE_MAX_BLOB_SIZE));
+    (
+      !fileSize ||
+      (fileSize >= MOBILE_PARALLEL_MIN_SIZE && (canSwStream || fileSize <= MOBILE_MAX_BLOB_SIZE))
+    );
 
   if (isMobile && !wantsMobileParallel) {
     const saveHint = getMobileSaveHint();
@@ -1022,47 +1295,83 @@ export async function downloadFileSafely(
   const supportsParallel = isSingleFileUrl || (isArchiveUrl && archiveRangeReady);
 
   if (isMobile) {
-    if (
-      rangedTargetSize &&
-      rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE &&
-      rangedTargetSize <= MOBILE_MAX_BLOB_SIZE &&
-      supportsParallel
-    ) {
-      try {
-        const result = await withTransferGuard(() =>
-          downloadFileParallel(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
-        );
-        if (result) {
-          const saveHint = getMobileSaveHint();
-          const stats = reportDone('parallel', {
-            blobUrl: result.blobUrl,
-            mimeType: result.mimeType,
-            saveHint,
-          });
-          return {
-            ok: true,
-            status: 'saved',
-            mode: 'parallel',
-            durationMs: stats.durationMs,
-            avgSpeedMBs: stats.avgSpeedMBs,
-            blobUrl: result.blobUrl,
-            mimeType: result.mimeType,
-            saveHint,
-          };
+    if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
+      if (canSwStream) {
+        try {
+          const swResult = await withTransferGuard(() =>
+            downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+          );
+          if (swResult.ok) {
+            const saveHint = getMobileSaveHint();
+            const stats = reportDone('parallel', {
+              mimeType: swResult.mimeType,
+              saveHint,
+              totalBytes: rangedTargetSize,
+            });
+            return {
+              ok: true,
+              status: 'saved',
+              mode: 'parallel',
+              durationMs: stats.durationMs,
+              avgSpeedMBs: stats.avgSpeedMBs,
+              mimeType: swResult.mimeType,
+              saveHint,
+            };
+          }
+        } catch (mobileSwErr) {
+          if (isAbortError(mobileSwErr) || signal?.aborted) {
+            return { ok: false, status: 'cancelled' };
+          }
+          if (mobileSwErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileSwErr.status)) {
+            return {
+              ok: false,
+              status: 'failed',
+              httpStatus: mobileSwErr.status,
+              error: mobileSwErr.message,
+            };
+          }
+          console.warn('Mobile SW stream download failed, falling back:', mobileSwErr);
         }
-      } catch (mobileParallelErr) {
-        if (isAbortError(mobileParallelErr) || signal?.aborted) {
-          return { ok: false, status: 'cancelled' };
+      }
+
+      if (rangedTargetSize <= MOBILE_MAX_BLOB_SIZE) {
+        try {
+          const result = await withTransferGuard(() =>
+            downloadFileParallel(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+          );
+          if (result) {
+            const saveHint = getMobileSaveHint();
+            const stats = reportDone('parallel', {
+              blobUrl: result.blobUrl,
+              mimeType: result.mimeType,
+              saveHint,
+              totalBytes: rangedTargetSize,
+            });
+            return {
+              ok: true,
+              status: 'saved',
+              mode: 'parallel',
+              durationMs: stats.durationMs,
+              avgSpeedMBs: stats.avgSpeedMBs,
+              blobUrl: result.blobUrl,
+              mimeType: result.mimeType,
+              saveHint,
+            };
+          }
+        } catch (mobileParallelErr) {
+          if (isAbortError(mobileParallelErr) || signal?.aborted) {
+            return { ok: false, status: 'cancelled' };
+          }
+          if (mobileParallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileParallelErr.status)) {
+            return {
+              ok: false,
+              status: 'failed',
+              httpStatus: mobileParallelErr.status,
+              error: mobileParallelErr.message,
+            };
+          }
+          console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
         }
-        if (mobileParallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileParallelErr.status)) {
-          return {
-            ok: false,
-            status: 'failed',
-            httpStatus: mobileParallelErr.status,
-            error: mobileParallelErr.message,
-          };
-        }
-        console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
       }
     }
     if (signal?.aborted) {
@@ -1100,7 +1409,7 @@ export async function downloadFileSafely(
       );
       if (ok) {
         const saveHint = 'Selected file location on disk';
-        const stats = reportDone('disk', { saveHint });
+        const stats = reportDone('disk', { saveHint, totalBytes: rangedTargetSize });
         return {
           ok: true,
           status: 'saved',
@@ -1123,6 +1432,50 @@ export async function downloadFileSafely(
         };
       }
       console.warn('Parallel disk write failed, falling back:', pickerErr);
+    }
+  }
+
+  // Tier 2a (Desktop >= 64MB without save picker, e.g. Safari/Firefox/Auto-Save): stream 6x ranges via SW
+  if (
+    canSwStream &&
+    rangedTargetSize &&
+    rangedTargetSize >= DESKTOP_DISK_MIN_SIZE &&
+    supportsParallel
+  ) {
+    try {
+      const swResult = await withTransferGuard(() =>
+        downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+      );
+      if (swResult.ok) {
+        const saveHint = 'Downloads folder';
+        const stats = reportDone('parallel', {
+          mimeType: swResult.mimeType,
+          saveHint,
+          totalBytes: rangedTargetSize,
+        });
+        return {
+          ok: true,
+          status: 'saved',
+          mode: 'parallel',
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          mimeType: swResult.mimeType,
+          saveHint,
+        };
+      }
+    } catch (swErr) {
+      if (isAbortError(swErr) || signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
+      if (swErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(swErr.status)) {
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: swErr.status,
+          error: swErr.message,
+        };
+      }
+      console.warn('Desktop SW parallel stream failed, falling back:', swErr);
     }
   }
 
@@ -1219,74 +1572,76 @@ export async function downloadBatchZipSafely(
   }
 
   const startedAt = performance.now();
-  try {
-    const res = await fetch(serverUrl('/api/download-batch-zip'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        paths: cleanPaths,
-        filename,
-      }),
-      signal,
-    });
+  return withTransferGuard(async () => {
+    try {
+      const res = await fetch(serverUrl('/api/download-batch-zip'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          paths: cleanPaths,
+          filename,
+        }),
+        signal,
+      });
 
-    if (!res.ok) {
-      let detail = '';
-      try {
-        const data = await res.json();
-        if (data && typeof data.error === 'string') detail = data.error;
-      } catch {}
+      if (!res.ok) {
+        let detail = '';
+        try {
+          const data = await res.json();
+          if (data && typeof data.error === 'string') detail = data.error;
+        } catch {}
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: res.status,
+          error: detail || formatHttpErrorMessage(res.status, `Batch archive download failed (${res.status})`),
+        };
+      }
+
+      const blob = await res.blob();
+      if (signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
+
+      const blobUrl = window.URL.createObjectURL(blob);
+      triggerNativeDownload(blobUrl, filename, 120000, () => {
+        try { window.URL.revokeObjectURL(blobUrl); } catch {}
+      });
+
+      const durationMs = Math.max(1, performance.now() - startedAt);
+      const bytes = blob.size || estimatedBytes || 0;
+      const avgSpeedMBs = bytes > 0
+        ? parseFloat((bytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
+        : undefined;
+      const saveHint = getMobileSaveHint();
+      onComplete?.({
+        durationMs,
+        avgSpeedMBs,
+        mode: 'parallel',
+        blobUrl,
+        mimeType: 'application/zip',
+        saveHint,
+      });
+
+      return {
+        ok: true,
+        status: 'saved',
+        mode: 'parallel',
+        durationMs,
+        avgSpeedMBs,
+        blobUrl,
+        mimeType: 'application/zip',
+        saveHint,
+      };
+    } catch (err: any) {
+      if (isAbortError(err) || signal?.aborted) {
+        return { ok: false, status: 'cancelled' };
+      }
       return {
         ok: false,
         status: 'failed',
-        httpStatus: res.status,
-        error: detail || formatHttpErrorMessage(res.status, `Batch archive download failed (${res.status})`),
+        error: err?.message || 'Batch archive download failed',
       };
     }
-
-    const blob = await res.blob();
-    if (signal?.aborted) {
-      return { ok: false, status: 'cancelled' };
-    }
-
-    const blobUrl = window.URL.createObjectURL(blob);
-    triggerNativeDownload(blobUrl, filename, 120000, () => {
-      try { window.URL.revokeObjectURL(blobUrl); } catch {}
-    });
-
-    const durationMs = Math.max(1, performance.now() - startedAt);
-    const bytes = blob.size || estimatedBytes || 0;
-    const avgSpeedMBs = bytes > 0
-      ? parseFloat((bytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
-      : undefined;
-    const saveHint = getMobileSaveHint();
-    onComplete?.({
-      durationMs,
-      avgSpeedMBs,
-      mode: 'parallel',
-      blobUrl,
-      mimeType: 'application/zip',
-      saveHint,
-    });
-
-    return {
-      ok: true,
-      status: 'saved',
-      mode: 'parallel',
-      durationMs,
-      avgSpeedMBs,
-      blobUrl,
-      mimeType: 'application/zip',
-      saveHint,
-    };
-  } catch (err: any) {
-    if (isAbortError(err) || signal?.aborted) {
-      return { ok: false, status: 'cancelled' };
-    }
-    return {
-      ok: false,
-      status: 'failed',
-      error: err?.message || 'Batch archive download failed',
-    };
-  }
+  });
 }
