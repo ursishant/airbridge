@@ -40,7 +40,7 @@ const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ defaul
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
-import { decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
+import { buildHttpsSwitchUrl, decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -70,6 +70,7 @@ interface FileTransferProps {
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
+  encryptEnabled?: boolean;
   showToast: (msg: string) => void;
   companionDeck?: React.ReactNode;
 }
@@ -90,9 +91,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onToggleAutoReceiveDrops,
   mobileTurboParallel,
   onToggleMobileTurboParallel,
+  encryptEnabled = false,
   showToast,
 }) => {
   const { enqueueDownload, getActiveDownloadForKey } = useTransferManager();
+  const webCryptoReady = isWebCryptoAvailable();
+  const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
@@ -352,7 +356,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     e.preventDefault();
     if (!decryptTarget) return;
     if (!isWebCryptoAvailable()) {
-      setDecryptError('Browser Web Crypto requires HTTPS or localhost. Open via HTTPS (PWA) to decrypt.');
+      setDecryptError('Decrypting private files requires HTTPS. Switch to HTTPS first.');
       return;
     }
     if (!decryptPassphrase) {
@@ -774,7 +778,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* HTTP Speed Tip for Mobile HTTPS */}
-      {typeof window !== 'undefined' &&
+      {!encryptEnabled &&
+        typeof window !== 'undefined' &&
         window.location.protocol === 'https:' &&
         !serverInfo?.isHost &&
         serverInfo?.primaryIp &&
@@ -835,11 +840,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           id={hasFilterTabs ? vaultPanelId : undefined}
           role={hasFilterTabs ? 'tabpanel' : undefined}
           aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
-          className="rounded-2xl overflow-hidden divide-y"
+          className="rounded-2xl overflow-visible divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
@@ -851,7 +857,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             return (
               <div
                 key={file.name}
-                className="px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 transition-colors group"
+                className="px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 transition-colors group first:rounded-t-2xl last:rounded-b-2xl"
                 style={{
                   background: isSelected ? 'var(--accent-soft)' : 'var(--surface)',
                   borderColor: 'var(--border)',
@@ -871,10 +877,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                   <div
                     className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    style={{
+                      background: isEncrypted ? 'rgba(16, 185, 129, 0.1)' : 'var(--surface-alt)',
+                      border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                    }}
                   >
                     {isDirectory ? (
                       <M3FolderIcon className="w-4 h-4 text-amber-500" />
+                    ) : isEncrypted ? (
+                      <Lock className="w-4 h-4" style={{ color: 'var(--status-success-text)' }} />
                     ) : (
                       <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                     )}
@@ -897,11 +908,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     }
                     className="min-w-0 flex-1 rounded-lg"
                   >
-                    <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {file.name}
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {file.name}
+                      </span>
+                      {isEncrypted && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ab-badge-success">
+                          Encrypted
+                        </span>
+                      )}
                     </span>
                     <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      <span>{badge.label}</span>
+                      <span>{isEncrypted ? 'ENCRYPTED' : badge.label}</span>
                       <span>·</span>
                       {isDirectory ? (
                         <span className="truncate">
@@ -952,54 +970,76 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     </button>
                   )}
 
-                  {!isDirectory && isEncryptedPayloadFilename(file.name) && (
+                  {isEncrypted ? (
+                    <span className="relative inline-flex group/share">
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center opacity-40 cursor-not-allowed"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        title="Encrypted files cannot be shared via guest links. Decrypt in the room first."
+                        aria-label={`Share via Link disabled for encrypted file ${file.name}`}
+                      >
+                        <Link2 className="w-4 h-4" />
+                      </button>
+                      <span
+                        role="tooltip"
+                        className="pointer-events-none opacity-0 group-hover/share:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-max max-w-[220px] px-2.5 py-1.5 rounded-lg text-[11px] font-medium shadow-lg z-30 text-center bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      >
+                        Encrypted files cannot be shared via guest links
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShareTarget({
+                          relPath: file.name,
+                          name: file.name,
+                          size: file.size,
+                          isDirectory,
+                          fileCount: file.fileCount,
+                        })
+                      }
+                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                      style={{ color: 'var(--text-secondary)' }}
+                      title="Share via Link"
+                      aria-label={`Share ${file.name} via Link`}
+                    >
+                      <Link2 className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {isEncrypted ? (
                     <button
                       type="button"
                       onClick={() => {
                         setDecryptError('');
                         setDecryptTarget({ path: file.path, name: file.name, size: file.size });
                       }}
-                      className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Decrypt encrypted file locally in browser"
+                      className="ab-btn ab-btn-success h-8 px-2.5 sm:px-3 text-xs"
+                      title="Decrypt and save file"
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt</span>
+                      <span>Decrypt &amp; Save</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                      disabled={isThisDownloading}
+                      className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
+                    >
+                      {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>
+                        {isThisDownloading && activeDownload && activeDownload.status === 'active'
+                          ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
+                          : isThisDownloading
+                            ? 'Queued'
+                            : (isDirectory ? 'ZIP' : 'Save')}
+                      </span>
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setShareTarget({
-                        relPath: file.name,
-                        name: file.name,
-                        size: file.size,
-                        isDirectory,
-                        fileCount: file.fileCount,
-                      })
-                    }
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                    title="Share via Link"
-                    aria-label={`Share ${file.name} via Link`}
-                  >
-                    <Link2 className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                    disabled={isThisDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-2.5 sm:px-3 text-xs"
-                  >
-                    {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isThisDownloading && activeDownload && activeDownload.status === 'active'
-                        ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
-                        : isThisDownloading
-                          ? 'Queued'
-                          : (isDirectory ? 'ZIP' : 'Save')}
-                    </span>
-                  </button>
 
                   {(isMac || isWindows || serverInfo?.isWindows) && (
                     <button
@@ -1033,6 +1073,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
+            const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
             const canPreview = isPreviewableFile(file.name, isDirectory);
             const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
             const badge = getFileBadge(file.name, isDirectory);
@@ -1094,6 +1135,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   >
                     {isDirectory ? (
                       <M3FolderIcon className="w-7 h-7 text-amber-500" />
+                    ) : isEncrypted ? (
+                      <Lock className="w-7 h-7" style={{ color: 'var(--status-success-text)' }} />
                     ) : (
                       <M3DocumentIcon className="w-7 h-7" style={{ color: 'var(--accent)' }} />
                     )}
@@ -1117,11 +1160,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   </button>
 
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
-                      {file.name}
-                    </p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
+                        {file.name}
+                      </p>
+                      {isEncrypted && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ab-badge-success">
+                          Encrypted
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      {badge.label} ·{' '}
+                      {isEncrypted ? 'ENCRYPTED' : badge.label} ·{' '}
                       {isDirectory
                         ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
                         : formatByteCount(file.size)}
@@ -1148,37 +1198,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <span>Open</span>
                       </button>
                     )}
-                    <button
-                      onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
-                      disabled={isThisDownloading}
-                      className="ab-btn ab-btn-primary h-8 px-3 text-xs"
-                    >
-                      {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>
-                        {isThisDownloading && activeDownload && activeDownload.status === 'active'
-                          ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
-                          : isThisDownloading
-                            ? 'Queued'
-                            : (isDirectory ? 'ZIP' : 'Save')}
-                      </span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    {!isDirectory && isEncryptedPayloadFilename(file.name) && (
+                    {isEncrypted ? (
                       <button
                         type="button"
                         onClick={() => {
                           setDecryptError('');
                           setDecryptTarget({ path: file.path, name: file.name, size: file.size });
                         }}
-                        className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                        title="Decrypt encrypted file locally"
+                        className="ab-btn ab-btn-success h-8 px-3 text-xs"
+                        title="Decrypt and save file"
                       >
                         <Lock className="w-3.5 h-3.5" />
-                        <span>Decrypt</span>
+                        <span>Decrypt &amp; Save</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleSafeDownload(file.path, isDirectory ? `${file.name}.zip` : file.name, file.size)}
+                        disabled={isThisDownloading}
+                        className="ab-btn ab-btn-primary h-8 px-3 text-xs"
+                      >
+                        {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                        <span>
+                          {isThisDownloading && activeDownload && activeDownload.status === 'active'
+                            ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
+                            : isThisDownloading
+                              ? 'Queued'
+                              : (isDirectory ? 'ZIP' : 'Save')}
+                        </span>
                       </button>
                     )}
+                  </div>
+
+                  <div className="flex items-center gap-1">
                     {isPreviewableFile(file.name, isDirectory) && (
                       <button
                         onClick={() => setPreviewFile(file)}
@@ -1189,24 +1240,46 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         <Eye className="w-4 h-4" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareTarget({
-                          relPath: file.name,
-                          name: file.name,
-                          size: file.size,
-                          isDirectory,
-                          fileCount: file.fileCount,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${file.name} via Link`}
-                    >
-                      <Link2 className="w-4 h-4" />
-                    </button>
+                    {isEncrypted ? (
+                      <span className="relative inline-flex group/share">
+                        <button
+                          type="button"
+                          disabled
+                          aria-disabled="true"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center opacity-40 cursor-not-allowed"
+                          style={{ color: 'var(--text-tertiary)' }}
+                          title="Encrypted files cannot be shared via guest links. Decrypt in the room first."
+                          aria-label={`Share via Link disabled for encrypted file ${file.name}`}
+                        >
+                          <Link2 className="w-4 h-4" />
+                        </button>
+                        <span
+                          role="tooltip"
+                          className="pointer-events-none opacity-0 group-hover/share:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 mb-2 w-max max-w-[220px] px-2.5 py-1.5 rounded-lg text-[11px] font-medium shadow-lg z-30 text-center bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                        >
+                          Encrypted files cannot be shared via guest links
+                        </span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShareTarget({
+                            relPath: file.name,
+                            name: file.name,
+                            size: file.size,
+                            isDirectory,
+                            fileCount: file.fileCount,
+                          })
+                        }
+                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title="Share via Link"
+                        aria-label={`Share ${file.name} via Link`}
+                      >
+                        <Link2 className="w-4 h-4" />
+                      </button>
+                    )}
                     <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
@@ -1286,8 +1359,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 id="decrypt-modal-title" className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-              <Lock className="w-4 h-4 text-emerald-500" />
-              <span>Decrypt File (AES-256-GCM)</span>
+              <Lock className="w-4 h-4" style={{ color: 'var(--status-success-text)' }} />
+              <span>Decrypt &amp; Save File</span>
             </h3>
             <button
               type="button"
@@ -1308,52 +1381,101 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             {decryptTarget?.name}
           </p>
 
-          <form onSubmit={handleDecryptAndSave} className="space-y-3">
-            <div className="relative flex items-center">
-              <input
-                type={showDecryptPass ? 'text' : 'password'}
-                value={decryptPassphrase}
-                onChange={(e) => setDecryptPassphrase(e.target.value)}
-                placeholder="Enter sender passphrase"
-                autoFocus
-                className="ab-input h-9 text-xs pr-9 w-full"
-              />
-              <button
-                type="button"
-                onClick={() => setShowDecryptPass((p) => !p)}
-                className="absolute right-2.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
-              >
-                {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
-            </div>
+          {webCryptoReady ? (
+            <form onSubmit={handleDecryptAndSave} className="space-y-3">
+              <div className="relative flex items-center">
+                <input
+                  type={showDecryptPass ? 'text' : 'password'}
+                  value={decryptPassphrase}
+                  onChange={(e) => setDecryptPassphrase(e.target.value)}
+                  placeholder="Enter sender passphrase"
+                  aria-label="Decryption passphrase"
+                  autoFocus
+                  className="ab-input h-9 text-xs pr-9 w-full"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDecryptPass((p) => !p)}
+                  className="absolute right-2.5"
+                  style={{ color: 'var(--text-tertiary)' }}
+                  aria-label={showDecryptPass ? 'Hide passphrase' : 'Show passphrase'}
+                >
+                  {showDecryptPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
 
-            {decryptError && (
-              <p className="text-xs text-rose-500 font-medium">{decryptError}</p>
-            )}
+              {decryptError && (
+                <p role="alert" className="text-xs font-medium" style={{ color: 'var(--status-danger-text)' }}>
+                  {decryptError}
+                </p>
+              )}
 
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setDecryptTarget(null);
-                  setDecryptError('');
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDecryptTarget(null);
+                    setDecryptError('');
+                  }}
+                  disabled={isDecrypting}
+                  className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDecrypting || !decryptPassphrase}
+                  className="ab-btn ab-btn-success h-9 px-4 text-xs"
+                >
+                  {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                  <span>{isDecrypting ? 'Decrypting...' : 'Decrypt & Save'}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-4">
+              <div
+                role="alert"
+                className="rounded-xl p-3.5 text-xs leading-relaxed"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
                 }}
-                disabled={isDecrypting}
-                className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isDecrypting || !decryptPassphrase}
-                className="ab-btn ab-btn-success h-9 px-4 text-xs"
-              >
-                {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
-                <span>{isDecrypting ? 'Decrypting...' : 'Decrypt & Save'}</span>
-              </button>
+                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  HTTPS connection required
+                </p>
+                <p className="mt-1">
+                  {httpsSwitchUrl
+                    ? 'Decrypting private files requires a secure HTTPS connection. Switch to HTTPS to unlock and save this file.'
+                    : 'Decrypting private files requires a secure HTTPS connection. Enable HTTPS on the AirBridge host to unlock this file.'}
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDecryptTarget(null);
+                    setDecryptError('');
+                  }}
+                  className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
+                >
+                  Close
+                </button>
+                {httpsSwitchUrl && (
+                  <a
+                    href={httpsSwitchUrl}
+                    className="ab-btn ab-btn-accent h-9 px-4 text-xs"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Switch to HTTPS</span>
+                  </a>
+                )}
+              </div>
             </div>
-          </form>
+          )}
         </div>
       </AccessibleModal>
     </div>

@@ -14,6 +14,7 @@ import { useTheme } from '../hooks/useTheme';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import { isEncryptedPayloadFilename } from '../utils/e2ee';
 
 interface ShareMeta {
   name: string;
@@ -260,18 +261,22 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               {errorState.message}. Ask the sender to generate a new share link if you still need this item.
             </p>
           </div>
-        ) : meta ? (
+        ) : meta ? (() => {
+          const isEncryptedFile = !meta.isDirectory && isEncryptedPayloadFilename(meta.name);
+          return (
           <>
             <div className="px-6 pt-6 pb-5 flex flex-col items-center text-center">
               <div
                 className="w-14 h-14 rounded-2xl flex items-center justify-center mb-4"
                 style={{
-                  background: 'var(--surface-alt)',
-                  border: '1px solid var(--border)',
+                  background: isEncryptedFile ? 'rgba(16, 185, 129, 0.1)' : 'var(--surface-alt)',
+                  border: `1px solid ${isEncryptedFile ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
                 }}
               >
                 {meta.isDirectory ? (
                   <FolderArchive className="w-7 h-7 text-amber-500" />
+                ) : isEncryptedFile ? (
+                  <Lock className="w-7 h-7" style={{ color: 'var(--status-success-text)' }} />
                 ) : (
                   <FileText className="w-7 h-7" style={{ color: 'var(--accent)' }} />
                 )}
@@ -285,13 +290,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 className="text-xs font-mono tabular-nums mt-1.5"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                {getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
+                {isEncryptedFile ? 'ENCRYPTED' : getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
                 {meta.isDirectory && meta.fileCount !== null ? `${meta.fileCount} items · ` : ''}
                 {formatByteCount(meta.size)}
               </p>
 
               {/* Status Pills */}
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {isEncryptedFile && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ab-badge-success">
+                    <Lock className="w-3 h-3" />
+                    <span>Encrypted</span>
+                  </span>
+                )}
+
                 <span
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium"
                   style={{
@@ -311,6 +323,21 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   </span>
                 )}
               </div>
+
+              {isEncryptedFile && (
+                <div
+                  role="alert"
+                  className="mt-4 w-full rounded-xl p-3.5 text-left flex items-start gap-2.5 ab-badge-warning"
+                >
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="text-xs leading-relaxed">
+                    <p className="font-semibold">This file is encrypted and cannot be opened directly</p>
+                    <p className="mt-0.5">
+                      Encrypted (.abenc) files must be decrypted inside AirBridge with the sender&apos;s passphrase. Ask the sender to decrypt it in the room and share the unlocked file instead.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div
@@ -368,10 +395,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   <button
                     type="button"
                     onClick={handleDownload}
-                    className="ab-btn ab-btn-primary w-full h-11 text-sm"
+                    className={`ab-btn ${isEncryptedFile ? 'ab-btn-ghost' : 'ab-btn-primary'} w-full h-11 text-sm`}
                   >
                     <Download className="w-4 h-4" />
-                    <span>{meta.isDirectory ? 'Download ZIP' : 'Download'}</span>
+                    <span>
+                      {meta.isDirectory
+                        ? 'Download ZIP'
+                        : isEncryptedFile
+                          ? 'Download Encrypted File (.abenc)'
+                          : 'Download'}
+                    </span>
                   </button>
 
                   {downloadStarted && (
@@ -391,7 +424,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               )}
             </div>
           </>
-        ) : null}
+          );
+        })() : null}
       </main>
 
       <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>

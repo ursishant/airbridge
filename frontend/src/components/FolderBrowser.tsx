@@ -333,11 +333,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         </div>
       ) : (
         <div
-          className="rounded-2xl overflow-hidden divide-y"
+          className="rounded-2xl overflow-visible divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
           {filteredEntries.map((entry) => {
             const leafName = entry.name.split('/').pop() || entry.name;
+            const isEncrypted = isEncryptedPayloadFilename(leafName);
             const trackingKey = `${folder.name}/${entry.name}`;
             const canPreview = isPreviewableFile(leafName, false);
             const typeLabel = getFileTypeLabel(leafName);
@@ -348,7 +349,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             return (
               <div
                 key={entry.name}
-                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
               >
                 <InteractiveSurface
@@ -358,16 +359,30 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 >
                   <div
                     className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    style={{
+                      background: isEncrypted ? 'rgba(16, 185, 129, 0.1)' : 'var(--surface-alt)',
+                      border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+                    }}
                   >
-                    <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    {isEncrypted ? (
+                      <Lock className="w-4 h-4" style={{ color: 'var(--status-success-text)' }} />
+                    ) : (
+                      <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {entry.name}
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {entry.name}
+                      </span>
+                      {isEncrypted && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ab-badge-success">
+                          Encrypted
+                        </span>
+                      )}
                     </span>
                     <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      <span>{typeLabel}</span>
+                      <span>{isEncrypted ? 'ENCRYPTED' : typeLabel}</span>
                       <span>·</span>
                       <span>{formatByteCount(entry.size)}</span>
                       {timing && (
@@ -395,51 +410,74 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       <Eye className="w-4 h-4" />
                     </button>
                   )}
-                  {isEncryptedPayloadFilename(leafName) && (
+                  {onShareFile && (
+                    isEncrypted ? (
+                      <span className="relative inline-flex group/share">
+                        <button
+                          type="button"
+                          disabled
+                          aria-disabled="true"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center opacity-40 cursor-not-allowed"
+                          style={{ color: 'var(--text-tertiary)' }}
+                          title="Encrypted files cannot be shared via guest links. Decrypt in the room first."
+                          aria-label={`Share via Link disabled for encrypted file ${leafName}`}
+                        >
+                          <Link2 className="w-4 h-4" />
+                        </button>
+                        <span
+                          role="tooltip"
+                          className="pointer-events-none opacity-0 group-hover/share:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-max max-w-[220px] px-2.5 py-1.5 rounded-lg text-[11px] font-medium shadow-lg z-30 text-center bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                        >
+                          Encrypted files cannot be shared via guest links
+                        </span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onShareFile({
+                            relPath: `${folder.name}/${entry.name}`.replace(/\/+/g, '/'),
+                            name: leafName,
+                            size: entry.size,
+                            isDirectory: false,
+                          })
+                        }
+                        className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title="Share via Link"
+                        aria-label={`Share ${leafName} via Link`}
+                      >
+                        <Link2 className="w-4 h-4" />
+                      </button>
+                    )
+                  )}
+                  {isEncrypted ? (
                     <button
                       type="button"
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
                       className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Decrypt encrypted file locally in browser"
+                      title="Decrypt and save file"
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt</span>
+                      <span>Decrypt &amp; Save</span>
                     </button>
-                  )}
-                  {onShareFile && (
+                  ) : (
                     <button
                       type="button"
-                      onClick={() =>
-                        onShareFile({
-                          relPath: `${folder.name}/${entry.name}`.replace(/\/+/g, '/'),
-                          name: leafName,
-                          size: entry.size,
-                          isDirectory: false,
-                        })
-                      }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${leafName} via Link`}
+                      onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                      disabled={isEntryDownloading}
+                      className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
                     >
-                      <Link2 className="w-4 h-4" />
+                      {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>
+                        {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
+                          ? `${Math.round(activeEntryDownload.percent)}%`
+                          : isEntryDownloading
+                            ? 'Queued'
+                            : 'Save'}
+                      </span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                    disabled={isEntryDownloading}
-                    className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
-                  >
-                    {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>
-                      {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
-                        ? `${Math.round(activeEntryDownload.percent)}%`
-                        : isEntryDownloading
-                          ? 'Queued'
-                          : 'Save'}
-                    </span>
-                  </button>
                 </div>
               </div>
             );

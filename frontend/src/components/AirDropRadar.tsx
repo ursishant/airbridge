@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
-import { isWebCryptoAvailable } from '../utils/e2ee';
+import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
@@ -50,6 +50,7 @@ interface AirDropRadarProps {
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   devices,
   myDeviceId,
+  serverInfo,
   lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
@@ -70,6 +71,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
   const [showPassphrase, setShowPassphrase] = useState(false);
   const webCryptoReady = isWebCryptoAvailable();
+  const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -228,48 +230,94 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               </div>
 
               {onToggleEncrypt && (
-                <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-xs sm:max-w-sm">
-                  <button
-                    type="button"
-                    onClick={onToggleEncrypt}
-                    aria-pressed={encryptEnabled}
-                    className="apple-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors"
-                    style={{
-                      background: encryptEnabled ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      borderColor: encryptEnabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
-                      color: encryptEnabled ? 'var(--success)' : 'var(--text-secondary)',
-                    }}
-                    title="Encrypt files locally in your browser (AES-256-GCM) before upload"
-                  >
-                    {encryptEnabled ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                    <span>{encryptEnabled ? 'Zero-Knowledge E2EE ON' : 'Encrypt Before Upload (E2EE)'}</span>
-                  </button>
+                <div className="mt-4 pt-4 w-full max-w-2xl flex flex-col items-center gap-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+                  {webCryptoReady ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={onToggleEncrypt}
+                        aria-pressed={encryptEnabled}
+                        className="apple-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                        style={{
+                          background: encryptEnabled ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                          borderColor: encryptEnabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
+                          color: encryptEnabled ? 'var(--success)' : 'var(--text-secondary)',
+                        }}
+                        title="Encrypt files in your browser before uploading"
+                      >
+                        {encryptEnabled ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                        <span>{encryptEnabled ? 'Encryption ON' : 'Encrypt before upload'}</span>
+                      </button>
 
-                  {encryptEnabled && (
-                    <div className="w-full space-y-1.5">
-                      <div className="relative flex items-center">
-                        <input
-                          type={showPassphrase ? 'text' : 'password'}
-                          value={encryptPassphrase}
-                          onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-                          placeholder="Passphrase for AES-256-GCM encryption"
-                          aria-label="Encryption passphrase"
-                          className="ab-input h-8 text-xs pr-8 w-full"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassphrase((p) => !p)}
-                          className="absolute right-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                          aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-                        >
-                          {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
+                      {encryptEnabled && (
+                        <div className="w-full max-w-xs sm:max-w-sm space-y-1.5">
+                          <div className="relative flex items-center">
+                            <input
+                              type={showPassphrase ? 'text' : 'password'}
+                              value={encryptPassphrase}
+                              onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
+                              placeholder="Enter a passphrase to encrypt files"
+                              aria-label="Encryption passphrase"
+                              className="ab-input h-8 text-xs pr-8 w-full"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassphrase((p) => !p)}
+                              className="absolute right-2"
+                              style={{ color: 'var(--text-tertiary)' }}
+                              aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                            >
+                              {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
+                            Encrypted in your browser before upload so only people with the passphrase can open the file.
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="w-full flex flex-col sm:flex-row items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border opacity-60 cursor-not-allowed select-none shrink-0"
+                        style={{
+                          background: 'var(--surface-alt)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-secondary)',
+                        }}
+                        title="Private encryption requires HTTPS"
+                      >
+                        <Lock className="w-3 h-3" aria-hidden="true" />
+                        <span>Encrypt before upload</span>
+                      </button>
+
+                      <div
+                        className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-3 py-1.5 rounded-lg text-xs"
+                        style={{
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+                        <span>
+                          {httpsSwitchUrl
+                            ? 'Switch to HTTPS to encrypt files before uploading'
+                            : 'Private encryption requires HTTPS on this network'}
+                        </span>
+                        {httpsSwitchUrl && (
+                          <a
+                            href={httpsSwitchUrl}
+                            className="font-semibold hover:underline whitespace-nowrap"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            Switch to HTTPS
+                          </a>
+                        )}
                       </div>
-                      <p className="text-[10px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-                        {webCryptoReady
-                          ? 'Encrypted in-browser before leaving your device; the host never sees plaintext.'
-                          : 'Browser Web Crypto requires HTTPS or localhost. Switch QR URL to HTTPS (PWA) to use E2EE.'}
-                      </p>
                     </div>
                   )}
                 </div>

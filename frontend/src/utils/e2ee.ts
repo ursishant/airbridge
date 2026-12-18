@@ -16,13 +16,33 @@ export function isEncryptedPayloadFilename(filename: string): boolean {
   return String(filename || '').trim().toLowerCase().endsWith('.abenc');
 }
 
+export function buildHttpsSwitchUrl(
+  serverInfo?: { primaryIp?: string | null; httpsPort?: number | null } | null
+): string | null {
+  const httpsPort = Number(serverInfo?.httpsPort);
+  if (!Number.isInteger(httpsPort) || httpsPort <= 0 || httpsPort > 65535) {
+    return null;
+  }
+
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname.trim() : '';
+  const isLoopback = currentHost === 'localhost' || currentHost === '127.0.0.1' || currentHost === '::1';
+  const host =
+    (!isLoopback && currentHost) ||
+    (serverInfo?.primaryIp ? serverInfo.primaryIp.trim() : '') ||
+    currentHost;
+
+  if (!host) return null;
+  const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : encodeURIComponent(host);
+  return `https://${formattedHost}:${httpsPort}`;
+}
+
 async function deriveAesGcmKey(
   passphrase: string,
   salt: Uint8Array,
   usage: KeyUsage[]
 ): Promise<CryptoKey> {
   if (!isWebCryptoAvailable()) {
-    throw new Error('Web Crypto API requires HTTPS or localhost');
+    throw new Error('Private file encryption requires HTTPS or localhost');
   }
   const encoder = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
