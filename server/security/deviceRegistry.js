@@ -67,15 +67,125 @@ function persistLockouts() {
 
 loadPersistedLockouts();
 
-// Active WebSocket and boot-scoped device-id -> Set of IPs registries to prevent header spoofing
+// Active WebSocket and persisted device-id -> Set of IPs registries to prevent spoofing.
+// Residual limitation: IP-based binding does not protect against a peer reusing the
+// same IP after DHCP lease reassignment or behind a shared NAT.
+const MAX_KNOWN_DEVICE_IPS = 1000;
+const MAX_KNOWN_DEVICE_IPS_HARD_CAP = 2000;
+const MAX_IPS_PER_DEVICE = 16;
+const DEFAULT_WS_DEVICE_REG_WINDOW_MS = 60 * 1000;
+const DEFAULT_MAX_WS_NEW_DEVICES_PER_IP = 60;
+const FORBIDDEN_DEVICE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const activeDeviceIps = new Map();
 const knownDeviceIps = new Map();
+const deviceRegTimestampsByIp = new Map();
+let boundStateStore = null;
+
+function resolvePositiveIntEnv(envName, fallback) {
+  const parsed = Number(process.env[envName]);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function getPinnedRecipientIds() {
+  if (boundStateStore && typeof boundStateStore.getActiveTargetedRecipientIds === 'function') {
+    return boundStateStore.getActiveTargetedRecipientIds();
+  }
+  return new Set();
+}
+
+function bindDeviceRegistryStateStore(store) {
+  boundStateStore = store || null;
+  if (!boundStateStore) return;
+
+  if (typeof boundStateStore.getKnownDeviceIps === 'function') {
+    const persisted = boundStateStore.getKnownDeviceIps();
+    if (persisted instanceof Map) {
+      for (const [deviceId, ips] of persisted.entries()) {
+        if (!deviceId || FORBIDDEN_DEVICE_KEYS.has(deviceId) || !(ips instanceof Set) || ips.size === 0) {
+          continue;
+        }
+        let targetSet = knownDeviceIps.get(deviceId);
+        if (!targetSet) {
+          targetSet = new Set();
+          knownDeviceIps.set(deviceId, targetSet);
+        }
+        for (const ip of ips) {
+          const cleanIp = normalizeIpAddress(ip);
+          if (cleanIp) targetSet.add(cleanIp);
+        }
+      }
+    }
+  }
+
+  boundStateStore._onTargetedRecipientsPruned = (unreferencedIds) => {
+    if (!Array.isArray(unreferencedIds)) return;
+    for (const id of unreferencedIds) {
+      if (!activeDeviceIps.has(id)) {
+        knownDeviceIps.delete(id);
+      }
+    }
+  };
+}
+
+function checkAndRecordDeviceRegistrationRate(ip, existingDeviceId = null, now = Date.now()) {
+  const cleanIp = normalizeIpAddress(ip);
+  if (!cleanIp) return { allowed: true };
+
+  if (existingDeviceId) {
+    const cleanId = String(existingDeviceId).trim();
+    if (cleanId && !FORBIDDEN_DEVICE_KEYS.has(cleanId)) {
+      const activeIps = activeDeviceIps.get(cleanId);
+      const knownIps = knownDeviceIps.get(cleanId);
+      if ((activeIps && activeIps.has(cleanIp)) || (knownIps && knownIps.has(cleanIp))) {
+        return { allowed: true };
+      }
+    }
+  }
+
+  const windowMs = resolvePositiveIntEnv('AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS', DEFAULT_WS_DEVICE_REG_WINDOW_MS);
+  const maxPerIp = resolvePositiveIntEnv('AIRBRIDGE_MAX_WS_NEW_DEVICES_PER_IP', DEFAULT_MAX_WS_NEW_DEVICES_PER_IP);
+  const cutoff = now - windowMs;
+
+  const existing = deviceRegTimestampsByIp.get(cleanIp);
+  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+  if (recent.length >= maxPerIp) {
+    deviceRegTimestampsByIp.set(cleanIp, recent);
+    const retryAfterSeconds = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  recent.push(now);
+  deviceRegTimestampsByIp.set(cleanIp, recent);
+  return { allowed: true };
+}
+
+function resetDeviceRegistrationRateLimit(ip = null) {
+  if (ip === null || ip === undefined) {
+    deviceRegTimestampsByIp.clear();
+    return;
+  }
+  const cleanIp = normalizeIpAddress(ip);
+  if (cleanIp) {
+    deviceRegTimestampsByIp.delete(cleanIp);
+  }
+}
 
 setInterval(() => {
   const now = Date.now();
   for (const [ip, record] of pinLockouts.entries()) {
     if (record.lockedUntil && record.lockedUntil <= now) {
       pinLockouts.delete(ip);
+    }
+  }
+  const windowMs = resolvePositiveIntEnv('AIRBRIDGE_WS_DEVICE_REG_WINDOW_MS', DEFAULT_WS_DEVICE_REG_WINDOW_MS);
+  const cutoff = now - windowMs;
+  for (const [ip, timestamps] of deviceRegTimestampsByIp.entries()) {
+    const recent = timestamps.filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      deviceRegTimestampsByIp.delete(ip);
+    } else if (recent.length !== timestamps.length) {
+      deviceRegTimestampsByIp.set(ip, recent);
     }
   }
 }, 5 * 60 * 1000).unref?.();
@@ -101,7 +211,7 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
   if (!deviceId || !ip) return false;
   const cleanId = String(deviceId).trim();
   const cleanIp = normalizeIpAddress(ip);
-  if (!cleanId || !cleanIp) return false;
+  if (!cleanId || !cleanIp || FORBIDDEN_DEVICE_KEYS.has(cleanId)) return false;
 
   const allowOverride = Boolean(options && options.allowHostOverride);
   if (!allowOverride && isDeviceIdBoundToOtherIp(cleanId, cleanIp)) {
@@ -115,16 +225,56 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
   }
   ips.add(cleanIp);
 
+  const pinnedIds = getPinnedRecipientIds();
   let known = knownDeviceIps.get(cleanId);
+  let knownMutated = false;
   if (!known) {
-    if (knownDeviceIps.size >= 1000) {
-      const oldestKey = knownDeviceIps.keys().next().value;
-      knownDeviceIps.delete(oldestKey);
+    if (knownDeviceIps.size >= MAX_KNOWN_DEVICE_IPS) {
+      let evictKey = null;
+      // Prefer evicting the oldest offline, unpinned deviceId first
+      for (const candidateKey of knownDeviceIps.keys()) {
+        if (!pinnedIds.has(candidateKey) && !activeDeviceIps.has(candidateKey)) {
+          evictKey = candidateKey;
+          break;
+        }
+      }
+      // Fallback: evict the oldest unpinned deviceId even if active
+      if (evictKey === null) {
+        for (const candidateKey of knownDeviceIps.keys()) {
+          if (!pinnedIds.has(candidateKey)) {
+            evictKey = candidateKey;
+            break;
+          }
+        }
+      }
+      if (evictKey !== null) {
+        knownDeviceIps.delete(evictKey);
+        if (boundStateStore && typeof boundStateStore.removeKnownDeviceIp === 'function') {
+          boundStateStore.removeKnownDeviceIp(evictKey);
+        }
+      } else if (knownDeviceIps.size >= MAX_KNOWN_DEVICE_IPS_HARD_CAP && !pinnedIds.has(cleanId)) {
+        return true;
+      }
     }
     known = new Set();
     knownDeviceIps.set(cleanId, known);
+    knownMutated = true;
   }
-  known.add(cleanIp);
+  if (!known.has(cleanIp)) {
+    if (known.size >= MAX_IPS_PER_DEVICE) {
+      const oldestIp = known.values().next().value;
+      if (oldestIp !== undefined) known.delete(oldestIp);
+    }
+    known.add(cleanIp);
+    knownMutated = true;
+  }
+
+  if (knownMutated && boundStateStore && typeof boundStateStore.setKnownDeviceIp === 'function') {
+    boundStateStore.setKnownDeviceIp(cleanId, cleanIp);
+    if (pinnedIds.has(cleanId) && typeof boundStateStore.save === 'function') {
+      boundStateStore.save();
+    }
+  }
   return true;
 }
 
@@ -196,27 +346,42 @@ function getPinLockoutInfo(ip) {
  * Never trusts unsigned X-AirBridge-Device-Id headers, query, or body values.
  */
 function getClientDeviceId(req) {
+  let resolvedId = null;
   const session = extractVerifiedSession(req);
   if (isCurrentSession(session) && session.deviceId) {
-    return String(session.deviceId).trim();
+    resolvedId = String(session.deviceId).trim();
   }
 
-  const deviceIdentity = extractVerifiedDeviceToken(req);
-  if (deviceIdentity && deviceIdentity.deviceId) {
-    return String(deviceIdentity.deviceId).trim();
-  }
-
-  if (req && req.query && typeof req.query.dlToken === 'string') {
-    const dlPayload = verifyDownloadToken(req.query.dlToken, getNormalizedRemoteAddress(req));
-    if (dlPayload && dlPayload.deviceId) {
-      return String(dlPayload.deviceId).trim();
+  if (!resolvedId) {
+    const deviceIdentity = extractVerifiedDeviceToken(req);
+    if (deviceIdentity && deviceIdentity.deviceId) {
+      resolvedId = String(deviceIdentity.deviceId).trim();
     }
   }
 
-  return null;
+  if (!resolvedId && req && req.query && typeof req.query.dlToken === 'string') {
+    const dlPayload = verifyDownloadToken(req.query.dlToken, getNormalizedRemoteAddress(req));
+    if (dlPayload && dlPayload.deviceId) {
+      resolvedId = String(dlPayload.deviceId).trim();
+    }
+  }
+
+  if (!resolvedId) {
+    return null;
+  }
+
+  const remoteIp = getNormalizedRemoteAddress(req);
+  if (remoteIp && isDeviceIdBoundToOtherIp(resolvedId, remoteIp)) {
+    return null;
+  }
+
+  return resolvedId;
 }
 
 module.exports = {
+  bindDeviceRegistryStateStore,
+  checkAndRecordDeviceRegistrationRate,
+  resetDeviceRegistrationRateLimit,
   isDeviceIdBoundToOtherIp,
   registerActiveDeviceIp,
   unregisterActiveDeviceIp,
