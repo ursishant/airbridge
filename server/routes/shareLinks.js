@@ -29,10 +29,25 @@ const {
   serializeShareLinkForOwner,
 } = require('../security/shareLinks');
 
-async function computeDirectoryStats(dirPath, rootDir) {
+function isRestrictedTargetedMeta(targetInfo) {
+  if (!targetInfo || typeof targetInfo !== 'object') return false;
+  const hasRecipients = Array.isArray(targetInfo.recipientIds) && targetInfo.recipientIds.length > 0;
+  const hasMaxDownloads = typeof targetInfo.maxDownloads === 'number' && Number.isFinite(targetInfo.maxDownloads) && targetInfo.maxDownloads > 0;
+  const hasExpiresAt = typeof targetInfo.expiresAt === 'number' && Number.isFinite(targetInfo.expiresAt) && targetInfo.expiresAt > 0;
+  return hasRecipients || hasMaxDownloads || hasExpiresAt;
+}
+
+async function computeDirectoryStats(dirPath, rootDir, { stateStore = null, excludeTargeted = false } = {}) {
   let totalSize = 0;
   let fileCount = 0;
   const stack = [dirPath];
+  const resolvedRoot = path.resolve(rootDir);
+  const targetedMap = excludeTargeted && stateStore && stateStore.targetedFiles instanceof Map && stateStore.targetedFiles.size > 0
+    ? stateStore.targetedFiles
+    : null;
+  const hasTargetedLookup = Boolean(
+    excludeTargeted && stateStore && (targetedMap || typeof stateStore.getTargetedFile === 'function')
+  );
 
   while (stack.length > 0) {
     const current = stack.pop();
@@ -52,6 +67,19 @@ async function computeDirectoryStats(dirPath, rootDir) {
       if (entry.isDirectory()) {
         stack.push(fullPath);
       } else if (entry.isFile()) {
+        if (hasTargetedLookup) {
+          const relFromUploads = path.relative(resolvedRoot, fullPath).replace(/\\/g, '/');
+          const isTargeted = targetedMap
+            ? targetedMap.has(
+                typeof stateStore.normalizeTargetedKey === 'function'
+                  ? stateStore.normalizeTargetedKey(relFromUploads)
+                  : relFromUploads
+              )
+            : Boolean(stateStore.getTargetedFile(relFromUploads));
+          if (isTargeted) {
+            continue;
+          }
+        }
         try {
           const st = await fs.promises.stat(fullPath);
           totalSize += st.size;
@@ -188,7 +216,10 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     let size = stat.size;
     let fileCount = null;
     if (stat.isDirectory()) {
-      const stats = await computeDirectoryStats(resolved.fullPath, resolved.ROOT);
+      const stats = await computeDirectoryStats(resolved.fullPath, resolved.ROOT, {
+        stateStore,
+        excludeTargeted: true,
+      });
       size = stats.totalSize;
       fileCount = stats.fileCount;
     }
@@ -257,7 +288,7 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
   return router;
 }
 
-function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScopedFolderZip }) {
+function createShareLinksPublicRouter({ UPLOADS_DIR, stateStore = null, serveScopedFile, streamScopedFolderZip }) {
   const router = express.Router();
 
   const verifyPinLimiter = rateLimit({
@@ -295,6 +326,14 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
       return { ok: false, httpStatus: 410, status: 'unavailable', error: 'The shared item is no longer available' };
     }
 
+    if (!link.isDirectory && stateStore && typeof stateStore.getTargetedFile === 'function') {
+      const targetInfo = stateStore.getTargetedFile(resolved.relPath);
+      if (isRestrictedTargetedMeta(targetInfo)) {
+        revokeShareLink(link.id, { isHost: true, reason: 'target_removed' });
+        return { ok: false, httpStatus: 410, status: 'unavailable', error: 'The shared item is no longer available' };
+      }
+    }
+
     return { ok: true, resolved, stat };
   }
 
@@ -321,7 +360,10 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
     let size = live.stat.size;
     let fileCount = link.fileCount;
     if (link.isDirectory) {
-      const stats = await computeDirectoryStats(live.resolved.fullPath, live.resolved.ROOT);
+      const stats = await computeDirectoryStats(live.resolved.fullPath, live.resolved.ROOT, {
+        stateStore,
+        excludeTargeted: true,
+      });
       size = stats.totalSize;
       fileCount = stats.fileCount;
     }
