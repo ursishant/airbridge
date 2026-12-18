@@ -31,6 +31,16 @@ npm test
 npm audit --audit-level=high
 ```
 
+### Release & Version Parity (repository root)
+
+```bash
+npm run check:versions
+node --test scripts/release-scripts.test.mjs
+```
+
+- `npm run check:versions`: Verifies version parity across all five manifests (`package.json`, `server/package.json`, `frontend/package.json`, `extension/manifest.json`, and `AirBridge.app/Contents/Info.plist`).
+- `node --test scripts/release-scripts.test.mjs`: Runs unit tests for `scripts/check-version-parity.mjs` and `scripts/package-extension.mjs`.
+
 ## Conventions
 
 - Use clear, conventional commit messages without emojis.

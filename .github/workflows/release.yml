@@ -12,6 +12,7 @@ jobs:
   build:
     name: Verify, Test & Package Extension
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -43,7 +44,7 @@ jobs:
 
       - name: Typecheck TypeScript
         working-directory: frontend
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Lint frontend code
         working-directory: frontend
@@ -85,6 +86,7 @@ jobs:
     name: Attest & Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       id-token: write
