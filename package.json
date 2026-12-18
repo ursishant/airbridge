@@ -21,6 +21,7 @@
     "check:server": "npm --prefix server run check",
     "check:extension": "node scripts/check-syntax.mjs extension native-host scripts",
     "check:versions": "node scripts/check-version-parity.mjs",
+    "test:syntax": "node --test scripts/check-syntax.test.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "package:extension": "node scripts/package-extension.mjs",
     "start": "node server/index.js",

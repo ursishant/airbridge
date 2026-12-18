@@ -3,7 +3,7 @@
 ## Supported Node.js Versions
 
 - **Node.js**: `>=20` (declared in `engines.node` across `package.json`, `server/package.json`, and `frontend/package.json`).
-- **CI Matrix**: GitHub Actions (`.github/workflows/ci.yml`) tests both **Node.js 20** and **Node.js 22** for the `server` and `frontend` jobs.
+- **CI Matrix**: GitHub Actions (`.github/workflows/ci.yml`) tests both **Node.js 20** and **Node.js 22** for the `syntax`, `server`, and `frontend` jobs.
 
 ## Local Verification
 
@@ -13,9 +13,11 @@ Before opening or updating a pull request, run the exact checks executed by `.gi
 
 ```bash
 npm run check:syntax
+npm run test:syntax
 ```
 
-- Validates all authored JavaScript/CommonJS/ESM files across `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
+- `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
+- `npm run test:syntax`: Runs `node --test scripts/check-syntax.test.mjs` to verify syntax checker coverage and failure detection.
 
 ### Frontend (`frontend/`)
 
