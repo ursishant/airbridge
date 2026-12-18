@@ -2484,20 +2484,24 @@ function createFilesRouter(options) {
     const canDeleteTarget = async () => {
       const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
       if (isHostRequest(req) && !isSimulatedPeer) return true;
-      if (!isInsideVault) {
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
         return true; // Let deleteFileOrDirectory reject traversal normally
       }
       if (!(await isSafeVaultPathAsync(ROOT, targetPath))) return false;
-      if (canonicalTarget && !canonicalTarget.ok) return false;
+      if (!canonicalTarget || !canonicalTarget.ok) return false;
+      const safeCanonicalTargetPath = path.resolve(canonicalTargetPath);
+      if (safeCanonicalTargetPath === ROOT || !safeCanonicalTargetPath.startsWith(ROOT + path.sep)) {
+        return false;
+      }
       let st = null;
       try {
-        st = await fs.promises.lstat(canonicalTargetPath);
+        st = await fs.promises.lstat(safeCanonicalTargetPath);
       } catch (err) {
         if (!err || err.code !== 'ENOENT') return false;
       }
       if (st && st.isSymbolicLink()) return false;
       if (st && st.isDirectory()) {
-        return (await collectPermittedArchiveEntriesAsync(canonicalTargetPath, req)).excludedCount === 0;
+        return (await collectPermittedArchiveEntriesAsync(safeCanonicalTargetPath, req)).excludedCount === 0;
       }
       return isClientPermittedForFile(req, canonicalRelFromUploads).permitted;
     };
