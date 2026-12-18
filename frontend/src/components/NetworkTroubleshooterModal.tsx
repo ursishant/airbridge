@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { useTabList } from '../hooks/useTabList';
+import { ScrollableRegion } from './ScrollableRegion';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import {
@@ -30,6 +31,7 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import { copyToClipboard } from '../utils/clipboard';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -74,6 +76,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   showToast,
 }) => {
   const titleId = useId();
+  const { announcePolite } = useAnnouncer();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -99,6 +102,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       setIsRunning(true);
       setDurationMs(null);
       setProbes(createInitialProbes());
+      announcePolite('Running network diagnostics');
 
       const { isConnected: curConnected, connectionState: curState, lastCloseEvent: curClose } = latestStateRef.current;
       void runNetworkDiagnostics({
@@ -119,6 +123,17 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         setServerDiag(result.serverDiagnostics);
         setDurationMs(result.durationMs);
         setIsRunning(false);
+
+        const failedCount = result.probes.filter((p) => p.status === 'fail').length;
+        const warnCount = result.probes.filter((p) => p.status === 'warn').length;
+        const outcome =
+          failedCount > 0 ? 'Issues Detected' : warnCount > 0 ? 'Attention Needed' : 'All Checks Passed';
+        const counts: string[] = [];
+        if (failedCount > 0) counts.push(`${failedCount} failed`);
+        if (warnCount > 0) counts.push(`${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`);
+        const countSuffix = counts.length > 0 ? ` (${counts.join(', ')})` : '';
+        const seconds = (result.durationMs / 1000).toFixed(2);
+        announcePolite(`Network diagnostics complete: ${outcome}${countSuffix}. Completed in ${seconds}s.`);
       });
     }, 0);
 
@@ -127,7 +142,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       window.clearTimeout(startTimer);
       controller.abort();
     };
-  }, [isOpen, runNonce]);
+  }, [isOpen, runNonce, announcePolite]);
 
   const effectiveOs: FirewallOsKey = hasUserPickedOs
     ? selectedOs
@@ -550,7 +565,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     <span>{copiedKey === cmdKey ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
-                <pre
+                <ScrollableRegion
+                  as="pre"
+                  role="region"
+                  aria-label={`${entry.label} command`}
                   className="text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
                   style={{
                     background: 'var(--surface-alt)',
@@ -559,7 +577,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                   }}
                 >
                   <code>{entry.command}</code>
-                </pre>
+                </ScrollableRegion>
               </div>
             );
           })}

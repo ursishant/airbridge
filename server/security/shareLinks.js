@@ -17,7 +17,15 @@ const MIN_EXPIRY_MS = 60 * 1000;
 const MAX_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
+const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
+const PENDING_REQUEST_TTL_MS = 2 * 60 * 1000;
+const MAX_PENDING_REQUESTS_PER_LINK = 50;
 const MAX_ACTIVE_LINKS = 2000;
+const MAX_ACTIVE_LINKS_PER_CLIENT = 50;
+const MAX_SSE_PER_TOKEN = 20;
+const MAX_SSE_PER_IP = 15;
+const MAX_SSE_TOTAL = 200;
+const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
@@ -25,7 +33,199 @@ const shareLinksById = new Map();
 /** @type {Map<string, { expiresAt: number, ranges: Array<[number, number]> }>} */
 const activeShareDownloadGrants = new Map();
 
-// Periodic cleanup of expired download leases
+/** @type {Map<string, Set<object>>} */
+const sseSubscribersByLinkId = new Map();
+
+/** @type {Map<string, number>} */
+const sseConnectionCountByIp = new Map();
+
+let totalSseConnections = 0;
+
+/** @type {((event: object) => void) | null} */
+let shareLinksChangeListener = null;
+
+function setShareLinksChangeListener(listener) {
+  shareLinksChangeListener = typeof listener === 'function' ? listener : null;
+}
+
+function emitShareLinksChanged(event) {
+  if (typeof shareLinksChangeListener === 'function') {
+    try {
+      shareLinksChangeListener(event);
+    } catch (_) {
+      // Never allow broadcast listener errors to break share link mutations
+    }
+  }
+}
+
+function prunePendingRequestsForLink(link, now = Date.now()) {
+  if (!link || !(link.pendingRequests instanceof Map)) return;
+  for (const [reqId, reqRec] of link.pendingRequests.entries()) {
+    if (reqRec.status === 'pending' && reqRec.expiresAt <= now) {
+      reqRec.status = 'expired';
+      reqRec.decidedAt = now;
+    }
+    const staleAfter = (reqRec.decidedAt || reqRec.expiresAt || reqRec.createdAt) + PENDING_REQUEST_TTL_MS;
+    if (reqRec.status !== 'pending' && staleAfter <= now) {
+      link.pendingRequests.delete(reqId);
+    }
+  }
+}
+
+function writeSseStatusEvent(res, payload) {
+  if (!res || res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(`event: status\ndata: ${JSON.stringify(payload)}\n\n`);
+    if (typeof res.flush === 'function') {
+      res.flush();
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function removeSseSubscriber(sub) {
+  if (!sub || sub.closed) return;
+  sub.closed = true;
+  if (sub.expiryTimer) {
+    clearTimeout(sub.expiryTimer);
+    sub.expiryTimer = null;
+  }
+  if (sub.heartbeatTimer) {
+    clearInterval(sub.heartbeatTimer);
+    sub.heartbeatTimer = null;
+  }
+  const set = sseSubscribersByLinkId.get(sub.linkId);
+  if (set) {
+    set.delete(sub);
+    if (set.size === 0) {
+      sseSubscribersByLinkId.delete(sub.linkId);
+    }
+  }
+  if (sub.ipKey) {
+    const prev = sseConnectionCountByIp.get(sub.ipKey) || 0;
+    if (prev <= 1) {
+      sseConnectionCountByIp.delete(sub.ipKey);
+    } else {
+      sseConnectionCountByIp.set(sub.ipKey, prev - 1);
+    }
+  }
+  totalSseConnections = Math.max(0, totalSseConnections - 1);
+}
+
+function scheduleSseExpiryTimer(sub, expiresAt) {
+  if (sub.expiryTimer) {
+    clearTimeout(sub.expiryTimer);
+    sub.expiryTimer = null;
+  }
+  if (sub.closed) return;
+  const remainingMs = Math.max(0, expiresAt - Date.now());
+  const delayMs = Math.min(remainingMs, 2147483647);
+  sub.expiryTimer = setTimeout(() => {
+    sub.expiryTimer = null;
+    if (sub.closed) return;
+    const link = shareLinksById.get(sub.linkId);
+    if (link && !link.revoked && Date.now() < link.expiresAt) {
+      scheduleSseExpiryTimer(sub, link.expiresAt);
+      return;
+    }
+    writeSseStatusEvent(sub.res, { status: 'expired' });
+    closeSseSubscriber(sub);
+  }, delayMs);
+  sub.expiryTimer.unref?.();
+}
+
+function closeSseSubscriber(sub) {
+  if (!sub) return;
+  const res = sub.res;
+  removeSseSubscriber(sub);
+  if (res && !res.writableEnded && !res.destroyed) {
+    try {
+      res.end();
+    } catch (_) {}
+  }
+}
+
+function subscribeShareLinkSse(link, clientIp, res) {
+  const ipKey = normalizeIpForGrant(clientIp) || 'anon';
+  const existingForLink = sseSubscribersByLinkId.get(link.id);
+  const tokenCount = existingForLink ? existingForLink.size : 0;
+  const ipCount = sseConnectionCountByIp.get(ipKey) || 0;
+
+  if (totalSseConnections >= MAX_SSE_TOTAL || tokenCount >= MAX_SSE_PER_TOKEN || ipCount >= MAX_SSE_PER_IP) {
+    return { ok: false, status: 429, error: 'Too many active status connections' };
+  }
+
+  const sub = {
+    linkId: link.id,
+    ipKey,
+    res,
+    closed: false,
+    expiryTimer: null,
+    heartbeatTimer: null,
+  };
+
+  let set = existingForLink;
+  if (!set) {
+    set = new Set();
+    sseSubscribersByLinkId.set(link.id, set);
+  }
+  set.add(sub);
+  sseConnectionCountByIp.set(ipKey, ipCount + 1);
+  totalSseConnections += 1;
+
+  scheduleSseExpiryTimer(sub, link.expiresAt);
+
+  sub.heartbeatTimer = setInterval(() => {
+    if (sub.closed || res.writableEnded || res.destroyed) {
+      removeSseSubscriber(sub);
+      return;
+    }
+    try {
+      res.write(': ping\n\n');
+      if (typeof res.flush === 'function') {
+        res.flush();
+      }
+    } catch (_) {
+      removeSseSubscriber(sub);
+    }
+  }, SSE_HEARTBEAT_INTERVAL_MS);
+  sub.heartbeatTimer.unref?.();
+
+  return {
+    ok: true,
+    unsubscribe: () => removeSseSubscriber(sub),
+  };
+}
+
+function notifyShareLinkSubscribers(linkId, payload, { close = false, nextExpiresAt = null } = {}) {
+  const set = sseSubscribersByLinkId.get(linkId);
+  if (!set || set.size === 0) return;
+  for (const sub of Array.from(set)) {
+    if (sub.closed) continue;
+    if (typeof nextExpiresAt === 'number' && !close) {
+      scheduleSseExpiryTimer(sub, nextExpiresAt);
+    }
+    writeSseStatusEvent(sub.res, payload);
+    if (close) {
+      closeSseSubscriber(sub);
+    }
+  }
+}
+
+function closeAllSseSubscribers() {
+  for (const set of Array.from(sseSubscribersByLinkId.values())) {
+    for (const sub of Array.from(set)) {
+      closeSseSubscriber(sub);
+    }
+  }
+  sseSubscribersByLinkId.clear();
+  sseConnectionCountByIp.clear();
+  totalSseConnections = 0;
+}
+
+// Periodic cleanup of expired download leases and pending approval requests
 setInterval(() => {
   const now = Date.now();
   for (const [key, grant] of activeShareDownloadGrants.entries()) {
@@ -33,7 +233,10 @@ setInterval(() => {
       activeShareDownloadGrants.delete(key);
     }
   }
-}, 60 * 1000).unref?.();
+  for (const link of shareLinksById.values()) {
+    prunePendingRequestsForLink(link, now);
+  }
+}, 30 * 1000).unref?.();
 
 function normalizeCanonicalRelPath(relPath) {
   if (typeof relPath !== 'string') return '';
@@ -80,22 +283,65 @@ function verifyLinkSignature(id, sig) {
   return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
 }
 
+function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
+  const suffix = `|${linkId}`;
+  for (const [key, grant] of activeShareDownloadGrants.entries()) {
+    if (key.endsWith(suffix) && grant.expiresAt > now) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isLinkActiveForQuota(rec, now = Date.now()) {
+  if (!rec) return false;
+  if (rec.revoked) return false;
+  if (rec.expiresAt <= now) return false;
+  if (rec.singleUse && rec.downloadCount >= 1) return false;
+  return true;
+}
+
+function isLinkStaleForPruning(rec, now = Date.now()) {
+  if (!rec) return true;
+  if (rec.revoked) return true;
+  if (rec.expiresAt <= now) return true;
+  if (rec.singleUse && rec.downloadCount >= 1 && !hasAnyActiveDownloadLeaseForLink(rec.id, now)) {
+    return true;
+  }
+  return false;
+}
+
+function getNonHostOwnerKey(createdBy) {
+  if (createdBy && createdBy.isHost) return null;
+  const deviceId = createdBy && typeof createdBy.deviceId === 'string' ? createdBy.deviceId.trim() : '';
+  if (deviceId) return `device:${deviceId}`;
+  const normalizedIp = normalizeIpForGrant(createdBy && createdBy.ip);
+  if (normalizedIp) return `ip:${normalizedIp}`;
+  return 'ip:unknown';
+}
+
+function createShareLinkError(code, status, message, limit) {
+  const err = new Error(message);
+  err.code = code;
+  err.status = status;
+  err.limit = limit;
+  return err;
+}
+
 function pruneStaleLinks(now = Date.now()) {
   if (shareLinksById.size < MAX_ACTIVE_LINKS) return;
   for (const [id, rec] of shareLinksById.entries()) {
-    if (rec.revoked || rec.expiresAt <= now) {
+    if (isLinkStaleForPruning(rec, now)) {
       shareLinksById.delete(id);
+      clearLeasesForLink(id);
     }
-  }
-  while (shareLinksById.size >= MAX_ACTIVE_LINKS) {
-    const oldest = shareLinksById.keys().next().value;
-    if (!oldest) break;
-    shareLinksById.delete(oldest);
   }
 }
 
 function createShareLink({
+  mode = 'send',
   relPath,
+  items = null,
   isDirectory = false,
   name,
   size = 0,
@@ -104,15 +350,97 @@ function createShareLink({
   requirePin = false,
   pin = null,
   singleUse = false,
+  autoAccept = true,
   createdBy = null,
 }) {
-  const canonicalRelPath = normalizeCanonicalRelPath(relPath);
-  if (!canonicalRelPath) {
-    throw new Error('Invalid share target path');
+  const normalizedMode = mode === 'receive' ? 'receive' : 'send';
+  let normalizedItems = [];
+
+  if (normalizedMode === 'send') {
+    if (Array.isArray(items) && items.length > 0) {
+      const seen = new Set();
+      for (const rawItem of items) {
+        const canonical = normalizeCanonicalRelPath(rawItem && rawItem.relPath);
+        if (!canonical || seen.has(canonical)) continue;
+        seen.add(canonical);
+        const itemIsDir = Boolean(rawItem.isDirectory);
+        normalizedItems.push({
+          relPath: canonical,
+          name: (rawItem.name && String(rawItem.name)) || canonical.split('/').pop() || canonical,
+          isDirectory: itemIsDir,
+          size: Number(rawItem.size) || 0,
+          fileCount: itemIsDir ? (Number.isFinite(rawItem.fileCount) ? Number(rawItem.fileCount) : 0) : null,
+        });
+      }
+      if (normalizedItems.length === 0) {
+        throw new Error('Invalid share target path');
+      }
+    } else {
+      const canonicalRelPath = normalizeCanonicalRelPath(relPath);
+      if (!canonicalRelPath) {
+        throw new Error('Invalid share target path');
+      }
+      normalizedItems = [
+        {
+          relPath: canonicalRelPath,
+          name: name || canonicalRelPath.split('/').pop() || canonicalRelPath,
+          isDirectory: Boolean(isDirectory),
+          size: Number(size) || 0,
+          fileCount: Boolean(isDirectory) ? (Number.isFinite(fileCount) ? Number(fileCount) : 0) : null,
+        },
+      ];
+    }
   }
 
   const now = Date.now();
   pruneStaleLinks(now);
+
+  const normalizedCreatedBy = {
+    isHost: Boolean(createdBy && createdBy.isHost),
+    deviceId: createdBy && typeof createdBy.deviceId === 'string' && createdBy.deviceId.trim()
+      ? createdBy.deviceId.trim()
+      : null,
+    ip: createdBy && createdBy.ip ? String(createdBy.ip) : null,
+  };
+
+  if (!normalizedCreatedBy.isHost) {
+    const ownerKey = getNonHostOwnerKey(normalizedCreatedBy);
+    let activeForOwner = 0;
+    for (const rec of shareLinksById.values()) {
+      if (!isLinkActiveForQuota(rec, now)) continue;
+      if (getNonHostOwnerKey(rec.createdBy) === ownerKey) {
+        activeForOwner += 1;
+        if (activeForOwner >= MAX_ACTIVE_LINKS_PER_CLIENT) {
+          throw createShareLinkError(
+            'SHARE_LINK_QUOTA_EXCEEDED',
+            429,
+            `Active share link limit reached (${MAX_ACTIVE_LINKS_PER_CLIENT} per client). Revoke an existing link to create a new one.`,
+            MAX_ACTIVE_LINKS_PER_CLIENT
+          );
+        }
+      }
+    }
+  }
+
+  if (shareLinksById.size >= MAX_ACTIVE_LINKS) {
+    if (normalizedCreatedBy.isHost) {
+      for (const [existingId, existingRec] of shareLinksById.entries()) {
+        if (shareLinksById.size < MAX_ACTIVE_LINKS) break;
+        if (!existingRec.createdBy || !existingRec.createdBy.isHost) {
+          shareLinksById.delete(existingId);
+          clearLeasesForLink(existingId);
+        }
+      }
+    }
+    if (shareLinksById.size >= MAX_ACTIVE_LINKS) {
+      throw createShareLinkError(
+        'SHARE_LINK_CAPACITY_REACHED',
+        503,
+        'Share link store capacity reached. Please revoke unused links or try again later.',
+        MAX_ACTIVE_LINKS
+      );
+    }
+  }
 
   const { key: expiresInKey, ms: ttlMs } = resolveExpiryDuration(expiresIn);
 
@@ -129,32 +457,159 @@ function createShareLink({
   const sig = signLinkId(id);
   const token = `${id}.${sig}`;
 
+  const isBundle = normalizedMode === 'send' && normalizedItems.length > 1;
+  const primaryItem = normalizedItems[0] || null;
+  const totalSize = normalizedMode === 'send'
+    ? normalizedItems.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
+    : 0;
+  const resolvedFileCount = normalizedMode === 'receive'
+    ? null
+    : isBundle
+      ? normalizedItems.reduce((sum, item) => sum + (item.isDirectory ? (Number(item.fileCount) || 0) : 1), 0)
+      : (primaryItem && primaryItem.isDirectory ? (Number.isFinite(primaryItem.fileCount) ? Number(primaryItem.fileCount) : 0) : null);
+
+  const resolvedName = normalizedMode === 'receive'
+    ? (name || 'Guest Dropbox')
+    : (name || (isBundle ? `${normalizedItems.length} selected files` : primaryItem.name));
+
   const record = {
     id,
     token,
-    relPath: canonicalRelPath,
-    name: name || canonicalRelPath.split('/').pop() || canonicalRelPath,
-    isDirectory: Boolean(isDirectory),
-    size: Number(size) || 0,
-    fileCount: isDirectory ? (Number.isFinite(fileCount) ? Number(fileCount) : 0) : null,
+    mode: normalizedMode,
+    relPath: primaryItem ? primaryItem.relPath : '',
+    items: normalizedItems,
+    isBundle,
+    dropFolder: normalizedMode === 'receive' ? `Guest_Drop_${id}` : null,
+    name: resolvedName,
+    isDirectory: normalizedMode === 'send' && !isBundle && Boolean(primaryItem && primaryItem.isDirectory),
+    size: totalSize,
+    fileCount: resolvedFileCount,
     createdAt: now,
     expiresAt: now + ttlMs,
     expiresIn: expiresInKey,
     requirePin: Boolean(resolvedPin),
     pin: resolvedPin,
+    pinVersion: 0,
     singleUse: Boolean(singleUse),
+    autoAccept: autoAccept === undefined ? true : Boolean(autoAccept),
     downloadCount: 0,
+    uploadCount: 0,
+    uploadedNames: new Set(),
+    pendingRequests: new Map(),
     revoked: false,
     revokedReason: null,
-    createdBy: {
-      isHost: Boolean(createdBy && createdBy.isHost),
-      deviceId: createdBy && createdBy.deviceId ? String(createdBy.deviceId) : null,
-      ip: createdBy && createdBy.ip ? String(createdBy.ip) : null,
-    },
+    createdBy: normalizedCreatedBy,
   };
 
   shareLinksById.set(id, record);
   return record;
+}
+
+function updateShareLink(
+  id,
+  { expiresIn, requirePin, pin, regeneratePin = false, singleUse, autoAccept } = {},
+  { isHost = false, deviceId = null } = {}
+) {
+  const link = getShareLinkById(id);
+  if (!link) {
+    return { ok: false, status: 404, error: 'Share link not found' };
+  }
+  if (!isHost) {
+    if (!deviceId || link.createdBy.deviceId !== deviceId) {
+      return { ok: false, status: 403, error: 'Only the host or link creator can update this share link' };
+    }
+  }
+  const now = Date.now();
+  const isExhausted = link.mode === 'receive'
+    ? (link.singleUse && link.uploadCount >= 1)
+    : (link.singleUse && link.downloadCount >= 1);
+  if (link.revoked || now > link.expiresAt || isExhausted) {
+    return { ok: false, status: 410, error: 'This share link is no longer active' };
+  }
+
+  let expiryChanged = false;
+  let pinChanged = false;
+  let singleUseChanged = false;
+  let autoAcceptChanged = false;
+
+  if (requirePin !== undefined) {
+    const nextRequirePin = Boolean(requirePin);
+    if (nextRequirePin) {
+      const customPin = typeof pin === 'string' && pin.trim() ? pin.trim() : null;
+      if (customPin && !/^\d{4}$/.test(customPin)) {
+        return { ok: false, status: 400, error: 'PIN must be exactly 4 digits' };
+      }
+      if (customPin) {
+        if (link.pin !== customPin || !link.requirePin) {
+          link.pin = customPin;
+          pinChanged = true;
+        }
+      } else if (regeneratePin || !link.pin) {
+        let nextPin = generateSharePin();
+        if (link.pin && nextPin === link.pin) {
+          nextPin = generateSharePin();
+        }
+        link.pin = nextPin;
+        pinChanged = true;
+      }
+      if (!link.requirePin) {
+        pinChanged = true;
+      }
+      link.requirePin = true;
+    } else {
+      if (link.requirePin || link.pin !== null) {
+        pinChanged = true;
+      }
+      link.requirePin = false;
+      link.pin = null;
+    }
+  } else if (regeneratePin && link.requirePin) {
+    let nextPin = generateSharePin();
+    if (link.pin && nextPin === link.pin) {
+      nextPin = generateSharePin();
+    }
+    link.pin = nextPin;
+    pinChanged = true;
+  }
+
+  if (pinChanged) {
+    link.pinVersion = (link.pinVersion || 0) + 1;
+  }
+
+  if (expiresIn !== undefined) {
+    const { key: expiresInKey, ms: ttlMs } = resolveExpiryDuration(expiresIn);
+    link.expiresIn = expiresInKey;
+    link.expiresAt = now + ttlMs;
+    expiryChanged = true;
+  }
+
+  if (singleUse !== undefined) {
+    const nextSingleUse = Boolean(singleUse);
+    if (link.singleUse !== nextSingleUse) {
+      link.singleUse = nextSingleUse;
+      singleUseChanged = true;
+    }
+  }
+
+  if (autoAccept !== undefined) {
+    const nextAutoAccept = Boolean(autoAccept);
+    if (Boolean(link.autoAccept) !== nextAutoAccept) {
+      autoAcceptChanged = true;
+    }
+    link.autoAccept = nextAutoAccept;
+    if (nextAutoAccept) {
+      prunePendingRequestsForLink(link, now);
+      for (const reqRec of link.pendingRequests.values()) {
+        if (reqRec.status === 'pending' && reqRec.expiresAt > now) {
+          reqRec.status = 'approved';
+          reqRec.decidedAt = now;
+          reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
+        }
+      }
+    }
+  }
+
+  return { ok: true, link, expiryChanged, pinChanged, singleUseChanged, autoAcceptChanged };
 }
 
 function getShareLinkById(id) {
@@ -198,7 +653,16 @@ function resolveShareToken(token, { allowExhaustedWithLease = false, req = null 
     return { ok: false, status: 'expired', httpStatus: 410, error: 'This share link has expired' };
   }
 
-  if (link.singleUse && link.downloadCount >= 1) {
+  if (link.mode === 'receive') {
+    if (link.singleUse && link.uploadCount >= 1) {
+      return {
+        ok: false,
+        status: 'exhausted',
+        httpStatus: 410,
+        error: 'This single-use receive link has already been used',
+      };
+    }
+  } else if (link.singleUse && link.downloadCount >= 1) {
     if (allowExhaustedWithLease && req && hasActiveShareDownloadLease(req, link.id)) {
       return { ok: true, link };
     }
@@ -232,6 +696,7 @@ function issueSharePinAccessToken(link, clientIp) {
   const payload = {
     sub: 'share_pin_grant',
     linkId: link.id,
+    pv: typeof link.pinVersion === 'number' ? link.pinVersion : 0,
     ip: normalizeIpForGrant(clientIp) || null,
     iat: now,
     exp: Math.min(link.expiresAt, now + SHARE_PIN_GRANT_TTL_MS),
@@ -244,7 +709,7 @@ function issueSharePinAccessToken(link, clientIp) {
   return `${raw}.${sig}`;
 }
 
-function verifySharePinAccessToken(accessToken, expectedLinkId, clientIp) {
+function verifySharePinAccessToken(accessToken, expectedLinkId, clientIp, expectedPinVersion = null) {
   if (typeof accessToken !== 'string' || !accessToken || !expectedLinkId) return false;
   try {
     const parts = accessToken.split('.');
@@ -265,6 +730,7 @@ function verifySharePinAccessToken(accessToken, expectedLinkId, clientIp) {
     const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
     if (!payload || payload.sub !== 'share_pin_grant') return false;
     if (payload.linkId !== expectedLinkId) return false;
+    if (typeof expectedPinVersion === 'number' && payload.pv !== expectedPinVersion) return false;
     if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
     if (payload.ip && clientIp && normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)) {
       return false;
@@ -326,6 +792,232 @@ function consumeShareDownload(req, link, range = null) {
   return true;
 }
 
+function consumeShareUpload(link) {
+  if (!link) return false;
+  if (link.singleUse && link.uploadCount >= 1) {
+    return false;
+  }
+  link.uploadCount = (link.uploadCount || 0) + 1;
+  return true;
+}
+
+/**
+ * Issues a short-lived signed host-approval token scoped strictly to one share link,
+ * request, client IP, action, and optional bundle item index.
+ * Never mints an office_user session.
+ */
+function issueShareApprovalToken(link, request) {
+  const now = Date.now();
+  const payload = {
+    sub: 'share_approval_grant',
+    linkId: link.id,
+    requestId: request.id,
+    ip: normalizeIpForGrant(request.clientIp) || null,
+    action: request.action === 'upload' ? 'upload' : 'download',
+    itemIndex: Number.isInteger(request.itemIndex) ? request.itemIndex : null,
+    iat: now,
+    exp: Math.min(link.expiresAt, now + SHARE_APPROVAL_GRANT_TTL_MS),
+  };
+  const raw = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SHARE_LINK_SECRET)
+    .update(`share_approval_grant:${raw}`)
+    .digest('base64url');
+  return `${raw}.${sig}`;
+}
+
+function verifyShareApprovalToken(approvalToken, expectedLinkId, clientIp, expectedAction, expectedItemIndex = null) {
+  if (typeof approvalToken !== 'string' || !approvalToken || !expectedLinkId) return false;
+  try {
+    const parts = approvalToken.split('.');
+    if (parts.length !== 2) return false;
+    const [raw, sig] = parts;
+    if (!raw || !sig) return false;
+
+    const expectedSig = crypto
+      .createHmac('sha256', SHARE_LINK_SECRET)
+      .update(`share_approval_grant:${raw}`)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return false;
+    }
+
+    const payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (!payload || payload.sub !== 'share_approval_grant') return false;
+    if (payload.linkId !== expectedLinkId) return false;
+    if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
+    if (payload.ip && clientIp && normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)) {
+      return false;
+    }
+    if (expectedAction && payload.action !== expectedAction) return false;
+    const normExpectedIdx = Number.isInteger(expectedItemIndex) ? expectedItemIndex : null;
+    const normPayloadIdx = Number.isInteger(payload.itemIndex) ? payload.itemIndex : null;
+    if (normPayloadIdx !== normExpectedIdx) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function serializeAccessRequestForOwner(reqRec) {
+  return {
+    id: reqRec.id,
+    deviceLabel: reqRec.deviceLabel,
+    action: reqRec.action,
+    itemIndex: reqRec.itemIndex,
+    summary: reqRec.summary,
+    status: reqRec.status,
+    createdAt: reqRec.createdAt,
+    expiresAt: reqRec.expiresAt,
+  };
+}
+
+function createShareAccessRequest(link, { clientIp = '', deviceLabel = 'Guest Device', action = 'download', itemIndex = null, summary = '' } = {}) {
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+
+  const normalizedAction = action === 'upload' ? 'upload' : 'download';
+  const normalizedItemIndex = Number.isInteger(itemIndex) ? itemIndex : null;
+  const reqId = crypto.randomBytes(8).toString('base64url');
+  const reqRecord = {
+    id: reqId,
+    linkId: link.id,
+    clientIp: normalizeIpForGrant(clientIp),
+    deviceLabel: String(deviceLabel || 'Guest Device').trim().slice(0, 80) || 'Guest Device',
+    action: normalizedAction,
+    itemIndex: normalizedItemIndex,
+    summary: String(summary || '').trim().slice(0, 140),
+    status: link.autoAccept ? 'approved' : 'pending',
+    createdAt: now,
+    expiresAt: now + PENDING_REQUEST_TTL_MS,
+    decidedAt: link.autoAccept ? now : null,
+    approvalToken: null,
+  };
+
+  if (link.autoAccept) {
+    reqRecord.approvalToken = issueShareApprovalToken(link, reqRecord);
+    return {
+      ok: true,
+      request: {
+        requestId: reqRecord.id,
+        status: 'approved',
+        approvalToken: reqRecord.approvalToken,
+        expiresAt: reqRecord.expiresAt,
+      },
+    };
+  }
+
+  let activePendingCount = 0;
+  for (const existing of link.pendingRequests.values()) {
+    if (existing.status === 'pending' && existing.expiresAt > now) {
+      activePendingCount++;
+    }
+  }
+  if (activePendingCount >= MAX_PENDING_REQUESTS_PER_LINK) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Too many pending approval requests for this share link',
+    };
+  }
+
+  while (link.pendingRequests.size >= MAX_PENDING_REQUESTS_PER_LINK) {
+    const oldestKey = link.pendingRequests.keys().next().value;
+    if (!oldestKey) break;
+    link.pendingRequests.delete(oldestKey);
+  }
+
+  link.pendingRequests.set(reqId, reqRecord);
+  return {
+    ok: true,
+    request: {
+      requestId: reqRecord.id,
+      status: 'pending',
+      expiresAt: reqRecord.expiresAt,
+    },
+  };
+}
+
+function getShareAccessRequestStatus(link, requestId, clientIp = '') {
+  if (!link || typeof requestId !== 'string' || !requestId) {
+    return { ok: false, status: 404, error: 'Access request not found' };
+  }
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+
+  const reqRec = link.pendingRequests.get(requestId);
+  if (!reqRec) {
+    return { ok: false, status: 404, error: 'Access request not found' };
+  }
+
+  const normalizedIp = normalizeIpForGrant(clientIp);
+  if (reqRec.clientIp && normalizedIp && reqRec.clientIp !== normalizedIp) {
+    return { ok: false, status: 404, error: 'Access request not found' };
+  }
+
+  if (reqRec.status === 'pending' && reqRec.expiresAt <= now) {
+    reqRec.status = 'expired';
+    reqRec.decidedAt = now;
+  }
+
+  const response = {
+    requestId: reqRec.id,
+    status: reqRec.status,
+    expiresAt: reqRec.expiresAt,
+  };
+  if (reqRec.status === 'approved' && reqRec.approvalToken) {
+    response.approvalToken = reqRec.approvalToken;
+  }
+  return { ok: true, request: response };
+}
+
+function decideShareAccessRequest(linkId, requestId, decision, { isHost = false, deviceId = null } = {}) {
+  const link = getShareLinkById(linkId);
+  if (!link) {
+    return { ok: false, status: 404, error: 'Share link not found' };
+  }
+  if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId)) {
+    return { ok: false, status: 403, error: 'Only the host or link creator can manage requests for this share link' };
+  }
+  if (link.revoked || Date.now() > link.expiresAt) {
+    return { ok: false, status: 410, error: 'This share link is no longer active' };
+  }
+
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+
+  const reqRec = link.pendingRequests.get(requestId);
+  if (!reqRec) {
+    return { ok: false, status: 404, error: 'Access request not found' };
+  }
+  if (reqRec.status === 'expired' || (reqRec.status === 'pending' && reqRec.expiresAt <= now)) {
+    reqRec.status = 'expired';
+    reqRec.decidedAt = now;
+    return { ok: false, status: 410, error: 'Access request has expired' };
+  }
+
+  const normalizedDecision = String(decision || '').trim().toLowerCase();
+  if (normalizedDecision === 'accept' || normalizedDecision === 'approve') {
+    reqRec.status = 'approved';
+    reqRec.decidedAt = now;
+    reqRec.approvalToken = issueShareApprovalToken(link, reqRec);
+  } else if (normalizedDecision === 'decline' || normalizedDecision === 'reject') {
+    reqRec.status = 'declined';
+    reqRec.decidedAt = now;
+    reqRec.approvalToken = null;
+  } else {
+    return { ok: false, status: 400, error: 'Decision must be accept or decline' };
+  }
+
+  return {
+    ok: true,
+    request: serializeAccessRequestForOwner(reqRec),
+    link,
+  };
+}
+
 function clearLeasesForLink(linkId) {
   const suffix = `|${linkId}`;
   for (const key of activeShareDownloadGrants.keys()) {
@@ -348,35 +1040,70 @@ function revokeShareLink(id, { isHost = false, deviceId = null, reason = 'revoke
   link.revoked = true;
   link.revokedReason = reason;
   clearLeasesForLink(link.id);
+  const status = reason === 'target_removed' ? 'unavailable' : 'revoked';
+  notifyShareLinkSubscribers(link.id, { status }, { close: true });
   return { ok: true, link };
 }
 
-function invalidateShareLinksForPath(relPath) {
-  const target = normalizeCanonicalRelPath(relPath);
+function normalizeMatchPath(relPath, caseInsensitive = false) {
+  const canonical = normalizeCanonicalRelPath(relPath);
+  if (!canonical) return '';
+  return caseInsensitive ? canonical.normalize('NFC').toLowerCase() : canonical;
+}
+
+function invalidateShareLinksForPath(relPath, options = {}) {
+  const caseInsensitive = typeof options === 'boolean'
+    ? options
+    : Boolean(options && options.caseInsensitive);
+  const target = normalizeMatchPath(relPath, caseInsensitive);
   if (!target) return 0;
+  const targetPrefix = `${target}/`;
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
-    if (link.revoked) continue;
-    if (link.relPath === target || link.relPath.startsWith(`${target}/`)) {
+    if (link.revoked || link.mode === 'receive') continue;
+    const matchesItem = Array.isArray(link.items) && link.items.length > 0
+      ? link.items.some((item) => {
+          const itemPath = normalizeMatchPath(item.relPath, caseInsensitive);
+          return itemPath === target || itemPath.startsWith(targetPrefix);
+        })
+      : (() => {
+          const linkPath = normalizeMatchPath(link.relPath, caseInsensitive);
+          return linkPath === target || linkPath.startsWith(targetPrefix);
+        })();
+    if (matchesItem) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
       clearLeasesForLink(link.id);
+      notifyShareLinkSubscribers(link.id, { status: 'unavailable' }, { close: true });
       invalidated++;
     }
+  }
+  if (invalidated > 0) {
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'invalidated',
+      path: target,
+    });
   }
   return invalidated;
 }
 
-function listShareLinks({ relPath = null, isHost = false, deviceId = null } = {}) {
+function listShareLinks({ relPath = null, mode = null, isHost = false, deviceId = null } = {}) {
   const now = Date.now();
   const filterPath = relPath ? normalizeCanonicalRelPath(relPath) : null;
+  const filterMode = mode === 'send' || mode === 'receive' ? mode : null;
   const results = [];
 
   for (const link of shareLinksById.values()) {
     if (link.revoked) continue;
     if (link.expiresAt <= now) continue;
-    if (link.singleUse && link.downloadCount >= 1) continue;
-    if (filterPath && link.relPath !== filterPath) continue;
+    if (link.mode === 'receive') {
+      if (link.singleUse && link.uploadCount >= 1) continue;
+    } else if (link.singleUse && link.downloadCount >= 1) {
+      continue;
+    }
+    if (filterMode && link.mode !== filterMode) continue;
+    if (filterPath && (link.isBundle || link.mode === 'receive' || link.relPath !== filterPath)) continue;
     if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId)) continue;
     results.push(serializeShareLinkForOwner(link));
   }
@@ -386,11 +1113,34 @@ function listShareLinks({ relPath = null, isHost = false, deviceId = null } = {}
 }
 
 function serializeShareLinkForOwner(link) {
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+  const activePending = [];
+  if (link.pendingRequests instanceof Map) {
+    for (const reqRec of link.pendingRequests.values()) {
+      if (reqRec.status === 'pending' && reqRec.expiresAt > now) {
+        activePending.push(serializeAccessRequestForOwner(reqRec));
+      }
+    }
+  }
+  activePending.sort((a, b) => a.createdAt - b.createdAt);
+
   return {
     id: link.id,
     token: link.token,
     sharePath: `/s/${link.token}`,
+    mode: link.mode || 'send',
     path: link.relPath,
+    items: Array.isArray(link.items) ? link.items.map((item, index) => ({
+      index,
+      relPath: item.relPath,
+      name: item.name,
+      isDirectory: item.isDirectory,
+      size: item.size,
+      fileCount: item.fileCount,
+    })) : [],
+    isBundle: Boolean(link.isBundle),
+    dropFolder: link.dropFolder || null,
     name: link.name,
     isDirectory: link.isDirectory,
     size: link.size,
@@ -401,30 +1151,53 @@ function serializeShareLinkForOwner(link) {
     requirePin: link.requirePin,
     pin: link.pin,
     singleUse: link.singleUse,
+    autoAccept: Boolean(link.autoAccept),
     downloadCount: link.downloadCount,
+    uploadCount: link.uploadCount || 0,
+    pendingRequests: activePending,
     revoked: link.revoked,
   };
 }
 
 function clearShareLinks() {
+  closeAllSseSubscribers();
   shareLinksById.clear();
   activeShareDownloadGrants.clear();
 }
 
 module.exports = {
   EXPIRY_PRESETS_MS,
+  MAX_ACTIVE_LINKS,
+  MAX_ACTIVE_LINKS_PER_CLIENT,
+  MAX_SSE_PER_TOKEN,
+  MAX_SSE_PER_IP,
+  MAX_SSE_TOTAL,
+  PENDING_REQUEST_TTL_MS,
+  MAX_PENDING_REQUESTS_PER_LINK,
   normalizeCanonicalRelPath,
   createShareLink,
+  updateShareLink,
   getShareLinkById,
   resolveShareToken,
   verifyShareLinkPin,
   issueSharePinAccessToken,
   verifySharePinAccessToken,
+  issueShareApprovalToken,
+  verifyShareApprovalToken,
+  createShareAccessRequest,
+  getShareAccessRequestStatus,
+  decideShareAccessRequest,
   hasActiveShareDownloadLease,
   consumeShareDownload,
+  consumeShareUpload,
   revokeShareLink,
   invalidateShareLinksForPath,
   listShareLinks,
   serializeShareLinkForOwner,
   clearShareLinks,
+  setShareLinksChangeListener,
+  emitShareLinksChanged,
+  subscribeShareLinkSse,
+  notifyShareLinkSubscribers,
+  writeSseStatusEvent,
 };
