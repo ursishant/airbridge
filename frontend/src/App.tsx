@@ -528,15 +528,15 @@ const RoomDashboardApp: React.FC = () => {
     let uploadBatch = files;
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
-        showToast('AES-256-GCM encryption requires HTTPS or localhost. Switch QR/URL to HTTPS first.', 'error');
+        showToast('Private encryption requires a secure HTTPS connection. Switch to HTTPS first.', 'error');
         return;
       }
       if (!encryptPassphrase) {
-        showToast('Enter an encryption passphrase before uploading with E2EE ON.', 'error');
+        showToast('Enter a passphrase before uploading encrypted files.', 'error');
         return;
       }
       try {
-        showToast(`Encrypting ${files.length} item${files.length === 1 ? '' : 's'} with AES-256-GCM...`, 'info');
+        showToast(`Encrypting ${files.length} item${files.length === 1 ? '' : 's'}...`, 'info');
         uploadBatch = await Promise.all(
           files.map(async (item) => {
             if (isEncryptedPayloadFilename(item.file.name)) return item;
@@ -551,7 +551,7 @@ const RoomDashboardApp: React.FC = () => {
           })
         );
       } catch (encErr: any) {
-        showToast(encErr?.message || 'Client-side encryption failed', 'error');
+        showToast(encErr?.message || 'Could not encrypt files', 'error');
         return;
       }
     }
@@ -1207,6 +1207,7 @@ const RoomDashboardApp: React.FC = () => {
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
               mobileTurboParallel={mobileTurboParallel}
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
+              encryptEnabled={encryptEnabled}
               showToast={showToast}
             />
           </motion.div>
