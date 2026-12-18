@@ -32,13 +32,14 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import { type OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
-import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
+import { FilePreviewModal } from './FilePreviewModal';
+import { isPreviewableFile } from '../utils/filePreview';
 import { type ShareLinkTarget } from './ShareLinkModal';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
 import { InteractiveSurface } from './InteractiveSurface';
-import { useAnnouncer } from './LiveAnnouncer';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
 import { decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
 import {
@@ -263,13 +264,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  React.useEffect(() => {
-    if (!openedFolder) return;
-    const stillExists = allFiles.some((f) => f.isDirectory && f.name === openedFolder.name);
-    if (!stillExists) {
-      setOpenedFolder(null);
-    }
-  }, [allFiles, openedFolder]);
+  const activeOpenedFolder =
+    openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
+      ? openedFolder
+      : null;
 
   React.useEffect(() => {
     if (!lastDownload?.blobUrl) return;
@@ -609,7 +607,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          {!openedFolder && allFiles.length > 0 && (
+          {!activeOpenedFolder && allFiles.length > 0 && (
             <div
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
@@ -656,7 +654,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       </div>
 
       {/* Filter Tabs + Search (only shown in root vault when files exist) */}
-      {!openedFolder && allFiles.length > 0 && (
+      {!activeOpenedFolder && allFiles.length > 0 && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
             className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
@@ -713,7 +711,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Contextual Bulk Action Bar (root vault only) */}
       <AnimatePresence>
-      {!openedFolder && selectedFiles.size > 0 && (
+      {!activeOpenedFolder && selectedFiles.size > 0 && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -878,11 +876,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* Folder Browser (extracted self-contained component) */}
-      {openedFolder ? (
+      {activeOpenedFolder ? (
         <Suspense fallback={null}>
           <FolderBrowser
-            key={openedFolder.name}
-            folder={openedFolder}
+            key={activeOpenedFolder.name}
+            folder={activeOpenedFolder}
             downloadingName={downloadingName}
             downloadProgress={downloadProgress}
             localDownloadTimings={localDownloadTimings}
@@ -1283,7 +1281,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <FilePreviewModal
         file={previewFile}
-        files={openedFolder ? openedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
+        files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
         onSelectFile={setPreviewFile}
         onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
         onClose={() => setPreviewFile(null)}

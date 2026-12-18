@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
-import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
+import { Header } from './components/Header';
+import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -13,7 +14,7 @@ import {
   M3ChatIcon,
   M3ToolsIcon,
 } from './components/M3Icons';
-import { getHostLabel } from './components/DeviceOsIcon';
+import { getHostLabel } from './utils/deviceOs';
 import {
   copyToClipboard,
   extractFilesFromClipboardData,
@@ -37,7 +38,7 @@ import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useTheme } from './hooks/useTheme';
-import { useAnnouncer } from './components/LiveAnnouncer';
+import { useAnnouncer } from './hooks/useAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
 import { downloadFileSafely } from './utils/download';
@@ -271,6 +272,55 @@ const RoomDashboardApp: React.FC = () => {
     return () => window.removeEventListener('keydown', handleCmdK);
   }, []);
 
+  const handleGlobalUpload = useCallback(async (
+    items: TraversedFile[] | FileList | File[],
+    isFromInput = false,
+    explicitTargetIds?: string[]
+  ) => {
+    if (!items || (items as any).length === 0) return;
+
+    let normalized: TraversedFile[] = [];
+    if (items instanceof FileList) {
+      normalized = extractFilesFromList(items);
+    } else if (Array.isArray(items)) {
+      if (items.length > 0 && 'relativePath' in items[0]) {
+        normalized = items as TraversedFile[];
+      } else {
+        normalized = (items as File[]).map((f) => ({
+          file: f,
+          relativePath: (f as any).webkitRelativePath || f.name,
+        }));
+      }
+    }
+
+    if (normalized.length === 0) return;
+
+    if (isFromInput) {
+      await executeUploadRef.current?.(normalized, explicitTargetIds);
+      return;
+    }
+
+    const hasDirectoryStructure = normalized.some((item) => item.relativePath.includes('/'));
+    if (hasDirectoryStructure || normalized.length > 15) {
+      let rootFolderName = 'Beam Folder';
+      const sample = normalized.find((item) => item.relativePath.includes('/'));
+      if (sample) {
+        rootFolderName = sample.relativePath.split('/')[0];
+      } else if (normalized.length > 0) {
+        rootFolderName = `${normalized.length} Items`;
+      }
+
+      setPendingFolderUpload({
+        folderName: rootFolderName,
+        files: normalized,
+        targetIds: explicitTargetIds,
+      });
+      return;
+    }
+
+    await executeUploadRef.current?.(normalized, explicitTargetIds);
+  }, []);
+
   // Window-level Drag & Drop detection
   useEffect(() => {
     let dragCounter = 0;
@@ -330,7 +380,7 @@ const RoomDashboardApp: React.FC = () => {
       window.removeEventListener('drop', clearGlobalDragging, true);
       window.removeEventListener('drop', handleDrop);
     };
-  }, [deviceName]);
+  }, [handleGlobalUpload, showToast]);
 
   const lastAnnouncedRoomFullRef = useRef<string | null>(null);
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
@@ -549,55 +599,6 @@ const RoomDashboardApp: React.FC = () => {
     executeUploadRef.current = executeUpload;
   });
 
-  const handleGlobalUpload = async (
-    items: TraversedFile[] | FileList | File[],
-    isFromInput = false,
-    explicitTargetIds?: string[]
-  ) => {
-    if (!items || (items as any).length === 0) return;
-
-    let normalized: TraversedFile[] = [];
-    if (items instanceof FileList) {
-      normalized = extractFilesFromList(items);
-    } else if (Array.isArray(items)) {
-      if (items.length > 0 && 'relativePath' in items[0]) {
-        normalized = items as TraversedFile[];
-      } else {
-        normalized = (items as File[]).map((f) => ({
-          file: f,
-          relativePath: (f as any).webkitRelativePath || f.name,
-        }));
-      }
-    }
-
-    if (normalized.length === 0) return;
-
-    if (isFromInput) {
-      await executeUpload(normalized, explicitTargetIds);
-      return;
-    }
-
-    const hasDirectoryStructure = normalized.some((item) => item.relativePath.includes('/'));
-    if (hasDirectoryStructure || normalized.length > 15) {
-      let rootFolderName = 'Beam Folder';
-      const sample = normalized.find((item) => item.relativePath.includes('/'));
-      if (sample) {
-        rootFolderName = sample.relativePath.split('/')[0];
-      } else if (normalized.length > 0) {
-        rootFolderName = `${normalized.length} Items`;
-      }
-
-      setPendingFolderUpload({
-        folderName: rootFolderName,
-        files: normalized,
-        targetIds: explicitTargetIds,
-      });
-      return;
-    }
-
-    await executeUpload(normalized, explicitTargetIds);
-  };
-
   useEffect(() => {
     const handler = (e: Event) => {
       e.preventDefault();
@@ -649,15 +650,15 @@ const RoomDashboardApp: React.FC = () => {
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    if (!window.location.hash) {
-      window.history.replaceState(null, '', `#${activeTab}`);
-    }
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
+      if (!window.location.hash) {
+        window.history.replaceState(null, '', `#${activeTab}`);
+      }
     } catch { }
   }, [activeTab]);
 

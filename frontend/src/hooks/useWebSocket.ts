@@ -145,36 +145,36 @@ export interface UseWebSocketOptions {
 
 export function useWebSocket(options?: UseWebSocketOptions) {
   const onToastRef = useRef(options?.onToast);
-  onToastRef.current = options?.onToast;
+  useEffect(() => {
+    onToastRef.current = options?.onToast;
+  }, [options?.onToast]);
   const [isConnected, setIsConnected] = useState(false);
 
   // Office Room PIN & Security states (never persisted in permanent localStorage)
-  const initialQueryPinRef = useRef(false);
-  const initialQueryTicketRef = useRef<string>('');
-  const [officePin, setOfficePin] = useState<string>(() => {
+  const [initialQueryAuth] = useState<{ pin: string; hasQueryPin: boolean; queryTicket: string }>(() => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const urlTicket = urlParams.get('ticket');
       const urlPin = urlParams.get('pin');
       if (urlTicket) {
-        initialQueryTicketRef.current = urlTicket.trim();
         const cleanUrl = window.location.pathname + (window.location.hash || '');
         window.history.replaceState({}, document.title, cleanUrl);
-        return getOfficePin();
+        return { pin: getOfficePin(), hasQueryPin: false, queryTicket: urlTicket.trim() };
       }
       if (urlPin) {
         const cleanPin = urlPin.trim();
-        initialQueryPinRef.current = true;
         setOfficePinSession(cleanPin);
         const cleanUrl = window.location.pathname + (window.location.hash || '');
         window.history.replaceState({}, document.title, cleanUrl);
-        return cleanPin;
+        return { pin: cleanPin, hasQueryPin: true, queryTicket: '' };
       }
-      return getOfficePin();
+      return { pin: getOfficePin(), hasQueryPin: false, queryTicket: '' };
     } catch {
-      return '';
+      return { pin: '', hasQueryPin: false, queryTicket: '' };
     }
   });
+  const hasHandledInitialQueryAuthRef = useRef(false);
+  const [officePin, setOfficePin] = useState<string>(initialQueryAuth.pin);
 
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -195,7 +195,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const isClearingChatRef = useRef(false);
   const [roomFullInfo, setRoomFullInfo] = useState<{ maxParticipants: number; currentCount: number; message: string } | null>(null);
   const officePinRef = useRef(officePin);
-  officePinRef.current = officePin;
+  useEffect(() => {
+    officePinRef.current = officePin;
+  }, [officePin]);
   
   // Persistent device ID - synchronized with server-assigned signed device identity
   const [myDeviceId, setMyDeviceId] = useState<string>(() => getDeviceId());
@@ -260,9 +262,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   );
 
   const deviceNameRef = useRef(deviceName);
-  deviceNameRef.current = deviceName;
+  useEffect(() => {
+    deviceNameRef.current = deviceName;
+  }, [deviceName]);
   const myDeviceIdRef = useRef(myDeviceId);
-  myDeviceIdRef.current = myDeviceId;
+  useEffect(() => {
+    myDeviceIdRef.current = myDeviceId;
+  }, [myDeviceId]);
+  const connectRef = useRef<() => void>(() => {});
 
   // Hydrate persisted chat, clipboard, and cached devices asynchronously from IndexedDB
   useEffect(() => {
@@ -705,7 +712,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? data.senderDeviceId.trim()
                 : null;
               const hasServerSelfFlag = typeof data.isSelfUpload === 'boolean' || Boolean(senderDeviceId);
-              const isSelfUpload = Boolean(data.isSelfUpload) || Boolean(senderDeviceId && senderDeviceId === myDeviceId);
+              const isSelfUpload = Boolean(data.isSelfUpload) || Boolean(senderDeviceId && senderDeviceId === myDeviceIdRef.current);
               setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
               const detail: FilesArrivedEventDetail = {
                 files,
@@ -717,7 +724,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               // Zero sound on file uploading / receiving
               const isFromOtherPeer = hasServerSelfFlag
                 ? !isSelfUpload
-                : Boolean(data.sender && data.sender.toLowerCase() !== deviceName.toLowerCase());
+                : Boolean(data.sender && data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase());
               if (isFromOtherPeer && data.sender) {
                 showToast(`Received ${files.length} file(s) from ${data.sender}!`);
               }
@@ -893,7 +900,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return;
         }
         if (!reconnectTimeoutRef.current) {
-          reconnectTimeoutRef.current = setTimeout(connect, 3000);
+          reconnectTimeoutRef.current = setTimeout(() => connectRef.current(), 3000);
         }
       };
 
@@ -902,10 +909,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       };
     } catch {
       if (!reconnectTimeoutRef.current) {
-        reconnectTimeoutRef.current = setTimeout(connect, 3000);
+        reconnectTimeoutRef.current = setTimeout(() => connectRef.current(), 3000);
       }
     }
-  }, [isAndroid, isMac, showToast, refreshInfo, applyServerInfo]);
+  }, [isAndroid, isMac, isWindows, myOs, showToast, refreshInfo, applyServerInfo]);
+
+  useEffect(() => {
+    connectRef.current = connect;
+  }, [connect]);
 
   useEffect(() => {
     const startRealtime = () => {
@@ -914,9 +925,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       });
     };
 
-    if (initialQueryTicketRef.current) {
-      const ticketToRedeem = initialQueryTicketRef.current;
-      initialQueryTicketRef.current = '';
+    const shouldRedeemTicket = !hasHandledInitialQueryAuthRef.current && Boolean(initialQueryAuth.queryTicket);
+    const shouldVerifyQueryPin = !hasHandledInitialQueryAuthRef.current && initialQueryAuth.hasQueryPin && Boolean(officePinRef.current);
+
+    if (shouldRedeemTicket) {
+      hasHandledInitialQueryAuthRef.current = true;
+      const ticketToRedeem = initialQueryAuth.queryTicket;
       const devId = myDeviceIdRef.current || getDeviceId();
       const devName = deviceNameRef.current || getDeviceName();
       void fetch(serverUrl('/api/office/redeem-ticket'), {
@@ -951,7 +965,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           showToast('Could not verify QR join ticket.');
         })
         .finally(startRealtime);
-    } else if (initialQueryPinRef.current && officePinRef.current) {
+    } else if (shouldVerifyQueryPin) {
+      hasHandledInitialQueryAuthRef.current = true;
       const devId = myDeviceIdRef.current || getDeviceId();
       const devName = deviceNameRef.current || getDeviceName();
       void fetch(serverUrl('/api/office/verify-pin'), {
@@ -1006,7 +1021,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) wsRef.current.close();
     };
-  }, []);
+  }, [connect, initialQueryAuth, refreshInfo, showToast]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
