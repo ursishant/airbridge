@@ -126,14 +126,15 @@ function extractSharePinAccess(req, linkId) {
   return cookieVal || '';
 }
 
-function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
+function createShareLinksManagementRouter({ UPLOADS_DIR, getUploadsDir, stateStore }) {
   const router = express.Router();
+  const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
 
   // Create a new scoped share link (requires office auth)
   router.post('/', async (req, res) => {
     const body = req.body || {};
     const rawPath = typeof body.path === 'string' ? body.path : '';
-    const resolved = await resolveVaultTarget(UPLOADS_DIR, rawPath);
+    const resolved = await resolveVaultTarget(resolveUploadsDir(), rawPath);
     if (!resolved.ok) {
       if (resolved.symlinkBlocked) {
         recordSecurityEvent('symlink_blocked', {
@@ -257,8 +258,9 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
   return router;
 }
 
-function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScopedFolderZip }) {
+function createShareLinksPublicRouter({ UPLOADS_DIR, getUploadsDir, serveScopedFile, streamScopedFolderZip }) {
   const router = express.Router();
+  const resolveUploadsDir = typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
 
   const verifyPinLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -270,7 +272,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
   });
 
   async function validateLiveTarget(link, req) {
-    const resolved = await resolveVaultTarget(UPLOADS_DIR, link.relPath);
+    const resolved = await resolveVaultTarget(resolveUploadsDir(), link.relPath);
     if (!resolved.ok) {
       if (resolved.symlinkBlocked) {
         recordSecurityEvent('symlink_blocked', {
