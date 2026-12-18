@@ -37,6 +37,8 @@ const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
 const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 60;
+const DEFAULT_MAX_ABORTED_TRANSFERS = 1000;
+const ABORTED_TRANSFER_TTL_MS = 10 * 60 * 1000;
 const STORED_ZIP_PLAN_CACHE_MAX = 32;
 const STORED_ZIP_PLAN_CACHE_TTL_MS = 60 * 1000;
 const FOLDER_CATALOG_CACHE_MAX = 64;
@@ -735,6 +737,11 @@ function createFilesRouter(options) {
     'AIRBRIDGE_MAX_NEW_TRANSFERS_PER_IP',
     DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW
   );
+  const maxAbortedTransfers = resolvePositiveInt(
+    options.maxAbortedTransfers,
+    'AIRBRIDGE_MAX_ABORTED_TRANSFERS',
+    DEFAULT_MAX_ABORTED_TRANSFERS
+  );
 
   const activeTransfers = new Map();
   // Single-flight map for concurrent first chunks of the same fileId
@@ -813,13 +820,45 @@ function createFilesRouter(options) {
     return true;
   }
 
+  function recordAbortedTransfer(safeFileId, owner, now = Date.now()) {
+    if (abortedTransfers.has(safeFileId)) {
+      abortedTransfers.delete(safeFileId);
+    }
+    abortedTransfers.set(safeFileId, {
+      abortedAt: now,
+      owner,
+    });
+    if (abortedTransfers.size > maxAbortedTransfers) {
+      for (const [id, entry] of abortedTransfers.entries()) {
+        if (now - entry.abortedAt > ABORTED_TRANSFER_TTL_MS) {
+          abortedTransfers.delete(id);
+        }
+      }
+      while (abortedTransfers.size > maxAbortedTransfers) {
+        const oldestKey = abortedTransfers.keys().next().value;
+        if (oldestKey === undefined) break;
+        abortedTransfers.delete(oldestKey);
+      }
+    }
+  }
+
+  function isAbortedForRequest(safeFileId, req) {
+    const entry = abortedTransfers.get(safeFileId);
+    if (!entry) return false;
+    if (Date.now() - entry.abortedAt > ABORTED_TRANSFER_TTL_MS) {
+      abortedTransfers.delete(safeFileId);
+      return false;
+    }
+    return isTransferOwner(entry.owner, req);
+  }
+
   setInterval(() => {
     const now = Date.now();
     for (const [id, t] of completedTransfers.entries()) {
       if (now - t.completedAt > 10 * 60 * 1000) completedTransfers.delete(id);
     }
     for (const [id, t] of abortedTransfers.entries()) {
-      if (now - t.abortedAt > 10 * 60 * 1000) abortedTransfers.delete(id);
+      if (now - t.abortedAt > ABORTED_TRANSFER_TTL_MS) abortedTransfers.delete(id);
     }
     for (const [id, t] of activeTransfers.entries()) {
       if (now - t.lastActivity > parallelTransferIdleTimeoutMs && t.activeWrites === 0) {
@@ -841,8 +880,11 @@ function createFilesRouter(options) {
     return trimmed;
   }
 
+  const FALLBACK_TEMP_CHUNK_RE = /^chunk_\d+_[a-f0-9]+\.tmp$/i;
+
   function matchesTempChunkForFileId(entryName, safeFileId) {
     if (!entryName || typeof entryName !== 'string') return false;
+    if (FALLBACK_TEMP_CHUNK_RE.test(entryName)) return false;
     return (
       entryName === safeFileId ||
       entryName.startsWith(`${safeFileId}_`) ||
@@ -1013,7 +1055,7 @@ function createFilesRouter(options) {
   async function getOrInitTransfer(req, meta) {
     const { safeFileId, tChunks, cSize, filename, requestedRelativePath, sender, declaredSize, expectedSha256 } = meta;
 
-    if (abortedTransfers.has(safeFileId)) {
+    if (isAbortedForRequest(safeFileId, req)) {
       throw createHttpError(410, 'Upload was cancelled');
     }
 
@@ -1038,11 +1080,11 @@ function createFilesRouter(options) {
     const pendingInit = inflightTransferInits.get(safeFileId);
     if (pendingInit) {
       transfer = await pendingInit.promise;
-      if (abortedTransfers.has(safeFileId) || transfer.aborted) {
-        throw createHttpError(410, 'Upload was cancelled');
-      }
       if (!isTransferOwner(transfer, req)) {
         throw createHttpError(403, 'Forbidden: transfer belongs to another client');
+      }
+      if (transfer.aborted || isAbortedForRequest(safeFileId, req)) {
+        throw createHttpError(410, 'Upload was cancelled');
       }
       validateTransferMatch(transfer, meta);
       if (!transfer.targetedMeta) {
@@ -1159,7 +1201,7 @@ function createFilesRouter(options) {
         await initHandle.close();
       }
 
-      if (initEntry.aborted || abortedTransfers.has(safeFileId)) {
+      if (initEntry.aborted || isAbortedForRequest(safeFileId, req)) {
         await unlinkPartPathSafely(partPath).catch(() => {});
         throw createHttpError(410, 'Upload was cancelled');
       }
@@ -1321,13 +1363,13 @@ function createFilesRouter(options) {
             transfer.activeWrites++;
             transfer.lastActivity = Date.now();
             try {
-              if (transfer.aborted || abortedTransfers.has(meta.safeFileId)) {
+              if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
                 file.stream.resume();
                 return finish(createHttpError(410, 'Upload was cancelled'));
               }
               fileHandle = await fs.promises.open(transfer.partPath, 'r+');
               for await (const chunk of file.stream) {
-                if (transfer.aborted || abortedTransfers.has(meta.safeFileId)) {
+                if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
                   continue;
                 }
                 if (oversized || streamTruncated) {
@@ -1349,7 +1391,7 @@ function createFilesRouter(options) {
                   pendingBytes = 0;
                 }
               }
-              if (!transfer.aborted && !abortedTransfers.has(meta.safeFileId) && !oversized && !streamTruncated && pendingBuffers.length > 0) {
+              if (!transfer.aborted && !isAbortedForRequest(meta.safeFileId, req) && !oversized && !streamTruncated && pendingBuffers.length > 0) {
                 await writeBuffersFully(fileHandle, pendingBuffers, meta.position + flushedBytes);
               }
             } finally {
@@ -1358,13 +1400,13 @@ function createFilesRouter(options) {
               }
               transfer.activeWrites--;
               transfer.lastActivity = Date.now();
-              if ((transfer.aborted || abortedTransfers.has(meta.safeFileId)) && transfer.activeWrites === 0) {
+              if ((transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) && transfer.activeWrites === 0) {
                 activeTransfers.delete(meta.safeFileId);
                 await unlinkPartPathSafely(transfer.partPath).catch(() => {});
               }
             }
 
-            if (transfer.aborted || abortedTransfers.has(meta.safeFileId)) {
+            if (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) {
               return finish(createHttpError(410, 'Upload was cancelled'));
             }
 
@@ -1613,7 +1655,7 @@ function createFilesRouter(options) {
           }
           transfer.activeWrites--;
           await cleanupTempChunk();
-          if ((transfer.aborted || abortedTransfers.has(meta.safeFileId)) && transfer.activeWrites === 0) {
+          if ((transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) && transfer.activeWrites === 0) {
             activeTransfers.delete(meta.safeFileId);
             await unlinkPartPathSafely(transfer.partPath).catch(() => {});
           }
@@ -1622,7 +1664,7 @@ function createFilesRouter(options) {
 
       const { safeFileId, cIndex, tChunks, position, isLegacyFinalChunk } = meta;
 
-      if (transfer.aborted || abortedTransfers.has(safeFileId)) {
+      if (transfer.aborted || isAbortedForRequest(safeFileId, req)) {
         if (transfer.activeWrites === 0) {
           activeTransfers.delete(safeFileId);
           await unlinkPartPathSafely(transfer.partPath).catch(() => {});
@@ -1806,11 +1848,16 @@ function createFilesRouter(options) {
       });
     }
 
+    if (!active && !pendingInit) {
+      return res.status(200).json({
+        success: true,
+        aborted: true,
+        removedCount: 0,
+      });
+    }
+
     const owner = getTransferOwner(req);
-    abortedTransfers.set(safeFileId, {
-      abortedAt: Date.now(),
-      owner,
-    });
+    recordAbortedTransfer(safeFileId, owner);
 
     let removedCount = 0;
 
@@ -1841,12 +1888,12 @@ function createFilesRouter(options) {
     });
   }
 
-  router.post('/upload-parallel/abort', async (req, res) => {
+  router.post('/upload-parallel/abort', checkUploadAllowedMiddleware, async (req, res) => {
     const rawFileId = req.body?.fileId;
     return handleAbortParallelUpload(req, res, rawFileId);
   });
 
-  router.delete('/upload-parallel/:fileId', async (req, res) => {
+  router.delete('/upload-parallel/:fileId', checkUploadAllowedMiddleware, async (req, res) => {
     return handleAbortParallelUpload(req, res, req.params.fileId);
   });
 
