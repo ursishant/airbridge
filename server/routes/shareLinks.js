@@ -4,7 +4,7 @@ const path = require('path');
 const rateLimit = require('express-rate-limit');
 const { isSafeVaultPathAsync, canonicalizeVaultPathAsync } = require('../security/vaultPaths');
 const { hasHiddenPathSegment } = require('../lib/uploadPaths');
-const { collectArchiveEntriesAsync } = require('../lib/fastZip');
+const fastZip = require('../lib/fastZip');
 const {
   isHostRequest,
   getNormalizedRemoteAddress,
@@ -29,41 +29,112 @@ const {
   serializeShareLinkForOwner,
 } = require('../security/shareLinks');
 
-async function computeDirectoryStats(dirPath, rootDir) {
-  let totalSize = 0;
-  let fileCount = 0;
-  const stack = [dirPath];
+const SHARE_DIR_STATS_TTL_MS = 5000;
+const SHARE_DIR_STATS_CACHE_MAX = 64;
+const shareDirStatsCache = new Map();
+const inflightShareDirStats = new Map();
 
-  while (stack.length > 0) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = await fs.promises.readdir(current, { withFileTypes: true });
-    } catch {
-      continue;
+function hasPartSegment(archiveName) {
+  if (typeof archiveName !== 'string' || !archiveName) return false;
+  const segments = archiveName.split('/');
+  for (let i = 0; i < segments.length; i++) {
+    if (segments[i].endsWith('.part')) {
+      return true;
     }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'Thumbs.db' || entry.name.endsWith('.part')) {
-        continue;
-      }
-      const fullPath = path.join(current, entry.name);
-      if (!(await isSafeVaultPathAsync(rootDir, fullPath))) continue;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-      } else if (entry.isFile()) {
-        try {
-          const st = await fs.promises.stat(fullPath);
-          totalSize += st.size;
-          fileCount += 1;
-        } catch {
-          // Ignore unreadable entry
-        }
-      }
+  }
+  return false;
+}
+
+function pruneExpiredShareDirStats(now = Date.now()) {
+  for (const [key, entry] of shareDirStatsCache.entries()) {
+    if (now - entry.cachedAt >= SHARE_DIR_STATS_TTL_MS) {
+      shareDirStatsCache.delete(key);
+    }
+  }
+}
+
+async function getDirectoryStatsCached(dirPath, rootMtimeMs = null) {
+  const dirKey = path.resolve(dirPath);
+  let effectiveMtimeMs = rootMtimeMs;
+  if (effectiveMtimeMs === null || effectiveMtimeMs === undefined) {
+    try {
+      const st = await fs.promises.lstat(dirKey);
+      effectiveMtimeMs = st.mtimeMs;
+    } catch {
+      effectiveMtimeMs = 0;
     }
   }
 
-  return { totalSize, fileCount };
+  const now = Date.now();
+  const cached = shareDirStatsCache.get(dirKey);
+  if (cached) {
+    if (cached.mtimeMs === effectiveMtimeMs && now - cached.cachedAt < SHARE_DIR_STATS_TTL_MS) {
+      shareDirStatsCache.delete(dirKey);
+      shareDirStatsCache.set(dirKey, cached);
+      return {
+        totalSize: cached.totalSize,
+        fileCount: cached.fileCount,
+        entries: cached.entries,
+      };
+    }
+    shareDirStatsCache.delete(dirKey);
+  }
+
+  const inflightKey = `${dirKey}\0${effectiveMtimeMs}`;
+  const existing = inflightShareDirStats.get(inflightKey);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async () => {
+    try {
+      const entries = await fastZip.collectArchiveEntriesAsync(dirKey, '');
+      let totalSize = 0;
+      let fileCount = 0;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (hasPartSegment(entry.archiveName)) {
+          continue;
+        }
+        totalSize += entry.size;
+        fileCount += 1;
+      }
+
+      const result = { totalSize, fileCount, entries };
+      const nowDone = Date.now();
+      pruneExpiredShareDirStats(nowDone);
+      const currentCached = shareDirStatsCache.get(dirKey);
+      if (
+        !currentCached ||
+        currentCached.mtimeMs <= effectiveMtimeMs ||
+        nowDone - currentCached.cachedAt >= SHARE_DIR_STATS_TTL_MS
+      ) {
+        if (currentCached) {
+          shareDirStatsCache.delete(dirKey);
+        }
+        while (shareDirStatsCache.size >= SHARE_DIR_STATS_CACHE_MAX) {
+          const oldestKey = shareDirStatsCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          shareDirStatsCache.delete(oldestKey);
+        }
+        shareDirStatsCache.set(dirKey, {
+          mtimeMs: effectiveMtimeMs,
+          totalSize,
+          fileCount,
+          entries,
+          cachedAt: nowDone,
+        });
+      }
+      return result;
+    } finally {
+      if (inflightShareDirStats.get(inflightKey) === promise) {
+        inflightShareDirStats.delete(inflightKey);
+      }
+    }
+  })();
+
+  inflightShareDirStats.set(inflightKey, promise);
+  return promise;
 }
 
 async function resolveVaultTarget(uploadsDir, rawRelPath) {
@@ -161,10 +232,18 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
     const isHost = isHostRequest(req) && !isSimulatedPeer;
 
+    let size = stat.size;
+    let fileCount = null;
+    let dirStats = null;
+    if (stat.isDirectory()) {
+      dirStats = await getDirectoryStatsCached(resolved.fullPath, stat.mtimeMs);
+      size = dirStats.totalSize;
+      fileCount = dirStats.fileCount;
+    }
+
     if (!isHost) {
       if (stat.isDirectory()) {
-        const entries = await collectArchiveEntriesAsync(resolved.fullPath, '');
-        for (const entry of entries) {
+        for (const entry of dirStats.entries) {
           const entryRel = path.relative(resolved.ROOT, entry.fullPath).replace(/\\/g, '/');
           const entryAccess = isClientPermittedForFile(req, stateStore, entryRel);
           if (!entryAccess.permitted) {
@@ -183,14 +262,6 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
           return res.status(403).json({ error: 'Limited or expiring targeted files cannot be re-shared via public link' });
         }
       }
-    }
-
-    let size = stat.size;
-    let fileCount = null;
-    if (stat.isDirectory()) {
-      const stats = await computeDirectoryStats(resolved.fullPath, resolved.ROOT);
-      size = stats.totalSize;
-      fileCount = stats.fileCount;
     }
 
     const requirePin = Boolean(body.requirePin);
@@ -321,7 +392,7 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
     let size = live.stat.size;
     let fileCount = link.fileCount;
     if (link.isDirectory) {
-      const stats = await computeDirectoryStats(live.resolved.fullPath, live.resolved.ROOT);
+      const stats = await getDirectoryStatsCached(live.resolved.fullPath, live.stat.mtimeMs);
       size = stats.totalSize;
       fileCount = stats.fileCount;
     }

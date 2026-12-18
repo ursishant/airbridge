@@ -15,6 +15,7 @@ const { clearShareLinks, getShareLinkById, normalizeCanonicalRelPath } = require
 const { resetPinAttempts } = require('../security/deviceRegistry');
 const { issueDownloadToken } = require('../security/session');
 const { issueDeviceToken } = require('../middleware/auth');
+const fastZip = require('../lib/fastZip');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -527,6 +528,234 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         body: JSON.stringify({ path: 'BobOwnedDir' }),
       });
       assert.equal(bobFolderShare.status, 201);
+    });
+  });
+
+  it('uses a single parallel walk for non-host folder share creation, reuses cache on toggles, and excludes .part/dotfiles/Thumbs.db/symlinks', async () => {
+    await withServer(async (url) => {
+      const folderDir = path.join(UPLOADS_DIR, 'SinglePassTeamDir');
+      const nestedDir = path.join(folderDir, 'nested');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      fs.writeFileSync(path.join(folderDir, 'a.txt'), 'hello'); // 5 bytes
+      fs.writeFileSync(path.join(nestedDir, 'b.txt'), 'world!'); // 6 bytes
+      fs.writeFileSync(path.join(folderDir, 'uploading.bin.part'), 'partial-upload-ignored');
+      fs.writeFileSync(path.join(folderDir, '.DS_Store'), 'dotfile-ignored');
+      fs.writeFileSync(path.join(folderDir, 'Thumbs.db'), 'thumbs-ignored');
+      const outsideTarget = path.join(TEST_ROOT_DIR, 'ignored-symlink-target.txt');
+      fs.writeFileSync(outsideTarget, 'outside-symlink-ignored');
+      fs.symlinkSync(outsideTarget, path.join(folderDir, 'link.txt'));
+
+      stateStore.setTargetedFile('SinglePassTeamDir/a.txt', {
+        recipientIds: ['dev_bob'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      stateStore.save();
+
+      const bobHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_bob'),
+      };
+
+      const origCollect = fastZip.collectArchiveEntriesAsync;
+      let walkCount = 0;
+      fastZip.collectArchiveEntriesAsync = async (...args) => {
+        walkCount += 1;
+        return origCollect.apply(fastZip, args);
+      };
+
+      try {
+        // Cold non-host POST should walk the directory exactly once
+        const firstRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: bobHeaders,
+          body: JSON.stringify({ path: 'SinglePassTeamDir', expiresIn: '1h' }),
+        });
+        assert.equal(firstRes.status, 201);
+        const first = await firstRes.json();
+        assert.equal(first.fileCount, 2);
+        assert.equal(first.size, 11);
+        assert.equal(walkCount, 1);
+
+        // Subsequent setting toggle within TTL hits local cache with zero walks
+        const toggleRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: bobHeaders,
+          body: JSON.stringify({
+            path: 'SinglePassTeamDir',
+            expiresIn: '15m',
+            requirePin: true,
+            pin: '2468',
+            singleUse: true,
+          }),
+        });
+        assert.equal(toggleRes.status, 201);
+        const toggled = await toggleRes.json();
+        assert.equal(toggled.fileCount, 2);
+        assert.equal(toggled.size, 11);
+        assert.equal(walkCount, 1);
+
+        // Warm GET /meta reuses cached stats with zero walks
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(toggled.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.fileCount, 2);
+        assert.equal(meta.size, 11);
+        assert.equal(walkCount, 1);
+      } finally {
+        fastZip.collectArchiveEntriesAsync = origCollect;
+      }
+    });
+  });
+
+  it('coalesces 10 concurrent cold metadata requests on a 2,000-file folder into one parallel walk', async () => {
+    await withServer(async (url) => {
+      const largeDir = path.join(UPLOADS_DIR, 'LargeBurstFolder');
+      const payload = '0123456789'; // 10 bytes per file
+      const subdirCount = 20;
+      const filesPerSubdir = 100;
+      const totalFiles = subdirCount * filesPerSubdir;
+
+      for (let d = 0; d < subdirCount; d++) {
+        const sub = path.join(largeDir, `sub_${String(d).padStart(2, '0')}`);
+        fs.mkdirSync(sub, { recursive: true });
+        for (let f = 0; f < filesPerSubdir; f++) {
+          fs.writeFileSync(path.join(sub, `file_${String(f).padStart(3, '0')}.txt`), payload);
+        }
+      }
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'LargeBurstFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, totalFiles);
+      assert.equal(created.size, totalFiles * payload.length);
+
+      // Bump root folder mtime so the upcoming concurrent meta burst starts cold
+      const futureTime = (Date.now() + 2000) / 1000;
+      fs.utimesSync(largeDir, futureTime, futureTime);
+
+      const origCollect = fastZip.collectArchiveEntriesAsync;
+      let walkCount = 0;
+      fastZip.collectArchiveEntriesAsync = async (...args) => {
+        walkCount += 1;
+        return origCollect.apply(fastZip, args);
+      };
+
+      try {
+        const responses = await Promise.all(
+          Array.from({ length: 10 }, () =>
+            fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+              headers: { 'x-airbridge-simulated-peer': 'true' },
+            })
+          )
+        );
+        for (const res of responses) {
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, private');
+          const body = await res.json();
+          assert.equal(body.fileCount, totalFiles);
+          assert.equal(body.size, totalFiles * payload.length);
+        }
+        assert.equal(walkCount, 1, `Expected singleflight to coalesce 10 concurrent walks into 1, got ${walkCount}`);
+      } finally {
+        fastZip.collectArchiveEntriesAsync = origCollect;
+      }
+    });
+  });
+
+  it('refreshes cached folder stats on mtime change, TTL expiry, and enforces 64-folder LRU cap', async () => {
+    await withServer(async (url) => {
+      const targetDir = path.join(UPLOADS_DIR, 'RefreshableDir');
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, 'first.txt'), 'abc'); // 3 bytes
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'RefreshableDir', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const origCollect = fastZip.collectArchiveEntriesAsync;
+      const origDateNow = Date.now;
+      let walkCount = 0;
+      let clockOffsetMs = 0;
+
+      fastZip.collectArchiveEntriesAsync = async (...args) => {
+        walkCount += 1;
+        return origCollect.apply(fastZip, args);
+      };
+      Date.now = () => origDateNow() + clockOffsetMs;
+
+      try {
+        // Warm hit
+        const warmRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+        assert.equal(warmRes.status, 200);
+        const warmBody = await warmRes.json();
+        assert.equal(warmBody.fileCount, 1);
+        assert.equal(warmBody.size, 3);
+        assert.equal(walkCount, 0);
+
+        // 1. Root mtime change invalidates cache immediately
+        fs.writeFileSync(path.join(targetDir, 'second.txt'), 'defg'); // 4 bytes
+        const bumpedSec = (origDateNow() + 5000) / 1000;
+        fs.utimesSync(targetDir, bumpedSec, bumpedSec);
+
+        const afterMtimeRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+        assert.equal(afterMtimeRes.status, 200);
+        const afterMtimeBody = await afterMtimeRes.json();
+        assert.equal(afterMtimeBody.fileCount, 2);
+        assert.equal(afterMtimeBody.size, 7);
+        assert.equal(walkCount, 1);
+
+        // 2. Advancing past TTL (5s) refreshes even without mtime change
+        clockOffsetMs += 6000;
+        const afterTtlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+        assert.equal(afterTtlRes.status, 200);
+        const afterTtlBody = await afterTtlRes.json();
+        assert.equal(afterTtlBody.fileCount, 2);
+        assert.equal(afterTtlBody.size, 7);
+        assert.equal(walkCount, 2);
+
+        // 3. Filling 64 other folders evicts RefreshableDir from the 64-entry LRU cache
+        for (let i = 0; i < 64; i++) {
+          const lruDir = path.join(UPLOADS_DIR, `LruDir_${i}`);
+          fs.mkdirSync(lruDir, { recursive: true });
+          fs.writeFileSync(path.join(lruDir, 'item.txt'), 'x');
+          const res = await fetch(`${url}/api/share-links`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-host-token': BOOT_HOST_SECRET,
+            },
+            body: JSON.stringify({ path: `LruDir_${i}`, expiresIn: '1h' }),
+          });
+          assert.equal(res.status, 201);
+        }
+        const walksBeforeEvictedLookup = walkCount;
+        const afterEvictRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+        assert.equal(afterEvictRes.status, 200);
+        assert.equal(walkCount, walksBeforeEvictedLookup + 1);
+      } finally {
+        Date.now = origDateNow;
+        fastZip.collectArchiveEntriesAsync = origCollect;
+      }
     });
   });
 });
