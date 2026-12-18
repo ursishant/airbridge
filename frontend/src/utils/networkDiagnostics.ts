@@ -291,16 +291,16 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
     });
     setProbe('http_info', {
       status: 'fail',
-      summary: 'Skipped — browser is offline',
+      summary: 'Skipped: browser is offline',
       hint: 'Restore local network connectivity before probing the AirBridge host.',
     });
     setProbe('host_diagnostics', {
       status: 'fail',
-      summary: 'Skipped — browser is offline',
+      summary: 'Skipped: browser is offline',
     });
     setProbe('websocket', {
       status: 'fail',
-      summary: 'Skipped — browser is offline',
+      summary: 'Skipped: browser is offline',
     });
     return { probes, serverDiagnostics, aborted: false, durationMs: Date.now() - startedAt };
   }
@@ -363,7 +363,7 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
   if (!httpReachable) {
     setProbe('host_diagnostics', {
       status: 'fail',
-      summary: 'Unavailable — host unreachable over HTTP',
+      summary: 'Unavailable: host unreachable over HTTP',
       hint: 'Use the offline firewall commands below or switch to Hotspot Mode / USB Cable.',
     });
     if (connectionState === 'kicked' || lastCloseEvent?.code === 4004) {
@@ -382,7 +382,7 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
     } else {
       setProbe('websocket', {
         status: 'fail',
-        summary: 'Blocked — HTTP server unreachable',
+        summary: 'Blocked: HTTP server unreachable',
         hint: 'Resolve HTTP reachability first; WebSocket upgrades run over the same host port.',
       });
     }
@@ -489,7 +489,7 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
     setProbe('websocket', {
       status: 'pass',
       summary: `WebSocket handshake succeeded (${wsProbe.latencyMs}ms)`,
-      detail: 'Server accepts upgrades — click Reconnect to restore the live session.',
+      detail: 'Server accepts upgrades. Click Reconnect to restore the live session.',
       latencyMs: wsProbe.latencyMs,
     });
   } else if (wsProbe.code === 4004) {

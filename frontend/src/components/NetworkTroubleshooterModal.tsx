@@ -371,7 +371,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           <div className="flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0" style={{ color: 'var(--status-danger-text)' }} aria-hidden="true" />
             <h3 className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-              Host Unreachable — Quick Checks
+              Host Unreachable: Quick Checks
             </h3>
           </div>
           <ul className="text-xs space-y-1.5 list-disc pl-4" style={{ color: 'var(--text-secondary)' }}>

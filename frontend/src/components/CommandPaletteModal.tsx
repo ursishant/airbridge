@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useId } from 'react';
 import {
   Search,
   FolderOpen,
@@ -16,7 +16,7 @@ import {
   CornerDownLeft,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
-import type { TabType } from './Header';
+import type { TabType } from '../utils/uiPreferences';
 import { AccessibleModal } from './AccessibleModal';
 
 interface CommandItem {
@@ -58,13 +58,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const idPrefix = useId();
+  const listboxId = `${idPrefix}-listbox`;
 
-  useEffect(() => {
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
     if (isOpen) {
       setQuery('');
       setActiveIndex(0);
     }
-  }, [isOpen]);
+  }
 
   const items = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
@@ -163,10 +167,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
-  useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown') {
@@ -184,6 +184,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, items, activeIndex, onClose]);
+
+  const activeOptionId = items.length > 0 && items[activeIndex] ? `${idPrefix}-option-${activeIndex}` : undefined;
 
   return (
     <AccessibleModal
@@ -206,8 +208,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={isOpen}
+                aria-controls={listboxId}
+                aria-activedescendant={activeOptionId}
+                aria-label="Search commands and vault files"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIndex(0);
+                }}
                 placeholder="Jump to files, security, clipboard, or tools..."
                 className="flex-1 bg-transparent rounded-md px-1.5 py-0.5 text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8]"
               />
@@ -216,7 +227,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               </span>
             </div>
 
-            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label="Commands and vault files"
+              className="max-h-80 overflow-y-auto p-2 space-y-1"
+            >
               {items.length === 0 ? (
                 <div className="py-10 text-center text-xs text-ab-textSecondary">
                   No commands or Vault files match &ldquo;{query}&rdquo;
@@ -227,6 +243,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   return (
                     <button
                       key={item.id}
+                      id={`${idPrefix}-option-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      tabIndex={-1}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => {
                         item.onSelect();
