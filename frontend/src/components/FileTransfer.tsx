@@ -1060,10 +1060,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     style={{ border: '1px solid var(--border)' }}
                   >
                     <img
-                      src={serverUrl(file.path)}
+                      src={serverUrl(
+                        `/api/thumbnails/${encodeURIComponent(file.name)}?w=300&h=224${
+                          file.modifiedAt != null ? `&v=${encodeURIComponent(String(file.modifiedAt))}` : ''
+                        }`
+                      )}
                       alt={file.name}
+                      width={300}
+                      height={224}
                       className="w-full h-full object-cover"
                       loading="lazy"
+                      decoding="async"
                       onError={() => {
                         setBrokenImages((prev) => {
                           const next = new Set(prev);

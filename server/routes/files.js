@@ -24,6 +24,14 @@ const {
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
+const {
+  DEFAULT_THUMBNAIL_WIDTH,
+  DEFAULT_THUMBNAIL_HEIGHT,
+  parseThumbnailDimension,
+  negotiateThumbnailFormat,
+  isSupportedThumbnailExt,
+  createThumbnailService,
+} = require('../lib/thumbnails');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -72,6 +80,7 @@ function createFilesRouter(options) {
   const activeDownloadGrants = new Map();
   const storedZipPlanCache = new Map();
   const inflightStoredZipPlans = new Map();
+  const thumbnailService = options.thumbnailService || createThumbnailService(options.thumbnailOptions);
 
   function pruneExpiredStoredZipPlans(now = Date.now()) {
     for (const [k, entry] of storedZipPlanCache.entries()) {
@@ -176,6 +185,7 @@ function createFilesRouter(options) {
     if (affectedFolders === undefined || affectedFolders === null) {
       clearFolderCatalog(null);
       clearStoredZipPlans(null);
+      thumbnailService.clear();
       return;
     }
 
@@ -193,6 +203,7 @@ function createFilesRouter(options) {
     }
     clearFolderCatalog(affectedDirKeys);
     clearStoredZipPlans(affectedDirKeys);
+    thumbnailService.evictPaths(targets);
   }
 
   // Live watch UPLOADS_DIR so files dropped directly in Finder/Explorer appear immediately on all LAN devices
@@ -2336,6 +2347,77 @@ function createFilesRouter(options) {
     }
   }
 
+  async function handleServeThumbnail(req, res) {
+    try {
+      const resolved = await resolveSafeVaultEntry(
+        req,
+        req.params[0],
+        {
+          invalidPathMessage: 'Forbidden',
+          notFoundMessage: 'File not found',
+          expectedType: 'file',
+          wrongTypeMessage: 'Not a file',
+          symlinkDetailPrefix: 'Thumbnail path blocked',
+        }
+      );
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+
+      const { ROOT, fullPath: filePath, relFromUploads, stat } = resolved;
+      const safeFilePath = path.resolve(filePath);
+      if (!safeFilePath.startsWith(ROOT + path.sep)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const access = isClientPermittedForFile(req, relFromUploads);
+      if (!access.permitted) {
+        return res.status(403).json({ error: access.reason || 'Forbidden' });
+      }
+
+      const filename = path.basename(safeFilePath);
+      const ext = path.extname(filename).toLowerCase();
+      if (UNSAFE_INLINE_EXTS.has(ext) || !isSupportedThumbnailExt(filename)) {
+        return res.status(415).json({ error: 'Unsupported thumbnail format' });
+      }
+
+      const width = parseThumbnailDimension(req.query && req.query.w, DEFAULT_THUMBNAIL_WIDTH);
+      const height = parseThumbnailDimension(req.query && req.query.h, DEFAULT_THUMBNAIL_HEIGHT);
+      const format = negotiateThumbnailFormat(req.headers && req.headers.accept);
+
+      const result = await thumbnailService.getThumbnail({
+        filePath: safeFilePath,
+        canonicalPath: relFromUploads,
+        stat,
+        width,
+        height,
+        format,
+      });
+
+      res.removeHeader('Pragma');
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Content-Length', result.buffer.length);
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('Vary', 'Accept');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(result.buffer);
+    } catch (err) {
+      if (!res.headersSent) {
+        if (err && err.code === 'SHARP_UNAVAILABLE') {
+          return res.status(503).json({ error: 'Thumbnail generation unavailable' });
+        }
+        if (err && err.code === 'UNSUPPORTED_IMAGE') {
+          return res.status(415).json({ error: 'Unsupported thumbnail format' });
+        }
+        if (err && err.code === 'ENOENT') {
+          return res.status(404).json({ error: 'File not found' });
+        }
+        console.error('[Thumbnail Serve Error]:', err);
+        return res.status(500).json({ error: 'Failed to generate thumbnail' });
+      }
+    }
+  }
+
   // Download single file with Range support & targeted check
   router.get(/^\/files\/(.*)/, (req, res) => handleServeFile(req, res));
 
@@ -2344,6 +2426,9 @@ function createFilesRouter(options) {
 
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
+
+  // Resized image thumbnails for Grid View (cached, EXIF-oriented, no targeted download burn)
+  router.get(/^\/thumbnails\/(.*)/, (req, res) => handleServeThumbnail(req, res));
 
   async function streamZipFiltered(req, res, dirPath, downloadFilename, enforceNonEmpty = false, zipOptions = {}) {
     try {
@@ -3097,6 +3182,8 @@ function createFilesRouter(options) {
       skipTargetedCheck: true,
       cacheControl: 'no-store, no-cache, must-revalidate, private',
     });
+
+  router.thumbnailService = thumbnailService;
 
   return router;
 }

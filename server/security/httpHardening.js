@@ -78,7 +78,7 @@ function createApiRateLimiter() {
     validate: { trustProxy: false },
     skip: (req) => {
       const url = req.originalUrl || req.url || '';
-      if (url.includes('/upload') || url.includes('/files') || url.includes('/download')) return true;
+      if (url.includes('/upload') || url.includes('/files') || url.includes('/thumbnails') || url.includes('/download')) return true;
       if (isHostRequest(req)) return true;
       return false;
     },

@@ -290,7 +290,7 @@ if (compression) {
   app.use(compression({
     filter: (req, res) => {
       const url = req.originalUrl || req.url || '';
-      if (url.includes('/api/files') || url.includes('/api/download') || url.includes('/api/upload')) {
+      if (url.includes('/api/files') || url.includes('/api/thumbnails') || url.includes('/api/download') || url.includes('/api/upload')) {
         return false;
       }
       return compression.filter(req, res);
