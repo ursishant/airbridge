@@ -10,17 +10,22 @@ const UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
-const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { app, server: mainServer, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { WebSocket } = require('ws');
 const {
+  MAX_ACTIVE_LINKS,
+  MAX_ACTIVE_LINKS_PER_CLIENT,
+  MAX_SSE_PER_IP,
   clearShareLinks,
   createShareLink,
   getShareLinkById,
   invalidateShareLinksForPath,
   normalizeCanonicalRelPath,
 } = require('../security/shareLinks');
+const { resetShareLinkRateLimiters } = require('../routes/shareLinks');
 const { resetPinAttempts } = require('../security/deviceRegistry');
 const { issueDownloadToken } = require('../security/session');
-const { issueDeviceToken } = require('../middleware/auth');
+const { issueDeviceToken, getSecurityEvents, clearSecurityEvents } = require('../middleware/auth');
 
 after(async () => {
   try { await stateStore?.writeQueue; } catch (_) {}
@@ -33,6 +38,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
 
   beforeEach(() => {
     clearShareLinks();
+    resetShareLinkRateLimiters();
+    clearSecurityEvents();
     resetPinAttempts('127.0.0.1');
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
     const state = stateStore.getState();
@@ -261,8 +268,9 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       });
       assert.equal(lockedRes.status, 429);
 
-      // Reset lockout and verify with correct PIN
+      // Resetting office scope must NOT unlock the share link; resetting share scope unlocks it
       resetPinAttempts('127.0.0.1');
+      resetPinAttempts('127.0.0.1', `share:${created.id}`);
       const okVerify = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
         method: 'POST',
         headers: {
@@ -537,6 +545,800 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     });
   });
 
+  it('reuses dirStatsCache across POST /api/share-links and GET /api/share/:token/meta with zero warm readdir calls', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'WarmCachedFolder');
+      const subDir = path.join(folderPath, 'nested');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'a.txt'), 'alpha-123');
+      fs.writeFileSync(path.join(subDir, 'b.txt'), 'beta-45678');
+      const expectedSize = Buffer.byteLength('alpha-123') + Buffer.byteLength('beta-45678');
+
+      // Warm dirStatsCache via GET /api/files (vault listing)
+      const listRes = await fetch(`${url}/api/files`, {
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      assert.equal(listRes.status, 200);
+
+      const originalReaddir = fs.promises.readdir;
+      const readdirTargets = [];
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        readdirTargets.push(path.resolve(String(targetPath)));
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+
+      try {
+        // Warm POST /api/share-links (modal open)
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'WarmCachedFolder', expiresIn: '1h' }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+        assert.equal(created.fileCount, 2);
+        assert.equal(created.size, expectedSize);
+
+        // Warm POST /api/share-links again (toggling settings in modal)
+        const updateRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'WarmCachedFolder', expiresIn: '24h', requirePin: true, pin: '1234' }),
+        });
+        assert.equal(updateRes.status, 201);
+        const updated = await updateRes.json();
+        assert.equal(updated.fileCount, 2);
+        assert.equal(updated.size, expectedSize);
+
+        // Warm GET /api/share/:token/meta
+        const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.fileCount, 2);
+        assert.equal(meta.size, expectedSize);
+
+        const resolvedFolder = fs.realpathSync(folderPath);
+        const folderWalks = readdirTargets.filter(
+          (p) => p === resolvedFolder || p.startsWith(resolvedFolder + path.sep)
+        );
+        assert.equal(
+          folderWalks.length,
+          0,
+          `Expected 0 recursive readdir calls on warm dirStatsCache, got ${folderWalks.length}`
+        );
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
+    });
+  });
+
+  it('performs at most one directory walk for cold non-host POST /api/share-links and zero walks when warm', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'NonHostSinglePassDir');
+      const nestedPath = path.join(folderPath, 'sub');
+      fs.mkdirSync(nestedPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'doc1.txt'), 'first-doc');
+      fs.writeFileSync(path.join(nestedPath, 'doc2.txt'), 'second-doc-content');
+      const expectedSize = Buffer.byteLength('first-doc') + Buffer.byteLength('second-doc-content');
+
+      stateStore.setTargetedFile('NonHostSinglePassDir/doc1.txt', {
+        recipientIds: ['dev_carol'],
+        maxDownloads: null,
+        downloadCount: 0,
+        expiresAt: null,
+      });
+      stateStore.save();
+
+      const carolHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_carol'),
+      };
+
+      const originalReaddir = fs.promises.readdir;
+      const readdirTargets = [];
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        readdirTargets.push(path.resolve(String(targetPath)));
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+
+      try {
+        // Cold non-host POST must walk the directory tree exactly once (no double walk)
+        const coldRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: carolHeaders,
+          body: JSON.stringify({ path: 'NonHostSinglePassDir', expiresIn: '1h' }),
+        });
+        assert.equal(coldRes.status, 201);
+        const coldBody = await coldRes.json();
+        assert.equal(coldBody.fileCount, 2);
+        assert.equal(coldBody.size, expectedSize);
+
+        const resolvedFolder = fs.realpathSync(folderPath);
+        const resolvedNested = fs.realpathSync(nestedPath);
+        const rootScans = readdirTargets.filter((p) => p === resolvedFolder).length;
+        const nestedScans = readdirTargets.filter((p) => p === resolvedNested).length;
+        assert.equal(rootScans, 1, `Expected 1 root readdir on cold non-host POST, got ${rootScans}`);
+        assert.equal(nestedScans, 1, `Expected 1 nested readdir on cold non-host POST, got ${nestedScans}`);
+
+        // Warm non-host POST must perform 0 walks
+        readdirTargets.length = 0;
+        const warmRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: carolHeaders,
+          body: JSON.stringify({ path: 'NonHostSinglePassDir', expiresIn: '24h', singleUse: true }),
+        });
+        assert.equal(warmRes.status, 201);
+        const warmBody = await warmRes.json();
+        assert.equal(warmBody.fileCount, 2);
+        assert.equal(warmBody.size, expectedSize);
+        assert.equal(
+          readdirTargets.filter((p) => p === resolvedFolder || p.startsWith(resolvedFolder + path.sep)).length,
+          0,
+          'Expected 0 readdir calls on warm non-host POST'
+        );
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
+    });
+  });
+
+  it('deduplicates 10 concurrent cold GET /api/share/:token/meta calls via inflightDirStats and reflects files.js invalidation', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'ConcurrentMetaFolder');
+      fs.mkdirSync(folderPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'f1.txt'), 'one-111');
+      fs.writeFileSync(path.join(folderPath, 'f2.txt'), 'two-2222');
+      fs.writeFileSync(path.join(folderPath, 'f3.txt'), 'three-33333');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'ConcurrentMetaFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 3);
+
+      // Delete one file via files.js API to invalidate dirStatsCache and make the next meta request cold
+      const delRes = await fetch(`${url}/api/files/delete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ filename: 'ConcurrentMetaFolder/f3.txt' }),
+      });
+      assert.equal(delRes.status, 200);
+
+      const expectedAfterDeleteSize = Buffer.byteLength('one-111') + Buffer.byteLength('two-2222');
+      const originalReaddir = fs.promises.readdir;
+      const readdirTargets = [];
+      fs.promises.readdir = async function instrumentedReaddir(targetPath, ...args) {
+        readdirTargets.push(path.resolve(String(targetPath)));
+        await new Promise((r) => setTimeout(r, 25));
+        return originalReaddir.call(this, targetPath, ...args);
+      };
+
+      try {
+        const responses = await Promise.all(
+          Array.from({ length: 10 }, () =>
+            fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+              headers: { 'x-airbridge-simulated-peer': 'true' },
+            })
+          )
+        );
+
+        for (const res of responses) {
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, private');
+          const meta = await res.json();
+          assert.equal(meta.fileCount, 2);
+          assert.equal(meta.size, expectedAfterDeleteSize);
+        }
+
+        const resolvedFolder = fs.realpathSync(folderPath);
+        const folderScans = readdirTargets.filter((p) => p === resolvedFolder).length;
+        assert.equal(folderScans, 1, `Expected 1 deduplicated folder scan across 10 concurrent requests, got ${folderScans}`);
+      } finally {
+        fs.promises.readdir = originalReaddir;
+      }
+
+      // Upload a new file into the shared folder through files.js to verify upload invalidation
+      const form = new FormData();
+      form.append('paths', JSON.stringify(['ConcurrentMetaFolder/f4.txt']));
+      form.append('files', new Blob(['four-444444'], { type: 'text/plain' }), 'f4.txt');
+      const uploadRes = await fetch(`${url}/api/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: form,
+      });
+      assert.equal(uploadRes.status, 200);
+
+      const afterUploadMetaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(afterUploadMetaRes.status, 200);
+      const afterUploadMeta = await afterUploadMetaRes.json();
+      assert.equal(afterUploadMeta.fileCount, 3);
+      assert.equal(afterUploadMeta.size, expectedAfterDeleteSize + Buffer.byteLength('four-444444'));
+    });
+  });
+
+  it('excludes hidden files, Thumbs.db, .part files, and symlinks from shared folder stats', async () => {
+    await withServer(async (url) => {
+      const folderPath = path.join(UPLOADS_DIR, 'FilteredStatsFolder');
+      fs.mkdirSync(folderPath, { recursive: true });
+      fs.writeFileSync(path.join(folderPath, 'visible.txt'), 'visible-body');
+      fs.writeFileSync(path.join(folderPath, '.hidden.txt'), 'hidden-body');
+      fs.writeFileSync(path.join(folderPath, 'Thumbs.db'), 'thumbs-body');
+      fs.writeFileSync(path.join(folderPath, 'upload.part'), 'partial-body');
+      fs.writeFileSync(path.join(folderPath, '.staged.bin.123.part'), 'dot-partial-body');
+
+      const outsideFile = path.join(TEST_ROOT_DIR, 'outside-symlink-target.txt');
+      fs.writeFileSync(outsideFile, 'outside-secret-content');
+      fs.symlinkSync(outsideFile, path.join(folderPath, 'linked-file.txt'));
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'FilteredStatsFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 1);
+      assert.equal(created.size, Buffer.byteLength('visible-body'));
+
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.fileCount, 1);
+      assert.equal(meta.size, Buffer.byteLength('visible-body'));
+    });
+  });
+
+  it('creates multi-file send bundles, streams valid ZIPs, supports single-item downloads, and invalidates on any item deletion', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Deck.pdf'), 'deck-pdf-bytes');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Demo.mp4'), 'demo-video-bytes');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Notes.txt'), 'notes-text-bytes');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Unrelated.txt'), 'must-not-appear-in-zip');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'send',
+          paths: ['Deck.pdf', 'Demo.mp4', 'Notes.txt'],
+          expiresIn: '1h',
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.mode, 'send');
+      assert.equal(created.isBundle, true);
+      assert.equal(created.items.length, 3);
+      assert.equal(created.autoAccept, true);
+
+      // Guest fetches metadata
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.mode, 'send');
+      assert.equal(meta.isBundle, true);
+      assert.equal(meta.items.length, 3);
+      assert.equal(meta.items[0].name, 'Deck.pdf');
+      assert.equal(meta.path, undefined);
+
+      // Single-item download from bundle (?item=1)
+      const singleRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download?item=1`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(singleRes.status, 200);
+      assert.equal(await singleRes.text(), 'demo-video-bytes');
+
+      // Full bundle ZIP download
+      const zipRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(zipRes.status, 200);
+      assert.equal(zipRes.headers.get('content-type'), 'application/zip');
+      const zipBuf = Buffer.from(await zipRes.arrayBuffer());
+      assert.equal(zipBuf[0], 0x50);
+      assert.equal(zipBuf[1], 0x4b);
+      const rawZip = zipBuf.toString('latin1');
+      assert.ok(rawZip.includes('Deck.pdf'));
+      assert.ok(rawZip.includes('Demo.mp4'));
+      assert.ok(rawZip.includes('Notes.txt'));
+      assert.ok(!rawZip.includes('Unrelated.txt'));
+
+      // Deleting ANY item in the bundle invalidates the entire bundle link (HTTP 410)
+      const delRes = await fetch(`${url}/api/files/delete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ filename: 'Notes.txt' }),
+      });
+      assert.equal(delRes.status, 200);
+
+      const afterDeleteMeta = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(afterDeleteMeta.status, 410);
+      const afterDeleteDl = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(afterDeleteDl.status, 410);
+    });
+  });
+
+  it('falls back to collectArchiveEntriesAsync when getDirectoryStatsAsync is not injected', async () => {
+    const express = require('express');
+    const {
+      createShareLinksManagementRouter,
+      createShareLinksPublicRouter,
+    } = require('../routes/shareLinks');
+
+    const fallbackFolder = path.join(UPLOADS_DIR, 'FallbackStatsFolder');
+    fs.mkdirSync(path.join(fallbackFolder, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(fallbackFolder, 'one.txt'), 'hello');
+    fs.writeFileSync(path.join(fallbackFolder, 'nested', 'two.txt'), 'world!');
+    fs.writeFileSync(path.join(fallbackFolder, 'skip.part'), 'ignored');
+    const expectedSize = Buffer.byteLength('hello') + Buffer.byteLength('world!');
+
+    const fallbackApp = express();
+    fallbackApp.use(express.json());
+    fallbackApp.use('/api/share-links', createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }));
+    fallbackApp.use('/api/share', createShareLinksPublicRouter({ UPLOADS_DIR }));
+
+    const fallbackServer = http.createServer(fallbackApp);
+    await new Promise((resolve) => fallbackServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${fallbackServer.address().port}`;
+    try {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'FallbackStatsFolder', expiresIn: '1h' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.fileCount, 2);
+      assert.equal(created.size, expectedSize);
+
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.fileCount, 2);
+      assert.equal(meta.size, expectedSize);
+    } finally {
+      await new Promise((resolve) => fallbackServer.close(resolve));
+    }
+  });
+
+  it('isolates Room PIN lockout from Share-Link PIN verification in both directions and across share links', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Scope-A.txt'), 'scope-a-body');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Scope-B.txt'), 'scope-b-body');
+
+      const hostHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-simulated-peer': 'true',
+      };
+
+      const createA = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({ path: 'Scope-A.txt', expiresIn: '1h', requirePin: true, pin: '5678' }),
+      });
+      assert.equal(createA.status, 201);
+      const linkA = await createA.json();
+
+      const createB = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({ path: 'Scope-B.txt', expiresIn: '1h', requirePin: true, pin: '9012' }),
+      });
+      assert.equal(createB.status, 201);
+      const linkB = await createB.json();
+
+      // Scenario 1: 4 failed Room PIN attempts + 1 valid Share-Link PIN verify -> 5th failed Room PIN returns 429
+      for (let i = 1; i <= 4; i++) {
+        const res = await fetch(`${url}/api/office/verify-pin`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ pin: '0000' }),
+        });
+        assert.equal(res.status, 401);
+        const body = await res.json();
+        assert.equal(body.remainingAttempts, 5 - i);
+      }
+      const validShareA = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '5678' }),
+      });
+      assert.equal(validShareA.status, 200);
+      const fifthRoom = await fetch(`${url}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(fifthRoom.status, 429);
+      const fifthRoomBody = await fifthRoom.json();
+      assert.equal(fifthRoomBody.locked, true);
+
+      // Clear office lockout for Scenario 2
+      resetPinAttempts('127.0.0.1', 'office');
+
+      // Scenario 2: 4 failed Share-Link A PIN attempts + 1 valid Room PIN verify -> 5th failed Share-Link A returns 429
+      for (let i = 1; i <= 4; i++) {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ pin: '0000' }),
+        });
+        assert.equal(res.status, 401);
+        const body = await res.json();
+        assert.equal(body.remainingAttempts, 5 - i);
+      }
+      const validRoom = await fetch(`${url}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '7788' }),
+      });
+      assert.equal(validRoom.status, 200);
+      const fifthShareA = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(fifthShareA.status, 429);
+      const fifthShareABody = await fifthShareA.json();
+      assert.equal(fifthShareABody.locked, true);
+
+      // Reset Share-Link A so it can be verified validly in Scenario 3
+      resetPinAttempts('127.0.0.1', `share:${linkA.id}`);
+
+      // Scenario 3: 4 failed Share-Link B PIN attempts + 1 valid Share-Link A verify -> 5th failed Share-Link B returns 429
+      for (let i = 1; i <= 4; i++) {
+        const res = await fetch(`${url}/api/share/${encodeURIComponent(linkB.token)}/verify`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ pin: '0000' }),
+        });
+        assert.equal(res.status, 401);
+        const body = await res.json();
+        assert.equal(body.remainingAttempts, 5 - i);
+      }
+      const validShareAAgain = await fetch(`${url}/api/share/${encodeURIComponent(linkA.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '5678' }),
+      });
+      assert.equal(validShareAAgain.status, 200);
+      const fifthShareB = await fetch(`${url}/api/share/${encodeURIComponent(linkB.token)}/verify`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(fifthShareB.status, 429);
+      const fifthShareBBody = await fifthShareB.json();
+      assert.equal(fifthShareBBody.locked, true);
+
+      resetPinAttempts('127.0.0.1', `share:${linkB.id}`);
+    });
+  });
+
+  it('rate-limits peer share-link creation with HTTP 429 while skipping host requests', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'rate-limit.txt'), 'rate-limit-content');
+
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_rate_peer'),
+      };
+
+      let createdCount = 0;
+      let rateLimitedStatus = null;
+      let rateLimitedBody = null;
+
+      for (let i = 0; i < 40; i++) {
+        const res = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: JSON.stringify({ path: 'rate-limit.txt' }),
+        });
+        if (res.status === 201) {
+          createdCount += 1;
+        } else {
+          rateLimitedStatus = res.status;
+          rateLimitedBody = await res.json();
+          break;
+        }
+      }
+
+      assert.equal(createdCount, 30, 'Expected peer to hit per-minute creation rate limit at 30 requests');
+      assert.equal(rateLimitedStatus, 429);
+      assert.equal(rateLimitedBody.code, 'SHARE_LINK_RATE_LIMITED');
+
+      const events = getSecurityEvents(20);
+      assert.ok(events.some((ev) => ev.type === 'share_link_rate_limited'), 'Expected share_link_rate_limited audit event');
+
+      // Host requests bypass the creation rate limiter
+      const hostRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'rate-limit.txt' }),
+      });
+      assert.equal(hostRes.status, 201);
+    });
+  });
+
+  it('enforces per-client active-link quotas (deviceId and IP fallback) and frees slots on revoke, expire, and single-use exhaustion', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'quota.txt'), 'quota-payload');
+
+      // 1. Peer identified by deviceId hits MAX_ACTIVE_LINKS_PER_CLIENT
+      const seededDeviceLinks = [];
+      for (let i = 0; i < MAX_ACTIVE_LINKS_PER_CLIENT; i++) {
+        seededDeviceLinks.push(createShareLink({
+          relPath: 'quota.txt',
+          singleUse: i === 2,
+          createdBy: { isHost: false, deviceId: 'dev_quota_peer', ip: '127.0.0.1' },
+        }));
+      }
+
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_quota_peer'),
+      };
+
+      const blockedRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(blockedRes.status, 429);
+      const blockedBody = await blockedRes.json();
+      assert.equal(blockedBody.code, 'SHARE_LINK_QUOTA_EXCEEDED');
+
+      const events = getSecurityEvents(20);
+      assert.ok(events.some((ev) => ev.type === 'share_link_quota_exceeded'), 'Expected share_link_quota_exceeded audit event');
+
+      // Another distinct peer is unaffected by dev_quota_peer's quota
+      const otherPeerRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-pin': '7788',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': issueDeviceToken('dev_other_peer'),
+        },
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(otherPeerRes.status, 201);
+
+      // Revoking a link frees a quota slot
+      const revokeRes = await fetch(`${url}/api/share-links/${encodeURIComponent(seededDeviceLinks[0].id)}`, {
+        method: 'DELETE',
+        headers: peerHeaders,
+      });
+      assert.equal(revokeRes.status, 200);
+
+      const afterRevokeRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(afterRevokeRes.status, 201);
+
+      // Quota is full again; expiring a link frees a slot
+      seededDeviceLinks[1].expiresAt = Date.now() - 1000;
+      const afterExpireRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(afterExpireRes.status, 201);
+
+      // Quota is full again; exhausting a single-use link frees a slot
+      const dlSingleUse = await fetch(`${url}/api/share/${encodeURIComponent(seededDeviceLinks[2].token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(dlSingleUse.status, 200);
+
+      const afterExhaustRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(afterExhaustRes.status, 201);
+
+      // 2. Anonymous peer without deviceId cookie falls back to normalized remote IP
+      const state = stateStore.getState();
+      state.officeSecurity.enabled = false;
+      clearShareLinks();
+      resetShareLinkRateLimiters();
+
+      for (let i = 0; i < MAX_ACTIVE_LINKS_PER_CLIENT; i++) {
+        createShareLink({
+          relPath: 'quota.txt',
+          createdBy: { isHost: false, deviceId: null, ip: '::ffff:127.0.0.1' },
+        });
+      }
+
+      const anonBlocked = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ path: 'quota.txt' }),
+      });
+      assert.equal(anonBlocked.status, 429);
+      const anonBody = await anonBlocked.json();
+      assert.equal(anonBody.code, 'SHARE_LINK_QUOTA_EXCEEDED');
+    });
+  });
+
+  it('rejects non-host creation with HTTP 503 at global capacity without evicting active host or peer links', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'capacity.txt'), 'capacity-payload');
+
+      const hostLink = createShareLink({
+        relPath: 'capacity.txt',
+        createdBy: { isHost: true, deviceId: null, ip: '127.0.0.1' },
+      });
+      const peerLink = createShareLink({
+        relPath: 'capacity.txt',
+        createdBy: { isHost: false, deviceId: 'dev_protected_peer', ip: '10.0.0.2' },
+      });
+
+      // Fill remaining slots up to MAX_ACTIVE_LINKS with distinct peers
+      const remaining = MAX_ACTIVE_LINKS - 2;
+      for (let i = 0; i < remaining; i++) {
+        createShareLink({
+          relPath: 'capacity.txt',
+          createdBy: { isHost: false, deviceId: `dev_filler_${Math.floor(i / MAX_ACTIVE_LINKS_PER_CLIENT)}`, ip: '10.0.0.9' },
+        });
+      }
+
+      // Fresh peer with 0 links still gets 503 SHARE_LINK_CAPACITY_REACHED
+      const capacityRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-pin': '7788',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': issueDeviceToken('dev_fresh_peer'),
+        },
+        body: JSON.stringify({ path: 'capacity.txt' }),
+      });
+      assert.equal(capacityRes.status, 503);
+      const capacityBody = await capacityRes.json();
+      assert.equal(capacityBody.code, 'SHARE_LINK_CAPACITY_REACHED');
+
+      const events = getSecurityEvents(20);
+      assert.ok(events.some((ev) => ev.type === 'share_link_capacity_reached'), 'Expected share_link_capacity_reached audit event');
+
+      // Both active host link and protected peer link remain intact
+      const hostMeta = await fetch(`${url}/api/share/${encodeURIComponent(hostLink.token)}/meta`);
+      assert.equal(hostMeta.status, 200);
+      const peerMeta = await fetch(`${url}/api/share/${encodeURIComponent(peerLink.token)}/meta`);
+      assert.equal(peerMeta.status, 200);
+
+      // Host can still create a link at global cap by evicting oldest non-host link, preserving active host links
+      const hostNewRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'capacity.txt' }),
+      });
+      assert.equal(hostNewRes.status, 201);
+      const hostMetaAfter = await fetch(`${url}/api/share/${encodeURIComponent(hostLink.token)}/meta`);
+      assert.equal(hostMetaAfter.status, 200);
+    });
+  });
+
+  it('prevents a 2000-request simulated peer flood from evicting an active host share link', async () => {
+    await withServer(async (url) => {
+      const publicContent = 'host-active-share-link-content';
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'public.txt'), publicContent);
+
+      // 1. Host creates a share link for public.txt -> 201 { id, token }
+      const hostCreateRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'public.txt' }),
+      });
+      assert.equal(hostCreateRes.status, 201);
+      const hostCreated = await hostCreateRes.json();
+      assert.ok(hostCreated.id);
+      assert.ok(hostCreated.token);
+
+      // 2. Peer sends 2000 POST /api/share-links with x-airbridge-simulated-peer: 1
+      const peerHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+      };
+
+      let succeeded = 0;
+      let rejected = 0;
+      const batchSize = 50;
+      for (let offset = 0; offset < 2000; offset += batchSize) {
+        const responses = await Promise.all(
+          Array.from({ length: batchSize }, () =>
+            fetch(`${url}/api/share-links`, {
+              method: 'POST',
+              headers: peerHeaders,
+              body: JSON.stringify({ path: 'public.txt' }),
+            })
+          )
+        );
+        for (const res of responses) {
+          if (res.status === 201) {
+            succeeded += 1;
+          } else {
+            assert.ok(res.status === 429 || res.status === 503, `Expected 429 or 503 once capped, got ${res.status}`);
+            rejected += 1;
+          }
+        }
+      }
+
+      assert.ok(succeeded <= MAX_ACTIVE_LINKS_PER_CLIENT, `Peer created too many links: ${succeeded}`);
+      assert.ok(rejected >= 1950, `Expected peer flood to be capped, rejected=${rejected}`);
+
+      // 3. Re-check host link: must stay active (HTTP 200)
+      const afterMeta = await fetch(`${url}/api/share/${encodeURIComponent(hostCreated.token)}/meta`);
+      assert.equal(afterMeta.status, 200);
+      const afterDownload = await fetch(`${url}/api/share/${encodeURIComponent(hostCreated.token)}/download`);
+      assert.equal(afterDownload.status, 200);
+      assert.equal(await afterDownload.text(), publicContent);
+    });
+  });
+
   it('excludes newly uploaded targeted files (including nested subfolders) from folder share metadata and ZIP downloads', async () => {
     await withServer(async (url) => {
       const publicBody = 'PUBLIC_MARKER_CONTENT';
@@ -721,5 +1523,710 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     assert.equal(invalidateShareLinksForPath('shared', { caseInsensitive: true }), 1);
     assert.equal(getShareLinkById(childLink.id).revoked, true);
     assert.equal(getShareLinkById(siblingLink.id).revoked, false);
+  });
+
+  it('includes httpsPort in /api/share/:token/meta only when HTTPS is configured', async () => {
+    const express = require('express');
+    const { createShareLinksPublicRouter } = require('../routes/shareLinks');
+    const { createShareLink } = require('../security/shareLinks');
+
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'Quarterly-Budget.pdf.abenc'), 'ABENC1-ciphertext');
+    const created = createShareLink({
+      relPath: 'Quarterly-Budget.pdf.abenc',
+      name: 'Quarterly-Budget.pdf.abenc',
+      isDirectory: false,
+      size: 17,
+      expiresIn: '1h',
+      requirePin: false,
+      singleUse: false,
+    });
+
+    let configuredHttpsPort = 5443;
+    const customApp = express();
+    customApp.use(
+      '/api/share',
+      createShareLinksPublicRouter({
+        UPLOADS_DIR,
+        serveScopedFile: (_req, res) => res.status(200).send('ok'),
+        streamScopedFolderZip: (_req, res) => res.status(200).send('ok'),
+        getHttpsPort: () => configuredHttpsPort,
+      })
+    );
+
+    const customServer = http.createServer(customApp);
+    await new Promise((resolve) => customServer.listen(0, '127.0.0.1', resolve));
+    const customUrl = `http://127.0.0.1:${customServer.address().port}`;
+    try {
+      const withHttpsRes = await fetch(`${customUrl}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(withHttpsRes.status, 200);
+      const withHttpsMeta = await withHttpsRes.json();
+      assert.equal(withHttpsMeta.name, 'Quarterly-Budget.pdf.abenc');
+      assert.equal(withHttpsMeta.httpsPort, 5443);
+
+      configuredHttpsPort = null;
+      const withoutHttpsRes = await fetch(`${customUrl}/api/share/${encodeURIComponent(created.token)}/meta`);
+      assert.equal(withoutHttpsRes.status, 200);
+      const withoutHttpsMeta = await withoutHttpsRes.json();
+      assert.equal(withoutHttpsMeta.httpsPort, undefined);
+    } finally {
+      await new Promise((resolve) => customServer.close(resolve));
+    }
+  });
+
+  it('supports Receive-via-Link guest upload assertions and host approval flow', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          expiresIn: '1h',
+          requirePin: true,
+          pin: '2468',
+          singleUse: true,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const metaRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.mode, 'receive');
+      assert.equal(meta.requirePin, true);
+      assert.equal(meta.verified, false);
+      assert.deepEqual(meta.items, []);
+
+      // Upload without PIN returns 401
+      const noPinForm = new FormData();
+      noPinForm.append('files', new Blob(['hello'], { type: 'text/plain' }), 'guest-photo.txt');
+      const noPinRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/upload`, {
+        method: 'POST',
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+        body: noPinForm,
+      });
+      assert.equal(noPinRes.status, 401);
+
+      // Verify PIN
+      const verifyRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: '2468' }),
+      });
+      assert.equal(verifyRes.status, 200);
+      const { accessToken } = await verifyRes.json();
+
+      // Reject hidden dotfile upload
+      const hiddenForm = new FormData();
+      hiddenForm.append('files', new Blob(['secret'], { type: 'text/plain' }), '.env');
+      const hiddenRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-access': accessToken,
+        },
+        body: hiddenForm,
+      });
+      assert.equal(hiddenRes.status, 403);
+
+      // Reject traversal path via paths field
+      const traversalForm = new FormData();
+      traversalForm.append('paths', JSON.stringify(['../escape.txt']));
+      traversalForm.append('files', new Blob(['bad'], { type: 'text/plain' }), 'escape.txt');
+      const traversalRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-access': accessToken,
+        },
+        body: traversalForm,
+      });
+      assert.equal(traversalRes.status, 403);
+
+      // Valid guest upload writes into isolated dropFolder
+      const goodForm = new FormData();
+      goodForm.append('files', new Blob(['photo-1-data'], { type: 'text/plain' }), 'vacation1.txt');
+      goodForm.append('files', new Blob(['photo-2-data'], { type: 'text/plain' }), 'vacation2.txt');
+      const uploadRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/upload`, {
+        method: 'POST',
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-share-access': accessToken,
+        },
+        body: goodForm,
+      });
+      assert.equal(uploadRes.status, 201);
+      const setCookie = uploadRes.headers.get('set-cookie') || '';
+      assert.ok(!setCookie.includes('airbridge_session'));
+      const uploadBody = await uploadRes.json();
+      assert.equal(uploadBody.success, true);
+      assert.equal(uploadBody.uploadedCount, 2);
+
+      // Files exist inside the isolated drop folder
+      const dropDir = path.join(UPLOADS_DIR, created.dropFolder);
+      assert.equal(fs.readFileSync(path.join(dropDir, 'vacation1.txt'), 'utf8'), 'photo-1-data');
+      assert.equal(fs.readFileSync(path.join(dropDir, 'vacation2.txt'), 'utf8'), 'photo-2-data');
+
+      // Single-use receive link is now exhausted (HTTP 410)
+      const secondMeta = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/meta`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(secondMeta.status, 410);
+      assert.equal((await secondMeta.json()).status, 'exhausted');
+    });
+  });
+
+  it('enforces live host approval when autoAccept is off and auto-approves pending requests when toggled on via PATCH', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'ApprovalDoc.txt'), 'host-approved-payload');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'ApprovalDoc.txt',
+          expiresIn: '1h',
+          autoAccept: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.autoAccept, false);
+
+      // Direct download without approval is blocked with 403
+      const blockedDl = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(blockedDl.status, 403);
+
+      // Guest 1 requests access -> 202 pending
+      const req1Res = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+          'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1',
+        },
+        body: JSON.stringify({ action: 'download' }),
+      });
+      assert.equal(req1Res.status, 202);
+      const req1 = await req1Res.json();
+      assert.equal(req1.status, 'pending');
+      assert.ok(req1.requestId);
+
+      // Host inspects pending requests
+      const inspectRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      assert.equal(inspectRes.status, 200);
+      const inspected = await inspectRes.json();
+      assert.equal(inspected.pendingRequests.length, 1);
+      assert.equal(inspected.pendingRequests[0].id, req1.requestId);
+      assert.equal(inspected.pendingRequests[0].deviceLabel, 'iPhone · Safari');
+
+      // Host declines Guest 1
+      const declineRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(created.id)}/requests/${encodeURIComponent(req1.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ decision: 'decline' }),
+        }
+      );
+      assert.equal(declineRes.status, 200);
+
+      const status1Res = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(req1.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(status1Res.status, 200);
+      const status1 = await status1Res.json();
+      assert.equal(status1.status, 'declined');
+      assert.equal(status1.approvalToken, undefined);
+
+      // Guest 2 requests access, then host switches Auto Accept ON via PATCH without changing token
+      const req2Res = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ action: 'download' }),
+      });
+      assert.equal(req2Res.status, 202);
+      const req2 = await req2Res.json();
+
+      const patchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ autoAccept: true }),
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = await patchRes.json();
+      assert.equal(patched.id, created.id);
+      assert.equal(patched.token, created.token, 'Toggling Auto Accept must not change link URL/token');
+      assert.equal(patched.autoAccept, true);
+      assert.equal(patched.pendingRequests.length, 0);
+
+      // Guest 2's previously pending request is now automatically approved
+      const status2Res = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(req2.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(status2Res.status, 200);
+      const status2 = await status2Res.json();
+      assert.equal(status2.status, 'approved');
+      assert.ok(status2.approvalToken);
+
+      // Guest 2 downloads successfully with approval token
+      const approvedDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?approval=${encodeURIComponent(status2.approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(approvedDl.status, 200);
+      assert.equal(await approvedDl.text(), 'host-approved-payload');
+    });
+  });
+
+  it('automatically expires pending approval requests after 2 minutes', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'ExpireReq.txt'), 'ttl-test');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'ExpireReq.txt',
+          autoAccept: false,
+        }),
+      });
+      const created = await createRes.json();
+
+      const reqRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/request-access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ action: 'download' }),
+      });
+      const reqBody = await reqRes.json();
+      assert.equal(reqBody.status, 'pending');
+
+      // Fast-forward the request's expiresAt past 2 minutes
+      const linkRec = getShareLinkById(created.id);
+      const pendingRec = linkRec.pendingRequests.get(reqBody.requestId);
+      pendingRec.expiresAt = Date.now() - 1000;
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(reqBody.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(statusRes.status, 200);
+      const statusBody = await statusRes.json();
+      assert.equal(statusBody.status, 'expired');
+      assert.equal(statusBody.approvalToken, undefined);
+    });
+  });
+
+  it('updates share links in place via PATCH without rotating token and invalidates old PIN grants', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'Editable.txt'), 'editable-content');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'Editable.txt',
+          expiresIn: '15m',
+          requirePin: true,
+          pin: '1122',
+          singleUse: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Verify with initial PIN
+      const verify1 = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: '1122' }),
+      });
+      assert.equal(verify1.status, 200);
+      const { accessToken: oldAccessToken } = await verify1.json();
+
+      // Other non-host peer cannot PATCH host's link
+      const forbiddenPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-pin': '7788',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': issueDeviceToken('dev_intruder'),
+        },
+        body: JSON.stringify({ singleUse: true }),
+      });
+      assert.equal(forbiddenPatch.status, 403);
+
+      // Invalid PIN format returns 400
+      const badPinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: true, pin: '12ab' }),
+      });
+      assert.equal(badPinRes.status, 400);
+
+      // In-place PATCH updates expiry, PIN, and singleUse while preserving id & token
+      const patchRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          expiresIn: '24h',
+          requirePin: true,
+          pin: '3344',
+          singleUse: true,
+        }),
+      });
+      assert.equal(patchRes.status, 200);
+      const updated = await patchRes.json();
+      assert.equal(updated.id, created.id);
+      assert.equal(updated.token, created.token);
+      assert.equal(updated.sharePath, created.sharePath);
+      assert.equal(updated.expiresIn, '24h');
+      assert.equal(updated.pin, '3344');
+      assert.equal(updated.singleUse, true);
+      assert.ok(updated.expiresAt > created.expiresAt);
+
+      // Old PIN access token is invalidated after PIN change
+      const staleDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(oldAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(staleDl.status, 401);
+
+      // New PIN works
+      const verify2 = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: '3344' }),
+      });
+      assert.equal(verify2.status, 200);
+      const { accessToken: newAccessToken } = await verify2.json();
+      const okDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(newAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(okDl.status, 200);
+      assert.equal(await okDl.text(), 'editable-content');
+
+      // Exhausted single-use link cannot be patched (410)
+      const exhaustedPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ singleUse: false }),
+      });
+      assert.equal(exhaustedPatch.status, 410);
+    });
+  });
+
+  it('pushes minimal SSE status events on PIN update, revocation, exhaustion, and expiry, and enforces connection caps', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'LiveEvents.txt'), 'sse-test-body');
+
+      const createLink = async (extra = {}) => {
+        const res = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ path: 'LiveEvents.txt', expiresIn: '1h', ...extra }),
+        });
+        assert.equal(res.status, 201);
+        return res.json();
+      };
+
+      const openSse = (token) =>
+        new Promise((resolve, reject) => {
+          const req = http.get(
+            `${url}/api/share/${encodeURIComponent(token)}/events`,
+            { headers: { Accept: 'text/event-stream', 'x-airbridge-simulated-peer': 'true' } },
+            (res) => {
+              const events = [];
+              let buf = '';
+              let closed = false;
+              let onEventWaiters = [];
+              let onCloseWaiters = [];
+
+              res.setEncoding('utf8');
+              res.on('data', (chunk) => {
+                buf += chunk;
+                const blocks = buf.split('\n\n');
+                buf = blocks.pop() || '';
+                for (const block of blocks) {
+                  const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+                  if (dataLine) {
+                    const parsed = JSON.parse(dataLine.slice(6));
+                    events.push(parsed);
+                    for (const w of onEventWaiters.splice(0)) w(parsed);
+                  }
+                }
+              });
+              res.on('end', () => {
+                closed = true;
+                for (const w of onCloseWaiters.splice(0)) w();
+              });
+
+              resolve({
+                statusCode: res.statusCode,
+                headers: res.headers,
+                events,
+                waitForEvent: (index = events.length) =>
+                  events[index]
+                    ? Promise.resolve(events[index])
+                    : new Promise((r) => onEventWaiters.push(r)),
+                waitForClose: () =>
+                  closed ? Promise.resolve() : new Promise((r) => onCloseWaiters.push(r)),
+                close: () => {
+                  req.destroy();
+                },
+              });
+            }
+          );
+          req.on('error', reject);
+        });
+
+      // 1. PIN update + revocation closes stream with minimal payload
+      const link1 = await createLink({ requirePin: false });
+      const sse1 = await openSse(link1.token);
+      assert.equal(sse1.statusCode, 200);
+      assert.ok(String(sse1.headers['content-type']).includes('text/event-stream'));
+
+      const pinEventPromise = sse1.waitForEvent(0);
+      await fetch(`${url}/api/share-links/${encodeURIComponent(link1.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: true, pin: '5678' }),
+      });
+      const pinEvent = await pinEventPromise;
+      assert.equal(pinEvent.status, 'pin_updated');
+      assert.equal(pinEvent.requirePin, true);
+      assert.equal(pinEvent.path, undefined);
+      assert.equal(pinEvent.name, undefined);
+      assert.equal(pinEvent.pin, undefined);
+
+      const revEventPromise = sse1.waitForEvent(1);
+      const revClosePromise = sse1.waitForClose();
+      await fetch(`${url}/api/share-links/${encodeURIComponent(link1.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      const revEvent = await revEventPromise;
+      assert.equal(revEvent.status, 'revoked');
+      await revClosePromise;
+
+      // 2. Single-use exhaustion pushes 'exhausted' and closes stream
+      const link2 = await createLink({ singleUse: true });
+      const sse2 = await openSse(link2.token);
+      const exEventPromise = sse2.waitForEvent(0);
+      const exClosePromise = sse2.waitForClose();
+      const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(link2.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(dlRes.status, 200);
+      assert.equal((await exEventPromise).status, 'exhausted');
+      await exClosePromise;
+
+      // 3. Per-IP SSE connection cap rejects excess connections with 429
+      const link3 = await createLink();
+      const openStreams = [];
+      try {
+        for (let i = 0; i < MAX_SSE_PER_IP; i++) {
+          const s = await openSse(link3.token);
+          assert.equal(s.statusCode, 200);
+          openStreams.push(s);
+        }
+        const cappedRes = await fetch(`${url}/api/share/${encodeURIComponent(link3.token)}/events`, {
+          headers: { Accept: 'text/event-stream', 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(cappedRes.status, 429);
+      } finally {
+        for (const s of openStreams) s.close();
+      }
+    });
+  });
+
+  it('serves branded HTML error pages on direct browser downloads while preserving JSON for API clients', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'HtmlError.txt'), 'html-error-body');
+
+      const created = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ path: 'HtmlError.txt', requirePin: true, pin: '2468' }),
+      })).json();
+
+      // Browser Accept: text/html on PIN-protected link returns HTML 401 with link to /s/:token
+      const pinHtmlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'x-airbridge-simulated-peer': 'true',
+        },
+      });
+      assert.equal(pinHtmlRes.status, 401);
+      assert.ok(String(pinHtmlRes.headers.get('content-type')).includes('text/html'));
+      const pinHtml = await pinHtmlRes.text();
+      assert.ok(pinHtml.includes('PIN verification required'));
+      assert.ok(pinHtml.includes(`/s/${encodeURIComponent(created.token)}`));
+
+      // API client Accept: application/json still gets JSON 401
+      const pinJsonRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { Accept: 'application/json', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(pinJsonRes.status, 401);
+      assert.ok(String(pinJsonRes.headers.get('content-type')).includes('application/json'));
+
+      // Revoke and check browser HTML 410 vs API JSON 410
+      await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+
+      const revHtmlRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { Accept: 'text/html,*/*;q=0.8', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(revHtmlRes.status, 410);
+      assert.ok(String(revHtmlRes.headers.get('content-type')).includes('text/html'));
+      const revHtml = await revHtmlRes.text();
+      assert.ok(revHtml.includes('Share link revoked'));
+
+      const revJsonRes = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { Accept: 'application/json', 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(revJsonRes.status, 410);
+      assert.ok(String(revJsonRes.headers.get('content-type')).includes('application/json'));
+      assert.equal((await revJsonRes.json()).status, 'revoked');
+    });
+  });
+
+  it('broadcasts share_links_updated over the room WebSocket on create, update, consume, and revoke', async () => {
+    fs.writeFileSync(path.join(UPLOADS_DIR, 'WsSync.txt'), 'ws-sync-body');
+
+    await new Promise((resolve) => mainServer.listen(0, '127.0.0.1', resolve));
+    const port = mainServer.address().port;
+    const url = `http://127.0.0.1:${port}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`);
+    const received = [];
+
+    try {
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'share_links_updated') {
+            received.push(msg);
+          }
+        } catch (_) {}
+      });
+
+      const waitForAction = (action) =>
+        new Promise((resolve, reject) => {
+          const existing = received.find((m) => m.action === action);
+          if (existing) return resolve(existing);
+          const timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${action}`)), 2000);
+          const onMsg = (raw) => {
+            try {
+              const msg = JSON.parse(raw.toString());
+              if (msg.type === 'share_links_updated' && msg.action === action) {
+                clearTimeout(timeout);
+                ws.off('message', onMsg);
+                resolve(msg);
+              }
+            } catch (_) {}
+          };
+          ws.on('message', onMsg);
+        });
+
+      const pCreated = waitForAction('created');
+      const created = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ path: 'WsSync.txt' }),
+      })).json();
+      assert.equal((await pCreated).id, created.id);
+
+      const pUpdated = waitForAction('updated');
+      await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ expiresIn: '24h' }),
+      });
+      assert.equal((await pUpdated).id, created.id);
+
+      const pConsumed = waitForAction('consumed');
+      await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal((await pConsumed).id, created.id);
+
+      const pRevoked = waitForAction('revoked');
+      await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      assert.equal((await pRevoked).id, created.id);
+    } finally {
+      ws.close();
+      await new Promise((resolve) => mainServer.close(resolve));
+    }
   });
 });
