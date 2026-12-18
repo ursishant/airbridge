@@ -190,30 +190,39 @@ function getPinLockoutInfo(ip) {
   return { locked: false, remainingAttempts: Math.max(0, 5 - record.failedAttempts) };
 }
 
+// Per-request memoization cache so repeated targeted permission checks resolve deviceId once per request.
+const clientDeviceIdCache = new WeakMap();
+
 /**
  * Extracts requesting client device ID solely from a verified signed session,
  * verified signed device identity token, or verified IP-bound download grant token.
  * Never trusts unsigned X-AirBridge-Device-Id headers, query, or body values.
  */
 function getClientDeviceId(req) {
+  if (req && typeof req === 'object' && clientDeviceIdCache.has(req)) {
+    return clientDeviceIdCache.get(req);
+  }
+
+  let result = null;
   const session = extractVerifiedSession(req);
   if (isCurrentSession(session) && session.deviceId) {
-    return String(session.deviceId).trim();
-  }
-
-  const deviceIdentity = extractVerifiedDeviceToken(req);
-  if (deviceIdentity && deviceIdentity.deviceId) {
-    return String(deviceIdentity.deviceId).trim();
-  }
-
-  if (req && req.query && typeof req.query.dlToken === 'string') {
-    const dlPayload = verifyDownloadToken(req.query.dlToken, getNormalizedRemoteAddress(req));
-    if (dlPayload && dlPayload.deviceId) {
-      return String(dlPayload.deviceId).trim();
+    result = String(session.deviceId).trim();
+  } else {
+    const deviceIdentity = extractVerifiedDeviceToken(req);
+    if (deviceIdentity && deviceIdentity.deviceId) {
+      result = String(deviceIdentity.deviceId).trim();
+    } else if (req && req.query && typeof req.query.dlToken === 'string') {
+      const dlPayload = verifyDownloadToken(req.query.dlToken, getNormalizedRemoteAddress(req));
+      if (dlPayload && dlPayload.deviceId) {
+        result = String(dlPayload.deviceId).trim();
+      }
     }
   }
 
-  return null;
+  if (req && typeof req === 'object') {
+    clientDeviceIdCache.set(req, result);
+  }
+  return result;
 }
 
 module.exports = {

@@ -198,32 +198,45 @@ function verifyDeviceToken(token) {
   };
 }
 
+// Per-request memoization caches to avoid repeating HMAC-SHA256 verification across targeted file checks.
+const verifiedDeviceTokenCache = new WeakMap();
+const verifiedSessionCache = new WeakMap();
+
 /**
  * Extracts and cryptographically verifies a device identity token from cookie or headers.
  */
 function extractVerifiedDeviceToken(req) {
-  if (!req || !req.headers) return null;
+  if (!req || typeof req !== 'object' || !req.headers) return null;
+  if (verifiedDeviceTokenCache.has(req)) {
+    return verifiedDeviceTokenCache.get(req);
+  }
 
+  let result = null;
   const cookieToken = getCookie(req.headers.cookie, DEVICE_TOKEN_COOKIE);
   const cookieIdentity = verifyDeviceToken(cookieToken);
-  if (cookieIdentity) return cookieIdentity;
+  if (cookieIdentity) {
+    result = cookieIdentity;
+  } else {
+    const headerToken = typeof req.headers['x-airbridge-device-token'] === 'string'
+      ? req.headers['x-airbridge-device-token'].trim()
+      : '';
+    if (headerToken) {
+      const headerIdentity = verifyDeviceToken(headerToken);
+      if (headerIdentity) result = headerIdentity;
+    }
 
-  const headerToken = typeof req.headers['x-airbridge-device-token'] === 'string'
-    ? req.headers['x-airbridge-device-token'].trim()
-    : '';
-  if (headerToken) {
-    const headerIdentity = verifyDeviceToken(headerToken);
-    if (headerIdentity) return headerIdentity;
+    if (!result) {
+      const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+      const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+      if (bearerToken) {
+        const bearerIdentity = verifyDeviceToken(bearerToken);
+        if (bearerIdentity) result = bearerIdentity;
+      }
+    }
   }
 
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (bearerToken) {
-    const bearerIdentity = verifyDeviceToken(bearerToken);
-    if (bearerIdentity) return bearerIdentity;
-  }
-
-  return null;
+  verifiedDeviceTokenCache.set(req, result);
+  return result;
 }
 
 /**
@@ -364,17 +377,26 @@ function isCurrentSession(session) {
  * Extracts and cryptographically verifies an office user session token from cookie or authorization header.
  */
 function extractVerifiedSession(req) {
-  if (!req || !req.headers) return null;
+  if (!req || typeof req !== 'object' || !req.headers) return null;
+  if (verifiedSessionCache.has(req)) {
+    return verifiedSessionCache.get(req);
+  }
 
+  let result = null;
   const cookieSession = verifySessionToken(getCookie(req.headers.cookie, 'airbridge_session'));
-  if (cookieSession && cookieSession.sub === 'office_user') return cookieSession;
+  if (cookieSession && cookieSession.sub === 'office_user') {
+    result = cookieSession;
+  } else {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const bearerSession = verifySessionToken(token);
+    if (bearerSession && bearerSession.sub === 'office_user') {
+      result = bearerSession;
+    }
+  }
 
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  const bearerSession = verifySessionToken(token);
-  if (bearerSession && bearerSession.sub === 'office_user') return bearerSession;
-
-  return null;
+  verifiedSessionCache.set(req, result);
+  return result;
 }
 
 module.exports = {
