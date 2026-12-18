@@ -142,6 +142,7 @@ function createShareLink({
     expiresIn: expiresInKey,
     requirePin: Boolean(resolvedPin),
     pin: resolvedPin,
+    pinVersion: 0,
     singleUse: Boolean(singleUse),
     downloadCount: 0,
     revoked: false,
@@ -232,6 +233,7 @@ function issueSharePinAccessToken(link, clientIp) {
   const payload = {
     sub: 'share_pin_grant',
     linkId: link.id,
+    pinVersion: typeof link.pinVersion === 'number' ? link.pinVersion : 0,
     ip: normalizeIpForGrant(clientIp) || null,
     iat: now,
     exp: Math.min(link.expiresAt, now + SHARE_PIN_GRANT_TTL_MS),
@@ -266,6 +268,11 @@ function verifySharePinAccessToken(accessToken, expectedLinkId, clientIp) {
     if (!payload || payload.sub !== 'share_pin_grant') return false;
     if (payload.linkId !== expectedLinkId) return false;
     if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
+    const link = shareLinksById.get(expectedLinkId);
+    if (link) {
+      const currentPinVersion = typeof link.pinVersion === 'number' ? link.pinVersion : 0;
+      if (payload.pinVersion !== currentPinVersion) return false;
+    }
     if (payload.ip && clientIp && normalizeIpForGrant(payload.ip) !== normalizeIpForGrant(clientIp)) {
       return false;
     }
@@ -333,6 +340,84 @@ function clearLeasesForLink(linkId) {
       activeShareDownloadGrants.delete(key);
     }
   }
+}
+
+function updateShareLink(
+  id,
+  { expiresIn, requirePin, pin, regeneratePin = false, singleUse } = {},
+  { isHost = false, deviceId = null } = {}
+) {
+  const link = getShareLinkById(id);
+  if (!link) {
+    return { ok: false, status: 404, error: 'Share link not found' };
+  }
+  if (!isHost) {
+    if (!deviceId || link.createdBy.deviceId !== deviceId) {
+      return { ok: false, status: 403, error: 'Only the host or link creator can update this share link' };
+    }
+  }
+  if (link.revoked) {
+    const isUnavailable = link.revokedReason === 'target_removed';
+    return {
+      ok: false,
+      status: 410,
+      error: isUnavailable ? 'The shared item is no longer available' : 'Cannot update a revoked share link',
+    };
+  }
+  const now = Date.now();
+  if (now > link.expiresAt) {
+    return { ok: false, status: 410, error: 'Cannot update an expired share link' };
+  }
+  if (link.singleUse && link.downloadCount >= 1) {
+    return { ok: false, status: 410, error: 'Cannot update an already-used single-use share link' };
+  }
+
+  const prevRequirePin = link.requirePin;
+  const prevPin = link.pin;
+
+  let nextRequirePin = link.requirePin;
+  let nextPin = link.pin;
+
+  const hasCustomPin = typeof pin === 'string' && pin.trim().length > 0;
+  const trimmedPin = hasCustomPin ? pin.trim() : null;
+
+  if (requirePin !== undefined) {
+    nextRequirePin = Boolean(requirePin);
+  }
+
+  if (!nextRequirePin) {
+    nextPin = null;
+  } else if (hasCustomPin) {
+    if (!/^\d{4}$/.test(trimmedPin)) {
+      return { ok: false, status: 400, error: 'PIN must be exactly 4 digits' };
+    }
+    nextPin = trimmedPin;
+  } else if (regeneratePin || !nextPin) {
+    let generated = generateSharePin();
+    for (let attempt = 0; attempt < 5 && generated === prevPin; attempt++) {
+      generated = generateSharePin();
+    }
+    nextPin = generated;
+  }
+
+  if (expiresIn !== undefined) {
+    const { key: expiresInKey, ms: ttlMs } = resolveExpiryDuration(expiresIn);
+    link.expiresIn = expiresInKey;
+    link.expiresAt = now + ttlMs;
+  }
+
+  if (singleUse !== undefined) {
+    link.singleUse = Boolean(singleUse);
+  }
+
+  link.requirePin = nextRequirePin;
+  link.pin = nextPin;
+
+  if (link.requirePin !== prevRequirePin || link.pin !== prevPin) {
+    link.pinVersion = (typeof link.pinVersion === 'number' ? link.pinVersion : 0) + 1;
+  }
+
+  return { ok: true, link };
 }
 
 function revokeShareLink(id, { isHost = false, deviceId = null, reason = 'revoked' } = {}) {
@@ -415,6 +500,7 @@ module.exports = {
   EXPIRY_PRESETS_MS,
   normalizeCanonicalRelPath,
   createShareLink,
+  updateShareLink,
   getShareLinkById,
   resolveShareToken,
   verifyShareLinkPin,

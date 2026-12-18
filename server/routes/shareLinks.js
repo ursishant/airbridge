@@ -19,6 +19,7 @@ const {
 const {
   normalizeCanonicalRelPath,
   createShareLink,
+  updateShareLink,
   resolveShareToken,
   verifyShareLinkPin,
   issueSharePinAccessToken,
@@ -235,6 +236,37 @@ function createShareLinksManagementRouter({ UPLOADS_DIR, stateStore }) {
     return res.json({ links });
   });
 
+  // Update an active share link in place without changing its ID or token
+  router.patch('/:id', (req, res) => {
+    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const deviceId = getClientDeviceId(req);
+    const body = req.body || {};
+
+    const result = updateShareLink(
+      req.params.id,
+      {
+        expiresIn: body.expiresIn,
+        requirePin: body.requirePin,
+        pin: body.pin,
+        regeneratePin: Boolean(body.regeneratePin),
+        singleUse: body.singleUse,
+      },
+      { isHost, deviceId }
+    );
+
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    recordSecurityEvent('share_link_updated', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Updated scoped share link ${result.link.id}`,
+    });
+
+    return res.json(serializeShareLinkForOwner(result.link));
+  });
+
   // Revoke a share link by ID
   router.delete('/:id', (req, res) => {
     const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
@@ -448,6 +480,11 @@ function createShareLinksPublicRouter({ UPLOADS_DIR, serveScopedFile, streamScop
     const onConsumeDownload = (request, rangeInfo) => consumeShareDownload(request, link, rangeInfo);
 
     if (link.isDirectory) {
+      if (req.method === 'HEAD') {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+        res.setHeader('Content-Type', 'application/zip');
+        return res.status(200).end();
+      }
       return streamScopedFolderZip(req, res, live.resolved.fullPath, link.name, { onConsumeDownload });
     }
 

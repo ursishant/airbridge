@@ -1,5 +1,5 @@
-import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useId, useRef, lazy, Suspense } from 'react';
+import { serverOrigin, serverUrl } from '../utils/serverUrl';
+import React, { useState, useEffect, useMemo, useId, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -25,9 +25,20 @@ import {
   Lock,
   EyeOff,
   Link2,
+  Copy,
+  Check,
+  Clock,
+  Sparkles,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
+import {
+  useActiveShareLinks,
+  formatShareExpiryRemaining,
+  normalizeShareRelPath,
+  type ShareLinkRecord,
+} from '../hooks/useActiveShareLinks';
+import { copyToClipboard } from '../utils/clipboard';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
@@ -103,6 +114,55 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
+  const [showActiveLinksPanel, setShowActiveLinksPanel] = useState(false);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
+  const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null);
+  const [shareNowMs, setShareNowMs] = useState<number>(() => Date.now());
+  const {
+    links: activeShareLinks,
+    linksByPath: activeShareLinksByPath,
+    refresh: refreshShareLinks,
+    revokeLink: revokeShareLink,
+  } = useActiveShareLinks(allFiles.length);
+
+  useEffect(() => {
+    if (!showActiveLinksPanel || activeShareLinks.length === 0) return;
+    const timer = window.setInterval(() => {
+      setShareNowMs(Date.now());
+    }, 30_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [showActiveLinksPanel, activeShareLinks.length]);
+
+  const shareBaseOrigin = serverInfo
+    ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
+    : typeof window !== 'undefined'
+      ? serverOrigin()
+      : '';
+
+  const handleCopyActiveLink = async (link: ShareLinkRecord) => {
+    const ok = await copyToClipboard(`${shareBaseOrigin}${link.sharePath}`);
+    if (ok) {
+      setCopiedLinkId(link.id);
+      showToast('Share link copied');
+      window.setTimeout(() => {
+        setCopiedLinkId((prev) => (prev === link.id ? null : prev));
+      }, 2000);
+    }
+  };
+
+  const handleRevokeActiveLink = async (link: ShareLinkRecord) => {
+    setRevokingLinkId(link.id);
+    try {
+      await revokeShareLink(link.id);
+      showToast(`Revoked share link for ${link.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not revoke share link');
+    } finally {
+      setRevokingLinkId((prev) => (prev === link.id ? null : prev));
+    }
+  };
   const isMobile = isMobileDevice();
   const isIos = isIosDevice();
   const mobileSaveHint = getMobileSaveHint();
@@ -564,6 +624,37 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showActiveLinksPanel;
+              setShowActiveLinksPanel(next);
+              if (next) {
+                setShareNowMs(Date.now());
+                void refreshShareLinks();
+              }
+            }}
+            aria-expanded={showActiveLinksPanel}
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+            style={
+              showActiveLinksPanel || activeShareLinks.length > 0
+                ? { borderColor: 'var(--accent)', color: 'var(--text-primary)' }
+                : undefined
+            }
+            title="Inspect and manage active guest share links"
+          >
+            <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span>Active Links</span>
+            {activeShareLinks.length > 0 && (
+              <span
+                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-semibold"
+                style={{ background: 'var(--btn-accent-bg)', color: 'var(--btn-on-solid)' }}
+              >
+                {activeShareLinks.length}
+              </span>
+            )}
+          </button>
+
           {!activeOpenedFolder && allFiles.length > 0 && (
             <div
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
@@ -609,6 +700,164 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           )}
         </div>
       </div>
+
+      {/* Active Share Links Management Panel */}
+      <AnimatePresence>
+        {showActiveLinksPanel && (
+          <motion.section
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            aria-label="Active share links"
+            className="rounded-2xl overflow-hidden"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <div
+              className="px-4 py-3 flex items-center justify-between gap-2"
+              style={{ borderBottom: '1px solid var(--border)' }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Link2 className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                <h3 className="font-display text-xs sm:text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Active Share Links
+                </h3>
+                <span className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                  ({activeShareLinks.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowActiveLinksPanel(false)}
+                aria-label="Close active links panel"
+                className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {activeShareLinks.length === 0 ? (
+              <div className="px-4 py-6 text-center">
+                <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  No active share links
+                </p>
+                <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                  Click the link icon on any file or folder to create a guest share link.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                {activeShareLinks.map((link) => {
+                  const isRevoking = revokingLinkId === link.id;
+                  const isCopied = copiedLinkId === link.id;
+                  return (
+                    <div
+                      key={link.id}
+                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div
+                          className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                        >
+                          {link.isDirectory ? (
+                            <M3FolderIcon className="w-4 h-4 text-amber-500" />
+                          ) : (
+                            <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                              {link.name}
+                            </span>
+                            {link.requirePin && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold"
+                                style={{
+                                  background: 'var(--surface-alt)',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                                <span>{link.pin ? `PIN ${link.pin}` : 'PIN'}</span>
+                              </span>
+                            )}
+                            {link.singleUse && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium ab-badge-warning">
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>Single-use</span>
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className="flex items-center gap-2 flex-wrap text-[11px] font-mono tabular-nums mt-0.5"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              <span>{formatShareExpiryRemaining(link.expiresAt, shareNowMs)}</span>
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {link.downloadCount} {link.downloadCount === 1 ? 'download' : 'downloads'}
+                            </span>
+                            {link.path !== link.name && (
+                              <>
+                                <span>·</span>
+                                <span className="truncate">{link.path}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyActiveLink(link)}
+                          className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
+                        >
+                          {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareTarget({
+                              relPath: link.path,
+                              name: link.name,
+                              size: link.size,
+                              isDirectory: link.isDirectory,
+                              fileCount: link.fileCount ?? undefined,
+                            })
+                          }
+                          className="ab-btn ab-btn-ghost h-7 px-2.5 text-xs"
+                        >
+                          <span>Manage</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRevoking}
+                          onClick={() => void handleRevokeActiveLink(link)}
+                          className="apple-press inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-medium transition-colors disabled:opacity-40"
+                          style={{ color: 'var(--status-danger-text)' }}
+                        >
+                          {isRevoking ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                          <span>{isRevoking ? 'Revoking…' : 'Revoke'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </motion.section>
+        )}
+      </AnimatePresence>
 
       {/* Filter Tabs + Search (only shown in root vault when files exist) */}
       {hasFilterTabs && (
@@ -813,6 +1062,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               setDecryptTarget(target);
             }}
             onShareFile={(target) => setShareTarget(target)}
+            activeShareLinksByPath={activeShareLinksByPath}
           />
         </Suspense>
       ) : filteredFiles.length === 0 ? (
@@ -846,6 +1096,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
             const isSelected = selectedFiles.has(file.name);
+            const hasActiveShareLink = activeShareLinksByPath.has(normalizeShareRelPath(file.name));
             const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
 
             return (
@@ -978,12 +1229,33 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         fileCount: file.fileCount,
                       })
                     }
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                    title="Share via Link"
-                    aria-label={`Share ${file.name} via Link`}
+                    className={`apple-press h-8 rounded-lg flex items-center justify-center gap-1 transition-colors ${
+                      hasActiveShareLink ? 'px-2' : 'w-8'
+                    }`}
+                    style={
+                      hasActiveShareLink
+                        ? {
+                            background: 'var(--surface-alt)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--accent)',
+                          }
+                        : { color: 'var(--text-secondary)' }
+                    }
+                    title={hasActiveShareLink ? 'Active share link — click to manage' : 'Share via Link'}
+                    aria-label={
+                      hasActiveShareLink
+                        ? `Manage active share link for ${file.name}`
+                        : `Share ${file.name} via Link`
+                    }
                   >
                     <Link2 className="w-4 h-4" />
+                    {hasActiveShareLink && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: 'var(--accent)' }}
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
 
                   <button
@@ -1040,6 +1312,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
             const isSelected = selectedFiles.has(file.name);
+            const hasActiveShareLink = activeShareLinksByPath.has(normalizeShareRelPath(file.name));
             const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
 
             return (
@@ -1200,12 +1473,33 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           fileCount: file.fileCount,
                         })
                       }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${file.name} via Link`}
+                      className={`apple-press h-8 rounded-lg flex items-center justify-center gap-1 transition-colors ${
+                        hasActiveShareLink ? 'px-2' : 'w-8'
+                      }`}
+                      style={
+                        hasActiveShareLink
+                          ? {
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--accent)',
+                            }
+                          : { color: 'var(--text-secondary)' }
+                      }
+                      title={hasActiveShareLink ? 'Active share link — click to manage' : 'Share via Link'}
+                      aria-label={
+                        hasActiveShareLink
+                          ? `Manage active share link for ${file.name}`
+                          : `Share ${file.name} via Link`
+                      }
                     >
                       <Link2 className="w-4 h-4" />
+                      {hasActiveShareLink && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ background: 'var(--accent)' }}
+                          aria-hidden="true"
+                        />
+                      )}
                     </button>
                     <button
                       onClick={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
@@ -1238,6 +1532,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onClose={() => setShareTarget(null)}
             serverInfo={serverInfo}
             showToast={showToast}
+            onLinksChanged={() => void refreshShareLinks()}
           />
         </Suspense>
       )}

@@ -529,4 +529,249 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(bobFolderShare.status, 201);
     });
   });
+
+  it('updates share link settings in place via PATCH without changing id/token and invalidates prior PIN grants', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'InPlace.pdf'), 'in-place-update-body');
+
+      // Host creates an initial 1h link with a PIN
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'InPlace.pdf',
+          expiresIn: '1h',
+          requirePin: true,
+          pin: '1234',
+          singleUse: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Guest verifies the initial PIN and receives a scoped PIN access token
+      const verify1 = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: '1234' }),
+      });
+      assert.equal(verify1.status, 200);
+      const { accessToken: oldAccessToken } = await verify1.json();
+      assert.ok(oldAccessToken);
+
+      // Extend expiry from 1h to 24h and toggle singleUse without rotating PIN -> URL & token unchanged
+      const patchExpiryRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          expiresIn: '24h',
+          singleUse: true,
+        }),
+      });
+      assert.equal(patchExpiryRes.status, 200);
+      const patchedExpiry = await patchExpiryRes.json();
+      assert.equal(patchedExpiry.id, created.id);
+      assert.equal(patchedExpiry.token, created.token);
+      assert.equal(patchedExpiry.sharePath, created.sharePath);
+      assert.equal(patchedExpiry.expiresIn, '24h');
+      assert.ok(patchedExpiry.expiresAt > created.expiresAt);
+      assert.equal(patchedExpiry.requirePin, true);
+      assert.equal(patchedExpiry.pin, '1234');
+      assert.equal(patchedExpiry.singleUse, true);
+
+      // Existing PIN access grant still works because PIN did not change
+      const metaStillValid = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/meta?access=${encodeURIComponent(oldAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(metaStillValid.status, 200);
+      assert.equal((await metaStillValid.json()).verified, true);
+
+      // Rotate PIN in place -> same id/token, new PIN, old access grant invalidated
+      const patchPinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          requirePin: true,
+          regeneratePin: true,
+          singleUse: false,
+        }),
+      });
+      assert.equal(patchPinRes.status, 200);
+      const patchedPin = await patchPinRes.json();
+      assert.equal(patchedPin.id, created.id);
+      assert.equal(patchedPin.token, created.token);
+      assert.equal(patchedPin.requirePin, true);
+      assert.match(patchedPin.pin, /^\d{4}$/);
+      assert.notEqual(patchedPin.pin, '1234');
+
+      // Old PIN access grant must now be rejected on meta and download
+      const oldGrantMeta = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/meta?access=${encodeURIComponent(oldAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(oldGrantMeta.status, 200);
+      assert.equal((await oldGrantMeta.json()).verified, false);
+
+      const oldGrantDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(oldAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(oldGrantDl.status, 401);
+
+      // Verifying with the new PIN succeeds and unlocks download
+      const verify2 = await fetch(`${url}/api/share/${encodeURIComponent(created.token)}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ pin: patchedPin.pin }),
+      });
+      assert.equal(verify2.status, 200);
+      const { accessToken: newAccessToken } = await verify2.json();
+      const okDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(newAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(okDl.status, 200);
+      assert.equal(await okDl.text(), 'in-place-update-body');
+
+      // Disabling PIN and re-enabling PIN with the same value still invalidates prior grant
+      const disablePinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: false }),
+      });
+      assert.equal(disablePinRes.status, 200);
+      assert.equal((await disablePinRes.json()).pin, null);
+
+      const reenablePinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: true, pin: patchedPin.pin }),
+      });
+      assert.equal(reenablePinRes.status, 200);
+
+      const staleAfterToggleDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?access=${encodeURIComponent(newAccessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } }
+      );
+      assert.equal(staleAfterToggleDl.status, 401);
+
+      // Invalid PIN format returns 400
+      const badPinRes = await fetch(`${url}/api/share-links/${encodeURIComponent(created.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ requirePin: true, pin: '12ab' }),
+      });
+      assert.equal(badPinRes.status, 400);
+    });
+  });
+
+  it('enforces authorization and rejects PATCH on revoked, expired, or exhausted share links with 410', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'AuthPatch.txt'), 'auth-patch-body');
+
+      const aliceHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_alice'),
+      };
+      const bobHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-pin': '7788',
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': issueDeviceToken('dev_bob'),
+      };
+
+      // Alice creates a link
+      const aliceLink = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: aliceHeaders,
+        body: JSON.stringify({ path: 'AuthPatch.txt', expiresIn: '15m' }),
+      })).json();
+
+      // Bob cannot update Alice's link (403)
+      const bobPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(aliceLink.id)}`, {
+        method: 'PATCH',
+        headers: bobHeaders,
+        body: JSON.stringify({ expiresIn: '24h' }),
+      });
+      assert.equal(bobPatch.status, 403);
+
+      // Alice can update her own link (200)
+      const alicePatch = await fetch(`${url}/api/share-links/${encodeURIComponent(aliceLink.id)}`, {
+        method: 'PATCH',
+        headers: aliceHeaders,
+        body: JSON.stringify({ expiresIn: '1h' }),
+      });
+      assert.equal(alicePatch.status, 200);
+
+      // Revoked link rejects PATCH with 410
+      await fetch(`${url}/api/share-links/${encodeURIComponent(aliceLink.id)}`, {
+        method: 'DELETE',
+        headers: aliceHeaders,
+      });
+      const revokedPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(aliceLink.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ expiresIn: '24h' }),
+      });
+      assert.equal(revokedPatch.status, 410);
+
+      // Expired link rejects PATCH with 410
+      const expLink = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ path: 'AuthPatch.txt', expiresIn: '15m' }),
+      })).json();
+      getShareLinkById(expLink.id).expiresAt = Date.now() - 1000;
+      const expiredPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(expLink.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ expiresIn: '24h' }),
+      });
+      assert.equal(expiredPatch.status, 410);
+
+      // Exhausted single-use link rejects PATCH with 410
+      const singleLink = await (await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ path: 'AuthPatch.txt', singleUse: true }),
+      })).json();
+      const dlRes = await fetch(`${url}/api/share/${encodeURIComponent(singleLink.token)}/download`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      assert.equal(dlRes.status, 200);
+      const exhaustedPatch = await fetch(`${url}/api/share-links/${encodeURIComponent(singleLink.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        body: JSON.stringify({ singleUse: false }),
+      });
+      assert.equal(exhaustedPatch.status, 410);
+    });
+  });
 });

@@ -167,6 +167,14 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
     })
   );
 
+  await page.route('**/api/share-links*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ links: [] }),
+    })
+  );
+
   await page.route('**/api/office/join-ticket', (route) =>
     route.fulfill({
       status: 200,

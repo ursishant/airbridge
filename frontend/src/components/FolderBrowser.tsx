@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TransferTimingRecord } from './FileTransfer';
-import type { ShareLinkTarget } from './ShareLinkModal';
+import type { ShareLinkTarget, ShareLinkRecord } from './ShareLinkModal';
+import { normalizeShareRelPath } from '../hooks/useActiveShareLinks';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { isPreviewableFile } from '../utils/filePreview';
@@ -64,6 +65,7 @@ interface FolderBrowserProps {
   onPreviewFile: (file: VaultFileItem) => void;
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
+  activeShareLinksByPath?: Map<string, ShareLinkRecord[]>;
 }
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
@@ -78,10 +80,42 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   onPreviewFile,
   onDecryptFile,
   onShareFile,
+  activeShareLinksByPath,
 }) => {
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const [localLinksByPath, setLocalLinksByPath] = useState<Map<string, ShareLinkRecord[]>>(() => new Map());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (activeShareLinksByPath) return;
+    let cancelled = false;
+    fetch(serverUrl('/api/share-links'), {
+      headers: getAuthHeaders({ Accept: 'application/json' }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) return;
+        const data = (await res.json()) as { links?: ShareLinkRecord[] };
+        if (cancelled || !Array.isArray(data.links)) return;
+        const map = new Map<string, ShareLinkRecord[]>();
+        for (const item of data.links) {
+          const key = normalizeShareRelPath(item.path);
+          const list = map.get(key);
+          if (list) list.push(item);
+          else map.set(key, [item]);
+        }
+        setLocalLinksByPath(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShareLinksByPath, folder.name]);
+
+  const effectiveLinksByPath = activeShareLinksByPath ?? localLinksByPath;
+  const folderHasActiveLink = effectiveLinksByPath.has(normalizeShareRelPath(folder.name));
 
   const onBackRef = useRef(onBack);
   const onUpdateFolderRef = useRef(onUpdateFolder);
@@ -236,19 +270,57 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onDownload(folder.archivePath, `${folder.name}.zip`, folder.totalBytes)}
-          disabled={isZipDownloading || folder.files.length === 0}
-          className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0 disabled:opacity-50"
-        >
-          {isZipDownloading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Download className="w-3.5 h-3.5" />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onShareFile && (
+            <button
+              type="button"
+              onClick={() =>
+                onShareFile({
+                  relPath: folder.name,
+                  name: folder.name,
+                  size: folder.totalBytes,
+                  isDirectory: true,
+                  fileCount: folder.files.length,
+                })
+              }
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
+              style={
+                folderHasActiveLink
+                  ? { borderColor: 'var(--accent)', color: 'var(--accent)' }
+                  : undefined
+              }
+              title={folderHasActiveLink ? 'Active share link — click to manage' : 'Share folder via Link'}
+              aria-label={
+                folderHasActiveLink
+                  ? `Manage active share link for ${folder.name}`
+                  : `Share folder ${folder.name} via Link`
+              }
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>{folderHasActiveLink ? 'Shared' : 'Share'}</span>
+              {folderHasActiveLink && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ background: 'var(--accent)' }}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
           )}
-          <span>Download Folder ZIP</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => onDownload(folder.archivePath, `${folder.name}.zip`, folder.totalBytes)}
+            disabled={isZipDownloading || folder.files.length === 0}
+            className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0 disabled:opacity-50"
+          >
+            {isZipDownloading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>Download Folder ZIP</span>
+          </button>
+        </div>
       </div>
 
       {folder.files.length > 0 && (
@@ -344,6 +416,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             const activeEntryDownload = getActiveDownload(trackingKey);
             const isEntryDownloading = Boolean(activeEntryDownload);
             const timing = localDownloadTimings[trackingKey];
+            const entryRelPath = normalizeShareRelPath(`${folder.name}/${entry.name}`);
+            const entryHasActiveLink = effectiveLinksByPath.has(entryRelPath);
 
             return (
               <div
@@ -411,18 +485,39 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       type="button"
                       onClick={() =>
                         onShareFile({
-                          relPath: `${folder.name}/${entry.name}`.replace(/\/+/g, '/'),
+                          relPath: entryRelPath,
                           name: leafName,
                           size: entry.size,
                           isDirectory: false,
                         })
                       }
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title="Share via Link"
-                      aria-label={`Share ${leafName} via Link`}
+                      className={`apple-press h-8 rounded-lg flex items-center justify-center gap-1 transition-colors ${
+                        entryHasActiveLink ? 'px-2' : 'w-8'
+                      }`}
+                      style={
+                        entryHasActiveLink
+                          ? {
+                              background: 'var(--surface-alt)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--accent)',
+                            }
+                          : { color: 'var(--text-secondary)' }
+                      }
+                      title={entryHasActiveLink ? 'Active share link — click to manage' : 'Share via Link'}
+                      aria-label={
+                        entryHasActiveLink
+                          ? `Manage active share link for ${leafName}`
+                          : `Share ${leafName} via Link`
+                      }
                     >
                       <Link2 className="w-4 h-4" />
+                      {entryHasActiveLink && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ background: 'var(--accent)' }}
+                          aria-hidden="true"
+                        />
+                      )}
                     </button>
                   )}
                   <button
