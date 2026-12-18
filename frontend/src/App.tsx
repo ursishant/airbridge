@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, AlertCircle, X } from 'lucide-react';
 import { Header, ACCENT_PRESETS, type UiPreferences } from './components/Header';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
@@ -21,6 +21,7 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 import { OfficeLockModal } from './components/OfficeLockModal';
+import { ConfirmModal } from './components/ConfirmModal';
 
 const DevicePairingQR = lazy(() => import('./components/DevicePairingQR').then((m) => ({ default: m.DevicePairingQR })));
 const UniversalClipboard = lazy(() => import('./components/UniversalClipboard').then((m) => ({ default: m.UniversalClipboard })));
@@ -40,6 +41,7 @@ import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './components/LiveAnnouncer';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from './utils/folderUpload';
 import { uploadFilesSmartly, type UploadProgressInfo } from './utils/chunkedUpload';
+import { isAbortError } from './utils/abort';
 import { downloadFileSafely } from './utils/download';
 import { encryptFileAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from './utils/e2ee';
 import { formatDurationMs, formatByteCount } from './utils/formatDuration';
@@ -170,6 +172,14 @@ const RoomDashboardApp: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressInfo, setUploadProgressInfo] = useState<UploadProgressInfo | null>(null);
+  const [showCancelUploadConfirm, setShowCancelUploadConfirm] = useState(false);
+  const [failedUpload, setFailedUpload] = useState<{
+    files: TraversedFile[];
+    targetIds: string[];
+    label: string;
+    errorMessage: string;
+  } | null>(null);
+  const uploadAbortControllerRef = useRef<AbortController | null>(null);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -427,6 +437,9 @@ const RoomDashboardApp: React.FC = () => {
   const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]) => {
     if (!files || files.length === 0) return;
 
+    // Release any previously cached failed upload payload when starting a new transfer
+    setFailedUpload(null);
+
     let uploadBatch = files;
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
@@ -470,6 +483,9 @@ const RoomDashboardApp: React.FC = () => {
     const progressTracker = createProgressTracker('upload', label);
     progressTracker.start();
 
+    const controller = new AbortController();
+    uploadAbortControllerRef.current = controller;
+
     setIsUploading(true);
     setUploadProgress(5);
     setUploadProgressInfo({
@@ -488,12 +504,20 @@ const RoomDashboardApp: React.FC = () => {
           setUploadProgressInfo(progressInfo);
           progressTracker.update(progressInfo.percent);
         },
-        targetIds.length > 0 ? { recipients: targetIds } : undefined
+        {
+          ...(targetIds.length > 0 ? { recipients: targetIds } : {}),
+          signal: controller.signal,
+        }
       );
 
+      if (uploadAbortControllerRef.current === controller) {
+        uploadAbortControllerRef.current = null;
+      }
+      setShowCancelUploadConfirm(false);
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
+      setFailedUpload(null);
       if (uiPrefs.soundEnabled && 'vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
       if (uiPrefs.confettiEnabled) {
         confetti({
@@ -536,13 +560,48 @@ const RoomDashboardApp: React.FC = () => {
       progressTracker.complete(completionMessage);
       showToast(completionMessage, 'success');
     } catch (err: any) {
+      if (uploadAbortControllerRef.current === controller) {
+        uploadAbortControllerRef.current = null;
+      }
+      setShowCancelUploadConfirm(false);
       setIsUploading(false);
       setUploadProgress(0);
       setUploadProgressInfo(null);
-      const errorMessage = err.message || 'Transfer failed';
+      if (controller.signal.aborted || isAbortError(err)) {
+        progressTracker.complete('Upload canceled');
+        showToast('Upload canceled', 'info');
+        return;
+      }
+      const errorMessage = err?.message || 'Transfer failed';
+      setFailedUpload({
+        files,
+        targetIds,
+        label,
+        errorMessage,
+      });
       progressTracker.fail(errorMessage);
       showToast(errorMessage, 'error');
     }
+  };
+
+  const handleRequestCancelUpload = () => {
+    if (!isUploading) return;
+    setShowCancelUploadConfirm(true);
+  };
+
+  const handleConfirmCancelUpload = () => {
+    uploadAbortControllerRef.current?.abort();
+  };
+
+  const handleRetryFailedUpload = () => {
+    if (!failedUpload || isUploading) return;
+    const { files, targetIds } = failedUpload;
+    setFailedUpload(null);
+    void executeUpload(files, targetIds);
+  };
+
+  const handleDismissFailedUpload = () => {
+    setFailedUpload(null);
   };
 
   useEffect(() => {
@@ -778,6 +837,7 @@ const RoomDashboardApp: React.FC = () => {
         transferFileName={uploadProgressInfo?.currentFileName}
         transferSpeedMBs={uploadProgressInfo?.speedMBs}
         transferElapsedSecs={uploadProgressInfo?.elapsedSecs}
+        onCancelTransfer={handleRequestCancelUpload}
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
@@ -912,6 +972,47 @@ const RoomDashboardApp: React.FC = () => {
           </div>
         )}
 
+        {/* Failed Upload Inline Retry Banner */}
+        {failedUpload && !isUploading && (
+          <div
+            role="alert"
+            className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+            style={{ borderColor: 'var(--danger)' }}
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/10 flex items-center justify-center shrink-0" style={{ color: 'var(--status-danger-text)' }}>
+                <AlertCircle className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                  Upload failed — {failedUpload.label}
+                </h2>
+                <p className="text-xs mt-0.5 break-words" style={{ color: 'var(--text-secondary)' }}>
+                  {failedUpload.errorMessage}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+              <button
+                type="button"
+                onClick={handleRetryFailedUpload}
+                className="ab-btn ab-btn-primary text-xs h-8 px-3.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDismissFailedUpload}
+                className="ab-btn ab-btn-ghost text-xs h-8 px-3"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Dismiss</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
           <motion.div
@@ -935,6 +1036,7 @@ const RoomDashboardApp: React.FC = () => {
               isUploading={isUploading}
               uploadProgress={uploadProgress}
               uploadProgressInfo={uploadProgressInfo}
+              onCancelUpload={handleRequestCancelUpload}
               lastUploadSummary={lastUploadSummary}
               selectedTargetIds={selectedTargetIds}
               onToggleTargetDevice={(id) =>
@@ -1214,6 +1316,19 @@ const RoomDashboardApp: React.FC = () => {
 
       {/* Modals */}
       <Suspense fallback={null}>
+        <ConfirmModal
+          isOpen={showCancelUploadConfirm && isUploading}
+          title="Cancel upload?"
+          message="Stopping now will abort the active upload. Any incomplete file data on the host will be cleaned up automatically."
+          itemName={uploadProgressInfo?.currentFileName}
+          itemType="file"
+          confirmLabel="Cancel Upload"
+          cancelLabel="Keep Uploading"
+          isDestructive={true}
+          onConfirm={handleConfirmCancelUpload}
+          onClose={() => setShowCancelUploadConfirm(false)}
+        />
+
         {isQrOpen && (
           <DevicePairingQR
             isOpen={isQrOpen}

@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff } from 'lucide-react';
+import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff, X } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import type { UploadProgressInfo } from '../utils/chunkedUpload';
 import { isWebCryptoAvailable } from '../utils/e2ee';
@@ -26,6 +26,7 @@ interface AirDropRadarProps {
   isUploading?: boolean;
   uploadProgress?: number;
   uploadProgressInfo?: UploadProgressInfo | null;
+  onCancelUpload?: () => void;
   lastUploadSummary?: {
     label: string;
     totalBytes: number;
@@ -58,6 +59,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   isUploading = false,
   uploadProgress = 0,
   uploadProgressInfo = null,
+  onCancelUpload,
   lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
@@ -243,6 +245,17 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   )}
                 </div>
               </div>
+              {onCancelUpload && (
+                <button
+                  type="button"
+                  onClick={onCancelUpload}
+                  className="ab-btn ab-btn-danger h-8 px-3.5 text-xs mt-1"
+                  aria-label="Cancel upload"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
