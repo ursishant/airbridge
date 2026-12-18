@@ -1111,10 +1111,6 @@ function createFilesRouter(options) {
       }
 
       const targetDir = path.dirname(resolvedFinalPath);
-      if (!(await isSafeVaultPathAsync(ROOT, resolvedFinalPath))) {
-        recordSecurityEvent('symlink_blocked', { ip: getNormalizedRemoteAddress(req), detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}` });
-        throw createHttpError(403, 'Access denied: symbolic links are not allowed');
-      }
       const dirRel = path.relative(ROOT, targetDir);
       if (targetDir !== ROOT && (!dirRel || dirRel.startsWith('..') || path.isAbsolute(dirRel) || !targetDir.startsWith(ROOT + path.sep))) {
         throw createHttpError(403, 'Access denied: Invalid directory');
@@ -2095,25 +2091,7 @@ function createFilesRouter(options) {
     if (hasHiddenPathSegment(rel)) {
       return { ok: false, status: 403, error: 'Forbidden' };
     }
-    if (!(await isSafeVaultPathAsync(ROOT, fullPath))) {
-      recordSecurityEvent('symlink_blocked', {
-        ip: getNormalizedRemoteAddress(req),
-        detail: `${symlinkDetailPrefix}: ${cleanPath.slice(0, 80)}`,
-      });
-      return { ok: false, status: 403, error: 'Forbidden' };
-    }
-
-    let stat;
-    try {
-      stat = await fs.promises.stat(fullPath);
-    } catch (err) {
-      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-        return { ok: false, status: 404, error: notFoundMessage };
-      }
-      throw err;
-    }
-
-    const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath);
+    const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath, { includeStat: true });
     if (!canonical.ok) {
       if (canonical.symlinkBlocked) {
         recordSecurityEvent('symlink_blocked', {
@@ -2123,9 +2101,10 @@ function createFilesRouter(options) {
       }
       return { ok: false, status: 403, error: 'Forbidden' };
     }
-    if (!canonical.exists) {
+    if (!canonical.exists || !canonical.stat) {
       return { ok: false, status: 404, error: notFoundMessage };
     }
+    const stat = canonical.stat;
     const canonicalRelFromUploads = canonical.relFromUploads || rel.replace(/\\/g, '/');
     if (hasHiddenPathSegment(canonicalRelFromUploads)) {
       return { ok: false, status: 403, error: 'Forbidden' };
@@ -2531,6 +2510,8 @@ function createFilesRouter(options) {
       }
 
       const ROOT = path.resolve(UPLOADS_DIR);
+      const rootCanonical = await canonicalizeVaultPathAsync(ROOT, ROOT);
+      const sharedRealRoot = rootCanonical.ok && rootCanonical.exists ? rootCanonical.realRoot : undefined;
       const seenPaths = new Set();
       const explicitEntries = [];
 
@@ -2559,15 +2540,10 @@ function createFilesRouter(options) {
           return res.status(403).json({ error: 'Forbidden' });
         }
 
-        if (!(await isSafeVaultPathAsync(ROOT, resolvedPath))) {
-          recordSecurityEvent('symlink_blocked', {
-            ip: getNormalizedRemoteAddress(req),
-            detail: `Batch ZIP path blocked: ${relFromVault.slice(0, 80)}`,
-          });
-          return res.status(403).json({ error: 'Forbidden' });
-        }
-
-        const canonical = await canonicalizeVaultPathAsync(ROOT, resolvedPath);
+        const canonical = await canonicalizeVaultPathAsync(ROOT, resolvedPath, {
+          realRoot: sharedRealRoot,
+          includeStat: true,
+        });
         if (!canonical.ok) {
           if (canonical.symlinkBlocked) {
             recordSecurityEvent('symlink_blocked', {
@@ -2591,13 +2567,8 @@ function createFilesRouter(options) {
         if (seenPaths.has(canonicalRelFromVault)) continue;
         seenPaths.add(canonicalRelFromVault);
 
-        let st;
-        try {
-          st = await fs.promises.lstat(canonicalPath);
-        } catch (err) {
-          if (err && err.code === 'ENOENT') continue;
-          throw err;
-        }
+        if (!canonical.exists || !canonical.stat) continue;
+        const st = canonical.stat;
 
         if (st.isSymbolicLink()) {
           recordSecurityEvent('symlink_blocked', {
@@ -2754,7 +2725,7 @@ function createFilesRouter(options) {
     return { ROOT, cleanTarget, targetPath, rel, relFromUploads };
   }
 
-  async function deleteFileOrDirectory(targetName) {
+  async function deleteFileOrDirectory(targetName, options = null) {
     if (!targetName || typeof targetName !== 'string') {
       throw new Error('Invalid filename');
     }
@@ -2767,19 +2738,52 @@ function createFilesRouter(options) {
     if (hasHiddenPathSegment(rel)) {
       throw new Error('Access denied: hidden dot-prefixed paths are not allowed');
     }
-    if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
-      recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
-      throw new Error('Access denied: symbolic links are not allowed');
-    }
 
+    const prevalidated = options && options.canonicalTarget;
     let st;
-    try {
-      st = await fs.promises.lstat(targetPath);
-    } catch (err) {
-      if (err && err.code === 'ENOENT') {
+    if (prevalidated) {
+      if (!prevalidated.ok) {
+        if (prevalidated.symlinkBlocked) {
+          recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
+          throw new Error('Access denied: symbolic links are not allowed');
+        }
+        throw new Error('Access denied: cannot delete outside root uploads folder');
+      }
+      if (prevalidated.relFromUploads && hasHiddenPathSegment(prevalidated.relFromUploads)) {
+        throw new Error('Access denied: hidden dot-prefixed paths are not allowed');
+      }
+      if (!prevalidated.exists) {
         return { deleted: false, topFolder: null };
       }
-      throw err;
+      st = options.stat || prevalidated.stat || null;
+      if (!st) {
+        try {
+          st = await fs.promises.lstat(targetPath);
+        } catch (err) {
+          if (err && err.code === 'ENOENT') {
+            return { deleted: false, topFolder: null };
+          }
+          throw err;
+        }
+      }
+      if (st.isSymbolicLink()) {
+        recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
+        throw new Error('Access denied: symbolic links are not allowed');
+      }
+    } else {
+      if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
+        recordSecurityEvent('symlink_blocked', { detail: `Delete target blocked: ${String(targetName).slice(0, 80)}` });
+        throw new Error('Access denied: symbolic links are not allowed');
+      }
+
+      try {
+        st = await fs.promises.lstat(targetPath);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          return { deleted: false, topFolder: null };
+        }
+        throw err;
+      }
     }
 
     const isDirectory = st.isDirectory();
@@ -2813,7 +2817,9 @@ function createFilesRouter(options) {
     }
 
     const isInsideVault = Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath !== ROOT && targetPath.startsWith(ROOT + path.sep));
-    const canonicalTarget = isInsideVault ? await canonicalizeVaultPathAsync(ROOT, targetPath) : null;
+    const canonicalTarget = isInsideVault
+      ? await canonicalizeVaultPathAsync(ROOT, targetPath, { includeStat: true })
+      : null;
     const canonicalRelFromUploads = (canonicalTarget && canonicalTarget.ok && canonicalTarget.relFromUploads)
       ? canonicalTarget.relFromUploads
       : relFromUploads;
@@ -2827,18 +2833,12 @@ function createFilesRouter(options) {
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || targetPath === ROOT || !targetPath.startsWith(ROOT + path.sep)) {
         return true; // Let deleteFileOrDirectory reject traversal normally
       }
-      if (!(await isSafeVaultPathAsync(ROOT, targetPath))) return false;
       if (!canonicalTarget || !canonicalTarget.ok) return false;
       const safeCanonicalTargetPath = path.resolve(canonicalTargetPath);
       if (safeCanonicalTargetPath === ROOT || !safeCanonicalTargetPath.startsWith(ROOT + path.sep)) {
         return false;
       }
-      let st = null;
-      try {
-        st = await fs.promises.lstat(safeCanonicalTargetPath);
-      } catch (err) {
-        if (!err || err.code !== 'ENOENT') return false;
-      }
+      const st = canonicalTarget.exists ? canonicalTarget.stat : null;
       if (st && st.isSymbolicLink()) return false;
       if (st && st.isDirectory()) {
         return (await collectPermittedArchiveEntriesAsync(safeCanonicalTargetPath, req)).excludedCount === 0;
@@ -2851,7 +2851,10 @@ function createFilesRouter(options) {
     }
 
     try {
-      const { deleted, topFolder } = await deleteFileOrDirectory(filename);
+      const { deleted, topFolder } = await deleteFileOrDirectory(
+        filename,
+        canonicalTarget ? { canonicalTarget } : null
+      );
       if (deleted) {
         invalidateCache(topFolder ? [topFolder] : []);
         invalidateShareLinksForPath(canonicalRelFromUploads);
@@ -2891,43 +2894,50 @@ function createFilesRouter(options) {
     }
 
     const deleted = [];
+    const deletedCanonicalPaths = [];
     const errors = [];
     const affectedFolders = new Set();
+    const ROOT = path.resolve(UPLOADS_DIR);
+    const rootCanonical = await canonicalizeVaultPathAsync(ROOT, ROOT);
+    const sharedRealRoot = rootCanonical.ok && rootCanonical.exists ? rootCanonical.realRoot : undefined;
+    const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
+    const isPeerRequest = !isHostRequest(req) || isSimulatedPeer;
 
     for (const safeName of uniqueFiles) {
-      const { ROOT, targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(safeName);
+      const { targetPath, rel, relFromUploads } = resolveVaultDeleteTarget(safeName);
       if (hasHiddenPathSegment(rel)) {
         errors.push({ filename: safeName, error: 'Forbidden' });
         continue;
       }
       const isInsideVault = Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && targetPath !== ROOT && targetPath.startsWith(ROOT + path.sep));
-      const canonicalTarget = isInsideVault ? await canonicalizeVaultPathAsync(ROOT, targetPath) : null;
+      const canonicalTarget = isInsideVault
+        ? await canonicalizeVaultPathAsync(ROOT, targetPath, { realRoot: sharedRealRoot, includeStat: true })
+        : null;
       const canonicalRelFromUploads = (canonicalTarget && canonicalTarget.ok && canonicalTarget.relFromUploads)
         ? canonicalTarget.relFromUploads
         : relFromUploads;
       const canonicalTargetPath = (canonicalTarget && canonicalTarget.ok && canonicalTarget.canonicalFullPath)
         ? canonicalTarget.canonicalFullPath
         : targetPath;
-      const isSimulatedPeer = Boolean(req.headers && req.headers['x-airbridge-simulated-peer']);
-      if (!isHostRequest(req) || isSimulatedPeer) {
-        if (!(await isSafeVaultPathAsync(ROOT, targetPath))) {
-          errors.push({ filename: safeName, error: 'Forbidden' });
-          continue;
+      if (isPeerRequest) {
+        if (!isInsideVault) {
+          if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !targetPath.startsWith(ROOT + path.sep)) {
+            errors.push({ filename: safeName, error: 'Forbidden' });
+            continue;
+          }
         }
         if (canonicalTarget && !canonicalTarget.ok) {
+          if (canonicalTarget.symlinkBlocked) {
+            recordSecurityEvent('symlink_blocked', {
+              ip: getNormalizedRemoteAddress(req),
+              detail: `Bulk delete target blocked: ${safeName.slice(0, 80)}`,
+            });
+          }
           errors.push({ filename: safeName, error: 'Forbidden' });
           continue;
         }
-        if (isInsideVault) {
-          let st = null;
-          try {
-            st = await fs.promises.lstat(canonicalTargetPath);
-          } catch (err) {
-            if (err && err.code !== 'ENOENT') {
-              errors.push({ filename: safeName, error: 'Forbidden' });
-              continue;
-            }
-          }
+        if (isInsideVault && canonicalTarget) {
+          const st = canonicalTarget.exists ? canonicalTarget.stat : null;
           if (st) {
             if (st.isSymbolicLink()) {
               errors.push({ filename: safeName, error: 'Forbidden' });
@@ -2944,15 +2954,16 @@ function createFilesRouter(options) {
         }
       }
       try {
-        const { deleted: ok, topFolder } = await deleteFileOrDirectory(safeName);
+        const { deleted: ok, topFolder } = await deleteFileOrDirectory(
+          safeName,
+          canonicalTarget ? { canonicalTarget } : null
+        );
         if (ok) {
           deleted.push(safeName);
+          deletedCanonicalPaths.push(canonicalRelFromUploads);
           invalidateShareLinksForPath(canonicalRelFromUploads);
           if (topFolder) {
             affectedFolders.add(topFolder);
-          }
-          if (stateStore.removeTargetedFile) {
-            stateStore.removeTargetedFile(canonicalRelFromUploads);
           }
         } else {
           errors.push({ filename: safeName, error: 'Not found' });
@@ -2963,6 +2974,13 @@ function createFilesRouter(options) {
     }
 
     if (deleted.length > 0) {
+      if (typeof stateStore.removeTargetedFiles === 'function') {
+        stateStore.removeTargetedFiles(deletedCanonicalPaths);
+      } else if (typeof stateStore.removeTargetedFile === 'function') {
+        for (const relPath of deletedCanonicalPaths) {
+          stateStore.removeTargetedFile(relPath);
+        }
+      }
       invalidateCache(Array.from(affectedFolders));
       stateStore.save();
       broadcast({ type: 'files_deleted', filenames: deleted });

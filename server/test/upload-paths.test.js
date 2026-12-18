@@ -463,4 +463,48 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('skips root realpath when options.realRoot is supplied and returns leaf stat when options.includeStat is true', async () => {
+    const vaultRoot = path.resolve('/var/folders/mock/uploads');
+    const canonicalRoot = path.resolve('/private/var/folders/mock/uploads');
+    const { fsImpl, getRealpathCalls } = createCaseInsensitiveFsMock(vaultRoot, canonicalRoot, [
+      'Level1',
+      'Level1/Level2',
+      'Level1/Level2/Item.txt',
+    ]);
+
+    let lstatCalls = 0;
+    const origLstat = fsImpl.promises.lstat;
+    fsImpl.promises.lstat = async (p) => {
+      lstatCalls += 1;
+      const st = await origLstat(p);
+      return { ...st, isFile: () => p.toLowerCase().endsWith('item.txt'), size: 42 };
+    };
+
+    const existing = await canonicalizeVaultPathAsync(
+      vaultRoot,
+      path.join(vaultRoot, 'level1', 'level2', 'item.txt'),
+      { fsImpl, realRoot: canonicalRoot, includeStat: true }
+    );
+    assert.equal(existing.ok, true);
+    assert.equal(existing.exists, true);
+    assert.equal(existing.relFromUploads, 'Level1/Level2/Item.txt');
+    assert.equal(existing.realRoot, canonicalRoot);
+    assert.ok(existing.stat);
+    assert.equal(existing.stat.isFile(), true);
+    assert.equal(existing.stat.size, 42);
+    // 3 segments -> exactly 3 lstat calls (no trailing duplicate lstat) and 1 realpath call (root skipped)
+    assert.equal(lstatCalls, 3);
+    assert.equal(getRealpathCalls(), 1);
+
+    const missing = await canonicalizeVaultPathAsync(
+      vaultRoot,
+      path.join(vaultRoot, 'level1', 'level2', 'Missing.txt'),
+      { fsImpl, realRoot: canonicalRoot, includeStat: true }
+    );
+    assert.equal(missing.ok, true);
+    assert.equal(missing.exists, false);
+    assert.equal(missing.stat, null);
+    assert.equal(missing.relFromUploads, 'Level1/Level2/Missing.txt');
+  });
 });

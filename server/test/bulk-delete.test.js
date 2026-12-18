@@ -391,4 +391,75 @@ describe('Bulk Delete Integration Tests', () => {
       try { fs.unlinkSync(dupFilePath); } catch (_) {}
     }
   });
+
+  it('uses single-pass symlink walks, shared root realpath, and batched targeted-file pruning on bulk delete', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const nestedPaths = [];
+    for (let i = 0; i < 4; i++) {
+      const rel = `bulk_perf/lvl1/lvl2/file_${i}.txt`;
+      const full = path.join(UPLOADS_DIR, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, `payload-${i}`);
+      stateStore.setTargetedFile(rel, { recipientIds: [`dev_bulk_prune_${i}`] });
+      nestedPaths.push(rel);
+    }
+
+    let lstatCalls = 0;
+    let realpathCalls = 0;
+    let pruneCalls = 0;
+    const origLstat = fs.promises.lstat;
+    const origRealpath = fs.promises.realpath;
+    const origRealpathNative = fs.realpath && fs.realpath.native;
+    const origPrune = stateStore._pruneUnreferencedRecipients.bind(stateStore);
+
+    fs.promises.lstat = (...args) => {
+      lstatCalls += 1;
+      return origLstat.apply(fs.promises, args);
+    };
+    fs.promises.realpath = (...args) => {
+      realpathCalls += 1;
+      return origRealpath.apply(fs.promises, args);
+    };
+    if (typeof origRealpathNative === 'function') {
+      fs.realpath.native = (...args) => {
+        realpathCalls += 1;
+        return origRealpathNative.apply(fs.realpath, args);
+      };
+    }
+    stateStore._pruneUnreferencedRecipients = (...args) => {
+      pruneCalls += 1;
+      return origPrune(...args);
+    };
+
+    try {
+      const res = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames: nestedPaths }),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.deletedCount, 4);
+      assert.deepEqual(data.errors, []);
+
+      // 4 depth-4 files: 4 * 4 = 16 lstat calls, 1 + 4 = 5 realpath calls, and 1 batched prune call
+      assert.equal(lstatCalls, 16);
+      assert.equal(realpathCalls, 5);
+      assert.equal(pruneCalls, 1);
+      for (const rel of nestedPaths) {
+        assert.equal(stateStore.getTargetedFile(rel), null);
+      }
+    } finally {
+      fs.promises.lstat = origLstat;
+      fs.promises.realpath = origRealpath;
+      if (typeof origRealpathNative === 'function') {
+        fs.realpath.native = origRealpathNative;
+      }
+      stateStore._pruneUnreferencedRecipients = origPrune;
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });

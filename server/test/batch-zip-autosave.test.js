@@ -365,4 +365,63 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('validates nested batch ZIP entries with a single lstat walk and shared root realpath', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const nestedPaths = [];
+    for (let i = 0; i < 4; i++) {
+      const rel = `deep/lvl1/lvl2/item_${i}.txt`;
+      const full = path.join(UPLOADS_DIR, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, `nested-payload-${i}`);
+      nestedPaths.push(rel);
+    }
+
+    let lstatCalls = 0;
+    let realpathCalls = 0;
+    const origLstat = fs.promises.lstat;
+    const origRealpath = fs.promises.realpath;
+    const origRealpathNative = fs.realpath && fs.realpath.native;
+
+    fs.promises.lstat = (...args) => {
+      lstatCalls += 1;
+      return origLstat.apply(fs.promises, args);
+    };
+    fs.promises.realpath = (...args) => {
+      realpathCalls += 1;
+      return origRealpath.apply(fs.promises, args);
+    };
+    if (typeof origRealpathNative === 'function') {
+      fs.realpath.native = (...args) => {
+        realpathCalls += 1;
+        return origRealpathNative.apply(fs.realpath, args);
+      };
+    }
+
+    try {
+      const res = await fetch(`${baseUrl}/api/download-batch-zip`, {
+        method: 'POST',
+        headers: peerHeaders('dev_alice', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ paths: nestedPaths, filename: 'nested-check.zip' }),
+      });
+      assert.equal(res.status, 200);
+      const buf = Buffer.from(await res.arrayBuffer());
+      const entries = parseZipEntryNames(buf).sort();
+      assert.deepEqual(entries, [...nestedPaths].sort());
+
+      // 4 depth-4 files: 4 * 4 = 16 lstat calls (no duplicate walk or trailing lstat) and 1 + 4 = 5 realpath calls
+      assert.equal(lstatCalls, 16);
+      assert.equal(realpathCalls, 5);
+    } finally {
+      fs.promises.lstat = origLstat;
+      fs.promises.realpath = origRealpath;
+      if (typeof origRealpathNative === 'function') {
+        fs.realpath.native = origRealpathNative;
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

@@ -336,9 +336,19 @@ class StateStore {
     return removedCount;
   }
 
-  removeTargetedFile(filename) {
-    const key = this.normalizeTargetedKey(filename);
-    if (!key) return false;
+  removeTargetedFiles(filenames) {
+    if (!filenames || typeof filenames === 'string' || typeof filenames[Symbol.iterator] !== 'function') {
+      return 0;
+    }
+    const targetKeys = new Set();
+    for (const filename of filenames) {
+      const key = this.normalizeTargetedKey(filename);
+      if (key) targetKeys.add(key);
+    }
+    if (targetKeys.size === 0 || this.targetedFiles.size === 0) {
+      return 0;
+    }
+
     const removedRecipients = new Set();
     const collectRecipients = (meta) => {
       if (meta && Array.isArray(meta.recipientIds)) {
@@ -348,22 +358,38 @@ class StateStore {
       }
     };
 
-    const existingRoot = this.targetedFiles.get(key);
-    let removed = this.targetedFiles.delete(key);
-    if (removed) collectRecipients(existingRoot);
-
-    const childPrefix = `${key}/`;
-    for (const [existingKey, existingMeta] of Array.from(this.targetedFiles.entries())) {
-      if (existingKey.startsWith(childPrefix)) {
-        this.targetedFiles.delete(existingKey);
+    let removedCount = 0;
+    for (const key of targetKeys) {
+      const existingMeta = this.targetedFiles.get(key);
+      if (this.targetedFiles.delete(key)) {
         collectRecipients(existingMeta);
-        removed = true;
+        removedCount++;
       }
     }
-    if (removed && removedRecipients.size > 0) {
+
+    if (this.targetedFiles.size > 0) {
+      for (const [existingKey, existingMeta] of this.targetedFiles) {
+        let slashIdx = existingKey.indexOf('/');
+        while (slashIdx !== -1) {
+          if (targetKeys.has(existingKey.slice(0, slashIdx))) {
+            this.targetedFiles.delete(existingKey);
+            collectRecipients(existingMeta);
+            removedCount++;
+            break;
+          }
+          slashIdx = existingKey.indexOf('/', slashIdx + 1);
+        }
+      }
+    }
+
+    if (removedCount > 0 && removedRecipients.size > 0) {
       this._pruneUnreferencedRecipients(removedRecipients);
     }
-    return removed;
+    return removedCount;
+  }
+
+  removeTargetedFile(filename) {
+    return this.removeTargetedFiles([filename]) > 0;
   }
 
   _applyMutation(op, payload) {

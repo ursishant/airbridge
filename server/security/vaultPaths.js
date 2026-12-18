@@ -21,22 +21,35 @@ function isSafeVaultPath(root, target, fsImpl = fs) {
   return true;
 }
 
-async function isSafeVaultPathAsync(root, target, fsImpl = fs) {
+async function checkSafeVaultPathAsync(root, target, fsImpl = fs) {
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const relative = path.relative(base, resolved);
-  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    return { safe: false, leafStat: null };
+  }
   let current = base;
-  for (const part of relative.split(path.sep).filter(Boolean)) {
-    current = path.join(current, part);
+  let leafStat = null;
+  const parts = relative.split(path.sep).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    current = path.join(current, parts[i]);
     try {
-      if ((await fsImpl.promises.lstat(current)).isSymbolicLink()) return false;
+      const st = await fsImpl.promises.lstat(current);
+      if (st.isSymbolicLink()) return { safe: false, leafStat: null };
+      if (i === parts.length - 1) {
+        leafStat = st;
+      }
     } catch (err) {
-      if (err.code === 'ENOENT') return true;
-      return false;
+      if (err.code === 'ENOENT') return { safe: true, leafStat: null };
+      return { safe: false, leafStat: null };
     }
   }
-  return true;
+  return { safe: true, leafStat };
+}
+
+async function isSafeVaultPathAsync(root, target, fsImpl = fs) {
+  const { safe } = await checkSafeVaultPathAsync(root, target, fsImpl);
+  return safe;
 }
 
 function realpathNativeSync(targetPath, fsImpl = fs) {
@@ -187,7 +200,9 @@ function canonicalizeVaultPath(root, target, options = {}) {
  * verifying vault containment and rejecting symbolic links via isSafeVaultPathAsync.
  */
 async function canonicalizeVaultPathAsync(root, target, options = {}) {
-  const fsImpl = (options && options.fsImpl) || fs;
+  const opts = options || {};
+  const fsImpl = opts.fsImpl || fs;
+  const includeStat = Boolean(opts.includeStat);
   const base = path.resolve(root);
   const resolved = path.resolve(target);
   const initialRel = path.relative(base, resolved);
@@ -195,29 +210,41 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
     return { ok: false, symlinkBlocked: false, reason: 'outside_vault' };
   }
 
-  if (!(await isSafeVaultPathAsync(base, resolved, fsImpl))) {
+  const safeCheck = await checkSafeVaultPathAsync(base, resolved, fsImpl);
+  if (!safeCheck.safe) {
     return { ok: false, symlinkBlocked: true, reason: 'symlink' };
   }
 
-  let realRoot;
-  try {
-    realRoot = await realpathNativeAsync(base, fsImpl);
-  } catch (err) {
-    if (isMissingPathError(err)) {
-      const fallbackRel = initialRel.replace(/\\/g, '/');
-      return {
-        ok: true,
-        exists: false,
-        realRoot: base,
-        realPath: resolved,
-        canonicalFullPath: resolved,
-        relFromUploads: fallbackRel,
-      };
+  let realRoot = typeof opts.realRoot === 'string' && opts.realRoot ? opts.realRoot : null;
+  if (!realRoot) {
+    try {
+      realRoot = await realpathNativeAsync(base, fsImpl);
+    } catch (err) {
+      if (isMissingPathError(err)) {
+        const fallbackRel = initialRel.replace(/\\/g, '/');
+        return {
+          ok: true,
+          exists: false,
+          realRoot: base,
+          realPath: resolved,
+          canonicalFullPath: resolved,
+          relFromUploads: fallbackRel,
+          ...(includeStat ? { stat: null } : {}),
+        };
+      }
+      return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
     }
-    return { ok: false, symlinkBlocked: false, reason: 'error', error: err };
   }
 
   if (!initialRel) {
+    let rootStat = null;
+    if (includeStat) {
+      try {
+        rootStat = await fsImpl.promises.lstat(base);
+      } catch {
+        rootStat = null;
+      }
+    }
     return {
       ok: true,
       exists: true,
@@ -225,6 +252,7 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
       realPath: realRoot,
       canonicalFullPath: base,
       relFromUploads: '',
+      ...(includeStat ? { stat: rootStat } : {}),
     };
   }
 
@@ -235,6 +263,17 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
       return { ok: false, symlinkBlocked: true, reason: 'escape_after_realpath' };
     }
     const relFromUploads = canonicalRelNative.replace(/\\/g, '/');
+    let leafStat = safeCheck.leafStat;
+    if (includeStat && !leafStat) {
+      try {
+        leafStat = await fsImpl.promises.lstat(resolved);
+        if (leafStat && leafStat.isSymbolicLink()) {
+          return { ok: false, symlinkBlocked: true, reason: 'symlink' };
+        }
+      } catch {
+        leafStat = null;
+      }
+    }
     return {
       ok: true,
       exists: true,
@@ -242,6 +281,7 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
       realPath: realTarget,
       canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
       relFromUploads,
+      ...(includeStat ? { stat: leafStat } : {}),
     };
   } catch (err) {
     if (!isMissingPathError(err)) {
@@ -272,6 +312,7 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
         realPath,
         canonicalFullPath: relFromUploads ? path.resolve(base, relFromUploads) : base,
         relFromUploads,
+        ...(includeStat ? { stat: null } : {}),
       };
     } catch (ancestorErr) {
       if (!isMissingPathError(ancestorErr)) {
@@ -288,6 +329,7 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
     realPath: path.join(realRoot, ...segments),
     canonicalFullPath: path.resolve(base, relFromUploads),
     relFromUploads,
+    ...(includeStat ? { stat: null } : {}),
   };
 }
 

@@ -580,4 +580,48 @@ describe('State Persistence & Atomic Concurrency', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('removes exact keys and child prefixes in one scan and prunes recipients once via removeTargetedFiles', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-batch-targeted-'));
+    try {
+      const store = new StateStore({ appDataDir: tempDir, caseInsensitive: true });
+      store.setKnownDeviceIp('dev_only_deleted', '192.168.1.10');
+      store.setKnownDeviceIp('dev_shared', '192.168.1.11');
+      store.setKnownDeviceIp('dev_kept', '192.168.1.12');
+
+      store.setTargetedFile('batch/a.txt', { recipientIds: ['dev_only_deleted'] });
+      store.setTargetedFile('batch/b.txt', { recipientIds: ['dev_shared'] });
+      store.setTargetedFile('FolderA/sub/deep.txt', { recipientIds: ['dev_only_deleted'] });
+      store.setTargetedFile('FolderA2/sibling.txt', { recipientIds: ['dev_kept'] });
+      store.setTargetedFile('keep/still_active.txt', { recipientIds: ['dev_shared'] });
+
+      let pruneCalls = 0;
+      const origPrune = store._pruneUnreferencedRecipients.bind(store);
+      store._pruneUnreferencedRecipients = (...args) => {
+        pruneCalls += 1;
+        return origPrune(...args);
+      };
+
+      const removedCount = store.removeTargetedFiles(['batch/a.txt', 'batch/b.txt', '/foldera/', '', '../escape']);
+      assert.equal(removedCount, 3);
+      assert.equal(pruneCalls, 1);
+      assert.equal(store.getTargetedFile('batch/a.txt'), null);
+      assert.equal(store.getTargetedFile('batch/b.txt'), null);
+      assert.equal(store.getTargetedFile('FolderA/sub/deep.txt'), null);
+      assert.deepEqual(store.getTargetedFile('FolderA2/sibling.txt')?.recipientIds, ['dev_kept']);
+      assert.deepEqual(store.getTargetedFile('keep/still_active.txt')?.recipientIds, ['dev_shared']);
+
+      // Unreferenced recipient IP binding is pruned while still-referenced recipients remain
+      assert.equal(store.getKnownDeviceIps().has('dev_only_deleted'), false);
+      assert.equal(store.getKnownDeviceIps().has('dev_shared'), true);
+      assert.equal(store.getKnownDeviceIps().has('dev_kept'), true);
+
+      // Empty or invalid inputs are no-ops
+      assert.equal(store.removeTargetedFiles([]), 0);
+      assert.equal(store.removeTargetedFiles(null), 0);
+      assert.equal(pruneCalls, 1);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
