@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useId, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -25,34 +25,29 @@ import {
   Lock,
   EyeOff,
   Link2,
-  AlertCircle,
-  RefreshCw,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
-import type { ToastInfo } from './DynamicIsland';
-import { isAbortError } from '../utils/abort';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
-import { type OpenedFolderState } from './FolderBrowser';
+import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
-import { FilePreviewModal, isPreviewableFile } from './FilePreviewModal';
-import { type ShareLinkTarget } from './ShareLinkModal';
+import { FilePreviewModal } from './FilePreviewModal';
+import { isPreviewableFile } from '../utils/filePreview';
+import type { ShareLinkTarget } from './ShareLinkModal';
 
 const FolderBrowser = lazy(() => import('./FolderBrowser').then((m) => ({ default: m.FolderBrowser })));
 const ShareLinkModal = lazy(() => import('./ShareLinkModal').then((m) => ({ default: m.ShareLinkModal })));
 import { InteractiveSurface } from './InteractiveSurface';
-import { useAnnouncer } from './LiveAnnouncer';
 import { getAuthHeaders, ensureDownloadToken } from '../utils/device';
 import { decryptBufferAesGcm, isEncryptedPayloadFilename, isWebCryptoAvailable } from '../utils/e2ee';
 import {
-  downloadFileSafely,
   getMobileSaveHint,
   isIosDevice,
   isMobileDevice,
-  type DownloadProgressInfo,
   type DownloadStats,
 } from '../utils/download';
+import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
 
 export interface TransferTimingRecord {
@@ -75,7 +70,7 @@ interface FileTransferProps {
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
-  showToast: (msg: string, type?: ToastInfo['type']) => void;
+  showToast: (msg: string) => void;
   companionDeck?: React.ReactNode;
 }
 
@@ -91,28 +86,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onOptimisticRemove,
   onRefreshFiles,
   transferTimings = {},
-  onRecordTiming,
   autoReceiveDrops,
   onToggleAutoReceiveDrops,
   mobileTurboParallel,
   onToggleMobileTurboParallel,
   showToast,
 }) => {
-  const { createProgressTracker } = useAnnouncer();
+  const { enqueueDownload, getActiveDownloadForKey } = useTransferManager();
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
-  const [downloadingName, setDownloadingName] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
-  const [activeDownloadMode, setActiveDownloadMode] = useState<DownloadStats['mode'] | null>(null);
-  const [showCancelDownloadConfirm, setShowCancelDownloadConfirm] = useState(false);
-  const [failedDownload, setFailedDownload] = useState<{
-    url: string;
-    filename: string;
-    fileSize?: number;
-    trackingKey?: string;
-    errorMessage: string;
-  } | null>(null);
-  const downloadAbortControllerRef = useRef<AbortController | null>(null);
-  const [localDownloadTimings, setLocalDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
+  const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -277,13 +259,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  React.useEffect(() => {
-    if (!openedFolder) return;
-    const stillExists = allFiles.some((f) => f.isDirectory && f.name === openedFolder.name);
-    if (!stillExists) {
-      setOpenedFolder(null);
-    }
-  }, [allFiles, openedFolder]);
+  const activeOpenedFolder =
+    openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
+      ? openedFolder
+      : null;
 
   React.useEffect(() => {
     if (!lastDownload?.blobUrl) return;
@@ -354,137 +333,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const handleSafeDownload = async (
+  const handleSafeDownload = (
     url: string,
     filename: string,
     fileSize?: number,
     trackingKey?: string
   ) => {
-    const activeKey = trackingKey || filename;
-    const progressTracker = createProgressTracker('download', filename);
-    const controller = new AbortController();
-    downloadAbortControllerRef.current = controller;
-    setFailedDownload(null);
-    setActiveDownloadMode(null);
-    setShowCancelDownloadConfirm(false);
-    setDownloadingName(activeKey);
-    setDownloadProgress(null);
-    progressTracker.start();
-    showToast(`Downloading ${filename}...`);
-    try {
-      let statsSummary: DownloadStats | null = null;
-      const success = await downloadFileSafely(
-        url,
-        filename,
-        fileSize,
-        (info) => {
-          setDownloadProgress(info);
-          progressTracker.update(info.percent);
-        },
-        (stats) => {
-          statsSummary = stats;
-        },
-        {
-          mobileTurboParallel,
-          signal: controller.signal,
-          onModeChange: setActiveDownloadMode,
-        }
-      );
-
-      if (!success) {
-        throw new Error(`Could not download ${filename}`);
-      }
-
-      const captured = statsSummary as DownloadStats | null;
-      if (captured && captured.mode !== 'native') {
-        const rec: TransferTimingRecord = {
-          kind: 'download',
-          durationMs: captured.durationMs,
-          speedMBs: captured.avgSpeedMBs,
-        };
-        if (trackingKey) {
-          setLocalDownloadTimings((prev) => ({ ...prev, [activeKey]: rec }));
-        } else {
-          const rawKey = filename.endsWith('.zip') ? filename.slice(0, -4) : filename;
-          setLocalDownloadTimings((prev) => ({ ...prev, [filename]: rec, [rawKey]: rec }));
-        }
-        onRecordTiming?.(activeKey, rec);
-        const timeStr = formatDurationMs(captured.durationMs);
-        const speedStr = captured.avgSpeedMBs ? ` (${captured.avgSpeedMBs} MB/s)` : '';
-        const locationNote = isMobile ? ` -> ${captured.saveHint || mobileSaveHint}` : '';
-        const completeMessage = `Saved ${filename} in ${timeStr}${speedStr}${locationNote}`;
-        progressTracker.complete(completeMessage);
-        showToast(completeMessage, 'success');
-        setLastDownload({
-          filename,
-          trackingKey,
-          path: url,
-          size: fileSize,
-          mode: captured.mode,
-          durationMs: captured.durationMs,
-          avgSpeedMBs: captured.avgSpeedMBs,
-          blobUrl: captured.blobUrl,
-          mimeType: captured.mimeType,
-          saveHint: captured.saveHint || mobileSaveHint,
-        });
-      } else {
-        const hint = captured?.saveHint || (isMobile ? mobileSaveHint : 'Browser Downloads folder');
-        const startedMsg = isMobile
-          ? `Downloading ${filename} -> ${hint}`
-          : `Download started -> check ${hint}`;
-        progressTracker.complete(startedMsg);
-        showToast(startedMsg);
-        setLastDownload({
-          filename,
-          trackingKey,
-          path: url,
-          size: fileSize,
-          mode: 'native',
-          saveHint: hint,
-        });
-      }
-    } catch (err: any) {
-      if (controller.signal.aborted || isAbortError(err)) {
-        progressTracker.complete('Download canceled');
-        showToast('Download canceled', 'info');
-        return;
-      }
-      const errorMessage = err instanceof Error && err.message ? err.message : 'Download failed';
-      setFailedDownload({
-        url,
-        filename,
-        fileSize,
-        trackingKey,
-        errorMessage,
-      });
-      progressTracker.fail(errorMessage);
-      showToast(errorMessage, 'error');
-    } finally {
-      if (downloadAbortControllerRef.current === controller) {
-        downloadAbortControllerRef.current = null;
-      }
-      setShowCancelDownloadConfirm(false);
-      setActiveDownloadMode(null);
-      setDownloadingName(null);
-      setDownloadProgress(null);
-    }
-  };
-
-  const canCancelDownload = activeDownloadMode === 'parallel' || activeDownloadMode === 'disk';
-
-  const handleConfirmCancelDownload = () => {
-    downloadAbortControllerRef.current?.abort();
-  };
-
-  const handleRetryFailedDownload = () => {
-    if (!failedDownload || downloadingName) return;
-    const { url, filename, fileSize, trackingKey } = failedDownload;
-    setFailedDownload(null);
-    void handleSafeDownload(url, filename, fileSize, trackingKey);
-  };
-
-  const handleDismissFailedDownload = () => {
-    setFailedDownload(null);
+    enqueueDownload({
+      path: url,
+      filename,
+      fileSize,
+      trackingKey: trackingKey || filename,
+      mobileTurboParallel,
+    });
   };
 
   const handleDecryptAndSave = async (e: React.FormEvent) => {
@@ -589,6 +450,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const mediaCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'media').length;
   const docCount = allFiles.filter((f) => getFileBadge(f.name, f.isDirectory).type === 'docs').length;
 
+  const idPrefix = useId();
+  const filterTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const filterTabs: { id: FilterCategory; label: string }[] = [
+    { id: 'all', label: `All (${allFiles.length})` },
+    ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
+    ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
+    ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
+  ];
+  const activeFilterTabId: FilterCategory = filterTabs.some((t) => t.id === activeCategory)
+    ? activeCategory
+    : 'all';
+  const vaultPanelId = `${idPrefix}-vault-panel`;
+  const hasFilterTabs = !activeOpenedFolder && allFiles.length > 0;
+
+  const handleFilterTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % filterTabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + filterTabs.length) % filterTabs.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = filterTabs.length - 1;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      setActiveCategory(filterTabs[nextIndex].id);
+      filterTabRefs.current[nextIndex]?.focus();
+    }
+  };
+
   const vaultPathLabel = (serverInfo?.downloadsDir || '~/Downloads/AirBridge')
     .replace(/^\/Users\/[^/]+/, '~')
     .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~');
@@ -627,20 +520,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          {allFiles.length > 0 && (
-            <button
-              onClick={() => handleSafeDownload('/api/download-zip', 'AirBridge_Files.zip', totalVaultSize)}
-              disabled={downloadingName === 'AirBridge_Files.zip'}
-              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-            >
-              {downloadingName === 'AirBridge_Files.zip' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Download className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>Download All ({formatByteCount(totalVaultSize)})</span>
-            </button>
-          )}
+          {allFiles.length > 0 && (() => {
+            const isAllDownloading = Boolean(getActiveDownloadForKey('AirBridge_Files.zip'));
+            return (
+              <button
+                onClick={() => handleSafeDownload('/api/download-zip', 'AirBridge_Files.zip', totalVaultSize)}
+                disabled={isAllDownloading}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+              >
+                {isAllDownloading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>Download All ({formatByteCount(totalVaultSize)})</span>
+              </button>
+            );
+          })()}
 
           <button
             type="button"
@@ -668,7 +564,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </button>
           )}
 
-          {!openedFolder && allFiles.length > 0 && (
+          {!activeOpenedFolder && allFiles.length > 0 && (
             <div
               className="flex items-center p-0.5 rounded-lg ml-auto sm:ml-0"
               style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
@@ -715,25 +611,30 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       </div>
 
       {/* Filter Tabs + Search (only shown in root vault when files exist) */}
-      {!openedFolder && allFiles.length > 0 && (
+      {hasFilterTabs && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
+            role="tablist"
+            aria-label="Filter shared files"
             className="flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
             style={{ borderColor: 'var(--border)' }}
           >
-            {(
-              [
-                { id: 'all', label: `All (${allFiles.length})` },
-                ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
-                ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
-                ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
-              ] as { id: FilterCategory; label: string }[]
-            ).map((tab) => {
-              const active = activeCategory === tab.id;
+            {filterTabs.map((tab, idx) => {
+              const active = activeFilterTabId === tab.id;
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    filterTabRefs.current[idx] = el;
+                  }}
+                  id={`${idPrefix}-vault-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={vaultPanelId}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setActiveCategory(tab.id)}
+                  onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
                   className="relative pb-2 text-xs transition-colors shrink-0"
                   style={{
                     color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
@@ -772,7 +673,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Contextual Bulk Action Bar (root vault only) */}
       <AnimatePresence>
-      {!openedFolder && selectedFiles.size > 0 && (
+      {!activeOpenedFolder && selectedFiles.size > 0 && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -810,104 +711,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </motion.div>
       )}
       </AnimatePresence>
-
-      {/* Active Download Progress Banner (always visible on mobile & desktop) */}
-      {downloadingName && (
-        <div
-          className="mb-3 p-3 rounded-xl flex flex-col gap-2"
-          style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)' }}
-        >
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 text-ab-accent" aria-hidden="true" />
-              <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                Downloading {downloadingName}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="font-mono flex-shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                {downloadProgress
-                  ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}${downloadProgress.etaSecs !== undefined && downloadProgress.etaSecs > 0 ? ` · ~${formatSecondsCompact(downloadProgress.etaSecs)} left` : ''}`
-                  : 'Starting...'}
-              </span>
-              {canCancelDownload && (
-                <button
-                  type="button"
-                  onClick={() => setShowCancelDownloadConfirm(true)}
-                  className="ab-btn ab-btn-danger h-7 px-2.5 text-xs"
-                  aria-label={`Cancel download of ${downloadingName}`}
-                >
-                  <X className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span>Cancel</span>
-                </button>
-              )}
-            </div>
-          </div>
-          <div
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(Math.min(100, Math.max(0, downloadProgress?.percent ?? 0)))}
-            aria-valuetext={
-              downloadProgress
-                ? `${Math.round(downloadProgress.percent)}%${downloadProgress.speedMBs ? `, ${downloadProgress.speedMBs} MB/s` : ''}`
-                : 'Starting download'
-            }
-            aria-label={`Downloading ${downloadingName}`}
-            className="w-full h-1.5 rounded-full overflow-hidden"
-            style={{ background: 'var(--surface-alt)' }}
-          >
-            <div
-              className="h-full bg-indigo-500 transition-all duration-150"
-              style={{ width: `${downloadProgress?.percent ?? 0}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Failed Download Inline Retry Banner */}
-      {failedDownload && !downloadingName && (
-        <div
-          role="alert"
-          className="mb-3 ab-card p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          style={{ borderColor: 'var(--danger)' }}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div
-              className="w-8 h-8 rounded-lg bg-rose-500/10 flex items-center justify-center shrink-0"
-              style={{ color: 'var(--status-danger-text)' }}
-            >
-              <AlertCircle className="w-4 h-4" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                Download failed — {failedDownload.filename}
-              </p>
-              <p className="text-xs mt-0.5 break-words" style={{ color: 'var(--text-secondary)' }}>
-                {failedDownload.errorMessage}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
-            <button
-              type="button"
-              onClick={handleRetryFailedDownload}
-              className="ab-btn ab-btn-primary h-8 px-3 text-xs"
-            >
-              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Retry</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDismissFailedDownload}
-              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Dismiss</span>
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Mobile / Latest Download Save Location & Manual Action Card */}
       {lastDownload && (isMobile || lastDownload.blobUrl) && (
@@ -994,14 +797,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {/* Folder Browser (extracted self-contained component) */}
-      {openedFolder ? (
+      {activeOpenedFolder ? (
         <Suspense fallback={null}>
           <FolderBrowser
-            key={openedFolder.name}
-            folder={openedFolder}
-            downloadingName={downloadingName}
-            downloadProgress={downloadProgress}
-            localDownloadTimings={localDownloadTimings}
+            key={activeOpenedFolder.name}
+            folder={activeOpenedFolder}
+            getActiveDownload={getActiveDownloadForKey}
+            localDownloadTimings={{ ...transferTimings, ...localDownloadTimings }}
             onBack={() => setOpenedFolder(null)}
             onUpdateFolder={setOpenedFolder}
             onDownload={handleSafeDownload}
@@ -1014,7 +816,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           />
         </Suspense>
       ) : filteredFiles.length === 0 ? (
-        <div className="py-10 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
+        <div
+          id={hasFilterTabs ? vaultPanelId : undefined}
+          role={hasFilterTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          className="py-10 text-center rounded-2xl"
+          style={{ border: '1px solid var(--border)' }}
+        >
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             {searchQuery ? 'No matching files' : 'No shared files yet'}
           </p>
@@ -1023,15 +831,22 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           </p>
         </div>
       ) : viewMode === 'table' ? (
-        <div className="rounded-2xl overflow-hidden divide-y" style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}>
+        <div
+          id={hasFilterTabs ? vaultPanelId : undefined}
+          role={hasFilterTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          className="rounded-2xl overflow-hidden divide-y"
+          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+        >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
             const canPreview = isPreviewableFile(file.name, isDirectory);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
-            const isThisDownloading = downloadingName === downloadKey;
+            const activeDownload = getActiveDownloadForKey(downloadKey);
+            const isThisDownloading = Boolean(activeDownload);
             const isSelected = selectedFiles.has(file.name);
-            const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[file.name];
+            const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
 
             return (
               <div
@@ -1178,9 +993,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   >
                     {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                     <span>
-                      {isThisDownloading && downloadProgress
-                        ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                        : (isDirectory ? 'ZIP' : 'Save')}
+                      {isThisDownloading && activeDownload && activeDownload.status === 'active'
+                        ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
+                        : isThisDownloading
+                          ? 'Queued'
+                          : (isDirectory ? 'ZIP' : 'Save')}
                     </span>
                   </button>
 
@@ -1208,16 +1025,22 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           })}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div
+          id={hasFilterTabs ? vaultPanelId : undefined}
+          role={hasFilterTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasFilterTabs ? `${idPrefix}-vault-tab-${activeFilterTabId}` : undefined}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+        >
           {filteredFiles.map((file) => {
             const isDirectory = !!file.isDirectory;
             const canPreview = isPreviewableFile(file.name, isDirectory);
             const isImg = isImageFile(file.name, isDirectory) && !brokenImages.has(file.name);
             const badge = getFileBadge(file.name, isDirectory);
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
-            const isThisDownloading = downloadingName === downloadKey;
+            const activeDownload = getActiveDownloadForKey(downloadKey);
+            const isThisDownloading = Boolean(activeDownload);
             const isSelected = selectedFiles.has(file.name);
-            const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[file.name];
+            const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
 
             return (
               <div
@@ -1332,9 +1155,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     >
                       {isThisDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                       <span>
-                        {isThisDownloading && downloadProgress
-                          ? `${downloadProgress.percent}%${downloadProgress.speedMBs ? ` · ${downloadProgress.speedMBs} MB/s` : ''}${downloadProgress.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(downloadProgress.elapsedSecs)}` : ''}`
-                          : (isDirectory ? 'ZIP' : 'Save')}
+                        {isThisDownloading && activeDownload && activeDownload.status === 'active'
+                          ? `${Math.round(activeDownload.percent)}%${activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : ''}${activeDownload.elapsedSecs !== undefined ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}` : ''}`
+                          : isThisDownloading
+                            ? 'Queued'
+                            : (isDirectory ? 'ZIP' : 'Save')}
                       </span>
                     </button>
                   </div>
@@ -1399,7 +1224,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <FilePreviewModal
         file={previewFile}
-        files={openedFolder ? openedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
+        files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
         onSelectFile={setPreviewFile}
         onDownload={(f) => handleSafeDownload(f.path, f.isDirectory ? `${f.name}.zip` : f.name, f.size)}
         onClose={() => setPreviewFile(null)}
@@ -1443,19 +1268,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         confirmLabel={isBulkDeleting ? 'Deleting...' : `Delete ${selectedFiles.size}`}
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
-      />
-
-      <ConfirmModal
-        isOpen={showCancelDownloadConfirm && Boolean(downloadingName) && canCancelDownload}
-        title="Cancel download?"
-        message="Stopping now will abort the active download and discard any incomplete data."
-        itemName={downloadingName || undefined}
-        itemType="file"
-        confirmLabel="Cancel Download"
-        cancelLabel="Keep Downloading"
-        isDestructive={true}
-        onConfirm={handleConfirmCancelDownload}
-        onClose={() => setShowCancelDownloadConfirm(false)}
       />
 
       <AccessibleModal

@@ -197,14 +197,12 @@ describe('client-side transfer cancel and retry', () => {
       ];
 
       const item = { file: makeFakeFile('photo.jpg', 1024), relativePath: 'photo.jpg' };
-      await assert.rejects(
-        () =>
-          uploadMod.uploadFilesSmartly([item], 'Tester', () => {}, {
-            signal: controller.signal,
-          }),
-        (err: any) => err?.name === 'AbortError'
-      );
+      const result = await uploadMod.uploadFilesSmartly([item], 'Tester', () => {}, {
+        signal: controller.signal,
+      });
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'cancelled');
       assert.equal(MockXMLHttpRequest.instances.length, 1);
       assert.equal(MockXMLHttpRequest.instances[0].aborted, true);
     });
@@ -220,20 +218,21 @@ describe('client-side transfer cancel and retry', () => {
       const result = await uploadMod.uploadFilesSmartly([item], 'Tester', () => {});
 
       assert.equal(result.ok, true);
+      assert.equal(result.status, 'completed');
       assert.equal(MockXMLHttpRequest.instances.length, 3);
     });
 
-    it('throws after 3 failed retryable attempts on single small-file upload', async () => {
+    it('returns failed status after 3 failed retryable attempts on single small-file upload', async () => {
       MockXMLHttpRequest.behaviors = [
         (xhr) => setTimeout(() => xhr.failHttp(502, '{"error":"Bad Gateway"}'), 5),
       ];
 
       const item = { file: makeFakeFile('report.pdf', 4096), relativePath: 'report.pdf' };
-      await assert.rejects(
-        () => uploadMod.uploadFilesSmartly([item], 'Tester', () => {}),
-        /Bad Gateway/
-      );
+      const result = await uploadMod.uploadFilesSmartly([item], 'Tester', () => {});
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'failed');
+      assert.match(result.error || '', /Bad Gateway/);
       assert.equal(MockXMLHttpRequest.instances.length, 3);
     });
 
@@ -243,11 +242,11 @@ describe('client-side transfer cancel and retry', () => {
       ];
 
       const item = { file: makeFakeFile('blocked.txt', 512), relativePath: 'blocked.txt' };
-      await assert.rejects(
-        () => uploadMod.uploadFilesSmartly([item], 'Tester', () => {}),
-        /Uploads disabled/
-      );
+      const result = await uploadMod.uploadFilesSmartly([item], 'Tester', () => {});
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'failed');
+      assert.match(result.error || '', /Uploads disabled/);
       assert.equal(MockXMLHttpRequest.instances.length, 1);
     });
 
@@ -263,14 +262,12 @@ describe('client-side transfer cancel and retry', () => {
       ];
 
       const item = { file: makeFakeFile('video.mp4', FILE_SIZE), relativePath: 'video.mp4' };
-      await assert.rejects(
-        () =>
-          uploadMod.uploadFilesSmartly([item], 'Tester', () => {}, {
-            signal: controller.signal,
-          }),
-        (err: any) => err?.name === 'AbortError'
-      );
+      const result = await uploadMod.uploadFilesSmartly([item], 'Tester', () => {}, {
+        signal: controller.signal,
+      });
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'cancelled');
       assert.ok(MockXMLHttpRequest.instances.length < 8, 'Should stop queuing remaining chunks after abort');
       assert.ok(
         MockXMLHttpRequest.instances.every((xhr) => xhr.aborted),
@@ -308,22 +305,20 @@ describe('client-side transfer cancel and retry', () => {
         });
       }) as typeof fetch;
 
-      await assert.rejects(
-        () =>
-          downloadMod.downloadFileSafely(
-            '/api/files/archive.bin',
-            'archive.bin',
-            8 * 1024 * 1024,
-            () => {},
-            () => {},
-            {
-              signal: controller.signal,
-              onModeChange: (mode) => observedModes.push(mode),
-            }
-          ),
-        (err: any) => err?.name === 'AbortError'
+      const result = await downloadMod.downloadFileSafely(
+        '/api/files/archive.bin',
+        'archive.bin',
+        8 * 1024 * 1024,
+        () => {},
+        () => {},
+        {
+          signal: controller.signal,
+          onModeChange: (mode) => observedModes.push(mode),
+        }
       );
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'cancelled');
       assert.ok(observedSignals.length >= 1);
       assert.ok(observedSignals.every((s) => s.aborted));
       assert.equal(nativeAnchorClicks, 0, 'Must not trigger native fallback on user abort');
@@ -371,45 +366,42 @@ describe('client-side transfer cancel and retry', () => {
         });
       }) as typeof fetch;
 
-      await assert.rejects(
-        () =>
-          downloadMod.downloadFileSafely(
-            '/api/files/movie.mkv',
-            'movie.mkv',
-            64 * 1024 * 1024,
-            () => {},
-            () => {},
-            { signal: controller.signal }
-          ),
-        (err: any) => err?.name === 'AbortError'
+      const result = await downloadMod.downloadFileSafely(
+        '/api/files/movie.mkv',
+        'movie.mkv',
+        64 * 1024 * 1024,
+        () => {},
+        () => {},
+        { signal: controller.signal }
       );
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'cancelled');
       assert.equal(writableAborted, true);
       assert.equal(writableClosed, false);
       assert.equal(nativeAnchorClicks, 0, 'Must not trigger native fallback on disk download abort');
     });
 
-    it('rejects failed parallel downloads instead of silently falling back to native download', async () => {
+    it('returns failed status on terminal HTTP errors without falling back to native download', async () => {
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
           return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
         }
-        return new Response(null, { status: 500 });
+        return new Response(null, { status: 404 });
       }) as typeof fetch;
 
-      await assert.rejects(
-        () =>
-          downloadMod.downloadFileSafely(
-            '/api/files/broken.bin',
-            'broken.bin',
-            8 * 1024 * 1024,
-            () => {},
-            () => {}
-          ),
-        /Failed to download range/
+      const result = await downloadMod.downloadFileSafely(
+        '/api/files/missing.bin',
+        'missing.bin',
+        8 * 1024 * 1024,
+        () => {},
+        () => {}
       );
 
+      assert.equal(result.ok, false);
+      assert.equal(result.status, 'failed');
+      assert.equal(result.httpStatus, 404);
       assert.equal(nativeAnchorClicks, 0);
     });
 
@@ -420,7 +412,7 @@ describe('client-side transfer cancel and retry', () => {
         protocol: 'http:',
       };
       const modes: string[] = [];
-      const ok = await downloadMod.downloadFileSafely(
+      const result = await downloadMod.downloadFileSafely(
         '/api/files/local.bin',
         'local.bin',
         16 * 1024 * 1024,
@@ -429,7 +421,8 @@ describe('client-side transfer cancel and retry', () => {
         { onModeChange: (m) => modes.push(m) }
       );
 
-      assert.equal(ok, true);
+      assert.equal(result.ok, true);
+      assert.equal(result.status, 'started_native');
       assert.deepEqual(modes, ['native']);
       assert.equal(nativeAnchorClicks, 1);
     });
