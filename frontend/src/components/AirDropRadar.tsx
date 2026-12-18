@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { FolderUp, Upload, Clock, Lock, Unlock, Eye, EyeOff, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
-import { isWebCryptoAvailable } from '../utils/e2ee';
+import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
   M3PhotosIcon,
@@ -11,7 +11,9 @@ import {
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface } from './InteractiveSurface';
+import { StagingQueueCard } from './StagingQueueCard';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -45,11 +47,18 @@ interface AirDropRadarProps {
   encryptPassphrase?: string;
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
+  stagedItems?: StagedItem[];
+  onRemoveStagedItem?: (id: string) => void;
+  onRemoveStagedItems?: (ids: Set<string>) => void;
+  onClearStagedItems?: () => void;
+  onSendStaged?: () => void;
+  isSendingStaged?: boolean;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   devices,
   myDeviceId,
+  serverInfo,
   lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
@@ -65,11 +74,19 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   encryptPassphrase = '',
   onToggleEncrypt,
   onChangeEncryptPassphrase,
+  stagedItems = [],
+  onRemoveStagedItem,
+  onRemoveStagedItems,
+  onClearStagedItems,
+  onSendStaged,
+  isSendingStaged = false,
 }) => {
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
   const [showPassphrase, setShowPassphrase] = useState(false);
   const webCryptoReady = isWebCryptoAvailable();
+  const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
+  const encryptionActive = encryptEnabled && webCryptoReady;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -77,6 +94,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
+  const recipientSummary = formatRecipientSummary(selectedTargetIds, otherDevices);
+  const hasStagedItems = stagedItems.length > 0;
 
   const handleDeviceClick = (device: ConnectedDevice) => {
     if (device.os === 'Android' || device.os === 'iOS') {
@@ -126,12 +145,14 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       onDropFiles(extractFilesFromList(e.target.files), true);
+      e.target.value = '';
     }
   };
 
   const handleFolderInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       onDropFiles(extractFilesFromList(e.target.files), true);
+      e.target.value = '';
     }
   };
 
@@ -172,13 +193,40 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       {/* Center Stage Drop Zone */}
       <div
         onDragOver={(e) => { e.preventDefault(); setIsDraggingStage(true); }}
-        onDragLeave={() => setIsDraggingStage(false)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDraggingStage(false);
+          }
+        }}
         onDrop={handleStageDrop}
         className={`relative rounded-2xl transition-colors duration-150 ${
           isDraggingStage ? 'ring-2 ring-blue-500/40 bg-blue-50 dark:bg-blue-500/[0.06]' : ''
         }`}
-        style={{ border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}` }}
+        style={{
+          border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}`,
+          background: !isDraggingStage && hasStagedItems ? 'var(--surface)' : undefined,
+        }}
       >
+        {hasStagedItems ? (
+          <StagingQueueCard
+            items={stagedItems}
+            recipientSummary={recipientSummary}
+            isDraggingStage={isDraggingStage}
+            uploadsDisabled={uploadsDisabled}
+            isSending={isSendingStaged}
+            encryptEnabled={encryptEnabled}
+            encryptPassphrase={encryptPassphrase}
+            onToggleEncrypt={onToggleEncrypt}
+            onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+            onPickFiles={() => fileInputRef.current?.click()}
+            onPickFolder={handlePickFolder}
+            onPickPhotos={() => mediaInputRef.current?.click()}
+            onRemoveItem={(id) => onRemoveStagedItem?.(id)}
+            onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
+            onClearAll={() => onClearStagedItems?.()}
+            onSend={() => onSendStaged?.()}
+          />
+        ) : (
         <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div
             className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-4 sm:mb-5"
@@ -188,7 +236,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </div>
 
           <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
-            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to send' : 'Drop files here'}
+            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to stage' : 'Drop files here'}
           </h1>
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
@@ -228,49 +276,90 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               </div>
 
               {onToggleEncrypt && (
-                <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-xs sm:max-w-sm">
+                <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
                   <button
                     type="button"
                     onClick={onToggleEncrypt}
                     aria-pressed={encryptEnabled}
                     className="apple-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors"
                     style={{
-                      background: encryptEnabled ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      borderColor: encryptEnabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
-                      color: encryptEnabled ? 'var(--success)' : 'var(--text-secondary)',
+                      background: encryptionActive ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                      borderColor: encryptionActive ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
+                      color: encryptionActive ? 'var(--success)' : 'var(--text-secondary)',
                     }}
-                    title="Encrypt files locally in your browser (AES-256-GCM) before upload"
+                    title="Encrypt files in your browser before uploading"
                   >
-                    {encryptEnabled ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                    <span>{encryptEnabled ? 'Zero-Knowledge E2EE ON' : 'Encrypt Before Upload (E2EE)'}</span>
+                    {encryptionActive ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                    <span>{encryptionActive ? 'Encryption on' : 'Encrypt before upload'}</span>
                   </button>
 
                   {encryptEnabled && (
-                    <div className="w-full space-y-1.5">
-                      <div className="relative flex items-center">
-                        <input
-                          type={showPassphrase ? 'text' : 'password'}
-                          value={encryptPassphrase}
-                          onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-                          placeholder="Passphrase for AES-256-GCM encryption"
-                          aria-label="Encryption passphrase"
-                          className="ab-input h-8 text-xs pr-8 w-full"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassphrase((p) => !p)}
-                          className="absolute right-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
-                          aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-                        >
-                          {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
+                    webCryptoReady ? (
+                      <div className="w-full max-w-xs sm:max-w-sm space-y-1.5">
+                        <div className="relative flex items-center">
+                          <input
+                            type={showPassphrase ? 'text' : 'password'}
+                            value={encryptPassphrase}
+                            onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
+                            placeholder="Enter a passphrase"
+                            aria-label="Encryption passphrase"
+                            className="ab-input h-8 text-xs pr-8 w-full"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassphrase((p) => !p)}
+                            className="absolute right-2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                            aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                          >
+                            {showPassphrase ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
+                          Encrypted in your browser before upload. Share the passphrase separately with recipients.
+                        </p>
                       </div>
-                      <p className="text-[10px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-                        {webCryptoReady
-                          ? 'Encrypted in-browser before leaving your device; the host never sees plaintext.'
-                          : 'Browser Web Crypto requires HTTPS or localhost. Switch QR URL to HTTPS (PWA) to use E2EE.'}
-                      </p>
-                    </div>
+                    ) : (
+                      <div
+                        role="status"
+                        className="w-full rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left"
+                        style={{
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                          <div
+                            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                            style={{
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            <Lock className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              Encrypt before upload
+                            </p>
+                            <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                              {httpsSwitchUrl
+                                ? 'Private encryption requires a secure connection'
+                                : 'Private encryption requires HTTPS. Enable HTTPS on the host to encrypt uploads.'}
+                            </p>
+                          </div>
+                        </div>
+                        {httpsSwitchUrl && (
+                          <a
+                            href={httpsSwitchUrl}
+                            className="ab-btn ab-btn-success h-8 px-3 text-xs shrink-0 justify-center"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Switch to HTTPS</span>
+                          </a>
+                        )}
+                      </div>
+                    )
                   )}
                 </div>
               )}
@@ -301,6 +390,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Connected Peers Strip (or compact Pair prompt when zero remote peers are online) */}

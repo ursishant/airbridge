@@ -367,7 +367,7 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
       for (const node of violation.nodes) {
         failures.push({
           label,
-          reason: `axe scrollable-region-focusable: ${node.target.join(' > ')} — ${node.failureSummary || violation.help}`,
+          reason: `axe scrollable-region-focusable: ${node.target.join(' > ')} - ${node.failureSummary || violation.help}`,
         });
       }
     }
