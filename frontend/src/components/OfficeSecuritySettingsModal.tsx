@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../utils/device';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
+import { ScrollableRegion } from './ScrollableRegion';
 
 interface SecurityAuditEvent {
   id: string;
@@ -584,11 +585,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     No security blocks or alerts recorded in this session.
                   </p>
                 ) : (
-                  <div
-                    tabIndex={0}
+                  <ScrollableRegion
                     role="region"
                     aria-label="Security audit log"
-                    className="ab-focus-inset max-h-36 overflow-y-auto space-y-1.5 pr-1 rounded-lg"
+                    className="max-h-36 overflow-y-auto space-y-1.5 pr-1 rounded-lg"
                   >
                     {auditEvents.map((ev) => (
                       <div
@@ -604,7 +604,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         <p className="text-[#475569] dark:text-[#CBD5E1] truncate mt-0.5">{ev.detail}</p>
                       </div>
                     ))}
-                  </div>
+                  </ScrollableRegion>
                 )}
               </div>
             )}
