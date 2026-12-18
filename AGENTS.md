@@ -38,7 +38,7 @@ npm run check:versions
 node --test scripts/release-scripts.test.mjs
 ```
 
-- `npm run check:versions`: Verifies version parity across all five manifests (`package.json`, `server/package.json`, `frontend/package.json`, `extension/manifest.json`, and `AirBridge.app/Contents/Info.plist`).
+- `npm run check:versions`: Verifies version parity across the four release manifests (`package.json`, `server/package.json`, `frontend/package.json`, and `extension/manifest.json`; `AirBridge.app` is excluded from release version checks).
 - `node --test scripts/release-scripts.test.mjs`: Runs unit tests for `scripts/check-version-parity.mjs` and `scripts/package-extension.mjs`.
 
 ## Conventions

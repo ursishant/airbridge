@@ -44,7 +44,7 @@ function createFixtureRepo(versions) {
 <plist version="1.0">
 <dict>
     <key>CFBundleShortVersionString</key>
-    <string>${versions.plist}</string>
+    <string>${versions.plist ?? '1.0.0'}</string>
 </dict>
 </plist>
 `,
@@ -71,32 +71,32 @@ function runParity(args, envOverrides = {}) {
   });
 }
 
-test('check-version-parity passes when all five manifests match the tag version', () => {
+test('check-version-parity passes when all four release manifests match the tag version and ignores AirBridge.app', () => {
   const fixture = createFixtureRepo({
     root: '1.2.3',
     server: '1.2.3',
     frontend: '1.2.3',
     extension: '1.2.3',
-    plist: '1.2.3',
+    plist: '1.0.0',
   });
   try {
     const result = runParity(['--tag', 'v1.2.3', '--root', fixture]);
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.match(result.stdout, /All 5 manifests match version 1\.2\.3/);
+    assert.match(result.stdout, /All 4 manifests match version 1\.2\.3/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }
 });
 
-test('check-version-parity fails with non-zero exit when any single manifest diverges', () => {
-  const keys = ['root', 'server', 'frontend', 'extension', 'plist'];
+test('check-version-parity fails with non-zero exit when any single release manifest diverges', () => {
+  const keys = ['root', 'server', 'frontend', 'extension'];
   for (const divergentKey of keys) {
     const versions = {
       root: '1.2.3',
       server: '1.2.3',
       frontend: '1.2.3',
       extension: '1.2.3',
-      plist: '1.2.3',
+      plist: '1.0.0',
     };
     versions[divergentKey] = '1.2.4';
 
@@ -121,7 +121,7 @@ test('check-version-parity supports GITHUB_REF_NAME env var and rejects invalid 
     server: '2.0.0',
     frontend: '2.0.0',
     extension: '2.0.0',
-    plist: '2.0.0',
+    plist: '1.0.0',
   });
   try {
     const okResult = runParity(['--root', fixture], { GITHUB_REF_NAME: 'v2.0.0' });
@@ -141,7 +141,7 @@ test('check-version-parity ignores GITHUB_REF_NAME when GITHUB_REF_TYPE is branc
     server: '1.1.0',
     frontend: '1.1.0',
     extension: '1.1.0',
-    plist: '1.1.0',
+    plist: '1.0.0',
   });
   try {
     const result = runParity(['--root', fixture], {
@@ -149,7 +149,7 @@ test('check-version-parity ignores GITHUB_REF_NAME when GITHUB_REF_TYPE is branc
       GITHUB_REF_NAME: 'main',
     });
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.match(result.stdout, /All 5 manifests match version 1\.1\.0/);
+    assert.match(result.stdout, /All 4 manifests match version 1\.1\.0/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }

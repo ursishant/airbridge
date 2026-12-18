@@ -86,21 +86,6 @@ function readJsonVersion(rootDir, relativePath) {
   return parsed.version.trim();
 }
 
-function readPlistVersion(rootDir, relativePath) {
-  const fullPath = path.join(rootDir, relativePath);
-  if (!fs.existsSync(fullPath)) {
-    throw new Error(`Missing manifest: ${relativePath}`);
-  }
-  const content = fs.readFileSync(fullPath, 'utf8');
-  const match = content.match(
-    /<key>\s*CFBundleShortVersionString\s*<\/key>\s*<string>\s*([^<]+?)\s*<\/string>/,
-  );
-  if (!match || !match[1]) {
-    throw new Error(`Missing CFBundleShortVersionString in ${relativePath}`);
-  }
-  return match[1].trim();
-}
-
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const { expected, source } = resolveExpectedVersion(options);
@@ -110,10 +95,6 @@ function main() {
     { path: 'server/package.json', read: () => readJsonVersion(options.root, 'server/package.json') },
     { path: 'frontend/package.json', read: () => readJsonVersion(options.root, 'frontend/package.json') },
     { path: 'extension/manifest.json', read: () => readJsonVersion(options.root, 'extension/manifest.json') },
-    {
-      path: 'AirBridge.app/Contents/Info.plist',
-      read: () => readPlistVersion(options.root, 'AirBridge.app/Contents/Info.plist'),
-    },
   ];
 
   const results = manifests.map((manifest) => ({
