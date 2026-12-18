@@ -1,5 +1,5 @@
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -23,8 +23,11 @@ import {
   Minus,
   Plus,
   Lock,
+  Activity,
+  Plane,
+  RefreshCw,
 } from 'lucide-react';
-import type { ConnectedDevice, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings } from '../hooks/useWebSocket';
 import type { ToastInfo } from './DynamicIsland';
 import {
   M3AirDropIcon,
@@ -48,6 +51,7 @@ import { formatSecondsCompact } from '../utils/formatDuration';
 
 interface HeaderProps {
   isConnected: boolean;
+  connectionState?: ConnectionState;
   devices: ConnectedDevice[];
   myDeviceId?: string;
   serverInfo: ServerInfo | null;
@@ -77,6 +81,8 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenOnTheGo: () => void;
+  onOpenDiagnostics?: () => void;
+  onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
   onUpdateName: (name: string) => void;
@@ -87,6 +93,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
+  connectionState,
   devices,
   myDeviceId = '',
   serverInfo,
@@ -112,6 +119,9 @@ export const Header: React.FC<HeaderProps> = ({
   activeToast = null,
   onToggleTheme,
   onOpenQR,
+  onOpenOnTheGo,
+  onOpenDiagnostics,
+  onReconnect,
   onOpenSecuritySettings,
   onOpenCommandPalette,
   onUpdateName,
@@ -131,6 +141,33 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const [islandTicket, setIslandTicket] = useState('');
+  const idPrefix = useId();
+  const islandPanelId = `${idPrefix}-island-panel`;
+  const islandQrPanelId = `${idPrefix}-island-qr-panel`;
+  const islandTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const islandTabs = [
+    { id: 'overview', label: 'Overview', icon: <Users className="w-3 h-3 shrink-0" /> },
+    { id: 'room', label: 'Room & Limit', icon: <Sliders className="w-3 h-3 shrink-0" /> },
+    { id: 'customize', label: 'Customize', icon: <Sparkles className="w-3 h-3 shrink-0" /> },
+  ] as const;
+
+  const handleIslandTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % islandTabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + islandTabs.length) % islandTabs.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = islandTabs.length - 1;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      setIslandTab(islandTabs[nextIndex].id);
+      islandTabRefs.current[nextIndex]?.focus();
+    }
+  };
 
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
@@ -301,8 +338,15 @@ export const Header: React.FC<HeaderProps> = ({
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : 'AirBridge';
 
+  const effectiveConnectionState: ConnectionState = connectionState ?? (isConnected ? 'connected' : 'offline');
   const statusText = !isConnected
-    ? (window.location.protocol === 'chrome-extension:' ? 'Offline' : '...')
+    ? effectiveConnectionState === 'reconnecting'
+      ? 'Reconnecting'
+      : effectiveConnectionState === 'kicked'
+      ? 'Removed'
+      : effectiveConnectionState === 'room_full'
+      ? 'Room Full'
+      : 'Offline'
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`
     : otherDevices.length > 0
@@ -373,6 +417,8 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setIsExpanded((p) => !p)}
+              aria-expanded={isExpanded}
+              aria-controls={islandPanelId}
               className={`apple-press flex items-center gap-2 pr-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
               title={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
             >
@@ -386,15 +432,23 @@ export const Header: React.FC<HeaderProps> = ({
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
                     !isConnected
-                      ? 'bg-amber-400'
+                      ? effectiveConnectionState === 'reconnecting'
+                        ? 'bg-amber-400 animate-pulse'
+                        : 'bg-rose-500'
                       : maxLimit > 0 && totalOnline >= maxLimit
                       ? 'bg-amber-400'
                       : 'bg-emerald-500'
                   }`}
                 />
                 <span
-                  className={isConnected ? 'font-semibold' : undefined}
-                  style={{ color: isConnected ? 'var(--status-success-text)' : 'var(--status-warning-text)' }}
+                  className="font-semibold"
+                  style={{
+                    color: isConnected
+                      ? 'var(--status-success-text)'
+                      : effectiveConnectionState === 'reconnecting'
+                      ? 'var(--status-warning-text)'
+                      : 'var(--status-danger-text)',
+                  }}
                 >
                   {statusText}
                 </span>
@@ -413,6 +467,7 @@ export const Header: React.FC<HeaderProps> = ({
                         key={tab.id}
                         type="button"
                         onClick={() => onTabChange(tab.id)}
+                        aria-current={active ? 'page' : undefined}
                         className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
                           active
                             ? isDark
@@ -455,8 +510,25 @@ export const Header: React.FC<HeaderProps> = ({
               </>
             )}
 
-            {/* Right: Security + Pair + Expand Dynamic Island */}
+            {/* Right: Diagnostics + Security + Pair + Expand Dynamic Island */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenDiagnostics && !isConnected && (
+                <button
+                  type="button"
+                  onClick={onOpenDiagnostics}
+                  className="apple-press w-7 h-7 rounded-full flex items-center justify-center border shrink-0"
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    borderColor: 'rgba(245, 158, 11, 0.3)',
+                    color: 'var(--status-warning-text)',
+                  }}
+                  aria-label="Run Network Diagnostics"
+                  title="Run Network Diagnostics"
+                >
+                  <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+
               {onOpenSecuritySettings && officeSecurityEnabled && (
                 <button
                   type="button"
@@ -482,6 +554,8 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => setIsExpanded((p) => !p)}
+                aria-expanded={isExpanded}
+                aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
                 aria-label={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
                 title={isExpanded ? 'Collapse' : 'Expand Dynamic Island'}
@@ -510,7 +584,7 @@ export const Header: React.FC<HeaderProps> = ({
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(Math.min(100, Math.max(0, transferProgress)))}
-                    aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? ` — ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
+                    aria-valuetext={`${Math.round(transferProgress)}%${transferFileName ? `: ${transferFileName}` : ''}${transferSpeedMBs !== undefined && transferSpeedMBs > 0 ? `, ${transferSpeedMBs} MB/s` : ''}`}
                     aria-label={transferFileName ? `Uploading ${transferFileName}` : 'File upload progress'}
                     className="px-4 py-2 space-y-1"
                   >
@@ -572,6 +646,7 @@ export const Header: React.FC<HeaderProps> = ({
           <AnimatePresence initial={false}>
             {isExpanded && (
               <motion.div
+                id={islandPanelId}
                 key="island-expanded-panel"
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
@@ -586,21 +661,26 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
+                      role="tablist"
+                      aria-label="Dynamic Island sections"
                       className={`flex items-center gap-0.5 sm:gap-1 p-0.5 rounded-full border overflow-x-auto scrollbar-none max-w-full ${islandSoftBg} ${islandBorder}`}
                     >
-                      {(
-                        [
-                          { id: 'overview', label: 'Overview', icon: <Users className="w-3 h-3 shrink-0" /> },
-                          { id: 'room', label: 'Room & Limit', icon: <Sliders className="w-3 h-3 shrink-0" /> },
-                          { id: 'customize', label: 'Customize', icon: <Sparkles className="w-3 h-3 shrink-0" /> },
-                        ] as const
-                      ).map((t) => {
+                      {islandTabs.map((t, idx) => {
                         const active = islandTab === t.id;
                         return (
                           <button
                             key={t.id}
+                            ref={(el) => {
+                              islandTabRefs.current[idx] = el;
+                            }}
+                            id={`${idPrefix}-island-tab-${t.id}`}
                             type="button"
+                            role="tab"
+                            aria-selected={active}
+                            aria-controls={`${idPrefix}-island-panel-${t.id}`}
+                            tabIndex={active ? 0 : -1}
                             onClick={() => setIslandTab(t.id)}
+                            onKeyDown={(e) => handleIslandTabKeyDown(e, idx)}
                             className={`ab-focus-inset relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
                                 ? isDark
@@ -659,6 +739,9 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* TAB 1: OVERVIEW */}
                   {islandTab === 'overview' && (
                     <motion.div
+                      id={`${idPrefix}-island-panel-overview`}
+                      role="tabpanel"
+                      aria-labelledby={`${idPrefix}-island-tab-overview`}
                       key="island-tab-overview"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
@@ -714,24 +797,66 @@ export const Header: React.FC<HeaderProps> = ({
                           </p>
                         </div>
 
-                        {onOpenSecuritySettings && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {!isConnected && onReconnect && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsExpanded(false);
+                                onReconnect();
+                              }}
+                              className={`apple-press h-8 px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 ${islandPillActive}`}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{effectiveConnectionState === 'kicked' ? 'Rejoin' : 'Reconnect'}</span>
+                            </button>
+                          )}
+
+                          {onOpenDiagnostics && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsExpanded(false);
+                                onOpenDiagnostics();
+                              }}
+                              className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
+                            >
+                              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Diagnostics</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
                               setIsExpanded(false);
-                              onOpenSecuritySettings();
+                              onOpenOnTheGo();
                             }}
-                            className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
-                              officeSecurityEnabled
-                                ? 'bg-emerald-500/15 border-emerald-500/30'
-                                : `${islandSoftBg} ${islandHoverBg} ${islandBorder}`
-                            }`}
-                            style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
+                            className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
                           >
-                            <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
-                            <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
+                            <Plane className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>On The Go</span>
                           </button>
-                        )}
+
+                          {onOpenSecuritySettings && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsExpanded(false);
+                                onOpenSecuritySettings();
+                              }}
+                              className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                                officeSecurityEnabled
+                                  ? 'bg-emerald-500/15 border-emerald-500/30'
+                                  : `${islandSoftBg} ${islandHoverBg} ${islandBorder}`
+                              }`}
+                              style={officeSecurityEnabled ? { color: 'var(--status-success-text)' } : undefined}
+                            >
+                              <M3ShieldLockIcon className="w-3.5 h-3.5" filled={officeSecurityEnabled} />
+                              <span className="font-mono">{officeSecurityEnabled ? `PIN ${officePin}` : 'Security'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Peers & Hardware */}
@@ -811,6 +936,8 @@ export const Header: React.FC<HeaderProps> = ({
                             <button
                               type="button"
                               onClick={() => setShowIslandQr((q) => !q)}
+                              aria-expanded={showIslandQr}
+                              aria-controls={islandQrPanelId}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 inline-flex items-center ${islandSoftBg} ${islandHoverBg}`}
                             >
                               {showIslandQr ? 'Hide QR' : 'Quick QR'}
@@ -821,6 +948,7 @@ export const Header: React.FC<HeaderProps> = ({
                         <AnimatePresence>
                           {showIslandQr && (
                             <motion.div
+                              id={islandQrPanelId}
                               initial={{ opacity: 0, height: 0 }}
                               animate={{ opacity: 1, height: 'auto' }}
                               exit={{ opacity: 0, height: 0 }}
@@ -916,6 +1044,9 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* TAB 2: ROOM & LIMIT */}
                   {islandTab === 'room' && (
                     <motion.div
+                      id={`${idPrefix}-island-panel-room`}
+                      role="tabpanel"
+                      aria-labelledby={`${idPrefix}-island-tab-room`}
                       key="island-tab-room"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
@@ -1084,6 +1215,8 @@ export const Header: React.FC<HeaderProps> = ({
                           <button
                             key={perm.key}
                             type="button"
+                            role="switch"
+                            aria-checked={perm.val}
                             disabled={!isHost || savingRoom}
                             onClick={() => onUpdateRoomSettings({ [perm.key]: !perm.val })}
                             className={`apple-press p-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
@@ -1099,6 +1232,7 @@ export const Header: React.FC<HeaderProps> = ({
                               </span>
                             </div>
                             <span
+                              aria-hidden="true"
                               className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 shrink-0 ${
                                 perm.val ? 'bg-emerald-500' : isDark ? 'bg-white/15' : 'bg-black/15'
                               }`}
@@ -1119,6 +1253,9 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* TAB 3: CUSTOMIZE */}
                   {islandTab === 'customize' && (
                     <motion.div
+                      id={`${idPrefix}-island-panel-customize`}
+                      role="tabpanel"
+                      aria-labelledby={`${idPrefix}-island-tab-customize`}
                       key="island-tab-customize"
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
@@ -1185,6 +1322,8 @@ export const Header: React.FC<HeaderProps> = ({
                           <motion.button
                             key={pref.key}
                             type="button"
+                            role="switch"
+                            aria-checked={pref.val}
                             whileTap={{ scale: 0.97 }}
                             onClick={() => onUpdateUiPrefs({ [pref.key]: !pref.val })}
                             className={`p-2.5 rounded-xl border text-left transition-colors ${
