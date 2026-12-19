@@ -9,12 +9,14 @@ const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
-const { normalizeCollisionPolicy, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
+const { normalizeCollisionPolicy, findAvailableSuffixedNameAsync, placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
 const { createUploadPreflightManager } = require('../lib/uploadPreflight');
 const {
+  resolveUploadTarget,
   isSafeVaultPathAsync,
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
+  getCachedUploadPaths,
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
 const { AIRBRIDGE_EXTENSION_ORIGIN, isHostRequest, isLoopbackAddress, getClientDeviceId, getNormalizedRemoteAddress, extractVerifiedSession, isCurrentSession, isRestrictedTargetedMeta, isClientPermittedForFile: checkClientPermittedForFile, recordSecurityEvent } = require('../middleware/auth');
@@ -108,9 +110,9 @@ function createFilesRouter(options) {
     getUploadsDir,
     storageManager,
     uploadPreflightManager: injectedPreflightManager,
-    uploadCollisionMeta,
+    uploadCollisionMeta: injectedUploadCollisionMeta,
     CHUNKS_TEMP_DIR,
-    upload,
+    upload: injectedUpload,
     chunkUpload,
     broadcastFilesUploaded,
     broadcast,
@@ -120,6 +122,17 @@ function createFilesRouter(options) {
   } = options;
 
   const uploadPreflightManager = injectedPreflightManager || createUploadPreflightManager();
+  // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
+  const uploadCollisionMeta = injectedUploadCollisionMeta || new WeakMap();
+
+  function getUploadMetaMap(req) {
+    let map = uploadCollisionMeta.get(req);
+    if (!map) {
+      map = new Map();
+      uploadCollisionMeta.set(req, map);
+    }
+    return map;
+  }
 
   const resolveUploadsDir = typeof getUploadsDir === 'function'
     ? () => getUploadsDir()
@@ -768,6 +781,219 @@ function createFilesRouter(options) {
     }
     return '';
   }
+
+  function verifyAndResolveUploadPreflight(req, rawRelativePath, defaultUploadsRoot) {
+    const roomSettings = stateStore.getState()?.roomSettings;
+    const fallbackPolicy = normalizeCollisionPolicy(roomSettings?.collisionPolicy);
+    const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
+    const verified = uploadPreflightManager.verifyTransferToken(
+      extractPreflightToken(req),
+      getPreflightRequester(req),
+      { required: requireReceiveReview }
+    );
+    if (!verified.ok) {
+      return {
+        ok: false,
+        status: verified.status || 403,
+        error: verified.error || 'Invalid preflight transfer token',
+      };
+    }
+    if (verified.session) {
+      const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
+        verified.session,
+        rawRelativePath,
+        fallbackPolicy
+      );
+      return {
+        ok: true,
+        session: verified.session,
+        uploadsRoot: path.resolve(approvedFile.uploadsRoot),
+        relativePath: approvedFile.relativePath,
+        policy: approvedFile.policy,
+        preflightCollisionPolicy: approvedFile.policy,
+      };
+    }
+    return {
+      ok: true,
+      session: null,
+      uploadsRoot: path.resolve(defaultUploadsRoot),
+      relativePath: rawRelativePath,
+      policy: fallbackPolicy,
+      preflightCollisionPolicy: null,
+    };
+  }
+
+  // Configure default multer disk storage for multipart uploads (resolves active save folder, preflight session, & collision policy dynamically per request)
+  function createDefaultUpload() {
+    const storage = multer.diskStorage({
+      destination: async function (req, file, cb) {
+        // Advance the per-request file counter synchronously before awaiting so parallel multipart parts keep distinct indices.
+        const fileIndex = req._fileIndex || 0;
+        req._fileIndex = fileIndex + 1;
+        let uploadsRoot = path.resolve(resolveUploadsDir());
+        const metaMap = getUploadMetaMap(req);
+
+        try {
+          let rawRel = file.originalname || '';
+          const pathsArray = getCachedUploadPaths(req);
+          if (pathsArray && pathsArray[fileIndex]) {
+            rawRel = pathsArray[fileIndex];
+          }
+
+          const preflight = verifyAndResolveUploadPreflight(req, rawRel, uploadsRoot);
+          if (!preflight.ok) {
+            const err = new Error(preflight.error);
+            err.status = preflight.status;
+            return cb(err);
+          }
+          uploadsRoot = preflight.uploadsRoot;
+          rawRel = preflight.relativePath;
+          const policy = preflight.policy;
+
+          const normalizedRaw = rawRel
+            ? path.posix.normalize(String(rawRel).replace(/\\/g, '/')).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '')
+            : '';
+          const target = resolveUploadTarget(uploadsRoot, rawRel);
+          file._cleanRelPath = target.cleanRel;
+
+          if (hasHiddenPathSegment(normalizedRaw) || hasHiddenPathSegment(target.cleanRel)) {
+            const err = new Error('Access denied: hidden dot-prefixed paths are not allowed');
+            err.status = 403;
+            return cb(err);
+          }
+
+          const initialDestPath = path.resolve(target.targetDir, target.fileName);
+          if (!initialDestPath.startsWith(uploadsRoot + path.sep)) {
+            const err = new Error('Access denied: Path traversal detected');
+            err.status = 403;
+            return cb(err);
+          }
+          if (!(await isSafeVaultPathAsync(uploadsRoot, initialDestPath))) {
+            const err = new Error('Access denied: symbolic links are not allowed');
+            err.status = 403;
+            return cb(err);
+          }
+
+          let destExists = false;
+          try {
+            await fs.promises.access(initialDestPath);
+            destExists = true;
+          } catch (err) {
+            if (err && err.code !== 'ENOENT') {
+              return cb(err);
+            }
+          }
+
+          if (policy === 'skip' && destExists) {
+            await fs.promises.mkdir(CHUNKS_TEMP_DIR, { recursive: true });
+            const tempName = `.skip_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`;
+            const entry = {
+              uploadsRoot,
+              cleanRel: target.cleanRel,
+              skipped: true,
+              tempName,
+              existingRelPath: target.cleanRel,
+              existingFileName: target.fileName,
+            };
+            metaMap.set(fileIndex, entry);
+            metaMap.set(file, entry);
+            return cb(null, CHUNKS_TEMP_DIR);
+          }
+
+          const entry = {
+            uploadsRoot,
+            cleanRel: target.cleanRel,
+            skipped: false,
+            policy,
+          };
+          metaMap.set(fileIndex, entry);
+          metaMap.set(file, entry);
+
+          await fs.promises.mkdir(target.targetDir, { recursive: true });
+          return cb(null, target.targetDir);
+        } catch (err) {
+          return cb(err);
+        }
+      },
+      filename: async function (req, file, cb) {
+        try {
+          const metaMap = getUploadMetaMap(req);
+          const entry = metaMap.get(file);
+          const uploadsRoot = entry?.uploadsRoot || path.resolve(resolveUploadsDir());
+
+          if (entry && entry.skipped) {
+            metaMap.set(entry.tempName, entry);
+            return cb(null, entry.tempName);
+          }
+
+          const target = resolveUploadTarget(
+            uploadsRoot,
+            entry?.cleanRel || file._cleanRelPath || file.originalname || 'file'
+          );
+          const targetDir = target.targetDir;
+          const policy = entry?.policy || normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
+
+          let finalName = target.fileName;
+          const destPath = path.resolve(targetDir, finalName);
+          if (!destPath.startsWith(uploadsRoot + path.sep)) {
+            const err = new Error('Access denied: Path traversal detected');
+            err.status = 403;
+            return cb(err);
+          }
+
+          let destExists = false;
+          try {
+            await fs.promises.access(destPath);
+            destExists = true;
+          } catch (err) {
+            if (err && err.code !== 'ENOENT') {
+              return cb(err);
+            }
+          }
+
+          if (destExists && (target.isNested || policy === 'overwrite')) {
+            const canonical = await canonicalizeVaultPathAsync(uploadsRoot, destPath);
+            if (!canonical.ok) {
+              const err = new Error('Access denied: symbolic links are not allowed');
+              err.status = 403;
+              return cb(err);
+            }
+            const relFromUploads = canonical.relFromUploads || path.relative(uploadsRoot, destPath).replace(/\\/g, '/');
+            const access = checkClientPermittedForFile(req, stateStore, relFromUploads);
+            if (!access.permitted) {
+              const err = new Error(access.reason || 'Forbidden: cannot overwrite another recipient\'s targeted file');
+              err.status = 403;
+              return cb(err);
+            }
+          }
+
+          if (policy === 'auto_suffix') {
+            const available = await findAvailableSuffixedNameAsync(uploadsRoot, targetDir, finalName);
+            finalName = available.fileName;
+            if (entry) {
+              entry.suffixed = available.suffixed;
+            }
+          }
+
+          if (entry) {
+            metaMap.set(path.resolve(targetDir, finalName), entry);
+          }
+          return cb(null, finalName);
+        } catch (err) {
+          return cb(err);
+        }
+      },
+    });
+
+    return multer({
+      storage,
+      limits: {
+        fieldSize: 100 * 1024 * 1024, // 100 MB limit for text fields/manifests; file size bounded only by free disk space
+      },
+    });
+  }
+
+  const upload = injectedUpload || createDefaultUpload();
 
   // Two-phase upload preflight: checks root & nested collisions and triggers host review when needed
   router.post('/upload-preflight', checkUploadAllowedMiddleware, async (req, res) => {
@@ -1446,30 +1672,13 @@ function createFilesRouter(options) {
         throw createHttpError(507, 'Insufficient disk space on host storage');
       }
 
-      let ROOT = path.resolve(resolveUploadsDir());
-      let effectiveRelInput = requestedRelativePath;
-      let preflightCollisionPolicy = null;
-
-      const requireReceiveReview = Boolean(stateStore.getState()?.roomSettings?.requireReceiveReview);
-      const verified = uploadPreflightManager.verifyTransferToken(
-        extractPreflightToken(req),
-        getPreflightRequester(req),
-        { required: requireReceiveReview }
-      );
-      if (!verified.ok) {
-        throw createHttpError(verified.status || 403, verified.error || 'Invalid preflight transfer token');
+      const preflight = verifyAndResolveUploadPreflight(req, requestedRelativePath, resolveUploadsDir());
+      if (!preflight.ok) {
+        throw createHttpError(preflight.status, preflight.error);
       }
-      if (verified.session) {
-        const fallbackPolicy = normalizeCollisionPolicy(stateStore.getState()?.roomSettings?.collisionPolicy);
-        const approvedFile = uploadPreflightManager.resolveApprovedUploadFile(
-          verified.session,
-          requestedRelativePath,
-          fallbackPolicy
-        );
-        ROOT = path.resolve(approvedFile.uploadsRoot);
-        effectiveRelInput = approvedFile.relativePath;
-        preflightCollisionPolicy = approvedFile.policy;
-      }
+      const ROOT = preflight.uploadsRoot;
+      const effectiveRelInput = preflight.relativePath;
+      const preflightCollisionPolicy = preflight.preflightCollisionPolicy;
 
       const cleanRel = path.normalize(effectiveRelInput).replace(/\\/g, '/').replace(/^(\.\.[\/\\])+/, '').replace(/^\/+/, '');
       const resolvedFinalPath = path.resolve(ROOT, cleanRel);

@@ -370,4 +370,145 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       manager.dispose();
     }
   });
+
+  it('builds default multipart storage in createFilesRouter and enforces shared preflight gate including body token fallback', async () => {
+    const express = require('express');
+    const { createFilesRouter } = require('../routes/files');
+
+    const isolatedRoot = path.join(TEST_ROOT_DIR, 'standalone_router');
+    const uploadsDir = path.join(isolatedRoot, 'uploads');
+    const chunksDir = path.join(isolatedRoot, 'chunks');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.mkdirSync(chunksDir, { recursive: true });
+
+    const preflightManager = createUploadPreflightManager({ approvedTtlMs: 120 });
+    const standaloneApp = express();
+    standaloneApp.use(express.json());
+    const router = createFilesRouter({
+      UPLOADS_DIR: uploadsDir,
+      CHUNKS_TEMP_DIR: chunksDir,
+      uploadPreflightManager: preflightManager,
+      broadcastFilesUploaded: () => {},
+      broadcast: () => {},
+      isMac: false,
+      isWindows: false,
+      stateStore: {
+        getState: () => ({
+          roomSettings: {
+            allowUploads: true,
+            requireReceiveReview: true,
+            collisionPolicy: 'auto_suffix',
+          },
+        }),
+        save: () => {},
+      },
+    });
+    standaloneApp.use('/api', router);
+    standaloneApp.use((err, _req, res, _next) => {
+      if (err && (err.status === 403 || err.status === 410 || err.status === 400)) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      return res.status(500).json({ error: err?.message || 'Unexpected error' });
+    });
+
+    const srv = http.createServer(standaloneApp);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+
+    try {
+      // 1. Missing token is rejected with 403 on both multipart and parallel uploads
+      const noTokenMultipart = await uploadStandardFile(baseUrl, 'blocked.txt', 'nope', {
+        headers: peerHeaders('dev_standalone_1'),
+      });
+      assert.equal(noTokenMultipart.status, 403);
+
+      const noTokenParallel = await uploadParallelChunk(baseUrl, {
+        fileId: 'standalone_no_token_1',
+        relativePath: 'blocked_parallel.txt',
+        payload: 'nope',
+        headers: peerHeaders('dev_standalone_1'),
+      });
+      assert.equal(noTokenParallel.status, 403);
+
+      // 2. Request preflight and approve with a rename
+      const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_standalone_1', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sender: 'Test Peer',
+          files: [{ relativePath: 'body_token.txt', size: 11 }],
+        }),
+      });
+      assert.equal(preRes.status, 200);
+      const preData = await preRes.json();
+      assert.equal(preData.status, 'pending');
+
+      const decRes = await fetch(`${baseUrl}/api/upload-preflight/${preData.sessionId}/decision`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          approved: true,
+          renames: { 'body_token.txt': 'body_token_renamed.txt' },
+        }),
+      });
+      assert.equal(decRes.status, 200);
+      const decData = await decRes.json();
+      assert.ok(decData.transferToken);
+
+      // 3. Multipart upload with preflightToken supplied in form body (fallback when header is omitted)
+      const bodyTokenForm = new FormData();
+      bodyTokenForm.append('preflightToken', decData.transferToken);
+      bodyTokenForm.append('paths', JSON.stringify(['body_token.txt']));
+      bodyTokenForm.append('files', new Blob(['hello body!'], { type: 'text/plain' }), 'body_token.txt');
+      const bodyTokenRes = await fetch(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        headers: peerHeaders('dev_standalone_1'),
+        body: bodyTokenForm,
+      });
+      assert.equal(bodyTokenRes.status, 200);
+      assert.equal(fs.readFileSync(path.join(uploadsDir, 'body_token_renamed.txt'), 'utf8'), 'hello body!');
+
+      // 4. Approve a second session for parallel expiry check, wait for both approved tokens to expire, and verify both routes return 410
+      const preRes2 = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_standalone_1', { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sender: 'Test Peer',
+          files: [{ relativePath: 'parallel_expiry.txt', size: 4 }],
+        }),
+      });
+      assert.equal(preRes2.status, 200);
+      const preData2 = await preRes2.json();
+      const decRes2 = await fetch(`${baseUrl}/api/upload-preflight/${preData2.sessionId}/decision`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ approved: true }),
+      });
+      assert.equal(decRes2.status, 200);
+      const decData2 = await decRes2.json();
+
+      await new Promise((resolve) => setTimeout(resolve, 160));
+
+      const expiredMultipart = await uploadStandardFile(baseUrl, 'body_token.txt', 'late', {
+        headers: peerHeaders('dev_standalone_1'),
+        preflightToken: decData.transferToken,
+      });
+      assert.equal(expiredMultipart.status, 410);
+
+      const expiredParallel = await uploadParallelChunk(baseUrl, {
+        fileId: 'standalone_expired_1',
+        relativePath: 'parallel_expiry.txt',
+        payload: 'late',
+        headers: peerHeaders('dev_standalone_1'),
+        preflightToken: decData2.transferToken,
+      });
+      assert.equal(expiredParallel.status, 410);
+    } finally {
+      if (typeof router.closeVaultWatcher === 'function') {
+        router.closeVaultWatcher();
+      }
+      preflightManager.dispose();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });
