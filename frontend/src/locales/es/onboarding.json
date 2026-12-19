@@ -1,0 +1,77 @@
+{
+  "firstRun": {
+    "badge": "Esperando primer dispositivo",
+    "title": "Vincula un teléfono o portátil en segundos",
+    "subtitle": "Escanea el código QR o abre la dirección local en la misma red Wi-Fi.",
+    "scanQr": "Escanear código QR",
+    "openUrl": "Open on another device",
+    "copyLink": "Copiar enlace",
+    "copied": "Copiado",
+    "showAllOptions": "More Pairing Options",
+    "skipForNow": "Omitir y abrir panel",
+    "sameWifiHint": "Both devices must be on the same Wi-Fi or Hotspot network.",
+    "troubleshooting": "Having trouble connecting?"
+  },
+  "pairingQr": {
+    "title": "Vincular un dispositivo",
+    "subtitle": "Escanea con la cámara o abre la dirección en cualquier navegador.",
+    "lanAddress": "Dirección Wi-Fi local",
+    "copyAddress": "Copiar dirección",
+    "refreshTicket": "Refresh Join Link",
+    "sameNetworkNote": "Zero cloud relay — transfers stay strictly on your local network.",
+    "onTheGoButton": "No Wi-Fi? Use Hotspot or USB"
+  },
+  "officeLock": {
+    "title": "Sala bloqueada",
+    "subtitle": "Introduce el PIN de 4 dígitos mostrado en el anfitrión.",
+    "pinLabel": "Room PIN",
+    "pinPlaceholder": "Enter 4-digit PIN",
+    "unlockButton": "Desbloquear espacio",
+    "verifying": "Verificando...",
+    "invalidPin": "Incorrect Room PIN. Please check the host screen and try again."
+  },
+  "officeSecurity": {
+    "title": "Seguridad de oficina",
+    "subtitle": "Protect your local transfer room with a PIN and device approval controls.",
+    "enablePin": "Requerir PIN de sala",
+    "enablePinDesc": "Peers must enter a 4-digit PIN before accessing files or chat.",
+    "requireApproval": "Requerir aprobación de dispositivo",
+    "requireApprovalDesc": "Approve new devices on the host before they can join.",
+    "currentPin": "Active Room PIN",
+    "regeneratePin": "Regenerate PIN",
+    "approvedDevices": "Approved Devices",
+    "revokeDevice": "Revoke",
+    "saveSettings": "Guardar configuración"
+  },
+  "onTheGo": {
+    "title": "Conectividad en movimiento",
+    "subtitle": "Transfer files anywhere — even without office or home Wi-Fi.",
+    "installTab": "Instalar app",
+    "hotspotTab": "Punto de acceso",
+    "usbTab": "Cable USB",
+    "installPwa": "Install AirBridge PWA",
+    "hotspotSteps": "Turn on Personal Hotspot on your phone, connect your computer to it, and scan the QR code.",
+    "usbSteps": "Connect your phone via USB cable and enable USB Tethering for gigabit-class local transfers."
+  },
+  "diagnostics": {
+    "title": "Diagnóstico de red",
+    "subtitle": "Verify local Wi-Fi reachability, WebSocket health, and firewall ports.",
+    "runningChecks": "Ejecutando pruebas...",
+    "rerunDiagnostics": "Volver a ejecutar",
+    "statusHealthy": "Network looks healthy",
+    "statusIssues": "Connection issues detected",
+    "openOnTheGo": "Try Hotspot / USB Mode"
+  },
+  "extensionGate": {
+    "title": "Iniciar anfitrión AirBridge",
+    "subtitle": "Run the local AirBridge host service on this computer to beam files to nearby devices.",
+    "tabLocal": "Iniciar en este equipo",
+    "tabJoin": "Unirse a anfitrión LAN",
+    "platformMac": "macOS",
+    "platformWindows": "Windows",
+    "platformLinux": "Linux",
+    "copySetupCommand": "Copy {{platform}} setup command",
+    "openLanHost": "Open LAN host in browser tab",
+    "retryConnection": "Retry Host Connection"
+  }
+}

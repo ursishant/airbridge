@@ -1,0 +1,122 @@
+{
+  "dropzone": {
+    "title": "أسقط الملفات أو المجلدات للإرسال",
+    "subtitle": "نقل محلي بلا ضغط وبسرعات تصل إلى الجيجابت",
+    "selectFiles": "اختيار ملفات",
+    "selectFolder": "اختيار مجلد",
+    "cameraSnap": "التقاط بالكاميرا",
+    "portalTitle": "أسقط في أي مكان للإرسال",
+    "portalSubtitle": "أفلت الملفات لإضافتها إلى قائمة النقل المحلي الفوري"
+  },
+  "radar": {
+    "title": "الأجهزة القريبة",
+    "searching": "جارٍ البحث على شبكة Wi-Fi المحلية...",
+    "tapToSend": "انقر على جهاز للإرسال مباشرة",
+    "allDevices": "الجميع في الغرفة",
+    "targetedTo": "موجّه إلى {{device}}",
+    "clearTarget": "إلغاء التحديد"
+  },
+  "vault": {
+    "title": "الخزنة المشتركة",
+    "emptyTitle": "لا توجد ملفات في الخزنة بعد",
+    "emptySubtitle": "أسقط ملفات أعلاه أو أرسل من هاتف مقترن لتظهر هنا.",
+    "searchPlaceholder": "ابحث في ملفات الخزنة...",
+    "downloadAll": "تنزيل الكل",
+    "clearVault": "تفريغ الخزنة",
+    "fileCount_zero": "لا توجد ملفات",
+    "fileCount_one": "ملف واحد",
+    "fileCount_two": "ملفان",
+    "fileCount_few": "{{count}} ملفات",
+    "fileCount_many": "{{count}} ملفاً",
+    "fileCount_other": "{{count}} ملف",
+    "encryptedBadge": "مشفر E2EE",
+    "decryptAndDownload": "فك التشفير والتنزيل",
+    "preview": "معاينة",
+    "shareLink": "رابط مشاركة",
+    "renamePlaceholder": "اسم الملف الجديد",
+    "renameSave": "حفظ الاسم",
+    "renameCancel": "إلغاء إعادة التسمية"
+  },
+  "folderBrowser": {
+    "backToVault": "العودة إلى الخزنة",
+    "downloadZip": "تنزيل المجلد (ZIP)",
+    "searchLabel": "البحث عن ملفات في {{folder}}",
+    "searchPlaceholder": "تصفية الملفات في المجلد...",
+    "clearSearch": "مسح بحث المجلد",
+    "fileCount_zero": "لا توجد ملفات",
+    "fileCount_one": "ملف واحد",
+    "fileCount_two": "ملفان",
+    "fileCount_few": "{{count}} ملفات",
+    "fileCount_many": "{{count}} ملفاً",
+    "fileCount_other": "{{count}} ملف",
+    "noMatches": "لا توجد ملفات تطابق التصفية"
+  },
+  "staging": {
+    "title": "جاهز للإرسال",
+    "queueCount_zero": "لا توجد عناصر في القائمة",
+    "queueCount_one": "عنصر واحد في القائمة",
+    "queueCount_two": "عنصران في القائمة",
+    "queueCount_few": "{{count}} عناصر في القائمة",
+    "queueCount_many": "{{count}} عنصراً في القائمة",
+    "queueCount_other": "{{count}} عنصر في القائمة",
+    "sendNow": "إرسال الآن",
+    "clearQueue": "مسح القائمة",
+    "encryptToggle": "تشفير طرف إلى طرف",
+    "burnAfterRead": "حذف بعد التنزيل"
+  },
+  "tray": {
+    "title": "عمليات النقل النشطة",
+    "uploading": "جارٍ الرفع",
+    "downloading": "جارٍ التنزيل",
+    "completed": "مكتمل",
+    "failed": "فشل",
+    "cancelled": "ملغى",
+    "cancelTransfer": "إلغاء النقل",
+    "clearCompleted": "مسح المكتملة",
+    "waitingForApproval": "بانتظار موافقة المضيف..."
+  },
+  "incomingReview": {
+    "title": "طلب نقل وارد",
+    "fromSender": "من {{sender}}",
+    "fileSummary_zero": "0 ملفات ({{size}})",
+    "fileSummary_one": "ملف واحد ({{size}})",
+    "fileSummary_two": "ملفان ({{size}})",
+    "fileSummary_few": "{{count}} ملفات ({{size}})",
+    "fileSummary_many": "{{count}} ملفاً ({{size}})",
+    "fileSummary_other": "{{count}} ملف ({{size}})",
+    "collisionWarning_zero": "لا توجد ملفات متعارضة.",
+    "collisionWarning_one": "يوجد ملف واحد بالفعل في مجلد الوجهة.",
+    "collisionWarning_two": "يوجد ملفان بالفعل في مجلد الوجهة.",
+    "collisionWarning_few": "توجد {{count}} ملفات بالفعل في مجلد الوجهة.",
+    "collisionWarning_many": "يوجد {{count}} ملفاً بالفعل في مجلد الوجهة.",
+    "collisionWarning_other": "يوجد {{count}} ملف بالفعل في مجلد الوجهة.",
+    "accept": "قبول النقل",
+    "decline": "رفض",
+    "keepBoth": "الاحتفاظ بكليهما",
+    "replace": "استبدال",
+    "skip": "تخطّي",
+    "destinationFolder": "الحفظ في المجلد"
+  },
+  "preview": {
+    "title": "معاينة الملف",
+    "unsupported": "المعاينة غير متوفرة لهذا النوع من الملفات.",
+    "downloadInstead": "تنزيل الملف"
+  },
+  "camera": {
+    "title": "التقاط سريع بالكاميرا",
+    "subtitle": "التقط الصور وأرسلها مباشرة إلى خزنة المضيف.",
+    "capture": "التقاط وإرسال",
+    "switchCamera": "تبديل الكاميرا"
+  },
+  "ringing": {
+    "title": "الجهاز يرن",
+    "subtitle": "{{source}} يقوم برنين هذا الجهاز لمساعدتك في العثور عليه.",
+    "dismissButton": "وجدته"
+  },
+  "encryptedMenu": {
+    "moreActions": "المزيد من الإجراءات لـ {{name}}",
+    "decrypt": "فك التشفير والتنزيل",
+    "downloadRaw": "تنزيل الملف المشفر",
+    "delete": "حذف الملف"
+  }
+}

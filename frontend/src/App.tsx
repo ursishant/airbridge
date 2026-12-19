@@ -24,6 +24,8 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 import { OfficeLockModal } from './components/OfficeLockModal';
+import { LanguageSelectorModal } from './components/LanguageSelectorModal';
+import { useTranslation } from './i18n';
 
 const DevicePairingQR = lazy(() => import('./components/DevicePairingQR').then((m) => ({ default: m.DevicePairingQR })));
 const UniversalClipboard = lazy(() => import('./components/UniversalClipboard').then((m) => ({ default: m.UniversalClipboard })));
@@ -188,6 +190,8 @@ const RoomDashboardApp: React.FC = () => {
     setIsOnTheGoOpen(true);
   };
   const [isCommandOpen, setIsCommandOpen] = useState(false);
+  const [isLanguageOpen, setIsLanguageOpen] = useState(false);
+  const { t } = useTranslation('common');
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [decidingShareRequestId, setDecidingShareRequestId] = useState<string | null>(null);
   const [openShareModalLinkId, setOpenShareModalLinkId] = useState<string | null>(null);
@@ -928,6 +932,7 @@ const RoomDashboardApp: React.FC = () => {
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
+        onOpenLanguageModal={() => setIsLanguageOpen(true)}
         onUpdateName={updateDeviceName}
         onRingPhone={() => ringDevice('android')}
         onPingMac={pingHost}
@@ -1500,7 +1505,7 @@ const RoomDashboardApp: React.FC = () => {
 
       {/* Mobile Bottom Navigation */}
       <nav
-        aria-label="Mobile navigation"
+        aria-label={t('tabs.primaryNavigation')}
         className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
       >
         <div
@@ -1512,10 +1517,10 @@ const RoomDashboardApp: React.FC = () => {
         >
           {(
             [
-              { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-              { id: 'clipboard', label: 'Clip', icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-              { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-              { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
+              { id: 'files', label: t('tabs.files'), icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
+              { id: 'clipboard', label: t('tabs.clipboard'), icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
+              { id: 'chat', label: t('tabs.chat'), icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
+              { id: 'tools', label: t('tabs.tools'), icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
             ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -1669,6 +1674,7 @@ const RoomDashboardApp: React.FC = () => {
             onToggleTheme={toggleTheme}
             onOpenQR={() => setIsQrOpen(true)}
             onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+            onOpenLanguageModal={() => setIsLanguageOpen(true)}
             onRingPhone={() => ringDevice('android')}
             onPingMac={pingMac}
             onDownloadFile={(f) => {
@@ -1683,6 +1689,11 @@ const RoomDashboardApp: React.FC = () => {
           />
         )}
       </Suspense>
+
+      <LanguageSelectorModal
+        isOpen={isLanguageOpen}
+        onClose={() => setIsLanguageOpen(false)}
+      />
     </div>
     </MotionConfig>
   );

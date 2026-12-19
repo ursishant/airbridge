@@ -1,0 +1,97 @@
+{
+  "dropzone": {
+    "title": "ファイルまたはフォルダをドロップして送信",
+    "subtitle": "無圧縮・ギガビット級の高速LAN転送",
+    "selectFiles": "ファイルを選択",
+    "selectFolder": "フォルダを選択",
+    "cameraSnap": "カメラ撮影",
+    "portalTitle": "どこでもドロップして送信",
+    "portalSubtitle": "離すとローカル即時転送キューに追加されます"
+  },
+  "radar": {
+    "title": "近くのデバイス",
+    "searching": "ローカルWi-Fiをスキャン中...",
+    "tapToSend": "デバイスをタップして直接送信",
+    "allDevices": "ルーム全員",
+    "targetedTo": "送信先: {{device}}",
+    "clearTarget": "送信先をクリア"
+  },
+  "vault": {
+    "title": "共有ボールト",
+    "emptyTitle": "ボールトにファイルがありません",
+    "emptySubtitle": "上にファイルをドロップするか、ペアリング済み端末から送信してください。",
+    "searchPlaceholder": "ボールトのファイルを検索...",
+    "downloadAll": "すべてダウンロード",
+    "clearVault": "ボールトを空にする",
+    "fileCount_other": "{{count}}個のファイル",
+    "encryptedBadge": "E2EE",
+    "decryptAndDownload": "復号してダウンロード",
+    "preview": "プレビュー",
+    "shareLink": "共有リンク",
+    "renamePlaceholder": "新しいファイル名",
+    "renameSave": "名前を保存",
+    "renameCancel": "キャンセル"
+  },
+  "folderBrowser": {
+    "backToVault": "ボールトに戻る",
+    "downloadZip": "フォルダをダウンロード (ZIP)",
+    "searchLabel": "{{folder}}内のファイルを検索",
+    "searchPlaceholder": "フォルダ内を絞り込み...",
+    "clearSearch": "フォルダ検索をクリア",
+    "fileCount_other": "{{count}}個のファイル",
+    "noMatches": "条件に一致するファイルがありません"
+  },
+  "staging": {
+    "title": "送信準備完了",
+    "queueCount_other": "{{count}}件が待機中",
+    "sendNow": "今すぐ送信",
+    "clearQueue": "キューをクリア",
+    "encryptToggle": "エンドツーエンド暗号化",
+    "burnAfterRead": "ダウンロード後に自動削除"
+  },
+  "tray": {
+    "title": "進行中の転送",
+    "uploading": "アップロード中",
+    "downloading": "ダウンロード中",
+    "completed": "完了",
+    "failed": "失敗",
+    "cancelled": "キャンセル済み",
+    "cancelTransfer": "転送をキャンセル",
+    "clearCompleted": "完了済みをクリア",
+    "waitingForApproval": "ホストの承認を待っています..."
+  },
+  "incomingReview": {
+    "title": "受信転送リクエスト",
+    "fromSender": "送信元: {{sender}}",
+    "fileSummary_other": "{{count}}個のファイル ({{size}})",
+    "collisionWarning_other": "{{count}}個のファイルが保存先に既に存在します。",
+    "accept": "受信を承認",
+    "decline": "拒否",
+    "keepBoth": "両方残す",
+    "replace": "上書き",
+    "skip": "スキップ",
+    "destinationFolder": "保存先フォルダ"
+  },
+  "preview": {
+    "title": "ファイルプレビュー",
+    "unsupported": "このファイル形式はプレビューできません。",
+    "downloadInstead": "ファイルをダウンロード"
+  },
+  "camera": {
+    "title": "クイックカメラ撮影",
+    "subtitle": "写真を撮影してホストのボールトへ直接送信します。",
+    "capture": "撮影して送信",
+    "switchCamera": "カメラを切り替え"
+  },
+  "ringing": {
+    "title": "着信中",
+    "subtitle": "{{source}}がこのデバイスを探すために鳴らしています。",
+    "dismissButton": "見つけました"
+  },
+  "encryptedMenu": {
+    "moreActions": "{{name}}のその他の操作",
+    "decrypt": "復号してダウンロード",
+    "downloadRaw": "暗号化ファイルをダウンロード",
+    "delete": "ファイルを削除"
+  }
+}

@@ -10,6 +10,7 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 
 interface UniversalClipboardProps {
@@ -39,6 +40,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   initialDraft,
   onConsumeDraft,
 }) => {
+  const { t } = useTranslation('common');
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -115,9 +117,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       <div className="ab-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <h1 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-            Universal Clipboard
+            {t('clipboard.title')}
           </h1>
-          <span className="ab-kicker">Real-Time Sync</span>
+          <span className="ab-kicker">{t('clipboard.subtitle')}</span>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">

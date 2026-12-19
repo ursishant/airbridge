@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
+import { useTranslation } from '../i18n';
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
@@ -31,6 +32,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onOpenPairing,
   onOpenDiagnostics,
 }) => {
+  const { t } = useTranslation('common');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
@@ -131,7 +133,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
           <h1 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-            Devices
+            {t('tools.connectedDevices')}
           </h1>
           <span
             className="text-xs font-mono"
@@ -203,7 +205,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </div>
             {onOpenDiagnostics && (
               <button type="button" onClick={onOpenDiagnostics} className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0">
-                Run Diagnostics
+                {t('tools.networkDiagnostics')}
               </button>
             )}
           </div>
@@ -214,7 +216,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
           <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-            Remote Actions
+            {t('tools.title')}
           </h2>
           {!isConnected && (
             <span className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>

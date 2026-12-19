@@ -78,6 +78,7 @@ import {
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatSecondsCompact, formatByteCount } from '../utils/formatDuration';
+import { useTranslation } from '../i18n';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -146,6 +147,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   decidingShareRequestId = null,
   onActiveShareModalLinkChange,
 }) => {
+  const { t } = useTranslation(['transfers', 'common', 'share']);
   const { enqueueDownload, recordCompletedDownload, getActiveDownloadForKey } = useTransferManager();
   const localShareLinks = useShareLinks(liftedShareLinks === undefined);
   const activeShareLinks = liftedShareLinks ?? localShareLinks.links;
@@ -679,10 +681,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0">
           <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Shared Vault
+            {t('vault.title')}
           </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-            {allFiles.length} {allFiles.length === 1 ? 'item' : 'items'}
+            {t('vault.fileCount', { count: allFiles.length })}
             {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
           {serverInfo?.isHost && onUpdateVaultDestination ? (
@@ -761,7 +763,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               }`}
               aria-hidden="true"
             />
-            <span>Active Links ({activeShareLinks.length})</span>
+            <span>{t('share:activeLinks.title')} ({activeShareLinks.length})</span>
             {pendingShareRequestCount > 0 && (
               <span
                 className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none"

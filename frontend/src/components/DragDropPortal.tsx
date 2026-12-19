@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Upload, ShieldCheck } from 'lucide-react';
+import { useTranslation } from '../i18n';
 
 interface DragDropPortalProps {
   isDragging: boolean;
@@ -8,6 +9,7 @@ interface DragDropPortalProps {
 }
 
 export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targetCount = 0 }) => {
+  const { t } = useTranslation('transfers');
   return (
     <AnimatePresence>
       {isDragging && (
@@ -59,10 +61,10 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
               </div>
             )}
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {targetCount > 0 ? 'Release to stage for selected peers' : 'Release to add to queue'}
+              {targetCount > 0 ? t('dropzone.portalTitle') : t('dropzone.portalTitle')}
             </h2>
             <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
-              Direct LAN · folder trees preserved · unlimited size
+              {t('dropzone.portalSubtitle')}
             </p>
           </div>
         </motion.div>

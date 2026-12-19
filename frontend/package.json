@@ -21,10 +21,13 @@
   "dependencies": {
     "canvas-confetti": "^1.9.4",
     "framer-motion": "^15.0.3",
+    "i18next": "^27.2.15",
+    "i18next-browser-languagedetector": "^8.3.2",
     "lucide-react": "^1.93.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

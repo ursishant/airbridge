@@ -1,0 +1,37 @@
+{
+  "modal": {
+    "title": "Utwórz link udostępniania",
+    "subtitle": "Wygeneruj tymczasowy lokalny link pobierania dla {{name}}.",
+    "requirePin": "Wymagaj 4-cyfrowego PIN-u",
+    "regeneratePin": "Wygeneruj nowy PIN",
+    "expiryLabel": "Wygaśnięcie linku",
+    "maxDownloadsLabel": "Limit pobrań",
+    "unlimited": "Bez limitu",
+    "createButton": "Utwórz link udostępniania",
+    "creating": "Tworzenie linku...",
+    "copyLink": "Kopiuj link",
+    "linkReady": "Link udostępniania jest gotowy"
+  },
+  "downloadPage": {
+    "loading": "Ładowanie udostępnionego linku...",
+    "pinPrompt": "Ten plik jest chroniony 4-cyfrowym kodem PIN.",
+    "pinLabel": "4-cyfrowy PIN udostępniania",
+    "unlock": "Odblokuj",
+    "verifyingPin": "Weryfikacja PIN-u",
+    "download": "Pobierz",
+    "downloading": "Pobieranie...",
+    "expiredTitle": "Link niedostępny",
+    "expiredSubtitle": "Ten link wygasł, osiągnął limit pobrań lub został unieważniony.",
+    "poweredBy": "Udostępniono lokalnie przez Wi-Fi z AirBridge"
+  },
+  "activeLinks": {
+    "title": "Aktywne linki udostępniania",
+    "emptyTitle": "Brak aktywnych linków",
+    "emptySubtitle": "Utwórz link z dowolnego pliku w skarbcu, aby udostępnić go w LAN.",
+    "revoke": "Unieważnij",
+    "revoked": "Link unieważniony",
+    "downloadsUsed": "{{used}} / {{max}} pobrań",
+    "downloadsUnlimited": "{{used}} pobrań",
+    "pinProtected": "Chronione PIN-em"
+  }
+}

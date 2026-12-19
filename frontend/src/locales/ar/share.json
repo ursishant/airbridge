@@ -1,0 +1,37 @@
+{
+  "modal": {
+    "title": "إنشاء رابط مشاركة",
+    "subtitle": "أنشئ رابط تنزيل محلي مؤقت لـ {{name}}.",
+    "requirePin": "طلب رمز PIN من 4 أرقام",
+    "regeneratePin": "إعادة توليد الرمز",
+    "expiryLabel": "انتهاء صلاحية الرابط",
+    "maxDownloadsLabel": "حد التنزيلات",
+    "unlimited": "غير محدود",
+    "createButton": "إنشاء رابط مشاركة",
+    "creating": "جارٍ إنشاء الرابط...",
+    "copyLink": "نسخ رابط المشاركة",
+    "linkReady": "رابط المشاركة جاهز"
+  },
+  "downloadPage": {
+    "loading": "جارٍ تحميل الرابط المشترك...",
+    "pinPrompt": "هذا الملف المشترك محمي برمز PIN من 4 أرقام.",
+    "pinLabel": "رمز مشاركة من 4 أرقام",
+    "unlock": "فتح القفل",
+    "verifyingPin": "جارٍ التحقق من الرمز",
+    "download": "تنزيل",
+    "downloading": "جارٍ التنزيل...",
+    "expiredTitle": "الرابط غير متاح",
+    "expiredSubtitle": "انتهت صلاحية رابط المشاركة هذا أو بلغ حد التنزيلات أو تم إلغاؤه.",
+    "poweredBy": "تمت المشاركة عبر Wi-Fi المحلي بواسطة AirBridge"
+  },
+  "activeLinks": {
+    "title": "روابط المشاركة النشطة",
+    "emptyTitle": "لا توجد روابط مشاركة نشطة",
+    "emptySubtitle": "أنشئ رابط مشاركة من أي ملف في الخزنة لمشاركته على شبكتك المحلية.",
+    "revoke": "إلغاء",
+    "revoked": "تم إلغاء الرابط",
+    "downloadsUsed": "{{used}} / {{max}} تنزيلات",
+    "downloadsUnlimited": "{{used}} تنزيلات",
+    "pinProtected": "محمي برمز PIN"
+  }
+}

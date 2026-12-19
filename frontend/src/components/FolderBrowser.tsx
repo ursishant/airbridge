@@ -34,6 +34,7 @@ import {
   type FilesArrivedEventDetail,
   type VaultChangedEventDetail,
 } from '../utils/folderBrowserEvents';
+import { useTranslation } from '../i18n';
 
 export interface OpenedFolderState {
   name: string;
@@ -74,6 +75,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   showToast,
   onRefreshVault,
 }) => {
+  const { t } = useTranslation(['transfers', 'common']);
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
   const [searchStatusMessage, setSearchStatusMessage] = useState('');
@@ -272,7 +274,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back</span>
+            <span>{t('common:actions.back')}</span>
           </button>
           <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
           <div className="min-w-0">
@@ -280,7 +282,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               {folder.name}
             </p>
             <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-              {folder.files.length} {folder.files.length === 1 ? 'file' : 'files'} · {formatByteCount(folder.totalBytes)}
+              {t('folderBrowser.fileCount', { count: folder.files.length })} · {formatByteCount(folder.totalBytes)}
               {trimmedQuery ? ` · ${filteredEntries.length} shown` : ''}
             </p>
           </div>
@@ -297,7 +299,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           ) : (
             <Download className="w-3.5 h-3.5" />
           )}
-          <span>Download Folder ZIP</span>
+          <span>{t('folderBrowser.downloadZip')}</span>
         </button>
       </div>
 
@@ -309,8 +311,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           />
           <input
             type="text"
-            placeholder={`Search inside ${folder.name}...`}
-            aria-label={`Search files in ${folder.name}`}
+            placeholder={t('folderBrowser.searchPlaceholder')}
+            aria-label={t('folderBrowser.searchLabel', { folder: folder.name })}
             value={folderSearchQuery}
             onChange={(e) => setFolderSearchQuery(e.target.value)}
             className="ab-input pl-9 pr-9 h-9 text-xs w-full"
@@ -321,7 +323,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               onClick={() => setFolderSearchQuery('')}
               className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 min-w-6 min-h-6 rounded-md flex items-center justify-center"
               style={{ color: 'var(--text-tertiary)' }}
-              aria-label="Clear folder search"
+              aria-label={t('folderBrowser.clearSearch')}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -361,7 +363,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-2"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to vault</span>
+            <span>{t('folderBrowser.backToVault')}</span>
           </button>
         </div>
       ) : filteredEntries.length === 0 ? (
@@ -376,7 +378,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
           </div>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            No matching files
+            {t('folderBrowser.noMatches')}
           </p>
           <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
             No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
@@ -529,10 +531,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       type="button"
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
                       className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
-                      title="Unlock and save decrypted file"
+                      title={t('vault.decryptAndDownload')}
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Decrypt &amp; Save</span>
+                      <span>{t('vault.decryptAndDownload')}</span>
                     </button>
                   ) : (
                     <button
@@ -547,7 +549,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                           ? `${Math.round(activeEntryDownload.percent)}%`
                           : isEntryDownloading
                             ? 'Queued'
-                            : 'Save'}
+                            : t('common:actions.save')}
                       </span>
                     </button>
                   )}

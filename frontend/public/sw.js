@@ -1,5 +1,5 @@
 // AirBridge Service Worker for PWA, Offline Support & Zero-RAM Parallel Download Streaming
-const CACHE_NAME = 'airbridge-cache-v5';
+const CACHE_NAME = 'airbridge-cache-v6';
 const SHARE_DB_NAME = 'airbridge-share-target';
 const SHARE_DB_VERSION = 1;
 const SHARE_STORE_NAME = 'pending-shares';
@@ -300,6 +300,31 @@ self.addEventListener('fetch', (event) => {
           return networkResponse;
         })
         .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Cache-first for immutable fingerprinted locale chunks so selected languages work across LAN server restarts
+  if (
+    event.request.method === 'GET' &&
+    parsedUrl.origin === self.location.origin &&
+    /^\/assets\/locale-[a-zA-Z0-9_-]+\.js$/.test(parsedUrl.pathname)
+  ) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+        return fetch(event.request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, responseToCache);
+            });
+          }
+          return networkResponse;
+        });
+      })
     );
     return;
   }

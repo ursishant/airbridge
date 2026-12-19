@@ -1,0 +1,77 @@
+{
+  "firstRun": {
+    "badge": "最初のデバイスを待機中",
+    "title": "スマホやPCを数秒でペアリング",
+    "subtitle": "同じWi-Fiに接続したデバイスでQRコードをスキャンするか、下のローカルURLを開いてください。",
+    "scanQr": "QRコードをスキャン",
+    "openUrl": "別のデバイスで開く",
+    "copyLink": "リンクをコピー",
+    "copied": "コピーしました",
+    "showAllOptions": "その他のペアリング方法",
+    "skipForNow": "スキップしてダッシュボードへ",
+    "sameWifiHint": "両方のデバイスが同じWi-Fiまたはテザリングに接続されている必要があります。",
+    "troubleshooting": "接続できない場合"
+  },
+  "pairingQr": {
+    "title": "デバイスをペアリング",
+    "subtitle": "スマホのカメラでスキャンするか、ブラウザでアドレスを開いてください。",
+    "lanAddress": "ローカルWi-Fiアドレス",
+    "copyAddress": "アドレスをコピー",
+    "refreshTicket": "参加リンクを更新",
+    "sameNetworkNote": "クラウド経由なし — 転送はすべてローカルネットワーク内で完結します。",
+    "onTheGoButton": "Wi-Fiがない場合はホットスポットまたはUSBを使用"
+  },
+  "officeLock": {
+    "title": "ルームがロックされています",
+    "subtitle": "ホストPCに表示されている4桁のルームPINを入力してください。",
+    "pinLabel": "ルームPIN",
+    "pinPlaceholder": "4桁のPINを入力",
+    "unlockButton": "ワークスペースを解除",
+    "verifying": "確認中...",
+    "invalidPin": "ルームPINが正しくありません。ホスト画面を確認して再試行してください。"
+  },
+  "officeSecurity": {
+    "title": "オフィスセキュリティ＆ホワイトリスト",
+    "subtitle": "PINとデバイス承認機能でローカル転送ルームを保護します。",
+    "enablePin": "ルームPINを必須にする",
+    "enablePinDesc": "ファイルやチャットへのアクセス前に4桁のPIN入力を要求します。",
+    "requireApproval": "デバイス承認を必須にする",
+    "requireApprovalDesc": "新しいデバイスの参加前にホスト側での承認を必要にします。",
+    "currentPin": "現在のルームPIN",
+    "regeneratePin": "PINを再生成",
+    "approvedDevices": "承認済みデバイス",
+    "revokeDevice": "取り消す",
+    "saveSettings": "セキュリティ設定を保存"
+  },
+  "onTheGo": {
+    "title": "外出先での接続",
+    "subtitle": "自宅やオフィスのWi-Fiがなくてもファイルを転送できます。",
+    "installTab": "アプリをインストール",
+    "hotspotTab": "ホットスポット",
+    "usbTab": "USBケーブル",
+    "installPwa": "AirBridge PWAをインストール",
+    "hotspotSteps": "スマホのインターネット共有をオンにし、PCを接続してQRコードをスキャンしてください。",
+    "usbSteps": "USBケーブルでスマホを接続し、USBテザリングを有効にしてください。"
+  },
+  "diagnostics": {
+    "title": "ネットワーク診断",
+    "subtitle": "ローカルWi-Fi到達性、WebSocket状態、ファイアウォールポートを確認します。",
+    "runningChecks": "診断を実行中...",
+    "rerunDiagnostics": "診断を再実行",
+    "statusHealthy": "ネットワークは正常です",
+    "statusIssues": "接続の問題が検出されました",
+    "openOnTheGo": "ホットスポット / USBを試す"
+  },
+  "extensionGate": {
+    "title": "AirBridgeホストを起動",
+    "subtitle": "このPCでローカルAirBridgeホストサービスを起動してください。",
+    "tabLocal": "このPCで起動",
+    "tabJoin": "LANホストに参加",
+    "platformMac": "macOS",
+    "platformWindows": "Windows",
+    "platformLinux": "Linux",
+    "copySetupCommand": "{{platform}}用セットアップコマンドをコピー",
+    "openLanHost": "ブラウザタブでLANホストを開く",
+    "retryConnection": "ホスト接続を再試行"
+  }
+}

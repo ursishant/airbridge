@@ -2,6 +2,7 @@ import React, { useState, useId, useRef, useEffect } from 'react';
 import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTranslation } from '../i18n';
 import { serverUrl } from '../utils/serverUrl';
 import { getAuthHeaders } from '../utils/device';
 import { formatByteCount } from '../utils/formatDuration';
@@ -73,6 +74,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   onPreview,
   onRespond,
 }) => {
+  const { t } = useTranslation(['transfers', 'common']);
   const titleId = useId();
   const [files, setFiles] = useState<IncomingTransferReviewFile[]>(() => session.files);
   const [collisionCount, setCollisionCount] = useState<number>(() => session.collisionCount);
@@ -324,7 +326,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               id={titleId}
               className="text-base font-semibold tracking-tight text-[#0F1115] dark:text-white truncate"
             >
-              Incoming Transfer from {session.sender}
+              {t('transfers:incomingReview.title')} {t('transfers:incomingReview.fromSender', { sender: session.sender })}
             </h2>
             {queueCount > 1 && (
               <span
@@ -336,19 +338,22 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             )}
           </div>
           <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
-            {files.length} {files.length === 1 ? 'file' : 'files'} · {formatByteCount(session.totalBytes)}
+            {t('transfers:incomingReview.fileSummary', {
+              count: files.length,
+              size: formatByteCount(session.totalBytes),
+            })}
             {isRechecking
               ? ' · Checking conflicts...'
               : collisionCount > 0
-                ? ` · ${collisionCount} filename ${collisionCount === 1 ? 'conflict' : 'conflicts'} detected`
-                : ' · Review required'}
+                ? ` · ${t('transfers:incomingReview.collisionWarning', { count: collisionCount })}`
+                : ''}
           </p>
         </div>
         <button
           type="button"
           onClick={handleDecline}
           disabled={isSubmitting}
-          aria-label="Decline transfer"
+          aria-label={t('common:actions.close')}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64748B] dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-zinc-800 hover:text-[#0F1115] dark:hover:text-zinc-200 transition-colors cursor-pointer"
         >
           <X className="h-4 w-4" />
@@ -360,7 +365,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-[#475569] dark:text-zinc-400">
-              Save folder for this transfer
+              {t('transfers:incomingReview.destinationFolder')}
             </p>
             {isEditingFolder ? (
               <div className="mt-1.5 flex items-center gap-2">

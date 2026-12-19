@@ -9,6 +9,7 @@ import type { RoomSettings } from '../hooks/useWebSocket';
 import { ToggleCard } from './ToggleCard';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTranslation } from '../i18n';
 
 interface SecurityAuditEvent {
   id: string;
@@ -47,6 +48,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   onApproveDevice,
   showToast,
 }) => {
+  const { t } = useTranslation(['onboarding', 'common']);
   const titleId = useId();
   const [copiedPin, setCopiedPin] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -320,12 +322,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
             {/* Main Toggle Card */}
             <ToggleCard
-              title="Office Room Protection"
-              description="Require 4-digit PIN for unauthorized devices on this Wi-Fi"
+              title={t('officeSecurity.enablePin')}
+              description={t('officeSecurity.enablePinDesc')}
               checked={localEnabled}
               onChange={handleToggle}
               activeColor="bg-[#10B981]"
-              ariaLabel="Toggle Office Room Protection"
+              ariaLabel={t('officeSecurity.enablePin')}
               className="mb-3"
             />
 
@@ -365,7 +367,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         disabled={isSavingDefaultFolder}
                         className="bento-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
                       >
-                        {isSavingDefaultFolder ? 'Saving...' : 'Save'}
+                        {isSavingDefaultFolder ? 'Saving...' : t('common:actions.save')}
                       </button>
                     </div>
                     {defaultFolderError && (

@@ -14,10 +14,12 @@ import {
   Download,
   ArrowRight,
   CornerDownLeft,
+  Globe,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import type { TabType } from '../utils/uiPreferences';
 import { AccessibleModal } from './AccessibleModal';
+import { useTranslation } from '../i18n';
 
 interface CommandItem {
   id: string;
@@ -37,6 +39,7 @@ interface CommandPaletteModalProps {
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenSecurity: () => void;
+  onOpenLanguageModal?: () => void;
   onRingPhone: () => void;
   onPingMac: () => void;
   onDownloadFile: (file: UploadedFileItem) => void;
@@ -51,10 +54,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleTheme,
   onOpenQR,
   onOpenSecurity,
+  onOpenLanguageModal,
   onRingPhone,
   onPingMac,
   onDownloadFile,
 }) => {
+  const { t } = useTranslation('common');
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -74,72 +79,86 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const base: CommandItem[] = [
       {
         id: 'nav-files',
-        label: 'Go to Files & Transfer',
-        subtitle: 'File dropzone and shared Vault',
+        label: t('commandPalette.goToFiles'),
+        subtitle: t('commandPalette.goToFilesSub'),
         category: 'Navigation',
         icon: <FolderOpen className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
         onSelect: () => onNavigate('files'),
       },
       {
         id: 'nav-clipboard',
-        label: 'Go to Live Clipboard',
-        subtitle: 'Cross-device universal clipboard stream',
+        label: t('commandPalette.goToClipboard'),
+        subtitle: t('commandPalette.goToClipboardSub'),
         category: 'Navigation',
         icon: <Clipboard className="w-4 h-4 text-[#10B981]" />,
         onSelect: () => onNavigate('clipboard'),
       },
       {
         id: 'nav-chat',
-        label: 'Go to Peer Chat',
-        subtitle: 'Instant local room messaging & links',
+        label: t('commandPalette.goToChat'),
+        subtitle: t('commandPalette.goToChatSub'),
         category: 'Navigation',
         icon: <MessageSquare className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
         onSelect: () => onNavigate('chat'),
       },
       {
         id: 'nav-tools',
-        label: 'Go to Hardware & Tools',
-        subtitle: 'Device vitals, remote browser & utilities',
+        label: t('commandPalette.goToTools'),
+        subtitle: t('commandPalette.goToToolsSub'),
         category: 'Navigation',
         icon: <Wrench className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8]" />,
         onSelect: () => onNavigate('tools'),
       },
       {
         id: 'act-qr',
-        label: 'Pair Device / Scan QR Code',
-        subtitle: 'Open instant pairing badge',
+        label: t('commandPalette.pairDevice'),
+        subtitle: t('commandPalette.pairDeviceSub'),
         category: 'Actions',
         icon: <QrCode className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
         onSelect: onOpenQR,
       },
+      ...(onOpenLanguageModal
+        ? [
+            {
+              id: 'act-language',
+              label: t('commandPalette.changeLanguage'),
+              subtitle: t('commandPalette.changeLanguageSub'),
+              category: 'Actions' as const,
+              icon: <Globe className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+              onSelect: onOpenLanguageModal,
+            },
+          ]
+        : []),
       {
         id: 'act-shield',
-        label: 'Configure Office Security & Whitelist',
-        subtitle: 'Manage Room PIN & approved peers',
+        label: t('commandPalette.configureSecurity'),
+        subtitle: t('commandPalette.configureSecuritySub'),
         category: 'Actions',
         icon: <Shield className="w-4 h-4 text-[#10B981]" />,
         onSelect: onOpenSecurity,
       },
       {
         id: 'act-theme',
-        label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`,
-        subtitle: 'Toggle dark/light appearance',
+        label: t('commandPalette.switchTheme', {
+          mode: theme === 'dark' ? t('commandPalette.lightMode') : t('commandPalette.darkMode'),
+        }),
+        subtitle: t('commandPalette.switchThemeSub'),
         category: 'Actions',
         icon: theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />,
         onSelect: onToggleTheme,
       },
       {
         id: 'act-ring',
-        label: 'Ring Connected Phone',
-        subtitle: 'Send vibration alert',
+        label: t('commandPalette.ringPhone'),
+        subtitle: t('commandPalette.ringPhoneSub'),
         category: 'Actions',
         icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
         onSelect: onRingPhone,
       },
       {
         id: 'act-ping',
-        label: 'Ping Host Computer',
-        subtitle: 'Trigger acoustic chime on host',
+        label: t('commandPalette.pingHost'),
+        subtitle: t('commandPalette.pingHostSub'),
         category: 'Actions',
         icon: <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
         onSelect: onPingMac,
@@ -149,7 +168,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const fileCommands: CommandItem[] = files.slice(0, 12).map((f) => ({
       id: `file-${f.name}`,
       label: f.name,
-      subtitle: 'Download from Shared Vault',
+      subtitle: t('commandPalette.downloadFromVault'),
       category: 'Vault Files',
       icon: <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
       onSelect: () => onDownloadFile(f),
@@ -164,7 +183,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         item.subtitle.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
-  }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
+  }, [files, query, theme, t, onNavigate, onOpenQR, onOpenSecurity, onOpenLanguageModal, onToggleTheme, onRingPhone, onPingMac, onDownloadFile]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -192,7 +211,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       role="dialog"
-      ariaLabel="Command palette"
+      ariaLabel={t('commandPalette.ariaLabel')}
       initialFocusRef={inputRef}
       wrapperClassName="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4"
       backdropClassName="!bg-[#090C12]/65 !backdrop-blur-xl"
@@ -213,13 +232,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 aria-expanded={isOpen}
                 aria-controls={listboxId}
                 aria-activedescendant={activeOptionId}
-                aria-label="Search commands and vault files"
+                aria-label={t('commandPalette.placeholder')}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setActiveIndex(0);
                 }}
-                placeholder="Jump to files, security, clipboard, or tools..."
+                placeholder={t('commandPalette.placeholder')}
                 className="flex-1 bg-transparent rounded-md px-1.5 py-0.5 text-sm text-[#0F1115] dark:text-white placeholder-[#64748B] dark:placeholder-[#94A3B8]"
               />
               <span className="font-mono text-[10px] px-2 py-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] text-ab-textSecondary">
@@ -230,12 +249,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             <div
               id={listboxId}
               role="listbox"
-              aria-label="Commands and vault files"
+              aria-label={t('commandPalette.ariaLabel')}
               className="max-h-80 overflow-y-auto p-2 space-y-1"
             >
               {items.length === 0 ? (
                 <div className="py-10 text-center text-xs text-ab-textSecondary">
-                  No commands or Vault files match &ldquo;{query}&rdquo;
+                  {t('commandPalette.noMatches')}
                 </div>
               ) : (
                 items.map((item, idx) => {

@@ -25,7 +25,9 @@ import {
   Activity,
   Plane,
   RefreshCw,
+  Globe,
 } from 'lucide-react';
+import { useTranslation } from '../i18n';
 import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
 import {
@@ -87,6 +89,7 @@ interface HeaderProps {
   onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenLanguageModal?: () => void;
   onUpdateName: (name: string) => void;
   onRingPhone: () => void;
   onPingMac: () => void;
@@ -129,6 +132,7 @@ export const Header: React.FC<HeaderProps> = ({
   onReconnect,
   onOpenSecuritySettings,
   onOpenCommandPalette,
+  onOpenLanguageModal,
   onUpdateName,
   onRingPhone,
   onPingMac,
@@ -279,16 +283,17 @@ export const Header: React.FC<HeaderProps> = ({
     info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />,
   };
 
+  const { t } = useTranslation('common');
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'files', label: 'Transfer', icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
+    { id: 'files', label: t('tabs.files'), icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
     {
       id: 'clipboard',
-      label: 'Clipboard',
+      label: t('tabs.clipboard'),
       icon: <M3ClipboardIcon className="w-3.5 h-3.5" filled={activeTab === 'clipboard'} />,
       badge: clipboardCount,
     },
-    { id: 'chat', label: 'Chat', icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
-    { id: 'tools', label: 'Tools', icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
+    { id: 'chat', label: t('tabs.chat'), icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
+    { id: 'tools', label: t('tabs.tools'), icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
 
   const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
@@ -416,7 +421,7 @@ export const Header: React.FC<HeaderProps> = ({
             {onTabChange && (
               <>
                 <span className={`hidden md:block w-px h-4 shrink-0 ${islandDivider}`} />
-                <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-0.5 shrink-0">
+                <nav aria-label={t('tabs.primaryNavigation')} className="hidden md:flex items-center gap-0.5 shrink-0">
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
                     return (
@@ -479,8 +484,8 @@ export const Header: React.FC<HeaderProps> = ({
                     borderColor: 'rgba(245, 158, 11, 0.3)',
                     color: 'var(--status-warning-text)',
                   }}
-                  aria-label="Run Network Diagnostics"
-                  title="Run Network Diagnostics"
+                  aria-label={t('header.runDiagnostics')}
+                  title={t('header.runDiagnostics')}
                 >
                   <Activity className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -491,10 +496,22 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
-                  aria-label={`Room PIN Active: ${officePin}`}
-                  title={`Room PIN Active: ${officePin}`}
+                  aria-label={t('header.roomPinActive', { pin: officePin })}
+                  title={t('header.roomPinActive', { pin: officePin })}
                 >
                   <M3ShieldLockIcon className="w-3.5 h-3.5" filled />
+                </button>
+              )}
+
+              {onOpenLanguageModal && (
+                <button
+                  type="button"
+                  onClick={onOpenLanguageModal}
+                  className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
+                  aria-label={t('header.selectLanguage')}
+                  title={t('header.selectLanguage')}
+                >
+                  <Globe className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
 
@@ -502,10 +519,10 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onOpenQR}
                 className={`apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${islandPillActive}`}
-                title="Pair Device via QR"
+                title={t('actions.pairTooltip')}
               >
                 <M3QrCodeIcon className="w-3 h-3" />
-                <span>Pair</span>
+                <span>{t('actions.pair')}</span>
               </button>
 
               <button
@@ -514,8 +531,8 @@ export const Header: React.FC<HeaderProps> = ({
                 aria-expanded={isExpanded}
                 aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
-                aria-label={isExpanded ? 'Collapse Dynamic Island' : 'Expand Dynamic Island'}
-                title={isExpanded ? 'Collapse' : 'Expand Dynamic Island'}
+                aria-label={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
+                title={isExpanded ? t('header.collapse') : t('header.expandIsland')}
               >
                 <motion.div animate={{ rotate: isExpanded ? 180 : 0 }} transition={{ duration: 0.18 }}>
                   <ChevronDown className="w-3.5 h-3.5" />
