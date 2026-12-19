@@ -41,7 +41,7 @@ const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range d
 const UNSAFE_INLINE_EXTS = new Set(['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs']);
 const DEFAULT_MAX_ACTIVE_TRANSFERS_GLOBAL = 64;
 const DEFAULT_MAX_ACTIVE_TRANSFERS_PER_IP = 16;
-const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 const DEFAULT_NEW_TRANSFER_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_NEW_TRANSFERS_PER_IP_PER_WINDOW = 2000;
 const DEFAULT_MAX_ABORTED_TRANSFERS = 1000;
@@ -1015,6 +1015,11 @@ function createFilesRouter(options) {
     'AIRBRIDGE_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS',
     DEFAULT_PARALLEL_TRANSFER_IDLE_TIMEOUT_MS
   );
+  const parallelTransferCleanupIntervalMs = resolvePositiveInt(
+    options.parallelTransferCleanupIntervalMs,
+    'AIRBRIDGE_PARALLEL_TRANSFER_CLEANUP_INTERVAL_MS',
+    30000
+  );
   const newTransferRateWindowMs = resolvePositiveInt(
     options.newTransferRateWindowMs,
     'AIRBRIDGE_NEW_TRANSFER_RATE_WINDOW_MS',
@@ -1157,7 +1162,7 @@ function createFilesRouter(options) {
     for (const ip of Array.from(newTransferTimestampsByIp.keys())) {
       pruneNewTransferTimestamps(ip, now);
     }
-  }, 30000).unref?.();
+  }, parallelTransferCleanupIntervalMs).unref?.();
 
   const STRICT_FILE_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
@@ -2258,6 +2263,90 @@ function createFilesRouter(options) {
       removedCount,
     });
   }
+
+  router.get('/upload-parallel/:fileId/status', checkUploadAllowedMiddleware, (req, res) => {
+    const safeFileId = validateStrictFileId(req.params.fileId);
+    if (!safeFileId) {
+      return res.status(400).json({ error: 'Invalid fileId format' });
+    }
+
+    const active = activeTransfers.get(safeFileId);
+    if (active) {
+      if (!isTransferOwner(active, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      if (active.aborted || isAbortedForRequest(safeFileId, req)) {
+        return res.status(200).json({
+          exists: false,
+          completed: false,
+          fileId: safeFileId,
+          receivedChunks: [],
+        });
+      }
+      active.lastActivity = Date.now();
+      const receivedChunks = Array.from(active.received).sort((a, b) => a - b);
+      return res.status(200).json({
+        exists: true,
+        completed: false,
+        fileId: safeFileId,
+        receivedChunks,
+        receivedCount: receivedChunks.length,
+        totalChunks: active.totalChunks,
+        chunkSize: active.chunkSize,
+        fileSize: active.fileSize,
+      });
+    }
+
+    const pendingInit = inflightTransferInits.get(safeFileId);
+    if (pendingInit) {
+      if (!isTransferOwner(pendingInit, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      if (pendingInit.aborted || isAbortedForRequest(safeFileId, req)) {
+        return res.status(200).json({
+          exists: false,
+          completed: false,
+          fileId: safeFileId,
+          receivedChunks: [],
+        });
+      }
+      return res.status(200).json({
+        exists: true,
+        completed: false,
+        fileId: safeFileId,
+        receivedChunks: [],
+        receivedCount: 0,
+      });
+    }
+
+    const completed = completedTransfers.get(safeFileId);
+    if (completed) {
+      if (!isTransferOwner(completed, req)) {
+        return res.status(403).json({ error: 'Forbidden: transfer belongs to another client' });
+      }
+      const receivedChunks = Number.isInteger(completed.totalChunks) && completed.totalChunks > 0 && completed.totalChunks <= 10000
+        ? Array.from({ length: completed.totalChunks }, (_, idx) => idx)
+        : [];
+      return res.status(200).json({
+        exists: true,
+        completed: true,
+        fileId: safeFileId,
+        receivedChunks,
+        receivedCount: completed.totalChunks,
+        totalChunks: completed.totalChunks,
+        chunkSize: completed.chunkSize,
+        fileSize: completed.fileSize,
+        file: completed.file,
+      });
+    }
+
+    return res.status(200).json({
+      exists: false,
+      completed: false,
+      fileId: safeFileId,
+      receivedChunks: [],
+    });
+  });
 
   router.post('/upload-parallel/abort', checkUploadAllowedMiddleware, async (req, res) => {
     const rawFileId = req.body?.fileId;

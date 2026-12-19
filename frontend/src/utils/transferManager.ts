@@ -1,6 +1,9 @@
 import type { TraversedFile } from './folderUpload';
 import {
+  LARGE_FILE_THRESHOLD,
+  generateTransferFileId,
   getSharedEncryptionSemaphore,
+  getUploadItemKey,
   uploadFilesSmartly,
   type UploadOptions,
   type UploadProgressInfo,
@@ -139,6 +142,8 @@ type RetryMetadata =
       sender: string;
       targetIds: string[];
       options?: Omit<UploadOptions, 'signal' | 'socketSemaphore' | 'encryptionSemaphore'>;
+      fileIds: Map<string, string>;
+      preparedFiles: Map<string, TraversedFile>;
     }
   | {
       kind: 'download';
@@ -209,6 +214,40 @@ function deriveUploadLabel(items: TraversedFile[]): string {
     return items[0].file.name;
   }
   return `${items.length} files`;
+}
+
+function ensureChunkedFileIds(
+  items: TraversedFile[],
+  fileIds: Map<string, string>,
+  options?: Omit<UploadOptions, 'signal' | 'socketSemaphore' | 'encryptionSemaphore'>
+): void {
+  const hasE2ee = Boolean(options?.e2ee);
+  for (const item of items) {
+    const plannedSize = hasE2ee ? getEncryptedFileSize(item.file) : (item.file.size || 0);
+    if (plannedSize >= LARGE_FILE_THRESHOLD) {
+      const key = getUploadItemKey(item);
+      if (!fileIds.has(key)) {
+        fileIds.set(key, generateTransferFileId());
+      }
+    }
+  }
+}
+
+function pruneUploadResumeMaps(
+  meta: Extract<RetryMetadata, { kind: 'upload' }>,
+  remainingItems: TraversedFile[]
+): void {
+  const remainingKeys = new Set(remainingItems.map((item) => getUploadItemKey(item)));
+  for (const key of Array.from(meta.fileIds.keys())) {
+    if (!remainingKeys.has(key)) {
+      meta.fileIds.delete(key);
+    }
+  }
+  for (const key of Array.from(meta.preparedFiles.keys())) {
+    if (!remainingKeys.has(key)) {
+      meta.preparedFiles.delete(key);
+    }
+  }
 }
 
 function estimateUploadBytes(
@@ -292,12 +331,16 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
   const clearSensitiveState = (state: InternalJobState | undefined) => {
     if (!state) return;
-    if (state.retryMeta.kind === 'upload' && state.retryMeta.options?.e2ee) {
-      state.retryMeta.options.e2ee.passphrase = '';
-      state.retryMeta.options = {
-        ...state.retryMeta.options,
-        e2ee: undefined,
-      };
+    if (state.retryMeta.kind === 'upload') {
+      state.retryMeta.preparedFiles.clear();
+      state.retryMeta.fileIds.clear();
+      if (state.retryMeta.options?.e2ee) {
+        state.retryMeta.options.e2ee.passphrase = '';
+        state.retryMeta.options = {
+          ...state.retryMeta.options,
+          e2ee: undefined,
+        };
+      }
     }
   };
 
@@ -354,9 +397,12 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     const tracker = callbacks.createProgressTracker?.('upload', label);
     tracker?.start();
 
+    ensureChunkedFileIds(meta.items, meta.fileIds, meta.options);
+    const preservePercent = meta.fileIds.size > 0 && (currentJob?.percent ?? 0) > 0;
+
     updateJob(id, {
       status: 'active',
-      percent: 0,
+      ...(preservePercent ? {} : { percent: 0 }),
       currentFileName: meta.items[0]?.file.name,
       fileIndex: 1,
       totalFiles: meta.items.length,
@@ -367,6 +413,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     const uploadOptions: UploadOptions = {
       ...meta.options,
       ...(meta.targetIds.length > 0 ? { recipients: meta.targetIds } : {}),
+      fileIds: meta.fileIds,
+      preparedFiles: meta.preparedFiles,
       signal: state.controller.signal,
       socketSemaphore,
       encryptionSemaphore,
@@ -393,6 +441,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       );
 
       if (result.status === 'cancelled' || state.controller.signal.aborted) {
+        meta.preparedFiles.clear();
+        meta.fileIds.clear();
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
@@ -407,6 +457,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
       if (result.status === 'partial') {
         // Update retry metadata so Retry re-runs ONLY the failed items
+        pruneUploadResumeMaps(meta, result.failedItems);
         state.retryMeta = {
           ...meta,
           items: result.failedItems,
@@ -430,6 +481,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
       if (result.status === 'failed' || !result.ok) {
         if (result.failedItems.length > 0) {
+          pruneUploadResumeMaps(meta, result.failedItems);
           state.retryMeta = {
             ...meta,
             items: result.failedItems,
@@ -489,6 +541,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       clearSensitiveState(state);
     } catch (err: any) {
       if (state.controller.signal.aborted) {
+        meta.preparedFiles.clear();
+        meta.fileIds.clear();
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
@@ -765,6 +819,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       updatedAt: now,
     };
 
+    const fileIds = new Map<string, string>();
+    ensureChunkedFileIds(input.items, fileIds, clonedOptions);
+
     internals.set(id, {
       controller: new AbortController(),
       retryMeta: {
@@ -773,6 +830,8 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         sender: input.sender,
         targetIds: input.targetIds ? [...input.targetIds] : [],
         options: clonedOptions,
+        fileIds,
+        preparedFiles: new Map(),
       },
       started: false,
     });
@@ -868,6 +927,10 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     state.controller.abort();
     if (job.status === 'queued') {
       state.started = true;
+      if (state.retryMeta.kind === 'upload') {
+        state.retryMeta.preparedFiles.clear();
+        state.retryMeta.fileIds.clear();
+      }
       updateJob(id, {
         status: 'cancelled',
         canRetry: true,
@@ -889,9 +952,14 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     state.controller = nextController;
     state.started = false;
 
+    const isResumableChunkedUpload =
+      state.retryMeta.kind === 'upload' &&
+      job.status !== 'cancelled' &&
+      state.retryMeta.fileIds.size > 0;
+
     const patch: Partial<TransferJob> = {
       status: 'queued',
-      percent: 0,
+      ...(isResumableChunkedUpload ? {} : { percent: 0 }),
       error: undefined,
       httpStatus: undefined,
       speedMBs: undefined,
@@ -901,6 +969,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     };
 
     if (state.retryMeta.kind === 'upload') {
+      ensureChunkedFileIds(state.retryMeta.items, state.retryMeta.fileIds, state.retryMeta.options);
       patch.totalFiles = state.retryMeta.items.length;
       patch.totalBytes = estimateUploadBytes(state.retryMeta.items, state.retryMeta.options);
       patch.currentFileName = state.retryMeta.items[0]?.file.name;

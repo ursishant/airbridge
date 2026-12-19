@@ -64,13 +64,16 @@ export function getOptimalChunkSize(fileSize: number): number {
 }
 
 const MAX_PARALLEL_CHUNKS = isMobileUpload ? 3 : 4;
-const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
+export const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
 const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
 const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
 const MAX_CONCURRENT_ENCRYPTIONS = 2;
 const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 const MAX_THROTTLE_RETRIES = 6;
 const MAX_THROTTLE_WAIT_MS = 30000;
+const DEFAULT_NETWORK_RECONNECT_BUDGET_MS = 2 * 60 * 1000;
+const DEFAULT_RECONNECT_BASE_DELAY_MS = 1000;
+const MAX_RECONNECT_BACKOFF_MS = 15000;
 
 let sharedEncryptionSemaphore: AsyncSemaphore | null = null;
 
@@ -180,14 +183,14 @@ function watchUploadActivity(
   reject: (error: Error) => void,
   signal?: AbortSignal
 ): { markActivity: () => void; cleanup: () => void } {
-  let timer: ReturnType<typeof setTimeout>;
-  const clear = () => clearTimeout(timer);
+  let timer: ReturnType<typeof globalThis.setTimeout>;
+  const clear = () => globalThis.clearTimeout(timer);
   const reset = () => {
     clear();
     if (signal?.aborted) return;
-    timer = setTimeout(() => {
-      xhr.abort();
+    timer = globalThis.setTimeout(() => {
       reject(new Error('Upload stopped responding for 60 seconds'));
+      try { xhr.abort(); } catch {}
     }, UPLOAD_IDLE_TIMEOUT_MS);
   };
   xhr.addEventListener('loadend', clear);
@@ -200,6 +203,16 @@ export interface UploadE2eeOptions {
   encryptFile?: typeof encryptFileAesGcm;
 }
 
+export interface ParallelUploadStatus {
+  exists: boolean;
+  completed: boolean;
+  receivedChunks: number[];
+  totalChunks?: number;
+  chunkSize?: number;
+  fileSize?: number;
+  file?: any;
+}
+
 export interface UploadOptions {
   recipients?: string[];
   maxDownloads?: number;
@@ -210,6 +223,14 @@ export interface UploadOptions {
   e2ee?: UploadE2eeOptions;
   throttle?: ThrottleCoordinator;
   preflightToken?: string;
+  fileIds?: Map<string, string>;
+  preparedFiles?: Map<string, TraversedFile>;
+  reconnectMaxWaitMs?: number;
+  reconnectBaseDelayMs?: number;
+}
+
+export function getUploadItemKey(item: TraversedFile): string {
+  return item.relativePath || item.file.name;
 }
 
 interface PreflightResult {
@@ -430,8 +451,114 @@ export async function notifyServerAbortChunkedUpload(fileId: string): Promise<vo
   }
 }
 
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isNetworkReconnectError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  if (err instanceof UploadHttpError) return false;
+  return true;
+}
+
+function waitForNetworkReconnect(
+  delayMs: number,
+  maxRemainingMs: number,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  const boundedWaitMs = Math.max(0, Math.min(isBrowserOffline() ? maxRemainingMs : delayMs, maxRemainingMs));
+  if (boundedWaitMs === 0) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    const hasOnlineListener = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        globalThis.clearTimeout(timer);
+        timer = undefined;
+      }
+      if (hasOnlineListener) {
+        window.removeEventListener('online', onOnline);
+      }
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+
+    const onOnline = () => finish(resolve);
+    const onAbort = () => finish(() => reject(createAbortError()));
+
+    if (hasOnlineListener) {
+      window.addEventListener('online', onOnline, { once: true });
+    }
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timer = globalThis.setTimeout(() => {
+      finish(resolve);
+    }, boundedWaitMs);
+  });
+}
+
+export async function fetchParallelUploadStatus(
+  fileId: string,
+  signal?: AbortSignal
+): Promise<ParallelUploadStatus | null> {
+  if (!fileId || typeof fetch !== 'function') return null;
+  if (signal?.aborted) throw createAbortError();
+  try {
+    const res = await fetch(serverUrl(`/api/upload-parallel/${encodeURIComponent(fileId)}/status`), {
+      method: 'GET',
+      headers: getAuthHeaders(),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+    const receivedChunks = Array.isArray(data.receivedChunks)
+      ? data.receivedChunks.filter((idx: unknown): idx is number => typeof idx === 'number' && Number.isInteger(idx) && idx >= 0)
+      : [];
+    return {
+      exists: Boolean(data.exists),
+      completed: Boolean(data.completed),
+      receivedChunks,
+      totalChunks: typeof data.totalChunks === 'number' ? data.totalChunks : undefined,
+      chunkSize: typeof data.chunkSize === 'number' ? data.chunkSize : undefined,
+      fileSize: typeof data.fileSize === 'number' ? data.fileSize : undefined,
+      file: data.file,
+    };
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) {
+      throw createAbortError();
+    }
+    return null;
+  }
+}
+
+interface ChunkReconnectCheckResult {
+  completedResponse?: any;
+  alreadyReceived?: boolean;
+}
+
 /**
- * Uploads a single chunk via XHR with AbortSignal support and automatic retry logic.
+ * Uploads a single chunk via XHR with AbortSignal support and automatic retry / reconnect wait logic.
  */
 function uploadOneChunk(
   file: File,
@@ -442,16 +569,21 @@ function uploadOneChunk(
   totalChunks: number,
   chunkSize: number,
   onChunkProgress: (loaded: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  onAfterReconnect?: () => Promise<ChunkReconnectCheckResult | null>
 ): Promise<any> {
   const signal = options?.signal;
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
+  const reconnectMaxWaitMs = options?.reconnectMaxWaitMs ?? DEFAULT_NETWORK_RECONNECT_BUDGET_MS;
+  const reconnectBaseDelayMs = options?.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
   const start = chunkIndex * chunkSize;
   const end = Math.min(file.size, start + chunkSize);
   const chunkBlob = file.slice(start, end);
 
   let attempts = 0;
   let throttleAttempts = 0;
+  let reconnectAttempts = 0;
+  let reconnectStartedAt: number | null = null;
 
   const tryOnce = async (): Promise<any> => {
     if (signal?.aborted) throw createAbortError();
@@ -540,12 +672,41 @@ function uploadOneChunk(
     }
   };
 
+  const waitAndSyncAfterNetworkDrop = async (err: unknown): Promise<ChunkReconnectCheckResult | null> => {
+    const now = Date.now();
+    if (reconnectStartedAt === null) {
+      reconnectStartedAt = now;
+    }
+    const remaining = reconnectMaxWaitMs - (now - reconnectStartedAt);
+    if (remaining <= 0) {
+      throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err instanceof Error ? err.message : 'network error'}`);
+    }
+    reconnectAttempts++;
+    const backoffMs = Math.min(
+      MAX_RECONNECT_BACKOFF_MS,
+      reconnectBaseDelayMs * Math.pow(2, Math.max(0, reconnectAttempts - 1))
+    );
+    await waitForNetworkReconnect(backoffMs, remaining, signal);
+    if (signal?.aborted) throw createAbortError();
+    if (onAfterReconnect && !isBrowserOffline()) {
+      return await onAfterReconnect();
+    }
+    return null;
+  };
+
   const attempt = async (): Promise<any> => {
+    if (signal?.aborted) throw createAbortError();
+    if (isBrowserOffline()) {
+      const synced = await waitAndSyncAfterNetworkDrop(new Error('Browser offline'));
+      if (synced?.completedResponse) return synced.completedResponse;
+      if (synced?.alreadyReceived) return { success: true, completed: false, skipped: true };
+      return attempt();
+    }
     try {
       return await tryOnce();
     } catch (err) {
       onChunkProgress(0);
-      if (isAbortError(err) || signal?.aborted) {
+      if (signal?.aborted || isAbortError(err)) {
         throw createAbortError();
       }
       if (isThrottleHttpError(err)) {
@@ -555,6 +716,13 @@ function uploadOneChunk(
           throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err.message}`);
         }
         await sleepForThrottleError(err, throttleAttempts, options);
+        return attempt();
+      }
+      if (isNetworkReconnectError(err)) {
+        console.warn(`Network drop on chunk ${chunkIndex + 1}/${totalChunks}, waiting to reconnect:`, err);
+        const synced = await waitAndSyncAfterNetworkDrop(err);
+        if (synced?.completedResponse) return synced.completedResponse;
+        if (synced?.alreadyReceived) return { success: true, completed: false, skipped: true };
         return attempt();
       }
       attempts++;
@@ -571,7 +739,7 @@ function uploadOneChunk(
   return attempt();
 }
 
-function generateTransferFileId(): string {
+export function generateTransferFileId(): string {
   if (typeof crypto !== 'undefined') {
     if (typeof crypto.randomUUID === 'function') {
       return `chunk_${crypto.randomUUID()}`;
@@ -587,13 +755,14 @@ function generateTransferFileId(): string {
 }
 
 /**
- * Uploads a single large file using adaptive chunk sizing and a concurrent worker pool.
+ * Uploads a single large file using adaptive chunk sizing, server status resume, and a concurrent worker pool.
  */
-async function uploadSingleFileChunked(
+export async function uploadSingleFileChunked(
   item: TraversedFile,
   sender: string,
   onChunkProgress: (totalLoadedBytes: number, totalChunks: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  providedFileId?: string
 ): Promise<any> {
   const signal = options?.signal;
   if (signal?.aborted) throw createAbortError();
@@ -601,13 +770,15 @@ async function uploadSingleFileChunked(
   const file = item.file;
   const chunkSize = getOptimalChunkSize(file.size);
   const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
-  const fileId = generateTransferFileId();
+  const fileId = providedFileId || generateTransferFileId();
 
   const chunkLoaded = new Float64Array(totalChunks);
+  const receivedSet = new Set<number>();
   let loadedBytes = 0;
   let cursor = 0;
   let completedResponse: any = null;
   let abortedNotified = false;
+  let inflightStatusQuery: Promise<ParallelUploadStatus | null> | null = null;
 
   const notifyAbortOnce = () => {
     if (abortedNotified) return;
@@ -620,33 +791,110 @@ async function uploadSingleFileChunked(
   };
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  const worker = async (): Promise<void> => {
-    while (cursor < totalChunks) {
-      if (signal?.aborted) throw createAbortError();
-      const idx = cursor++;
-      const res = await uploadOneChunk(
-        file,
-        item.relativePath || file.name,
-        sender,
-        fileId,
-        idx,
-        totalChunks,
-        chunkSize,
-        (loaded) => {
-          loadedBytes += loaded - chunkLoaded[idx];
-          chunkLoaded[idx] = loaded;
-          onChunkProgress(loadedBytes, totalChunks);
-        },
-        options
-      );
+  const applyServerStatus = (status: ParallelUploadStatus | null): any | null => {
+    if (!status || !status.exists) return null;
+    if (status.fileSize !== undefined && status.fileSize !== file.size) return null;
+    if (status.chunkSize !== undefined && status.chunkSize !== chunkSize) return null;
+    if (status.totalChunks !== undefined && status.totalChunks !== totalChunks) return null;
+
+    if (status.completed && status.file) {
+      loadedBytes = file.size;
+      for (let i = 0; i < totalChunks; i++) {
+        receivedSet.add(i);
+        chunkLoaded[i] = Math.min(chunkSize, file.size - i * chunkSize);
+      }
+      onChunkProgress(loadedBytes, totalChunks);
+      return { success: true, completed: true, file: status.file };
+    }
+
+    let updated = false;
+    for (const idx of status.receivedChunks) {
+      if (idx < 0 || idx >= totalChunks || receivedSet.has(idx)) continue;
+      receivedSet.add(idx);
       const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
       loadedBytes += thisChunkSize - chunkLoaded[idx];
       chunkLoaded[idx] = thisChunkSize;
-      if (res?.completed === true) completedResponse = res;
+      updated = true;
     }
+
+    // If all chunks are marked received without completion, keep the last chunk unskipped so finalization runs.
+    if (receivedSet.size >= totalChunks && totalChunks > 0) {
+      const lastIdx = totalChunks - 1;
+      if (receivedSet.delete(lastIdx)) {
+        loadedBytes -= chunkLoaded[lastIdx];
+        chunkLoaded[lastIdx] = 0;
+        updated = true;
+      }
+    }
+
+    if (updated) {
+      onChunkProgress(loadedBytes, totalChunks);
+    }
+    return null;
+  };
+
+  const queryStatusSingleFlight = async (): Promise<ParallelUploadStatus | null> => {
+    if (!inflightStatusQuery) {
+      inflightStatusQuery = fetchParallelUploadStatus(fileId, signal).finally(() => {
+        inflightStatusQuery = null;
+      });
+    }
+    return inflightStatusQuery;
   };
 
   try {
+    const initialStatus = await queryStatusSingleFlight();
+    const alreadyCompleted = applyServerStatus(initialStatus);
+    if (alreadyCompleted) {
+      return alreadyCompleted;
+    }
+    if (loadedBytes === 0) {
+      onChunkProgress(0, totalChunks);
+    }
+
+    const worker = async (): Promise<void> => {
+      while (cursor < totalChunks) {
+        if (signal?.aborted) throw createAbortError();
+        if (completedResponse) return;
+        const idx = cursor++;
+        if (receivedSet.has(idx)) {
+          continue;
+        }
+        const res = await uploadOneChunk(
+          file,
+          item.relativePath || file.name,
+          sender,
+          fileId,
+          idx,
+          totalChunks,
+          chunkSize,
+          (loaded) => {
+            loadedBytes += loaded - chunkLoaded[idx];
+            chunkLoaded[idx] = loaded;
+            onChunkProgress(loadedBytes, totalChunks);
+          },
+          options,
+          async () => {
+            const status = await queryStatusSingleFlight();
+            const doneRes = applyServerStatus(status);
+            if (doneRes) {
+              completedResponse = doneRes;
+              return { completedResponse: doneRes };
+            }
+            if (receivedSet.has(idx)) {
+              return { alreadyReceived: true };
+            }
+            return null;
+          }
+        );
+        receivedSet.add(idx);
+        const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
+        loadedBytes += thisChunkSize - chunkLoaded[idx];
+        chunkLoaded[idx] = thisChunkSize;
+        if (res?.completed === true) completedResponse = res;
+      }
+    };
+
     const workerCount = Math.min(MAX_PARALLEL_CHUNKS, totalChunks);
     const workers: Promise<void>[] = [];
     for (let w = 0; w < workerCount; w++) {
@@ -655,7 +903,7 @@ async function uploadSingleFileChunked(
     const workerResults = await Promise.allSettled(workers);
     const failedWorker = workerResults.find((result) => result.status === 'rejected');
     if (failedWorker?.status === 'rejected') {
-      if (isAbortError(failedWorker.reason) || signal?.aborted) {
+      if (signal?.aborted) {
         notifyAbortOnce();
         throw createAbortError();
       }
@@ -1044,22 +1292,37 @@ export async function uploadFilesSmartly(
       const largeWorker = async (): Promise<void> => {
         while (largeQueue.length > 0 && !signal?.aborted) {
           const { item } = largeQueue.shift()!;
-          const key = `large:${item.relativePath}`;
+          const itemKey = getUploadItemKey(item);
+          const key = `large:${itemKey}`;
           const plannedSize = getPlannedItemSize(item, options?.e2ee);
           let actualSize = plannedSize;
           let preparedItem: TraversedFile | null = null;
+          let fileId = uploadOptions.fileIds?.get(itemKey);
+          if (!fileId) {
+            fileId = generateTransferFileId();
+            uploadOptions.fileIds?.set(itemKey, fileId);
+          }
           try {
-            if (options?.e2ee && !isEncryptedPayloadFilename(item.file.name)) {
-              updateProgress(key, 0, `Encrypting ${item.file.name}...`, completedLargeCount + 1);
+            const cachedPrepared = uploadOptions.preparedFiles?.get(itemKey);
+            if (cachedPrepared) {
+              preparedItem = cachedPrepared;
+            } else {
+              if (options?.e2ee && !isEncryptedPayloadFilename(item.file.name)) {
+                updateProgress(key, 0, `Encrypting ${item.file.name}...`, completedLargeCount + 1);
+              }
+              preparedItem = await prepareItemForUpload(item, options);
+              if (options?.e2ee && preparedItem !== item) {
+                uploadOptions.preparedFiles?.set(itemKey, preparedItem);
+              }
             }
-            preparedItem = await prepareItemForUpload(item, options);
             actualSize = preparedItem.file.size || 0;
             if (actualSize !== plannedSize) {
               totalBytesAll += actualSize - plannedSize;
             }
             await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks) => {
               updateProgress(key, Math.min(actualSize, loadedBytes), `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1);
-            }, uploadOptions);
+            }, uploadOptions, fileId);
+            uploadOptions.preparedFiles?.delete(itemKey);
           } catch (err) {
             activeBytes.delete(key);
             if (isAbortError(err) || signal?.aborted) {
