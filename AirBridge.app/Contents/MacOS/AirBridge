@@ -4,13 +4,26 @@
 APP_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/../../.." >/dev/null 2>&1 && pwd )"
 
 if [ -f "$APP_DIR/server/index.js" ]; then
-    cd "$APP_DIR"
+    cd "$APP_DIR" || exit 1
 elif [ -f "./server/index.js" ]; then
-    cd "."
+    cd "." || exit 1
 fi
 
 # Ensure node is in PATH for GUI launch
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:$PATH"
+NVM_BIN=""
+if [ -d "$HOME/.nvm/versions/node" ]; then
+    for nvm_dir in "$HOME/.nvm/versions/node"/*; do
+        if [ -d "$nvm_dir/bin" ]; then
+            NVM_BIN="$nvm_dir/bin"
+        fi
+    done
+fi
+if [ -n "$NVM_BIN" ]; then
+    PATH="/opt/homebrew/bin:/usr/local/bin:$NVM_BIN:$PATH"
+else
+    PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+fi
+export PATH
 
 NODE_BIN=$(command -v node || echo "/opt/homebrew/bin/node")
 
@@ -28,7 +41,7 @@ if ! curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
     AUTO_OPEN=false "$NODE_BIN" server/index.js > "$LOG_DIR/airbridge.log" 2>&1 &
     
     # Wait up to 5s for server to start
-    for i in {1..20}; do
+    for _ in {1..20}; do
         if curl -s http://localhost:5050/api/info > /dev/null 2>&1; then
             break
         fi
