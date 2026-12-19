@@ -3,89 +3,107 @@ export type TextSegment =
   | { type: 'link'; text: string; href: string };
 
 export interface SafeUrlMatch {
-  href: string;
   text: string;
+  href: string;
 }
 
-const BLOCKED_SCHEMES = new Set([
-  'javascript',
-  'data',
-  'file',
-  'vbscript',
-  'ftp',
-  'mailto',
-  'blob',
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
+
+const BARE_DOMAIN_TLDS = new Set([
+  'com',
+  'org',
+  'net',
+  'io',
+  'dev',
+  'app',
+  'edu',
+  'gov',
+  'co',
+  'ai',
+  'me',
+  'gg',
+  'tv',
+  'uk',
+  'de',
+  'fr',
+  'jp',
+  'ca',
+  'au',
+  'in',
+  'us',
+  'info',
+  'xyz',
+  'tech',
+  'cloud',
+  'page',
+  'site',
+  'link',
+  'to',
+  'ly',
+  'be',
+  'sh',
 ]);
 
-// Single-pass matcher:
-// 1. Blocked non-HTTP(S) scheme tokens (consumed as plain text so substrings inside them are never linkified)
-// 2. Explicit http:// or https:// URLs
-// 3. www. URLs
-// 4. Common bare-domain URLs
-const URL_TOKEN_PATTERN =
-  /(?:javascript|data|file|vbscript|ftp|mailto|blob):[^\s]+|https?:\/\/[^\s<>"'`]+|www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:[:/?#][^\s<>"'`]*)?|(?:[a-zA-Z0-9-]+\.)+(?:com|org|net|io|dev|app|edu|gov|co|ai|me|gg|tv|uk|de|fr|jp|ca|au|in|us|info|xyz|tech|cloud|page|site|link|to|ly|be|sh)(?::\d{1,5})?(?:[/?#][^\s<>"'`]*)?/gi;
-
-const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', "'", '"', '>']);
-
-const CLOSING_BRACKET_PAIRS: Record<string, string> = {
+const LEADING_WRAPPERS = new Set(['(', '[', '{', '<', '"', "'"]);
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', '"', "'"]);
+const MATCHED_CLOSERS: Record<string, string> = {
   ')': '(',
   ']': '[',
   '}': '{',
+  '>': '<',
 };
 
-function countChar(str: string, ch: string): number {
+const DOMAIN_LABEL_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
+const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const PORT_PREFIX_RE = /^\d{1,5}(?:[/?#]|$)/;
+
+function countChar(value: string, ch: string): number {
   let count = 0;
-  for (let i = 0; i < str.length; i++) {
-    if (str[i] === ch) count++;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value[i] === ch) count += 1;
   }
   return count;
 }
 
-function trimTrailingPunctuation(raw: string): { candidate: string; trailing: string } {
-  let end = raw.length;
+function splitTokenWrappers(token: string): { prefix: string; core: string; suffix: string } {
+  let start = 0;
+  while (start < token.length && LEADING_WRAPPERS.has(token[start])) {
+    start += 1;
+  }
 
-  while (end > 0) {
-    const lastChar = raw[end - 1];
-    if (TRAILING_PUNCTUATION.has(lastChar)) {
-      end--;
+  let end = token.length;
+  while (end > start) {
+    const last = token[end - 1];
+    if (TRAILING_PUNCTUATION.has(last)) {
+      end -= 1;
       continue;
     }
-
-    const openChar = CLOSING_BRACKET_PAIRS[lastChar];
-    if (openChar) {
-      const slice = raw.slice(0, end);
-      if (countChar(slice, lastChar) > countChar(slice, openChar)) {
-        end--;
+    const opener = MATCHED_CLOSERS[last];
+    if (opener) {
+      const current = token.slice(start, end);
+      if (countChar(current, last) > countChar(current, opener)) {
+        end -= 1;
         continue;
       }
     }
-
     break;
   }
 
   return {
-    candidate: raw.slice(0, end),
-    trailing: raw.slice(end),
+    prefix: token.slice(0, start),
+    core: token.slice(start, end),
+    suffix: token.slice(end),
   };
 }
 
-function isBlockedSchemeToken(token: string): boolean {
-  const colonIdx = token.indexOf(':');
-  if (colonIdx <= 0) return false;
-  const scheme = token.slice(0, colonIdx).toLowerCase();
-  return BLOCKED_SCHEMES.has(scheme);
-}
-
-function hasInvalidLeadingBoundary(text: string, matchIndex: number, token: string): boolean {
-  if (matchIndex === 0) return false;
-  const prevChar = text[matchIndex - 1];
-
-  if (/^https?:\/\//i.test(token)) {
-    return /[a-zA-Z0-9_]/.test(prevChar);
+function isValidBareHostname(hostname: string): boolean {
+  const labels = hostname.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!DOMAIN_LABEL_RE.test(label)) return false;
   }
-
-  // For www. and bare domains, reject email addresses, paths, schemes, and mid-word matches.
-  return /[a-zA-Z0-9_@/:]/.test(prevChar);
+  const tld = labels[labels.length - 1].toLowerCase();
+  return BARE_DOMAIN_TLDS.has(tld);
 }
 
 /**
@@ -94,28 +112,67 @@ function hasInvalidLeadingBoundary(text: string, matchIndex: number, token: stri
  * Returns `null` for non-HTTP(S) schemes or malformed URLs.
  */
 export function normalizeSafeUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
+  const candidate = raw.trim();
+  if (!candidate) return null;
 
-  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
-  const withScheme = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  const lower = candidate.toLowerCase();
+  let normalized: string;
 
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    normalized = candidate;
+  } else if (lower.startsWith('www.')) {
+    normalized = `https://${candidate}`;
+  } else {
+    // Reject explicit non-HTTP schemes such as javascript:, data:, file:, ftp:, mailto:.
+    const schemeMatch = SCHEME_PREFIX_RE.exec(candidate);
+    if (schemeMatch) {
+      const beforeColon = candidate.slice(0, schemeMatch[0].length - 1);
+      const afterColon = candidate.slice(schemeMatch[0].length);
+      // Allow bare domains with an explicit port (e.g. example.com:8080/path).
+      if (!isValidBareHostname(beforeColon) || !PORT_PREFIX_RE.test(afterColon)) {
+        return null;
+      }
+    }
+
+    const authorityEnd = candidate.search(/[/?#]/);
+    const authority = authorityEnd === -1 ? candidate : candidate.slice(0, authorityEnd);
+    // Do not linkify email addresses (e.g. user@example.com) or credentials in bare domains.
+    if (authority.includes('@')) return null;
+
+    const colonIndex = authority.indexOf(':');
+    const hostPart = colonIndex === -1 ? authority : authority.slice(0, colonIndex);
+    if (!isValidBareHostname(hostPart)) return null;
+
+    normalized = `https://${candidate}`;
+  }
+
+  let parsed: URL;
   try {
-    const parsed = new URL(withScheme);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    const host = parsed.hostname;
-    if (!host || host === '.' || host === '..' || host.startsWith('.') || host.endsWith('.')) {
-      return null;
-    }
-    return parsed.href;
+    parsed = new URL(normalized);
   } catch {
     return null;
   }
+
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
+    return null;
+  }
+
+  const host = parsed.hostname;
+  if (!host || host === '.' || host === '..' || host.startsWith('.') || host.endsWith('.')) {
+    return null;
+  }
+
+  if (lower.startsWith('www.')) {
+    const labels = host.split('.');
+    if (labels.length < 2 || labels.some((label) => label.length === 0)) {
+      return null;
+    }
+  }
+
+  return parsed.href;
 }
 
-function pushText(segments: TextSegment[], text: string) {
+function appendText(segments: TextSegment[], text: string): void {
   if (!text) return;
   const last = segments[segments.length - 1];
   if (last && last.type === 'text') {
@@ -132,43 +189,32 @@ export function tokenizeTextWithLinks(text: string): TextSegment[] {
   if (!text) return [];
 
   const segments: TextSegment[] = [];
-  let cursor = 0;
-  URL_TOKEN_PATTERN.lastIndex = 0;
-
+  const tokenRe = /\S+/g;
+  let lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = URL_TOKEN_PATTERN.exec(text)) !== null) {
-    const rawMatch = match[0];
-    const matchStart = match.index;
 
-    if (matchStart > cursor) {
-      pushText(segments, text.slice(cursor, matchStart));
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      appendText(segments, text.slice(lastIndex, match.index));
     }
 
-    if (isBlockedSchemeToken(rawMatch) || hasInvalidLeadingBoundary(text, matchStart, rawMatch)) {
-      pushText(segments, rawMatch);
-      cursor = matchStart + rawMatch.length;
-      continue;
-    }
+    const token = match[0];
+    const { prefix, core, suffix } = splitTokenWrappers(token);
+    const href = normalizeSafeUrl(core);
 
-    const { candidate, trailing } = trimTrailingPunctuation(rawMatch);
-    const safeHref = candidate ? normalizeSafeUrl(candidate) : null;
-
-    if (safeHref) {
-      segments.push({
-        type: 'link',
-        text: candidate,
-        href: safeHref,
-      });
-      pushText(segments, trailing);
+    if (href) {
+      appendText(segments, prefix);
+      segments.push({ type: 'link', text: core, href });
+      appendText(segments, suffix);
     } else {
-      pushText(segments, rawMatch);
+      appendText(segments, token);
     }
 
-    cursor = matchStart + rawMatch.length;
+    lastIndex = tokenRe.lastIndex;
   }
 
-  if (cursor < text.length) {
-    pushText(segments, text.slice(cursor));
+  if (lastIndex < text.length) {
+    appendText(segments, text.slice(lastIndex));
   }
 
   return segments;
@@ -181,10 +227,7 @@ export function extractFirstSafeUrl(text: string): SafeUrlMatch | null {
   const segments = tokenizeTextWithLinks(text);
   for (const segment of segments) {
     if (segment.type === 'link') {
-      return {
-        href: segment.href,
-        text: segment.text,
-      };
+      return { text: segment.text, href: segment.href };
     }
   }
   return null;

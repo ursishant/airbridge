@@ -30,7 +30,7 @@ export const LinkifiedText: React.FC<LinkifiedTextProps> = ({ text, linkClassNam
           </a>
         ) : (
           <React.Fragment key={index}>{segment.text}</React.Fragment>
-        )
+        ),
       )}
     </>
   );
