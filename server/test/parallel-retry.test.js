@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-retry-'));
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(root, 'uploads');
@@ -124,6 +125,117 @@ test('supports legacy uploads without fileSize and checks assembled size before 
     assert.equal(fs.readFileSync(originalPath, 'utf8'), 'original');
     assert.equal(fs.existsSync(partPath), false);
   } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('verifies expectedSha256 on chunked uploads before placement and preserves overwritten files on mismatch', async () => {
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/api/upload-parallel`;
+  const previousPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+  async function sendChunk(fileId, filename, index, totalChunks, chunkSize, fileSize, payload, expectedSha256) {
+    const form = new FormData();
+    const fields = {
+      fileId,
+      chunkIndex: String(index),
+      totalChunks: String(totalChunks),
+      chunkSize: String(chunkSize),
+      filename,
+      relativePath: filename,
+      fileSize: String(fileSize),
+    };
+    if (expectedSha256) fields.expectedSha256 = expectedSha256;
+    for (const [key, value] of Object.entries(fields)) form.append(key, value);
+    form.append('chunk', new Blob([payload]), filename);
+    return fetch(url, { method: 'POST', body: form });
+  }
+
+  try {
+    stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+
+    // 1. Valid late-arriving expectedSha256 on final chunk succeeds
+    const validContent = 'abcdefgh';
+    const validSha = crypto.createHash('sha256').update(validContent).digest('hex');
+    assert.equal((await sendChunk('sha_ok_1', 'sha-verified.bin', 0, 2, 4, 8, 'abcd')).status, 200);
+    const completed = await sendChunk('sha_ok_1', 'sha-verified.bin', 1, 2, 4, 8, 'efgh', validSha);
+    assert.equal(completed.status, 200);
+    assert.equal((await completed.json()).completed, true);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'sha-verified.bin'), 'utf8'), validContent);
+
+    // 2. Mismatched expectedSha256 rejects BEFORE overwriting an existing file and removes .part
+    const existingPath = path.join(root, 'uploads', 'protected-overwrite.bin');
+    fs.writeFileSync(existingPath, 'keep-existing-content');
+    const wrongSha = '0'.repeat(64);
+    assert.equal((await sendChunk('sha_bad_1', 'protected-overwrite.bin', 0, 2, 4, 8, '1234')).status, 200);
+    const mismatchRes = await sendChunk('sha_bad_1', 'protected-overwrite.bin', 1, 2, 4, 8, '5678', wrongSha);
+    assert.equal(mismatchRes.status, 400);
+    const mismatchBody = await mismatchRes.json();
+    assert.equal(mismatchBody.error, 'Checksum mismatch: file corrupted in transit');
+    assert.equal(fs.readFileSync(existingPath, 'utf8'), 'keep-existing-content');
+    const partPath = path.join(root, 'uploads', '.protected-overwrite.bin.sha_bad_1.part');
+    assert.equal(fs.existsSync(partPath), false);
+  } finally {
+    stateStore.getState().roomSettings.collisionPolicy = previousPolicy;
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('verifies optional expectedSha256s on POST /api/upload, cleans up mismatches, and respects skip policy', async () => {
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/api/upload`;
+  const previousPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+  try {
+    // 1. Valid expectedSha256s succeeds
+    const payloadA = 'small-file-alpha';
+    const payloadB = 'small-file-beta';
+    const shaA = crypto.createHash('sha256').update(payloadA).digest('hex');
+    const shaB = crypto.createHash('sha256').update(payloadB).digest('hex');
+    const okForm = new FormData();
+    okForm.append('paths', JSON.stringify(['batch-sha/a.txt', 'batch-sha/b.txt']));
+    okForm.append('expectedSha256s', JSON.stringify([shaA, shaB]));
+    okForm.append('files', new Blob([payloadA]), 'a.txt');
+    okForm.append('files', new Blob([payloadB]), 'b.txt');
+    const okRes = await fetch(url, { method: 'POST', body: okForm });
+    assert.equal(okRes.status, 200);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'batch-sha', 'a.txt'), 'utf8'), payloadA);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'batch-sha', 'b.txt'), 'utf8'), payloadB);
+
+    // 2. Mismatched expectedSha256s unlinks uploaded files and returns HTTP 400
+    const badForm = new FormData();
+    badForm.append('paths', JSON.stringify(['batch-sha/corrupt.txt']));
+    badForm.append('expectedSha256s', JSON.stringify(['f'.repeat(64)]));
+    badForm.append('files', new Blob(['corrupted-bytes']), 'corrupt.txt');
+    const badRes = await fetch(url, { method: 'POST', body: badForm });
+    assert.equal(badRes.status, 400);
+    assert.equal((await badRes.json()).error, 'Checksum mismatch: file corrupted in transit');
+    assert.equal(fs.existsSync(path.join(root, 'uploads', 'batch-sha', 'corrupt.txt')), false);
+
+    // 3. Skipped files are not rejected even if expectedSha256s differs
+    stateStore.getState().roomSettings.collisionPolicy = 'skip';
+    const skipForm = new FormData();
+    skipForm.append('paths', JSON.stringify(['batch-sha/a.txt']));
+    skipForm.append('expectedSha256s', JSON.stringify(['0'.repeat(64)]));
+    skipForm.append('files', new Blob(['ignored-duplicate']), 'a.txt');
+    const skipRes = await fetch(url, { method: 'POST', body: skipForm });
+    assert.equal(skipRes.status, 200);
+    const skipJson = await skipRes.json();
+    assert.equal(skipJson.skippedFiles.length, 1);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'batch-sha', 'a.txt'), 'utf8'), payloadA);
+
+    // 4. Omitting expectedSha256s remains backward-compatible
+    stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
+    const legacyForm = new FormData();
+    legacyForm.append('paths', JSON.stringify(['batch-sha/legacy.txt']));
+    legacyForm.append('files', new Blob(['legacy-client']), 'legacy.txt');
+    const legacyRes = await fetch(url, { method: 'POST', body: legacyForm });
+    assert.equal(legacyRes.status, 200);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads', 'batch-sha', 'legacy.txt'), 'utf8'), 'legacy-client');
+  } finally {
+    stateStore.getState().roomSettings.collisionPolicy = previousPolicy;
     await new Promise(resolve => server.close(resolve));
   }
 });

@@ -918,6 +918,62 @@ function createFilesRouter(options) {
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
     }
 
+    let expectedSha256s = null;
+    if (req.body && req.body.expectedSha256s !== undefined && req.body.expectedSha256s !== '') {
+      let parsedSha256s = null;
+      if (typeof req.body.expectedSha256s === 'string') {
+        try {
+          parsedSha256s = JSON.parse(req.body.expectedSha256s);
+        } catch (_) {
+          parsedSha256s = null;
+        }
+      } else if (Array.isArray(req.body.expectedSha256s)) {
+        parsedSha256s = req.body.expectedSha256s;
+      }
+      if (Array.isArray(parsedSha256s)) {
+        expectedSha256s = parsedSha256s.map((entry) => (typeof entry === 'string' && entry.trim() ? entry.trim() : null));
+      }
+    }
+
+    if (expectedSha256s && Array.isArray(req.files)) {
+      let checksumMismatch = false;
+      for (let i = 0; i < req.files.length; i++) {
+        const file = req.files[i];
+        if (!file || !file.path) continue;
+        const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+        if (skipEntry && skipEntry.skipped) continue;
+        const expectedHash = expectedSha256s[i];
+        if (!expectedHash) continue;
+        const resolvedFilePath = path.resolve(file.path);
+        const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+        const fileUploadsRoot = path.resolve(fileMeta?.uploadsRoot || activeUploadsDir);
+        const rel = path.relative(fileUploadsRoot, resolvedFilePath);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !resolvedFilePath.startsWith(fileUploadsRoot + path.sep)) {
+          continue;
+        }
+        const actualSha256 = await computeFileSha256(resolvedFilePath);
+        if (actualSha256.toLowerCase() !== expectedHash.toLowerCase()) {
+          checksumMismatch = true;
+          break;
+        }
+      }
+      if (checksumMismatch) {
+        await Promise.all(req.files.map(async (f) => {
+          if (!f || !f.path) return;
+          const resolvedPath = path.resolve(f.path);
+          const fMeta = metaMap ? metaMap.get(resolvedPath) : null;
+          const fileUploadsRoot = path.resolve(fMeta?.uploadsRoot || activeUploadsDir);
+          const rel = path.relative(fileUploadsRoot, resolvedPath);
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && resolvedPath.startsWith(fileUploadsRoot + path.sep)) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          } else if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
+            await fs.promises.unlink(resolvedPath).catch(() => {});
+          }
+        }));
+        return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
+      }
+    }
+
     const targetedMeta = parseTargetedOptions(req.body);
     const uploadedFiles = [];
     const skippedFiles = [];
@@ -2055,6 +2111,15 @@ function createFilesRouter(options) {
           }
         }
 
+        if (transfer.expectedSha256) {
+          const actualSha256 = await computeFileSha256(partPath);
+          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
+            activeTransfers.delete(safeFileId);
+            await fs.promises.unlink(partPath).catch(() => {});
+            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
+          }
+        }
+
         const placement = await placeParallelFileWithPolicy({
           uploadsRoot,
           partPath,
@@ -2104,15 +2169,6 @@ function createFilesRouter(options) {
             skipped: true,
             file: skippedFileInfo,
           });
-        }
-
-        if (transfer.expectedSha256) {
-          const actualSha256 = await computeFileSha256(finalDest);
-          if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
-            await fs.promises.unlink(finalDest).catch(() => {});
-            activeTransfers.delete(safeFileId);
-            return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
-          }
         }
 
         const stats = await fs.promises.stat(finalDest);

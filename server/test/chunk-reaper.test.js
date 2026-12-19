@@ -3,22 +3,37 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { cleanupAbandonedChunks, computeFileSha256 } = require('../lib/chunkReaper');
 
 describe('Chunk Reaper & File Checksum Verification', () => {
-  it('computes accurate SHA-256 checksum for binary contents', async () => {
+  it('computes accurate SHA-256 checksum for empty, text, and multi-chunk binary contents', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-sha-'));
-    const tempFile = path.join(tempDir, 'payload.bin');
-    fs.writeFileSync(tempFile, 'Hello AirBridge Secure Transfer!');
-
-    const hash = await computeFileSha256(tempFile);
-    // echo -n "Hello AirBridge Secure Transfer!" | shasum -a 256
-    assert.equal(typeof hash, 'string');
-    assert.equal(hash.length, 64);
-
     try {
+      const emptyFile = path.join(tempDir, 'empty.bin');
+      fs.writeFileSync(emptyFile, Buffer.alloc(0));
+      assert.equal(
+        await computeFileSha256(emptyFile),
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+      );
+
+      const textPayload = 'Hello AirBridge Secure Transfer!';
+      const tempFile = path.join(tempDir, 'payload.bin');
+      fs.writeFileSync(tempFile, textPayload);
+      const expectedTextHash = crypto.createHash('sha256').update(textPayload).digest('hex');
+      assert.equal(await computeFileSha256(tempFile), expectedTextHash);
+
+      const binaryPayload = Buffer.alloc(256 * 1024);
+      for (let i = 0; i < binaryPayload.length; i++) {
+        binaryPayload[i] = (i * 29 + 7) & 0xff;
+      }
+      const binaryFile = path.join(tempDir, 'large.bin');
+      fs.writeFileSync(binaryFile, binaryPayload);
+      const expectedBinaryHash = crypto.createHash('sha256').update(binaryPayload).digest('hex');
+      assert.equal(await computeFileSha256(binaryFile), expectedBinaryHash);
+    } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch (_) {}
+    }
   });
 
   it('cleans up abandoned chunks older than TTL while keeping recent ones', () => {

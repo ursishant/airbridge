@@ -14,6 +14,7 @@ import {
   getEncryptedFileSize,
   isEncryptedPayloadFilename,
 } from './e2ee';
+import { computeFileSha256 } from './sha256';
 
 export interface UploadProgressInfo {
   percent: number;
@@ -81,14 +82,23 @@ export function getSharedEncryptionSemaphore(): AsyncSemaphore {
   return sharedEncryptionSemaphore;
 }
 
+const CHECKSUM_MISMATCH_USER_MESSAGE =
+  'File integrity check failed in transit (SHA-256 checksum mismatch). Please retry the upload.';
+
+function isChecksumMismatchDetail(detail: string): boolean {
+  return /\bchecksum mismatch\b/i.test(detail);
+}
+
 class UploadHttpError extends Error {
   readonly status: number;
   readonly retryAfterMs?: number;
-  constructor(status: number, message: string, retryAfterMs?: number) {
+  readonly checksumMismatch: boolean;
+  constructor(status: number, message: string, retryAfterMs?: number, checksumMismatch = false) {
     super(message);
     this.name = 'UploadHttpError';
     this.status = status;
     this.retryAfterMs = retryAfterMs;
+    this.checksumMismatch = checksumMismatch;
   }
 }
 
@@ -160,11 +170,16 @@ async function sleepForThrottleError(
 function uploadError(xhr: XMLHttpRequest, fallback: string): UploadHttpError {
   let detail = '';
   try { detail = JSON.parse(xhr.responseText)?.error || ''; } catch {}
-  return new UploadHttpError(xhr.status, detail || `${fallback} (HTTP ${xhr.status})`, parseRetryAfterMs(xhr));
+  const checksumMismatch = xhr.status === 400 && isChecksumMismatchDetail(detail);
+  const message = checksumMismatch
+    ? CHECKSUM_MISMATCH_USER_MESSAGE
+    : (detail || `${fallback} (HTTP ${xhr.status})`);
+  return new UploadHttpError(xhr.status, message, parseRetryAfterMs(xhr), checksumMismatch);
 }
 
 function isRetryableUploadError(err: unknown): boolean {
   if (isAbortError(err)) return false;
+  if (err instanceof UploadHttpError && err.checksumMismatch) return false;
   return !(err instanceof UploadHttpError) || err.status === 408 || err.status === 429 || err.status >= 500;
 }
 
@@ -442,7 +457,8 @@ function uploadOneChunk(
   totalChunks: number,
   chunkSize: number,
   onChunkProgress: (loaded: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  expectedSha256?: string
 ): Promise<any> {
   const signal = options?.signal;
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
@@ -470,6 +486,9 @@ function uploadOneChunk(
         formData.append('relativePath', relativePath);
         formData.append('sender', sender);
         formData.append('fileSize', String(file.size));
+        if (expectedSha256) {
+          formData.append('expectedSha256', expectedSha256);
+        }
         appendUploadOptions(formData, options);
         formData.append('chunk', chunkBlob, file.name);
 
@@ -615,15 +634,29 @@ async function uploadSingleFileChunked(
     void notifyServerAbortChunkedUpload(fileId);
   };
 
+  const hashController = new AbortController();
   const onAbort = () => {
+    hashController.abort();
     notifyAbortOnce();
   };
   signal?.addEventListener('abort', onAbort, { once: true });
+
+  let resolvedSha256: string | null = null;
+  const hashPromise = computeFileSha256(file, { signal: hashController.signal }).then((hex) => {
+    resolvedSha256 = hex;
+    return hex;
+  });
+  // Avoid unhandled rejection warnings if a worker fails before the final chunk awaits hashPromise.
+  hashPromise.catch(() => {});
 
   const worker = async (): Promise<void> => {
     while (cursor < totalChunks) {
       if (signal?.aborted) throw createAbortError();
       const idx = cursor++;
+      let chunkExpectedSha256 = resolvedSha256;
+      if (idx === totalChunks - 1 && !chunkExpectedSha256) {
+        chunkExpectedSha256 = await hashPromise;
+      }
       const res = await uploadOneChunk(
         file,
         item.relativePath || file.name,
@@ -637,7 +670,8 @@ async function uploadSingleFileChunked(
           chunkLoaded[idx] = loaded;
           onChunkProgress(loadedBytes, totalChunks);
         },
-        options
+        options,
+        chunkExpectedSha256 ?? undefined
       );
       const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
       loadedBytes += thisChunkSize - chunkLoaded[idx];
@@ -673,6 +707,7 @@ async function uploadSingleFileChunked(
     }
     return completedResponse;
   } finally {
+    hashController.abort();
     signal?.removeEventListener('abort', onAbort);
   }
 }
@@ -690,6 +725,12 @@ async function uploadSmallBatch(
   const socketSemaphore = options?.socketSemaphore ?? getSharedTransferSocketSemaphore();
 
   if (signal?.aborted) throw createAbortError();
+  const expectedSha256s: string[] = [];
+  for (const item of batch) {
+    if (signal?.aborted) throw createAbortError();
+    expectedSha256s.push(await computeFileSha256(item.file, { signal }));
+  }
+  if (signal?.aborted) throw createAbortError();
   await options?.throttle?.waitIfThrottled(signal);
   if (signal?.aborted) throw createAbortError();
   await socketSemaphore.acquire(signal);
@@ -700,6 +741,7 @@ async function uploadSmallBatch(
       const formData = new FormData();
       const paths = batch.map((item) => item.relativePath);
       formData.append('paths', JSON.stringify(paths));
+      formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
       formData.append('sender', sender);
       appendUploadOptions(formData, options);
       batch.forEach(({ file, relativePath }) => {
