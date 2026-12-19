@@ -1,28 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-
-const HOST_TOKEN_PREFIX = 'host-token-';
-const HOST_TOKEN_SUFFIX = '.json';
-
-function normalizePortNumber(port) {
-  const num = Number(port);
-  if (!Number.isInteger(num) || num < 1 || num > 65535) {
-    return null;
-  }
-  return num;
-}
-
-function getHostTokenFilePath(appDataDir, port) {
-  const safePort = normalizePortNumber(port);
-  if (!appDataDir || !safePort) return null;
-  const resolvedDir = path.resolve(appDataDir);
-  const filePath = path.resolve(resolvedDir, `${HOST_TOKEN_PREFIX}${safePort}${HOST_TOKEN_SUFFIX}`);
-  if (!filePath.startsWith(resolvedDir + path.sep)) {
-    return null;
-  }
-  return filePath;
-}
+const { normalizePortNumber, getHostTokenFilePath } = require('../../shared/runtimePaths');
 
 function writeHostRuntimeToken({ appDataDir, port, token, pid = process.pid }) {
   const filePath = getHostTokenFilePath(appDataDir, port);

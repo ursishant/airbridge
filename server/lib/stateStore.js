@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const crypto = require('crypto');
+const { getAppDataDir } = require('../../shared/runtimePaths');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
@@ -24,29 +24,6 @@ function isSafeDeviceKey(deviceId) {
 
 function generateRoomPin() {
   return crypto.randomInt(1000, 10000).toString();
-}
-
-/**
- * Resolves standard OS Application Support directory for AirBridge
- * macOS: ~/Library/Application Support/AirBridge
- * Windows: %APPDATA%/AirBridge (or ~/AppData/Roaming/AirBridge)
- * Linux: ~/.config/airbridge (or $XDG_CONFIG_HOME/airbridge)
- */
-function getAppDataDir() {
-  if (process.env.AIRBRIDGE_DATA_DIR) {
-    return path.resolve(process.env.AIRBRIDGE_DATA_DIR);
-  }
-
-  const home = os.homedir();
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'AirBridge');
-  }
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'AirBridge');
-  }
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return path.join(xdgConfig, 'airbridge');
 }
 
 /**

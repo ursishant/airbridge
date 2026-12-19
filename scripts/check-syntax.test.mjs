@@ -18,6 +18,7 @@ function writeFile(rootDir, relPath, content) {
 function createFixture() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-syntax-'));
   writeFile(tmpDir, 'bin/airbridge.js', '#!/usr/bin/env node\nconst cli = true;\n');
+  writeFile(tmpDir, 'shared/runtimePaths.js', 'module.exports = { ok: true };\n');
   writeFile(tmpDir, 'server/index.js', 'const ok = true;\nmodule.exports = { ok };\n');
   writeFile(tmpDir, 'server/test/sample.test.js', 'const x = 1 + 1;\n');
   writeFile(tmpDir, 'extension/background.js', 'const ready = true;\n');
@@ -41,7 +42,7 @@ test('passes on valid JS/CJS/MJS files and valid extension/manifest.json', (t) =
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 8 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./);
+  assert.match(output, /Syntax check passed: 9 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./);
 });
 
 test('skips generated build outputs and node_modules', (t) => {
@@ -54,12 +55,13 @@ test('skips generated build outputs and node_modules', (t) => {
   writeFile(tmpDir, 'frontend/dist/index.js', 'const broken = ;\n');
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 8 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./);
+  assert.match(output, /Syntax check passed: 9 JS\/CJS\/MJS file\(s\) and 1 JSON manifest\(s\)\./);
 });
 
-test('fails on syntax errors in bin, server, extension, or native-host', (t) => {
+test('fails on syntax errors in bin, shared, server, extension, or native-host', (t) => {
   const targets = [
     'bin/airbridge.js',
+    'shared/runtimePaths.js',
     'server/index.js',
     'extension/background.js',
     'extension/popup.js',
