@@ -26,6 +26,7 @@ import {
   type StagedItem,
 } from '../utils/stagingQueue';
 import { M3PhotosIcon } from './M3Icons';
+import { useTranslation } from '../i18n';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
 
@@ -137,6 +138,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   onClearAll,
   onSend,
 }) => {
+  const { t } = useTranslation(['transfers', 'common']);
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Map<string, number>>(() => new Map());
@@ -171,7 +173,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   };
 
   const formattedTotalSize = formatByteCount(totalBytes);
-  const fileCountLabel = `${fileCount.toLocaleString()} ${fileCount === 1 ? 'file' : 'files'}`;
+  const fileCountLabel = t('vault.fileCount', { count: fileCount });
 
   return (
     <div className="p-4 sm:p-6" data-testid="staging-queue-card">
@@ -185,7 +187,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="font-display text-base sm:text-lg font-bold tracking-tight"
             style={{ color: 'var(--text-primary)' }}
           >
-            Ready to send
+            {t('staging.title')}
           </h1>
           <span
             className="text-xs font-medium tabular-nums"
@@ -230,7 +232,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             className="apple-press px-2 py-1.5 rounded-lg text-xs font-medium transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Clear all
+            {t('staging.clearQueue')}
           </button>
         </div>
       </div>
@@ -468,7 +470,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               title="Encrypt files locally in your browser (AES-256-GCM) before upload"
             >
               {encryptEnabled ? <Lock className="w-3.5 h-3.5" aria-hidden="true" /> : <Unlock className="w-3.5 h-3.5" aria-hidden="true" />}
-              <span>{encryptEnabled ? 'Zero-Knowledge E2EE ON' : 'Encrypt Before Upload (E2EE)'}</span>
+              <span>{encryptEnabled ? 'Zero-Knowledge E2EE ON' : t('staging.encryptToggle')}</span>
             </button>
           )}
 
@@ -487,7 +489,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           className="ab-btn ab-btn-primary h-10 px-4 sm:px-5 text-xs sm:text-sm tabular-nums w-full sm:w-auto"
           data-testid="staging-send-btn"
         >
-          {isSending ? 'Encrypting...' : `Send ${fileCountLabel} (${formattedTotalSize})`}
+          {isSending ? 'Encrypting...' : `${t('common:actions.send')} ${fileCountLabel} (${formattedTotalSize})`}
         </button>
       </div>
     </div>

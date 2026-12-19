@@ -9,6 +9,7 @@ import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
+import { useTranslation } from '../i18n';
 
 interface PeerChatProps {
   devices: ConnectedDevice[];
@@ -47,6 +48,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   initialDraft,
   onConsumeDraft,
 }) => {
+  const { t } = useTranslation(['common', 'errors']);
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
@@ -101,10 +103,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     const success = await copyToClipboard(text);
     if (success) {
       setCopiedId(id);
-      showToast('Copied');
+      showToast(t('actions.copied'));
       setTimeout(() => setCopiedId(null), 2000);
     } else {
-      showToast('Copy failed');
+      showToast(t('errors:generic.copyFailed', { defaultValue: 'Copy failed' }));
     }
   };
 
@@ -240,12 +242,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
               <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
               <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                Direct LAN Chat
+                {t('chat.title')}
               </p>
               <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
                 {isPeerOnline
-                  ? `Send notes, passwords, or links directly to ${peerDisplayName}.`
-                  : 'Pair another device on the same Wi-Fi to send notes, passwords, or links instantly.'}
+                  ? t('chat.emptySubtitle')
+                  : t('chat.emptySubtitle')}
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 {!isPeerOnline && onOpenPairing ? (
@@ -341,14 +343,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 onClick={() => handleCopy(detectedUrl, `url-${msg.id}`)}
                                 className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold bg-black/15 dark:bg-white/15"
                               >
-                                {copiedId === `url-${msg.id}` ? 'Copied' : 'Copy'}
+                                {copiedId === `url-${msg.id}` ? t('actions.copied') : t('actions.copy')}
                               </button>
                               {isHost && (
                                 <button
                                   onClick={() => handleOpenRemoteUrl(detectedUrl)}
                                   className="apple-press px-2 py-0.5 rounded text-[10px] font-semibold ab-btn-accent transition-colors"
                                 >
-                                  Open
+                                  {t('actions.open')}
                                 </button>
                               )}
                             </div>
@@ -391,7 +393,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   e.nativeEvent.stopPropagation();
                 }
               }}
-              placeholder="Message, link, or paste a screenshot..."
+              placeholder={t('chat.placeholder')}
               className="ab-input flex-1 h-10 px-3.5 text-sm"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -404,7 +406,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               type="submit"
               disabled={!inputText.trim()}
               className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
-              title="Send"
+              title={t('chat.sendMessage')}
             >
               <M3SendIcon className="w-4 h-4" />
             </button>
@@ -414,9 +416,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
       <ConfirmModal
         isOpen={canClearChat && isClearConfirmOpen}
-        title="Clear Chat?"
+        title={t('chat.clearChat')}
         message="This will permanently clear all chat history for all connected devices in the room."
-        confirmLabel="Clear Chat"
+        confirmLabel={t('chat.clearChat')}
         onConfirm={() => {
           setIsClearConfirmOpen(false);
           if (canClearChat && onClearChat) void onClearChat();

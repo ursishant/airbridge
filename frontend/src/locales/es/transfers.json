@@ -1,0 +1,102 @@
+{
+  "dropzone": {
+    "title": "Suelta archivos o carpetas para enviar",
+    "subtitle": "Transferencias LAN sin compresión a velocidad gigabit",
+    "selectFiles": "Seleccionar archivos",
+    "selectFolder": "Seleccionar carpeta",
+    "cameraSnap": "Cámara",
+    "portalTitle": "Suelta en cualquier lugar para enviar",
+    "portalSubtitle": "Release to queue files for instant local transfer"
+  },
+  "radar": {
+    "title": "Dispositivos cercanos",
+    "searching": "Buscando en Wi-Fi local...",
+    "tapToSend": "Tap a device to send directly",
+    "allDevices": "Todos en la sala",
+    "targetedTo": "Targeting {{device}}",
+    "clearTarget": "Clear target"
+  },
+  "vault": {
+    "title": "Bóveda compartida",
+    "emptyTitle": "Aún no hay archivos en la bóveda",
+    "emptySubtitle": "Drop files above or send from a paired phone to see them here.",
+    "searchPlaceholder": "Buscar archivos...",
+    "downloadAll": "Descargar todo",
+    "clearVault": "Vaciar bóveda",
+    "fileCount_one": "{{count}} archivo",
+    "fileCount_other": "{{count}} archivos",
+    "encryptedBadge": "E2EE",
+    "decryptAndDownload": "Decrypt & Download",
+    "preview": "Preview",
+    "shareLink": "Share Link",
+    "renamePlaceholder": "New file name",
+    "renameSave": "Save name",
+    "renameCancel": "Cancel rename"
+  },
+  "folderBrowser": {
+    "backToVault": "Volver a la bóveda",
+    "downloadZip": "Descargar carpeta (ZIP)",
+    "searchLabel": "Search files in {{folder}}",
+    "searchPlaceholder": "Filter files in folder...",
+    "clearSearch": "Clear folder search",
+    "fileCount_one": "{{count}} archivo",
+    "fileCount_other": "{{count}} archivos",
+    "noMatches": "No files match your filter"
+  },
+  "staging": {
+    "title": "Listo para enviar",
+    "queueCount_one": "{{count}} elemento en cola",
+    "queueCount_other": "{{count}} elementos en cola",
+    "sendNow": "Enviar ahora",
+    "clearQueue": "Vaciar cola",
+    "encryptToggle": "End-to-End Encrypt",
+    "burnAfterRead": "Burn After Download"
+  },
+  "tray": {
+    "title": "Transferencias activas",
+    "uploading": "Subiendo",
+    "downloading": "Descargando",
+    "completed": "Completado",
+    "failed": "Error",
+    "cancelled": "Cancelado",
+    "cancelTransfer": "Cancel transfer",
+    "clearCompleted": "Clear completed",
+    "waitingForApproval": "Esperando aprobación del anfitrión..."
+  },
+  "incomingReview": {
+    "title": "Solicitud de transferencia entrante",
+    "fromSender": "From {{sender}}",
+    "fileSummary_one": "{{count}} file ({{size}})",
+    "fileSummary_other": "{{count}} files ({{size}})",
+    "collisionWarning_one": "{{count}} file already exists in the destination folder.",
+    "collisionWarning_other": "{{count}} files already exist in the destination folder.",
+    "accept": "Aceptar transferencia",
+    "decline": "Rechazar",
+    "keepBoth": "Conservar ambos",
+    "replace": "Reemplazar",
+    "skip": "Omitir",
+    "destinationFolder": "Save to folder"
+  },
+  "preview": {
+    "title": "File Preview",
+    "unsupported": "Preview is not available for this file type.",
+    "downloadInstead": "Download File"
+  },
+  "camera": {
+    "title": "Rapid Camera Snap",
+    "subtitle": "Capture photos and beam them straight to the host vault.",
+    "capture": "Capture & Send",
+    "switchCamera": "Switch Camera"
+  },
+  "ringing": {
+    "title": "Dispositivo sonando",
+    "subtitle": "{{source}} is ringing this device to help you find it.",
+    "dismissButton": "Lo encontré"
+  },
+  "encryptedMenu": {
+    "moreActions": "More actions for {{name}}",
+    "decrypt": "Decrypt & Download",
+    "downloadRaw": "Download Encrypted File",
+    "delete": "Delete File"
+  }
+}

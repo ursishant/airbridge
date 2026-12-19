@@ -14,6 +14,7 @@ import { InteractiveSurface } from './InteractiveSurface';
 import { StagingQueueCard } from './StagingQueueCard';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
+import { useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
   devices: ConnectedDevice[];
@@ -74,6 +75,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onSendStaged,
   isSendingStaged = false,
 }) => {
+  const { t } = useTranslation(['transfers', 'common']);
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
   const [showPassphrase, setShowPassphrase] = useState(false);
@@ -229,12 +231,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </div>
 
           <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
-            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? 'Drop to stage' : 'Drop files here'}
+            {uploadsDisabled ? 'Uploads paused by host' : isDraggingStage ? t('dropzone.portalTitle') : t('dropzone.title')}
           </h1>
           <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
             {uploadsDisabled
               ? 'You can still browse and download shared files below'
-              : 'or paste screenshots & files (⌘V / Ctrl+V) · direct LAN transfer with no size cap'}
+              : t('dropzone.subtitle')}
           </p>
 
           {!uploadsDisabled && (
@@ -242,11 +244,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
                 <button type="button" onClick={() => fileInputRef.current?.click()} className="ab-btn ab-btn-primary text-xs h-9 px-4">
                   <Upload className="w-3.5 h-3.5 shrink-0" />
-                  <span>Files</span>
+                  <span>{t('dropzone.selectFiles')}</span>
                 </button>
-                <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title="Send folder">
+                <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title={t('dropzone.selectFolder')}>
                   <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
-                  <span>Folder</span>
+                  <span>{t('dropzone.selectFolder')}</span>
                 </button>
                 <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
                   <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
@@ -264,7 +266,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   className="ab-btn ab-btn-ghost text-xs h-9 px-4"
                 >
                   <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span>Camera</span>
+                  <span>{t('dropzone.cameraSnap')}</span>
                 </button>
               </div>
 
@@ -408,7 +410,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         <div className="mt-5 space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="ab-kicker flex items-center gap-1.5">
-              Nearby ({otherDevices.length})
+              {t('radar.title')} ({otherDevices.length})
               {selectedTargetIds.length > 0 && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
                   {selectedTargetIds.length} targeted
@@ -417,7 +419,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             </span>
             {selectedTargetIds.length > 0 && (
               <button type="button" onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                Clear
+                {t('radar.clearTarget')}
               </button>
             )}
           </div>

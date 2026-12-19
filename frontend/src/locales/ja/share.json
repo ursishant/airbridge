@@ -1,0 +1,37 @@
+{
+  "modal": {
+    "title": "共有リンクを作成",
+    "subtitle": "{{name}}の一時的なローカルダウンロードリンクを生成します。",
+    "requirePin": "4桁のPINを必須にする",
+    "regeneratePin": "PINを再生成",
+    "expiryLabel": "有効期限",
+    "maxDownloadsLabel": "ダウンロード上限",
+    "unlimited": "無制限",
+    "createButton": "共有リンクを作成",
+    "creating": "リンクを作成中...",
+    "copyLink": "共有リンクをコピー",
+    "linkReady": "共有リンクの準備ができました"
+  },
+  "downloadPage": {
+    "loading": "共有リンクを読み込み中...",
+    "pinPrompt": "この共有ファイルは4桁のPINで保護されています。",
+    "pinLabel": "4桁の共有PIN",
+    "unlock": "ロック解除",
+    "verifyingPin": "PINを確認中",
+    "download": "ダウンロード",
+    "downloading": "ダウンロード中...",
+    "expiredTitle": "リンクは利用できません",
+    "expiredSubtitle": "この共有リンクは期限切れ、回数上限、または取り消されました。",
+    "poweredBy": "AirBridgeでローカルWi-Fi共有"
+  },
+  "activeLinks": {
+    "title": "有効な共有リンク",
+    "emptyTitle": "有効な共有リンクはありません",
+    "emptySubtitle": "ボールト内の任意のファイルからLAN共有リンクを作成できます。",
+    "revoke": "取り消す",
+    "revoked": "リンクを取り消しました",
+    "downloadsUsed": "{{used}} / {{max}} 回ダウンロード",
+    "downloadsUnlimited": "{{used}} 回ダウンロード",
+    "pinProtected": "PIN保護"
+  }
+}

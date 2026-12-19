@@ -5,6 +5,7 @@ import { Loader2, Users, ArrowLeft } from 'lucide-react';
 import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from '../hooks/useAnnouncer';
+import { useTranslation } from '../i18n';
 
 interface OfficeLockModalProps {
   isOpen: boolean;
@@ -21,6 +22,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   showToast,
   serverInfo,
 }) => {
+  const { t } = useTranslation('onboarding');
   const titleId = useId();
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -178,10 +180,10 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
 
                   <div>
                     <h3 id={titleId} className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
-                      Office Room Protected
+                      {t('officeLock.title')}
                     </h3>
                     <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
-                      Enter the 4-digit Room PIN shown on the host computer or scan the pairing QR code.
+                      {t('officeLock.subtitle')}
                     </p>
                   </div>
                 </div>
@@ -190,7 +192,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                 <form onSubmit={handleSubmit} className="mt-5 space-y-4">
                   <div>
                     <div className="relative flex items-center">
-                      <div className="absolute left-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none">
+                      <div className="absolute start-3.5 text-[#64748B] dark:text-[#94A3B8] pointer-events-none">
                         <M3KeyIcon className="w-4 h-4" aria-hidden="true" />
                       </div>
                       <input
@@ -204,12 +206,12 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                           setPinInput(e.target.value.replace(/[^0-9]/g, ''));
                           if (errorMsg) setErrorMsg('');
                         }}
-                        placeholder="Enter 4-Digit PIN"
-                        aria-label="4-digit Office Room PIN"
+                        placeholder={t('officeLock.pinPlaceholder')}
+                        aria-label={t('officeLock.pinLabel')}
                         aria-invalid={Boolean(errorMsg)}
                         aria-describedby={errorMsg ? pinErrorId : undefined}
                         autoFocus
-                        className="bento-input pl-10 pr-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
+                        className="bento-input ps-10 pe-4 py-3 text-center text-xl font-mono tracking-widest font-black placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:font-normal"
                       />
                     </div>
 
@@ -225,7 +227,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                     disabled={isVerifying || !pinInput}
                     className="bento-btn-primary w-full py-3 text-xs shadow-md"
                   >
-                    {isVerifying ? 'Verifying PIN...' : 'Unlock Workspace'}
+                    {isVerifying ? t('officeLock.verifying') : t('officeLock.unlockButton')}
                   </button>
                 </form>
               </>

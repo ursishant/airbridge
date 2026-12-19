@@ -29,6 +29,7 @@ import {
 import { usePairingTicket } from '../hooks/usePairingTicket';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
+import { useTranslation } from '../i18n';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -49,6 +50,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
 }) => {
+  const { t } = useTranslation(['onboarding', 'common']);
   const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [selectedIp, setSelectedIp] = useState<string>('');
@@ -94,7 +96,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
         type="button"
         onClick={onClose}
         className="apple-press absolute top-4 right-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors"
-        aria-label="Close"
+        aria-label={t('common:actions.close')}
       >
         <X className="w-4 h-4" />
       </button>
@@ -105,10 +107,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
           <M3AirDropIcon className="w-6 h-6" filled />
         </div>
         <h2 id={titleId} className="font-display text-lg sm:text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-          AirBridge Pairing
+          {t('pairingQr.title')}
         </h2>
               <p className="text-xs text-ab-textSecondary mt-1 max-w-xs mx-auto">
-                Connect on Wi-Fi, Phone Hotspot, or USB Tethering. Zero internet or mobile data needed.
+                {t('pairingQr.subtitle')}
               </p>
               {officeSecurityEnabled && officePin && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
@@ -202,12 +204,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 {copied ? (
                   <>
                     <M3CheckIcon className="w-3.5 h-3.5 text-ab-statusSuccess" />
-                    <span className="text-ab-statusSuccess font-semibold">Copied</span>
+                    <span className="text-ab-statusSuccess font-semibold">{t('common:actions.copied')}</span>
                   </>
                 ) : (
                   <>
                     <M3CopyIcon className="w-3.5 h-3.5" />
-                    <span>Copy</span>
+                    <span>{t('common:actions.copy')}</span>
                   </>
                 )}
               </button>

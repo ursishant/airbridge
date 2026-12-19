@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, MoreVertical } from 'lucide-react';
+import { useTranslation } from '../i18n';
 
 export interface EncryptedFileOverflowMenuProps {
   fileName: string;
@@ -14,6 +15,7 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
   onDownloadEncrypted,
   closeSignal = 0,
 }) => {
+  const { t } = useTranslation('transfers');
   const [openedAtSignal, setOpenedAtSignal] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isOpen = openedAtSignal !== null && openedAtSignal === closeSignal;
@@ -49,8 +51,8 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
         onClick={() => setOpenedAtSignal(isOpen ? null : closeSignal)}
         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
         style={{ color: 'var(--text-secondary)' }}
-        title="More options"
-        aria-label={`More options for ${fileName}`}
+        title={t('encryptedMenu.moreActions', { name: fileName })}
+        aria-label={t('encryptedMenu.moreActions', { name: fileName })}
         aria-haspopup="menu"
         aria-expanded={isOpen}
       >
@@ -77,7 +79,7 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
             style={{ color: 'var(--text-primary)' }}
           >
             <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-            <span>Download encrypted file</span>
+            <span>{t('encryptedMenu.downloadRaw')}</span>
           </button>
         </div>
       )}

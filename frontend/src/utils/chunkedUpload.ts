@@ -14,6 +14,7 @@ import {
   getEncryptedFileSize,
   isEncryptedPayloadFilename,
 } from './e2ee';
+import { i18n, translatePreflightError } from '../i18n';
 
 export interface UploadProgressInfo {
   percent: number;
@@ -264,7 +265,11 @@ async function requestUploadPreflight(
         proceed: false,
         skippedPaths: new Set(),
         outcomeStatus: 'failed',
-        error: data.error || `Upload preflight failed (HTTP ${res.status})`,
+        error: translatePreflightError(
+          data.errorCode,
+          data.errorParams,
+          data.error || i18n.t('errors:preflight.PREFLIGHT_HTTP_ERROR', { status: res.status }),
+        ),
       };
     }
 
@@ -280,7 +285,7 @@ async function requestUploadPreflight(
       const sessionId = data.sessionId;
       onProgress?.({
         percent: 0,
-        currentFileName: 'Waiting for host approval...',
+        currentFileName: i18n.t('transfers:tray.waitingForApproval'),
         fileIndex: 0,
         totalFiles: items.length,
         speedMBs: 0,
@@ -302,7 +307,11 @@ async function requestUploadPreflight(
             proceed: false,
             skippedPaths: new Set(),
             outcomeStatus: 'failed',
-            error: statusData.error || 'Failed to check host transfer approval',
+            error: translatePreflightError(
+              statusData.errorCode,
+              statusData.errorParams,
+              statusData.error || i18n.t('errors:preflight.PREFLIGHT_STATUS_FAILED'),
+            ),
           };
         }
 
@@ -327,7 +336,11 @@ async function requestUploadPreflight(
             proceed: false,
             skippedPaths: new Set(),
             outcomeStatus: 'cancelled',
-            error: statusData.error || 'Transfer declined by host',
+            error: translatePreflightError(
+              statusData.errorCode || 'TRANSFER_DECLINED',
+              statusData.errorParams,
+              statusData.error || 'Transfer declined by host',
+            ),
           };
         }
 
@@ -336,7 +349,11 @@ async function requestUploadPreflight(
             proceed: false,
             skippedPaths: new Set(),
             outcomeStatus: 'failed',
-            error: statusData.error || 'Host did not respond before the transfer review timed out',
+            error: translatePreflightError(
+              statusData.errorCode || 'TRANSFER_REVIEW_TIMED_OUT',
+              statusData.errorParams,
+              statusData.error || 'Host did not respond before the transfer review timed out',
+            ),
           };
         }
       }

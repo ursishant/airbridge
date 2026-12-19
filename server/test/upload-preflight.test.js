@@ -370,4 +370,42 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       manager.dispose();
     }
   });
+
+  it('returns structured errorCode fields alongside English fallback messages on preflight errors', async () => {
+    const manager = createUploadPreflightManager({ pendingTimeoutMs: 120 });
+    const tempDir = path.join(TEST_ROOT_DIR, 'error_codes_dir');
+    fs.mkdirSync(tempDir, { recursive: true });
+
+    try {
+      const emptyFiles = await manager.createPreflightSession({
+        files: [],
+        sender: 'Pixel',
+        deviceId: 'dev_err_1',
+        clientIp: '10.0.0.9',
+        isHost: false,
+        destinationDir: tempDir,
+        requireReceiveReview: false,
+      });
+      assert.equal(emptyFiles.ok, false);
+      assert.equal(emptyFiles.errorCode, 'MANIFEST_EMPTY');
+      assert.ok(emptyFiles.error);
+
+      const missingSession = await manager.resolvePreflightSession({
+        sessionId: 'nonexistent-session-id',
+        approved: true,
+      });
+      assert.equal(missingSession.ok, false);
+      assert.equal(missingSession.errorCode, 'SESSION_NOT_FOUND');
+
+      const invalidToken = manager.verifyTransferToken('bad-token', {
+        deviceId: 'dev_err_1',
+        clientIp: '10.0.0.9',
+        isHost: false,
+      });
+      assert.equal(invalidToken.ok, false);
+      assert.equal(invalidToken.errorCode, 'TOKEN_INVALID_OR_EXPIRED');
+    } finally {
+      manager.dispose();
+    }
+  });
 });

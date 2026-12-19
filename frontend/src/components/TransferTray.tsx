@@ -19,6 +19,7 @@ import {
 import { useTransferManager } from '../hooks/useTransferManager';
 import type { TransferJob } from '../utils/transferManager';
 import { formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
+import { useTranslation } from '../i18n';
 
 function getStatusBadge(job: TransferJob): {
   label: string;
@@ -72,6 +73,7 @@ function getStatusBadge(job: TransferJob): {
 }
 
 export const TransferTray: React.FC = () => {
+  const { t } = useTranslation('transfers');
   const {
     jobs,
     activeCount,
@@ -101,9 +103,9 @@ export const TransferTray: React.FC = () => {
 
   return (
     <aside
-      aria-label="Transfer queue"
+      aria-label={t('tray.title')}
       data-testid="transfer-tray"
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:right-4 md:w-[23rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:end-4 md:w-[23rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
     >
       <div
         className="rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors"

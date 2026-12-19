@@ -1,0 +1,112 @@
+{
+  "dropzone": {
+    "title": "Upuść pliki lub foldery, aby wysłać",
+    "subtitle": "Lokalne transfery bez kompresji z gigabitową prędkością",
+    "selectFiles": "Wybierz pliki",
+    "selectFolder": "Wybierz folder",
+    "cameraSnap": "Zdjęcie aparatem",
+    "portalTitle": "Upuść gdziekolwiek, aby wysłać",
+    "portalSubtitle": "Puść, aby dodać pliki do natychmiastowego transferu"
+  },
+  "radar": {
+    "title": "Urządzenia w pobliżu",
+    "searching": "Skanowanie lokalnego Wi-Fi...",
+    "tapToSend": "Dotknij urządzenia, aby wysłać bezpośrednio",
+    "allDevices": "Wszyscy w pokoju",
+    "targetedTo": "Cel: {{device}}",
+    "clearTarget": "Wyczyść cel"
+  },
+  "vault": {
+    "title": "Współdzielony skarbiec",
+    "emptyTitle": "Brak plików w skarbcu",
+    "emptySubtitle": "Upuść pliki powyżej lub wyślij ze sparowanego telefonu.",
+    "searchPlaceholder": "Szukaj plików w skarbcu...",
+    "downloadAll": "Pobierz wszystko",
+    "clearVault": "Wyczyść skarbiec",
+    "fileCount_one": "{{count}} plik",
+    "fileCount_few": "{{count}} pliki",
+    "fileCount_many": "{{count}} plików",
+    "fileCount_other": "{{count}} plików",
+    "encryptedBadge": "E2EE",
+    "decryptAndDownload": "Odszyfruj i pobierz",
+    "preview": "Podgląd",
+    "shareLink": "Udostępnij link",
+    "renamePlaceholder": "Nowa nazwa pliku",
+    "renameSave": "Zapisz nazwę",
+    "renameCancel": "Anuluj zmianę nazwy"
+  },
+  "folderBrowser": {
+    "backToVault": "Powrót do skarbca",
+    "downloadZip": "Pobierz folder (ZIP)",
+    "searchLabel": "Szukaj plików w {{folder}}",
+    "searchPlaceholder": "Filtruj pliki w folderze...",
+    "clearSearch": "Wyczyść filtr folderu",
+    "fileCount_one": "{{count}} plik",
+    "fileCount_few": "{{count}} pliki",
+    "fileCount_many": "{{count}} plików",
+    "fileCount_other": "{{count}} plików",
+    "noMatches": "Brak plików pasujących do filtra"
+  },
+  "staging": {
+    "title": "Gotowe do wysłania",
+    "queueCount_one": "{{count}} element w kolejce",
+    "queueCount_few": "{{count}} elementy w kolejce",
+    "queueCount_many": "{{count}} elementów w kolejce",
+    "queueCount_other": "{{count}} elementów w kolejce",
+    "sendNow": "Wyślij teraz",
+    "clearQueue": "Wyczyść kolejkę",
+    "encryptToggle": "Szyfrowanie End-to-End",
+    "burnAfterRead": "Usuń po pobraniu"
+  },
+  "tray": {
+    "title": "Aktywne transfery",
+    "uploading": "Wysyłanie",
+    "downloading": "Pobieranie",
+    "completed": "Zakończono",
+    "failed": "Błąd",
+    "cancelled": "Anulowano",
+    "cancelTransfer": "Anuluj transfer",
+    "clearCompleted": "Wyczyść zakończone",
+    "waitingForApproval": "Oczekiwanie na zgodę hosta..."
+  },
+  "incomingReview": {
+    "title": "Przychodzący transfer",
+    "fromSender": "Od: {{sender}}",
+    "fileSummary_one": "{{count}} plik ({{size}})",
+    "fileSummary_few": "{{count}} pliki ({{size}})",
+    "fileSummary_many": "{{count}} plików ({{size}})",
+    "fileSummary_other": "{{count}} plików ({{size}})",
+    "collisionWarning_one": "{{count}} plik już istnieje w folderze docelowym.",
+    "collisionWarning_few": "{{count}} pliki już istnieją w folderze docelowym.",
+    "collisionWarning_many": "{{count}} plików już istnieje w folderze docelowym.",
+    "collisionWarning_other": "{{count}} plików już istnieje w folderze docelowym.",
+    "accept": "Akceptuj transfer",
+    "decline": "Odrzuć",
+    "keepBoth": "Zachowaj oba",
+    "replace": "Zastąp",
+    "skip": "Pomiń",
+    "destinationFolder": "Zapisz w folderze"
+  },
+  "preview": {
+    "title": "Podgląd pliku",
+    "unsupported": "Podgląd niedostępny dla tego typu pliku.",
+    "downloadInstead": "Pobierz plik"
+  },
+  "camera": {
+    "title": "Szybkie zdjęcie aparatem",
+    "subtitle": "Zrób zdjęcia i wyślij je prosto do skarbca hosta.",
+    "capture": "Zrób zdjęcie i wyślij",
+    "switchCamera": "Zmień kamerę"
+  },
+  "ringing": {
+    "title": "Urządzenie dzwoni",
+    "subtitle": "{{source}} dzwoni na to urządzenie, aby pomóc je znaleźć.",
+    "dismissButton": "Znalazłem"
+  },
+  "encryptedMenu": {
+    "moreActions": "Więcej akcji dla {{name}}",
+    "decrypt": "Odszyfruj i pobierz",
+    "downloadRaw": "Pobierz zaszyfrowany plik",
+    "delete": "Usuń plik"
+  }
+}

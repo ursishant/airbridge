@@ -9,6 +9,7 @@ import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { useTranslation } from '../i18n';
 
 export interface ShareLinkTarget {
   relPath: string;
@@ -51,6 +52,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   serverInfo,
   showToast,
 }) => {
+  const { t } = useTranslation(['share', 'common']);
   const titleId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
@@ -694,7 +696,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     style={{ color: 'var(--status-danger-text)' }}
                   >
                     <RotateCw className="w-3 h-3" />
-                    <span>Retry</span>
+                    <span>{t('common:actions.retry')}</span>
                   </button>
                 </div>
               )}
@@ -756,13 +758,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Require 4-digit PIN
+                      {t('modal.requirePin')}
                     </span>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={requirePin}
-                      aria-label="Require 4-digit PIN"
+                      aria-label={t('modal.requirePin')}
                       disabled={isBusy}
                       onClick={() => void applySettings({ expiresIn, requirePin: !requirePin, singleUse, autoAccept })}
                       className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
@@ -812,8 +814,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                             })
                           }
                           className="text-ab-textSecondary hover:text-ab-textPrimary transition-colors disabled:opacity-50"
-                          title="Regenerate PIN"
-                          aria-label="Regenerate PIN"
+                          title={t('modal.regeneratePin')}
+                          aria-label={t('modal.regeneratePin')}
                         >
                           <RefreshCw className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`} />
                         </button>
@@ -880,12 +882,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     {isCreating ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Creating Share Link...</span>
+                        <span>{t('modal.creating')}</span>
                       </>
                     ) : (
                       <>
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>Create Share Link</span>
+                        <span>{t('modal.createButton')}</span>
                       </>
                     )}
                   </button>

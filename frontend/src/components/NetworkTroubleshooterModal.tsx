@@ -31,6 +31,7 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import { copyToClipboard } from '../utils/clipboard';
+import { useTranslation } from '../i18n';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -74,6 +75,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   onOpenOnTheGo,
   showToast,
 }) => {
+  const { t } = useTranslation(['onboarding', 'common']);
   const titleId = useId();
   const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
   const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
@@ -287,7 +289,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         >
           <div className="flex items-center gap-2 flex-wrap">
             <h2 id={titleId} className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-              Network Diagnostics
+              {t('diagnostics.title')}
             </h2>
             {!isRunning && (
               <span
@@ -325,7 +327,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="ab-btn ab-btn-ghost text-xs h-8 px-3"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{isRunning ? 'Running checks...' : 'Re-run Diagnostics'}</span>
+            <span>{isRunning ? t('diagnostics.runningChecks') : t('diagnostics.rerunDiagnostics')}</span>
           </button>
 
           {!isConnected && (
@@ -553,7 +555,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     ) : (
                       <Copy className="w-3 h-3" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === cmdKey ? 'Copied' : 'Copy'}</span>
+                    <span>{copiedKey === cmdKey ? t('common:actions.copied') : t('common:actions.copy')}</span>
                   </button>
                 </div>
                 <ScrollableRegion
@@ -600,7 +602,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
           >
             <Radio className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Hotspot Mode</span>
+            <span>{t('onTheGo.hotspotTab')}</span>
           </button>
           <button
             type="button"
@@ -611,7 +613,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
           >
             <Cable className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>USB Cable</span>
+            <span>{t('onTheGo.usbTab')}</span>
           </button>
         </div>
       </section>

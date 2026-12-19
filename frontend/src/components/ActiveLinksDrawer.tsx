@@ -7,6 +7,7 @@ import { formatShareCountdown, type ShareLinkRecord } from '../hooks/useShareLin
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverOrigin } from '../utils/serverUrl';
+import { useTranslation } from '../i18n';
 
 interface ActiveLinksDrawerProps {
   isOpen: boolean;
@@ -27,6 +28,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   onRevokeLink,
   showToast,
 }) => {
+  const { t } = useTranslation(['share', 'common']);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -121,7 +123,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     className="font-display text-base font-semibold tracking-tight"
                     style={{ color: 'var(--text-primary)' }}
                   >
-                    Active Links ({activeLinks.length})
+                    {t('activeLinks.title')} ({activeLinks.length})
                   </h2>
                   <div className="flex items-center gap-1.5 mt-1">
                     <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
@@ -159,10 +161,10 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     <Link2 className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
                   </div>
                   <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    No active share links
+                    {t('activeLinks.emptyTitle')}
                   </p>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    Click the link icon on any file or folder in the vault to configure and create a share link.
+                    {t('activeLinks.emptySubtitle')}
                   </p>
                 </div>
               ) : (
@@ -237,12 +239,12 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                             {isCopied ? (
                               <>
                                 <Check className="w-3.5 h-3.5" />
-                                <span>Copied</span>
+                                <span>{t('common:actions.copied')}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5" />
-                                <span>Copy URL</span>
+                                <span>{t('common:actions.copy')}</span>
                               </>
                             )}
                           </button>

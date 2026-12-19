@@ -24,6 +24,7 @@ import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
+import { useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -90,6 +91,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
+  const { t } = useTranslation(['transfers', 'common']);
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -247,7 +249,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
                 >
                   {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{copiedText ? 'Copied' : 'Copy'}</span>
+                  <span className="hidden sm:inline">{copiedText ? t('common:actions.copied') : t('common:actions.copy')}</span>
                 </button>
               )}
 

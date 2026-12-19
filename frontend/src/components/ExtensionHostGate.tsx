@@ -14,6 +14,7 @@ import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
+import { useTranslation } from '../i18n';
 
 type NativeRuntime = {
   id?: string;
@@ -181,6 +182,7 @@ function getStartup(): Promise<StartupResult> {
 
 export function ExtensionHostGate({ children }: { children: ReactNode }) {
   useTheme();
+  const { t } = useTranslation(['onboarding', 'common']);
   const [state, setState] = useState<StartupResult | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [setupPath, setSetupPath] = useState<SetupPath>('host');
@@ -304,7 +306,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                   >
                     <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
                       <Laptop className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                      <span>Host on this computer</span>
+                      <span>{t('extensionGate.tabLocal')}</span>
                     </div>
                     <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
                       Install the native host helper on macOS, Windows, or Linux.
@@ -321,7 +323,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                   >
                     <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
                       <Wifi className="w-4 h-4 shrink-0" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                      <span>Join a LAN host</span>
+                      <span>{t('extensionGate.tabJoin')}</span>
                     </div>
                     <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
                       Open another computer&apos;s AirBridge address in a browser tab.
@@ -377,17 +379,17 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                         type="button"
                         onClick={handleCopyCommand}
                         className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
-                        aria-label={`Copy ${osGuide.label} setup command`}
+                        aria-label={t('extensionGate.copySetupCommand', { platform: osGuide.label })}
                       >
                         {copiedCmd ? (
                           <>
                             <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                            <span style={{ color: 'var(--status-success-text)' }}>Copied</span>
+                            <span style={{ color: 'var(--status-success-text)' }}>{t('common:actions.copied')}</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Copy</span>
+                            <span>{t('common:actions.copy')}</span>
                           </>
                         )}
                       </button>
@@ -435,7 +437,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                     </div>
 
                     <button type="submit" className="ab-btn ab-btn-primary w-full">
-                      <span>Open LAN host in browser tab</span>
+                      <span>{t('extensionGate.openLanHost')}</span>
                       <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </form>

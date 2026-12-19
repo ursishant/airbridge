@@ -32,6 +32,7 @@ import {
   stripEncryptedExtension,
   type DownloadProgress,
 } from '../utils/e2ee';
+import { useTranslation } from '../i18n';
 
 interface ShareMetaItem {
   index: number;
@@ -108,6 +109,7 @@ function formatErrorSentence(message: string, status: ShareErrorStatus): string 
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
+  const { t } = useTranslation(['share', 'common']);
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -881,7 +883,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           >
             <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Loading shared link…
+              {t('downloadPage.loading')}
             </p>
           </div>
         ) : errorState ? (
@@ -905,7 +907,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 className="ab-btn ab-btn-primary h-9 px-4 text-xs mt-1"
               >
                 <RotateCw className="w-3.5 h-3.5" />
-                <span>Retry</span>
+                <span>{t('common:actions.retry')}</span>
               </button>
             )}
           </div>
@@ -1037,14 +1039,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         if (pinError) setPinError('');
                       }}
                       placeholder="••••"
-                      aria-label="4-digit share PIN"
+                      aria-label={t('downloadPage.pinLabel')}
                       className="ab-input text-center font-mono text-base tracking-[0.35em] font-semibold"
                     />
                     <button
                       type="submit"
                       disabled={verifyingPin || pinInput.length < 4}
                       aria-busy={verifyingPin}
-                      aria-label={verifyingPin ? 'Verifying PIN' : undefined}
+                      aria-label={verifyingPin ? t('downloadPage.verifyingPin') : undefined}
                       className="ab-btn ab-btn-primary h-10 px-5 shrink-0"
                     >
                       {verifyingPin ? (

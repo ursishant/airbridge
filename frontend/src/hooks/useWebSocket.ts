@@ -1,6 +1,7 @@
 import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
+import { i18n, translatePreflightError } from '../i18n';
 import {
   getDeviceId,
   setDeviceId,
@@ -1665,10 +1666,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (res.status === 404 || res.status === 409 || res.status === 410) {
         setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
       }
-      const errMsg = data.error || 'Failed to submit transfer decision';
+      const errMsg = translatePreflightError(
+        data.errorCode,
+        data.errorParams,
+        data.error || i18n.t('errors:preflight.DECISION_FAILED'),
+      );
       return { ok: false, error: errMsg };
     } catch {
-      return { ok: false, error: 'Network error while submitting transfer decision' };
+      return { ok: false, error: i18n.t('errors:preflight.DECISION_NETWORK_ERROR') };
     }
   }, [showToast]);
 

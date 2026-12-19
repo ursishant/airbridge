@@ -1,0 +1,77 @@
+{
+  "firstRun": {
+    "badge": "Oczekiwanie na pierwsze urządzenie",
+    "title": "Sparuj telefon lub laptop w kilka sekund",
+    "subtitle": "Zeskanuj kod QR lub otwórz poniższy adres lokalny w tej samej sieci Wi-Fi.",
+    "scanQr": "Skanuj kod QR",
+    "openUrl": "Otwórz na innym urządzeniu",
+    "copyLink": "Kopiuj link",
+    "copied": "Skopiowano",
+    "showAllOptions": "Więcej opcji parowania",
+    "skipForNow": "Pomiń i otwórz panel",
+    "sameWifiHint": "Oba urządzenia muszą być w tej samej sieci Wi-Fi lub Hotspot.",
+    "troubleshooting": "Masz problem z połączeniem?"
+  },
+  "pairingQr": {
+    "title": "Paruj urządzenie",
+    "subtitle": "Zeskanuj aparatem telefonu lub otwórz adres w przeglądarce.",
+    "lanAddress": "Lokalny adres Wi-Fi",
+    "copyAddress": "Kopiuj adres",
+    "refreshTicket": "Odśwież link parowania",
+    "sameNetworkNote": "Bez chmury — transfery pozostają w sieci lokalnej.",
+    "onTheGoButton": "Brak Wi-Fi? Użyj Hotspotu lub USB"
+  },
+  "officeLock": {
+    "title": "Pokój zablokowany",
+    "subtitle": "Wpisz 4-cyfrowy kod PIN pokoju wyświetlony na komputerze hosta.",
+    "pinLabel": "PIN pokoju",
+    "pinPlaceholder": "Wpisz 4-cyfrowy PIN",
+    "unlockButton": "Odblokuj obszar roboczy",
+    "verifying": "Weryfikacja...",
+    "invalidPin": "Nieprawidłowy PIN pokoju. Sprawdź ekran hosta i spróbuj ponownie."
+  },
+  "officeSecurity": {
+    "title": "Bezpieczeństwo biura i biała lista",
+    "subtitle": "Chroń lokalny pokój kodem PIN i zatwierdzaniem urządzeń.",
+    "enablePin": "Wymagaj kodu PIN pokoju",
+    "enablePinDesc": "Urządzenia muszą wpisać 4-cyfrowy PIN przed dostępem do plików.",
+    "requireApproval": "Wymagaj zatwierdzania urządzeń",
+    "requireApprovalDesc": "Zatwierdzaj nowe urządzenia na hoście przed dołączeniem.",
+    "currentPin": "Aktywny PIN pokoju",
+    "regeneratePin": "Wygeneruj nowy PIN",
+    "approvedDevices": "Zatwierdzone urządzenia",
+    "revokeDevice": "Cofnij",
+    "saveSettings": "Zapisz ustawienia bezpieczeństwa"
+  },
+  "onTheGo": {
+    "title": "Łączność w podróży",
+    "subtitle": "Przesyłaj pliki wszędzie — nawet bez domowego czy biurowego Wi-Fi.",
+    "installTab": "Zainstaluj aplikację",
+    "hotspotTab": "Tryb Hotspot",
+    "usbTab": "Kabel USB",
+    "installPwa": "Zainstaluj AirBridge PWA",
+    "hotspotSteps": "Włącz Hotspot w telefonie, połącz komputer i zeskanuj kod QR.",
+    "usbSteps": "Podłącz telefon kablem USB i włącz tethering USB."
+  },
+  "diagnostics": {
+    "title": "Diagnostyka sieci",
+    "subtitle": "Sprawdź dostępność Wi-Fi, stan WebSocket oraz porty zapory.",
+    "runningChecks": "Trwa sprawdzanie...",
+    "rerunDiagnostics": "Uruchom ponownie",
+    "statusHealthy": "Sieć działa poprawnie",
+    "statusIssues": "Wykryto problemy z połączeniem",
+    "openOnTheGo": "Wypróbuj Hotspot / USB"
+  },
+  "extensionGate": {
+    "title": "Uruchom hosta AirBridge",
+    "subtitle": "Uruchom lokalną usługę AirBridge na tym komputerze, aby wysyłać pliki.",
+    "tabLocal": "Uruchom na tym komputerze",
+    "tabJoin": "Dołącz do hosta LAN",
+    "platformMac": "macOS",
+    "platformWindows": "Windows",
+    "platformLinux": "Linux",
+    "copySetupCommand": "Kopiuj polecenie instalacji dla {{platform}}",
+    "openLanHost": "Otwórz hosta LAN w nowej karcie",
+    "retryConnection": "Ponów połączenie z hostem"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "modal": {
+    "title": "Create Share Link",
+    "subtitle": "Generate a temporary local download link for {{name}}.",
+    "requirePin": "Require 4-digit PIN",
+    "regeneratePin": "Regenerate PIN",
+    "expiryLabel": "Link Expiration",
+    "maxDownloadsLabel": "Download Limit",
+    "unlimited": "Unlimited",
+    "createButton": "Create Share Link",
+    "creating": "Creating link...",
+    "copyLink": "Copy Share Link",
+    "linkReady": "Share link is ready"
+  },
+  "downloadPage": {
+    "loading": "Loading shared link...",
+    "pinPrompt": "This shared file is protected with a 4-digit PIN.",
+    "pinLabel": "4-digit share PIN",
+    "unlock": "Unlock",
+    "verifyingPin": "Verifying PIN",
+    "download": "Download",
+    "downloading": "Downloading...",
+    "expiredTitle": "Link Unavailable",
+    "expiredSubtitle": "This share link has expired, reached its download limit, or been revoked.",
+    "poweredBy": "Shared over local Wi-Fi with AirBridge"
+  },
+  "activeLinks": {
+    "title": "Active Share Links",
+    "emptyTitle": "No active share links",
+    "emptySubtitle": "Create a share link from any file in the Vault to share it on your LAN.",
+    "revoke": "Revoke",
+    "revoked": "Link revoked",
+    "downloadsUsed": "{{used}} / {{max}} downloads",
+    "downloadsUnlimited": "{{used}} downloads",
+    "pinProtected": "PIN protected"
+  }
+}
