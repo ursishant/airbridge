@@ -25,7 +25,7 @@
     "poweredBy": "Shared over local Wi-Fi with AirBridge"
   },
   "activeLinks": {
-    "title": "Active Share Links",
+    "title": "Active Links",
     "emptyTitle": "No active share links",
     "emptySubtitle": "Create a share link from any file in the Vault to share it on your LAN.",
     "revoke": "Revoke",

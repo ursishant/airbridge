@@ -64,8 +64,8 @@
     "waitingForApproval": "Waiting for host approval..."
   },
   "incomingReview": {
-    "title": "Incoming Transfer Request",
-    "fromSender": "From {{sender}}",
+    "title": "Incoming Transfer",
+    "fromSender": "from {{sender}}",
     "fileSummary_one": "{{count}} file ({{size}})",
     "fileSummary_other": "{{count}} files ({{size}})",
     "collisionWarning_one": "{{count}} file already exists in the destination folder.",
