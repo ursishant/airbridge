@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const { sanitizeFilenameSegment } = require('./filenameRules');
 
 // Reject symbolic links at every existing component beneath the configured root.
 // Missing components are allowed for uploads that create new directories/files.
@@ -377,24 +378,13 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
   return res;
 }
 
-const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-
 function sanitizeUploadSegments(relPath) {
   return relPath
     .split('/')
     .filter(Boolean)
     .map((seg) => {
       if (seg === '.' || seg === '..') return seg;
-      let cleanSeg = seg.replace(/[\u0000-\u001f\u007f]/g, '_').trim().replace(/[. ]+$/, '');
-      if (!cleanSeg || cleanSeg === '.' || cleanSeg === '..') return 'file';
-      // Prevent peers from planting hidden config/hook dotfiles (.env, .htaccess, .git, .ssh)
-      if (cleanSeg.startsWith('.')) {
-        cleanSeg = `_${cleanSeg}`;
-      }
-      if (WINDOWS_RESERVED_NAME_RE.test(cleanSeg)) {
-        cleanSeg = `_${cleanSeg}`;
-      }
-      return cleanSeg;
+      return sanitizeFilenameSegment(seg);
     })
     .join('/');
 }

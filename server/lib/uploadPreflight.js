@@ -11,13 +11,16 @@ const {
   hasHiddenPathSegment,
   canonicalizeVaultPathAsync,
 } = require('./uploadPaths');
+const {
+  ASCII_CONTROL_CHARS_RE,
+  validateFilenameSegment,
+} = require('../security/filenameRules');
 
 const DEFAULT_PENDING_TIMEOUT_MS = 60 * 1000; // 60 seconds
 const DEFAULT_APPROVED_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_MAX_SESSIONS = 100;
 const MAX_MANIFEST_FILES = 5000;
 const VALID_CONFLICT_ACTIONS = new Set(['keep_both', 'replace', 'skip']);
-const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {
   if (Number.isFinite(optionVal) && optionVal > 0) return Math.floor(optionVal);
@@ -75,7 +78,7 @@ function validatePreflightRename(originalRelPath, rawNewName) {
   if (trimmed.length > 512 || trimmed.includes('\0')) {
     return { ok: false, error: 'Invalid filename' };
   }
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (ASCII_CONTROL_CHARS_RE.test(trimmed)) {
     return { ok: false, error: 'Filename contains invalid control characters' };
   }
   if (trimmed.includes('\\')) {
@@ -89,26 +92,15 @@ function validatePreflightRename(originalRelPath, rawNewName) {
       return { ok: false, error: 'Invalid relative path in rename' };
     }
   } else {
-    if (trimmed === '.' || trimmed === '..' || trimmed.startsWith('.')) {
-      return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
-    }
-    if (trimmed.endsWith('.') || trimmed.endsWith(' ')) {
-      return { ok: false, error: 'Filename cannot end with a dot or space' };
-    }
     const parentDir = path.posix.dirname(originalRelPath);
     candidateRel = parentDir && parentDir !== '.' ? `${parentDir}/${trimmed}` : trimmed;
   }
 
   const segments = candidateRel.split('/');
   for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
-      return { ok: false, error: 'Hidden dot-prefixed segments are not allowed' };
-    }
-    if (seg.length > 255 || seg.endsWith('.') || seg.endsWith(' ')) {
-      return { ok: false, error: 'Invalid filename segment' };
-    }
-    if (WINDOWS_RESERVED_NAME_RE.test(seg)) {
-      return { ok: false, error: 'Filename is reserved by the operating system' };
+    const check = validateFilenameSegment(seg, { trim: false });
+    if (!check.ok) {
+      return check;
     }
   }
 
