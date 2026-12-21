@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useId, useRef, useCallback, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -60,7 +60,7 @@ import {
   type PairingAddressMode,
 } from '../utils/pairing';
 import { formatSecondsCompact } from '../utils/formatDuration';
-import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
+import { useTranslation, LOCALE_METADATA, getLocaleMetadata, type LanguagePreference } from '../i18n';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
 
 interface HeaderProps {
@@ -104,6 +104,10 @@ interface HeaderProps {
 
 const ISLAND_TAB_IDS = ['overview', 'room', 'customize'] as const;
 type IslandTabId = (typeof ISLAND_TAB_IDS)[number];
+const LANGUAGE_OPTIONS: readonly LanguagePreference[] = [
+  'auto',
+  ...LOCALE_METADATA.map((item) => item.code),
+];
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
@@ -160,6 +164,65 @@ export const Header: React.FC<HeaderProps> = ({
   const idPrefix = useId();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
+  const brandToggleRef = useRef<HTMLButtonElement | null>(null);
+  const chevronToggleRef = useRef<HTMLButtonElement | null>(null);
+  const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const languageRadioRefs = useRef<Map<LanguagePreference, HTMLButtonElement>>(new Map());
+
+  const activeLanguageOption: LanguagePreference = LANGUAGE_OPTIONS.includes(uiPrefs.language)
+    ? uiPrefs.language
+    : 'auto';
+
+  const setLanguageRadioRef = useCallback(
+    (code: LanguagePreference) => (el: HTMLButtonElement | null) => {
+      if (el) {
+        languageRadioRefs.current.set(code, el);
+      } else {
+        languageRadioRefs.current.delete(code);
+      }
+    },
+    []
+  );
+
+  const handleLanguageRadioKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>, currentCode: LanguagePreference) => {
+      const currentIndex = LANGUAGE_OPTIONS.indexOf(currentCode);
+      if (currentIndex === -1) return;
+
+      const isRtl = dir === 'rtl';
+      let nextIndex: number | null = null;
+      if (e.key === 'ArrowDown') {
+        nextIndex = (currentIndex + 1) % LANGUAGE_OPTIONS.length;
+      } else if (e.key === 'ArrowUp') {
+        nextIndex = (currentIndex - 1 + LANGUAGE_OPTIONS.length) % LANGUAGE_OPTIONS.length;
+      } else if (e.key === 'ArrowRight') {
+        nextIndex =
+          (currentIndex + (isRtl ? -1 : 1) + LANGUAGE_OPTIONS.length) % LANGUAGE_OPTIONS.length;
+      } else if (e.key === 'ArrowLeft') {
+        nextIndex =
+          (currentIndex + (isRtl ? 1 : -1) + LANGUAGE_OPTIONS.length) % LANGUAGE_OPTIONS.length;
+      } else if (e.key === 'Home') {
+        nextIndex = 0;
+      } else if (e.key === 'End') {
+        nextIndex = LANGUAGE_OPTIONS.length - 1;
+      }
+
+      if (nextIndex !== null) {
+        e.preventDefault();
+        const nextCode = LANGUAGE_OPTIONS[nextIndex];
+        onUpdateUiPrefs({ language: nextCode });
+        languageRadioRefs.current.get(nextCode)?.focus();
+      }
+    },
+    [dir, onUpdateUiPrefs]
+  );
+
+  const handleToggleIsland = (triggerEl: HTMLButtonElement | null) => {
+    if (!isExpanded && triggerEl) {
+      lastTriggerRef.current = triggerEl;
+    }
+    setIsExpanded((p) => !p);
+  };
   const islandTabs: readonly { id: IslandTabId; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: t('header.tab.overview'), icon: <Users className="w-3 h-3 shrink-0" /> },
     { id: 'room', label: t('header.tab.room'), icon: <Sliders className="w-3 h-3 shrink-0" /> },
@@ -240,8 +303,13 @@ export const Header: React.FC<HeaderProps> = ({
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         setIsExpanded(false);
         setIsEditingName(false);
+        const trigger = lastTriggerRef.current?.isConnected
+          ? lastTriggerRef.current
+          : chevronToggleRef.current;
+        trigger?.focus({ preventScroll: true });
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -413,8 +481,9 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
             {/* Left: Brand / Room Identity + Live Occupancy Pill */}
             <button
+              ref={brandToggleRef}
               type="button"
-              onClick={() => setIsExpanded((p) => !p)}
+              onClick={() => handleToggleIsland(brandToggleRef.current)}
               aria-expanded={isExpanded}
               aria-controls={islandPanelId}
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
@@ -551,8 +620,9 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               <button
+                ref={chevronToggleRef}
                 type="button"
-                onClick={() => setIsExpanded((p) => !p)}
+                onClick={() => handleToggleIsland(chevronToggleRef.current)}
                 aria-expanded={isExpanded}
                 aria-controls={islandPanelId}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
@@ -1417,10 +1487,13 @@ export const Header: React.FC<HeaderProps> = ({
                           className="flex flex-wrap items-center gap-1.5"
                         >
                           <button
+                            ref={setLanguageRadioRef('auto')}
                             type="button"
                             role="radio"
                             aria-checked={uiPrefs.language === 'auto'}
+                            tabIndex={activeLanguageOption === 'auto' ? 0 : -1}
                             onClick={() => onUpdateUiPrefs({ language: 'auto' })}
+                            onKeyDown={(e) => handleLanguageRadioKeyDown(e, 'auto')}
                             className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                               uiPrefs.language === 'auto'
                                 ? `${islandPillActive} border-transparent font-semibold`
@@ -1430,16 +1503,19 @@ export const Header: React.FC<HeaderProps> = ({
                             {t('header.languageAuto')}
                           </button>
                           {LOCALE_METADATA.map((item) => {
-                            const active = uiPrefs.language === item.code;
+                            const active = activeLanguageOption === item.code;
                             return (
                               <button
                                 key={item.code}
+                                ref={setLanguageRadioRef(item.code)}
                                 type="button"
                                 role="radio"
-                                aria-checked={active}
+                                aria-checked={uiPrefs.language === item.code}
+                                tabIndex={active ? 0 : -1}
                                 lang={item.code}
                                 dir={item.dir}
                                 onClick={() => onUpdateUiPrefs({ language: item.code })}
+                                onKeyDown={(e) => handleLanguageRadioKeyDown(e, item.code)}
                                 className={`apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                                   active
                                     ? `${islandPillActive} border-transparent font-semibold`
