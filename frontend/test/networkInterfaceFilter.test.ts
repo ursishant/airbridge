@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { translate } from '../src/i18n/locale.ts';
+import { loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import type { TranslationKey, TranslationParams } from '../src/i18n/types.ts';
 import {
   evaluateAdapterPreview,
@@ -90,7 +90,12 @@ describe('networkInterfaceFilter', () => {
     assert.match(msg, /HTTPS disabled/);
   });
 
-  it('supports localized validation errors and restart summaries via translator callback', () => {
+  it('supports localized validation errors and restart summaries via translator callback', async () => {
+    await Promise.all([
+      loadLocaleCatalog('ar'),
+      loadLocaleCatalog('de'),
+      loadLocaleCatalog('ja'),
+    ]);
     const arT = (key: TranslationKey, params?: TranslationParams) => translate('ar', key, params);
     const deT = (key: TranslationKey, params?: TranslationParams) => translate('de', key, params);
     const jaT = (key: TranslationKey, params?: TranslationParams) => translate('ja', key, params);

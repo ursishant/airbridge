@@ -13,13 +13,14 @@ export {
   getLocaleDirection,
   getLocaleMetadata,
   interpolate,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   translate,
   formatNumber,
   selectPlural,
   formatDurationLocalized,
   translatePreflightError,
 } from './locale.ts';
-export { CATALOGS } from './catalogs.ts';
 export type {
   SupportedLocale,
   LanguagePreference,

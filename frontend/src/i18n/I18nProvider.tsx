@@ -8,12 +8,15 @@ import {
   formatDurationLocalized,
   formatNumber as formatNumberForLocale,
   getBrowserLanguages,
+  getCachedCatalog,
   getLocaleDirection,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   normalizeLanguagePreference,
   resolveLocale,
   selectPlural as selectPluralForLocale,
-  translate,
-  translatePreflightError as translatePreflightErrorForLocale,
+  translateFromCatalog,
+  translatePreflightErrorFromCatalog,
 } from './locale.ts';
 import { I18nContext, type I18nContextValue } from './useTranslation.ts';
 import type {
@@ -21,6 +24,7 @@ import type {
   PluralForms,
   SupportedLocale,
   TextDirection,
+  TranslationCatalog,
   TranslationKey,
   TranslationParams,
 } from './types.ts';
@@ -47,6 +51,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     readSavedLanguagePreference
   );
   const [browserLanguages, setBrowserLanguages] = useState<readonly string[]>(getBrowserLanguages);
+  const [loadedCatalogs, setLoadedCatalogs] = useState<
+    Partial<Record<SupportedLocale, TranslationCatalog>>
+  >({});
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -77,6 +84,23 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     applyDocumentLocale(locale, dir);
   }, [locale, dir]);
 
+  useEffect(() => {
+    if (isLocaleCatalogLoaded(locale)) return;
+    let cancelled = false;
+    void loadLocaleCatalog(locale).then((loaded) => {
+      if (!cancelled && isLocaleCatalogLoaded(locale)) {
+        setLoadedCatalogs((prev) =>
+          prev[locale] === loaded ? prev : { ...prev, [locale]: loaded }
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [locale]);
+
+  const activeCatalog = loadedCatalogs[locale] ?? getCachedCatalog(locale);
+
   const setLanguagePreference = useCallback((next: LanguagePreference) => {
     const normalized = normalizeLanguagePreference(next);
     setLanguagePreferenceState(normalized);
@@ -91,8 +115,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const t = useCallback(
-    (key: TranslationKey, params?: TranslationParams) => translate(locale, key, params),
-    [locale]
+    (key: TranslationKey, params?: TranslationParams) =>
+      translateFromCatalog(activeCatalog, key, params),
+    [activeCatalog]
   );
 
   const formatNumber = useCallback(
@@ -113,8 +138,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const translatePreflightError = useCallback(
     (errorCode?: string | null, fallbackMessage?: string | null) =>
-      translatePreflightErrorForLocale(locale, errorCode, fallbackMessage),
-    [locale]
+      translatePreflightErrorFromCatalog(activeCatalog, errorCode, fallbackMessage),
+    [activeCatalog]
   );
 
   const value = useMemo<I18nContextValue>(

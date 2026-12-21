@@ -1,13 +1,59 @@
-import { CATALOGS } from './catalogs.ts';
+import { EN_CATALOG, LOCALE_LOADERS } from './catalogs.ts';
 import type {
   LanguagePreference,
   LocaleMetadata,
   PluralForms,
   SupportedLocale,
   TextDirection,
+  TranslationCatalog,
   TranslationKey,
   TranslationParams,
 } from './types.ts';
+
+const catalogCache: Partial<Record<SupportedLocale, TranslationCatalog>> = {
+  en: EN_CATALOG,
+};
+
+const pendingCatalogLoads = new Map<SupportedLocale, Promise<TranslationCatalog>>();
+
+export function isLocaleCatalogLoaded(locale: SupportedLocale): boolean {
+  return Boolean(catalogCache[locale]);
+}
+
+export function getCachedCatalog(locale: SupportedLocale): TranslationCatalog {
+  return catalogCache[locale] ?? EN_CATALOG;
+}
+
+export function loadLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
+  const cached = catalogCache[locale];
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+
+  const inFlight = pendingCatalogLoads.get(locale);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  if (locale === 'en') {
+    return Promise.resolve(EN_CATALOG);
+  }
+
+  const loader = LOCALE_LOADERS[locale];
+  const promise = loader()
+    .then((mod) => {
+      const catalog = mod.default;
+      catalogCache[locale] = catalog;
+      return catalog;
+    })
+    .catch(() => EN_CATALOG)
+    .finally(() => {
+      pendingCatalogLoads.delete(locale);
+    });
+
+  pendingCatalogLoads.set(locale, promise);
+  return promise;
+}
 
 export const SUPPORTED_LOCALES: readonly SupportedLocale[] = [
   'en',
@@ -137,14 +183,21 @@ export function interpolate(template: string, params?: TranslationParams): strin
   });
 }
 
+export function translateFromCatalog(
+  catalog: TranslationCatalog,
+  key: TranslationKey,
+  params?: TranslationParams
+): string {
+  const raw = catalog[key] ?? EN_CATALOG[key] ?? key;
+  return interpolate(raw, params);
+}
+
 export function translate(
   locale: SupportedLocale,
   key: TranslationKey,
   params?: TranslationParams
 ): string {
-  const catalog = CATALOGS[locale] ?? CATALOGS.en;
-  const raw = catalog[key] ?? CATALOGS.en[key] ?? key;
-  return interpolate(raw, params);
+  return translateFromCatalog(getCachedCatalog(locale), key, params);
 }
 
 export function formatNumber(
@@ -247,16 +300,28 @@ const PREFLIGHT_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
   PREFLIGHT_HOST_ONLY_DECISION: 'preflight.error.PREFLIGHT_HOST_ONLY_DECISION',
 };
 
+export function translatePreflightErrorFromCatalog(
+  catalog: TranslationCatalog,
+  errorCode?: string | null,
+  fallbackMessage?: string | null
+): string {
+  if (errorCode && errorCode in PREFLIGHT_ERROR_KEY_MAP) {
+    return translateFromCatalog(catalog, PREFLIGHT_ERROR_KEY_MAP[errorCode]);
+  }
+  if (fallbackMessage && fallbackMessage.trim()) {
+    return fallbackMessage;
+  }
+  return translateFromCatalog(catalog, 'preflight.error.UNKNOWN');
+}
+
 export function translatePreflightError(
   locale: SupportedLocale,
   errorCode?: string | null,
   fallbackMessage?: string | null
 ): string {
-  if (errorCode && errorCode in PREFLIGHT_ERROR_KEY_MAP) {
-    return translate(locale, PREFLIGHT_ERROR_KEY_MAP[errorCode]);
-  }
-  if (fallbackMessage && fallbackMessage.trim()) {
-    return fallbackMessage;
-  }
-  return translate(locale, 'preflight.error.UNKNOWN');
+  return translatePreflightErrorFromCatalog(
+    getCachedCatalog(locale),
+    errorCode,
+    fallbackMessage
+  );
 }

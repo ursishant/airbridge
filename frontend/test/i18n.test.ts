@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CATALOGS } from '../src/i18n/catalogs.ts';
 import {
   SUPPORTED_LOCALES,
   LOCALE_METADATA,
   getLocaleDirection,
   interpolate,
+  isLocaleCatalogLoaded,
+  loadLocaleCatalog,
   matchBrowserLocale,
   matchLocaleTag,
   normalizeLanguagePreference,
@@ -19,7 +20,7 @@ import {
   formatDurationLocalized,
   translatePreflightError,
 } from '../src/i18n/locale.ts';
-import type { TranslationKey } from '../src/i18n/types.ts';
+import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
   it('ships all 8 core locales with matching metadata', () => {
@@ -64,15 +65,73 @@ describe('i18n core locale resolution & typed catalogs', () => {
     }
   });
 
-  it('ensures every locale catalog has all English keys, non-empty strings, and matching placeholders', () => {
-    const enKeys = Object.keys(CATALOGS.en) as TranslationKey[];
+  it('keeps English eager, falls back before load, and deduplicates concurrent locale loads', async () => {
+    assert.equal(isLocaleCatalogLoaded('en'), true);
+    assert.equal(translate('en', 'header.language'), 'Language');
+
+    // Before 'hi' is loaded, synchronous translate falls back cleanly to English
+    assert.equal(isLocaleCatalogLoaded('hi'), false);
+    assert.equal(translate('hi', 'header.language'), 'Language');
+
+    // Concurrent calls for the same locale share the same in-flight promise
+    const first = loadLocaleCatalog('hi');
+    const second = loadLocaleCatalog('hi');
+    assert.strictEqual(first, second);
+
+    const hiCatalog = await first;
+    assert.equal(isLocaleCatalogLoaded('hi'), true);
+    assert.equal(translate('hi', 'header.language'), hiCatalog['header.language']);
+  });
+
+  it('does not statically import non-English locale JSON files in catalogs.ts or locale.ts', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const i18nDir = path.resolve(testDir, '../src/i18n');
+
+    const catalogsSrc = fs.readFileSync(path.join(i18nDir, 'catalogs.ts'), 'utf8');
+    const localeSrc = fs.readFileSync(path.join(i18nDir, 'locale.ts'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(i18nDir, 'index.ts'), 'utf8');
+
+    const nonEnglishLocales = SUPPORTED_LOCALES.filter((l) => l !== 'en');
+    for (const locale of nonEnglishLocales) {
+      const staticImportPattern = new RegExp(
+        `^\\s*import\\s+(?!type\\b)[^\\n]*['"]\\./locales/${locale}\\.json['"]`,
+        'm'
+      );
+      assert.doesNotMatch(
+        catalogsSrc,
+        staticImportPattern,
+        `catalogs.ts must not statically import ${locale}.json`
+      );
+      assert.doesNotMatch(
+        localeSrc,
+        staticImportPattern,
+        `locale.ts must not statically import ${locale}.json`
+      );
+    }
+
+    assert.doesNotMatch(
+      indexSrc,
+      /\bCATALOGS\b/,
+      'i18n/index.ts must not re-export eager CATALOGS'
+    );
+  });
+
+  it('ensures every locale catalog has all English keys, non-empty strings, and matching placeholders', async () => {
+    const entries = await Promise.all(
+      SUPPORTED_LOCALES.map(async (locale): Promise<[SupportedLocale, TranslationCatalog]> => [
+        locale,
+        await loadLocaleCatalog(locale),
+      ])
+    );
+    const catalogs = Object.fromEntries(entries) as Record<SupportedLocale, TranslationCatalog>;
+    const enKeys = Object.keys(catalogs.en) as TranslationKey[];
     assert.ok(enKeys.length > 100);
 
     const extractTokens = (str: string) =>
       [...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
 
     for (const locale of SUPPORTED_LOCALES) {
-      const catalog = CATALOGS[locale];
+      const catalog = catalogs[locale];
       const localeKeys = Object.keys(catalog);
       assert.equal(
         localeKeys.length,
@@ -86,14 +145,19 @@ describe('i18n core locale resolution & typed catalogs', () => {
         assert.ok(val.trim().length > 0, `${locale}.${key} must be non-empty`);
         assert.deepEqual(
           extractTokens(val),
-          extractTokens(CATALOGS.en[key]),
+          extractTokens(catalogs.en[key]),
           `Placeholder mismatch for ${locale}.${key}`
         );
       }
     }
   });
 
-  it('interpolates parameters and formats numbers, durations, and plurals via Intl', () => {
+  it('interpolates parameters and formats numbers, durations, and plurals via Intl', async () => {
+    await Promise.all([
+      loadLocaleCatalog('es'),
+      loadLocaleCatalog('ar'),
+      loadLocaleCatalog('ja'),
+    ]);
     assert.equal(interpolate('Hello {name}, {count} files', { name: 'Ana', count: 3 }), 'Hello Ana, 3 files');
     assert.equal(translate('es', 'header.language'), 'Idioma');
     assert.equal(translate('ar', 'header.language'), 'اللغة');
@@ -105,14 +169,19 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.equal(selectPlural('en', 3, { one: '{count} file', other: '{count} files' }), '3 files');
   });
 
-  it('maps server preflight error codes to localized messages', () => {
+  it('maps server preflight error codes to localized messages', async () => {
+    const [esCatalog, arCatalog] = await Promise.all([
+      loadLocaleCatalog('es'),
+      loadLocaleCatalog('ar'),
+      loadLocaleCatalog('ja'),
+    ]);
     assert.equal(
       translatePreflightError('es', 'PREFLIGHT_RENAME_EMPTY'),
-      CATALOGS.es['preflight.error.PREFLIGHT_RENAME_EMPTY']
+      esCatalog['preflight.error.PREFLIGHT_RENAME_EMPTY']
     );
     assert.equal(
       translatePreflightError('ar', 'PREFLIGHT_TRANSFER_DECLINED'),
-      CATALOGS.ar['preflight.error.PREFLIGHT_TRANSFER_DECLINED']
+      arCatalog['preflight.error.PREFLIGHT_TRANSFER_DECLINED']
     );
     assert.equal(
       translatePreflightError('ja', 'UNKNOWN_CODE', 'Custom fallback'),
@@ -120,9 +189,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
     );
   });
 
-  it('provides distinct semantic keys for previously miswired labels across all locales', () => {
+  it('provides distinct semantic keys for previously miswired labels across all locales', async () => {
     for (const locale of SUPPORTED_LOCALES) {
-      const catalog = CATALOGS[locale];
+      const catalog = await loadLocaleCatalog(locale);
       assert.notEqual(
         catalog['officeSecurity.noAuditEvents'],
         catalog['officeSecurity.noApprovedDevices'],
