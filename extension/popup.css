@@ -91,6 +91,15 @@ body {
 }
 .power-switch.is-on .switch-thumb { transform: translateX(24px); }
 
+.last-shared {
+  margin: 10px 2px 0;
+  color: #a0a0aa;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.last-shared[hidden] { display: none; }
+.last-shared.is-error { color: #f5b942; }
+
 .secondary { width: 100%; min-height: 38px; margin-top: 8px; border: 0; border-radius: 11px; color: #dedee4; background: transparent; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .secondary:hover { background: #202024; }
 .secondary[hidden] { display: none; }
