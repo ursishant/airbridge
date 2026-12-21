@@ -1120,18 +1120,22 @@ async function testFileTransferSaveFolderError(browser, baseUrl) {
     const folderInput = page.locator('#vault-folder-path-input');
     await folderInput.waitFor({ state: 'visible' });
 
-    // Initial state: valid and no aria-describedby
+    // Initial state: valid, no aria-describedby, and persistent empty live region mounted
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'false');
     assert.equal(await folderInput.getAttribute('aria-describedby'), null);
-    assert.equal(await page.locator('#vault-folder-error').count(), 0);
+    const errorSelector = '#vault-folder-error[role="alert"][aria-live="assertive"][aria-atomic="true"][data-testid="vault-folder-error"]';
+    const errorEl = page.locator(errorSelector);
+    assert.equal(await errorEl.count(), 1);
+    assert.equal(((await errorEl.textContent()) || '').trim(), '');
+    assert.ok(((await errorEl.getAttribute('class')) || '').includes('sr-only'));
 
     // Submit an invalid directory path
     await folderInput.fill('/tmp/invalid-vault-dir');
     await page.getByRole('button', { name: 'Save Folder' }).click();
 
-    const errorEl = page.locator('#vault-folder-error[role="alert"][data-testid="vault-folder-error"]');
-    await errorEl.waitFor({ state: 'visible' });
+    await waitForStatusText(page, errorSelector, 'Directory does not exist or is not writable');
     assert.equal((await errorEl.textContent())?.trim(), 'Directory does not exist or is not writable');
+    assert.ok(!((await errorEl.getAttribute('class')) || '').includes('sr-only'));
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'true');
     assert.equal(await folderInput.getAttribute('aria-describedby'), 'vault-folder-error');
     await maybeScreenshot(page, 'a11y-file-transfer-folder-error.png');
@@ -1139,7 +1143,11 @@ async function testFileTransferSaveFolderError(browser, baseUrl) {
 
     // Editing the input clears the error, resets aria-invalid="false", and removes aria-describedby
     await folderInput.fill('/tmp/airbridge-vault-next');
-    await page.waitForFunction(() => !document.querySelector('#vault-folder-error'));
+    await page.waitForFunction(() => {
+      const el = document.querySelector('#vault-folder-error');
+      return Boolean(el) && (el.textContent || '').trim() === '' && el.classList.contains('sr-only');
+    });
+    assert.equal(await errorEl.count(), 1);
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'false');
     assert.equal(await folderInput.getAttribute('aria-describedby'), null);
     await runAxeAudit(page, 'FileTransfer (save-folder error cleared)');

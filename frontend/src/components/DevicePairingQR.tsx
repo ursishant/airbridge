@@ -19,6 +19,7 @@ import {
   M3CheckIcon 
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   TICKET_EXPIRING_THRESHOLD_SECONDS,
@@ -279,13 +280,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   : 'bg-white border-[#E2E8F0]'
               }`}
             >
-              {shouldFetchTicket && !hasValidTicket ? (
-                ticketError ? (
-                  <div
-                    role="alert"
-                    data-testid="pairing-qr-error"
-                    className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
-                  >
+              <LiveStatusRegion
+                politeness="assertive"
+                active={Boolean(shouldFetchTicket && !hasValidTicket && ticketError)}
+                data-testid="pairing-qr-error"
+              >
+                {shouldFetchTicket && !hasValidTicket && ticketError && (
+                  <div className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3">
                     <AlertCircle className="w-6 h-6 text-ab-statusDanger shrink-0" aria-hidden="true" />
                     <p className="text-xs font-medium text-ab-statusDanger leading-snug">
                       {t('pairing.ticketError')}
@@ -299,17 +300,21 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       <span>{t('pairing.ticketRetry')}</span>
                     </button>
                   </div>
-                ) : (
-                  <div
-                    role="status"
-                    data-testid="pairing-qr-loading"
-                    className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3"
-                  >
+                )}
+              </LiveStatusRegion>
+              <LiveStatusRegion
+                politeness="polite"
+                active={Boolean(shouldFetchTicket && !hasValidTicket && !ticketError)}
+                data-testid="pairing-qr-loading"
+              >
+                {shouldFetchTicket && !hasValidTicket && !ticketError && (
+                  <div className="w-[180px] h-[180px] flex flex-col items-center justify-center text-center gap-2.5 px-3">
                     <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
                     <span className="text-xs text-ab-textSecondary">{t('pairing.ticketLoading')}</span>
                   </div>
-                )
-              ) : (
+                )}
+              </LiveStatusRegion>
+              {!(shouldFetchTicket && !hasValidTicket) && (
                 <QRCodeSVG
                   value={currentUrl}
                   size={180}

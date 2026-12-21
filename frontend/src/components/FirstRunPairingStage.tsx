@@ -15,6 +15,7 @@ import {
   type PairingAddressMode,
 } from '../utils/pairing';
 import { useTranslation } from '../i18n';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 interface FirstRunPairingStageProps {
   serverInfo: ServerInfo | null;
@@ -104,13 +105,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 : 'bg-white border-[#E2E8F0]'
             }`}
           >
-            {shouldFetchTicket && !hasValidTicket ? (
-              ticketError ? (
-                <div
-                  role="alert"
-                  data-testid="first-run-qr-error"
-                  className="w-[160px] h-[160px] flex flex-col items-center justify-center text-center gap-2 px-2"
-                >
+            <LiveStatusRegion
+              politeness="assertive"
+              active={Boolean(shouldFetchTicket && !hasValidTicket && ticketError)}
+              data-testid="first-run-qr-error"
+            >
+              {shouldFetchTicket && !hasValidTicket && ticketError && (
+                <div className="w-[160px] h-[160px] flex flex-col items-center justify-center text-center gap-2 px-2">
                   <AlertCircle className="w-5 h-5 text-ab-statusDanger shrink-0" aria-hidden="true" />
                   <p className="text-[11px] font-medium text-ab-statusDanger leading-snug">
                     {t('pairing.ticketError')}
@@ -124,17 +125,21 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     <span>{t('pairing.ticketRetry')}</span>
                   </button>
                 </div>
-              ) : (
-                <div
-                  role="status"
-                  data-testid="first-run-qr-loading"
-                  className="w-[160px] h-[160px] flex flex-col items-center justify-center text-center gap-2 px-2"
-                >
+              )}
+            </LiveStatusRegion>
+            <LiveStatusRegion
+              politeness="polite"
+              active={Boolean(shouldFetchTicket && !hasValidTicket && !ticketError)}
+              data-testid="first-run-qr-loading"
+            >
+              {shouldFetchTicket && !hasValidTicket && !ticketError && (
+                <div className="w-[160px] h-[160px] flex flex-col items-center justify-center text-center gap-2 px-2">
                   <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
                   <span className="text-[11px] text-ab-textSecondary">{t('pairing.ticketLoading')}</span>
                 </div>
-              )
-            ) : (
+              )}
+            </LiveStatusRegion>
+            {!(shouldFetchTicket && !hasValidTicket) && (
               <QRCodeSVG
                 value={currentUrl || 'http://localhost:5050'}
                 size={160}

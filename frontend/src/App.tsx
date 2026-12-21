@@ -22,13 +22,25 @@ export const App: React.FC = () => {
   const shareToken = getScopedShareTokenFromLocation();
   if (shareToken) {
     return (
-      <Suspense fallback={null}>
+      <Suspense
+        fallback={
+          <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+            Loading shared file...
+          </div>
+        }
+      >
         <ShareDownloadPage token={shareToken} />
       </Suspense>
     );
   }
   return (
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={
+        <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+          Loading AirBridge...
+        </div>
+      }
+    >
       <RoomDashboardApp />
     </Suspense>
   );

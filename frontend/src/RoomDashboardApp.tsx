@@ -1279,7 +1279,13 @@ const RoomDashboardContent: React.FC = () => {
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+                    Loading device pairing...
+                  </div>
+                }
+              >
                 <FirstRunPairingStage
                   serverInfo={serverInfo}
                   officeSecurityEnabled={officeSecurityEnabled}
@@ -1457,7 +1463,13 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+                  Loading clipboard...
+                </div>
+              }
+            >
               <UniversalClipboard
                 items={clipboardItems}
                 onSendClipboard={sendClipboard}
@@ -1482,7 +1494,13 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+                  Loading chat...
+                </div>
+              }
+            >
               <PeerChat
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
@@ -1512,7 +1530,13 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+                  Loading device tools...
+                </div>
+              }
+            >
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
@@ -1601,7 +1625,13 @@ const RoomDashboardContent: React.FC = () => {
       />
 
       {/* Modals */}
-      <Suspense fallback={null}>
+      <Suspense
+        fallback={
+          <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+            Loading dialog...
+          </div>
+        }
+      >
         {isQrOpen && (
           <DevicePairingQR
             isOpen={isQrOpen}

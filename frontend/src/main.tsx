@@ -12,7 +12,13 @@ const ExtensionHostGate = lazy(() =>
 
 const dashboard = window.location.protocol === 'chrome-extension:'
   ? (
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={
+        <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+          Loading extension host...
+        </div>
+      }
+    >
       <ExtensionHostGate><App /></ExtensionHostGate>
     </Suspense>
   )

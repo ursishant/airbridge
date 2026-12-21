@@ -42,6 +42,7 @@ import {
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { getHostLabel } from '../utils/deviceOs';
 import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
 
@@ -950,12 +951,15 @@ export const Header: React.FC<HeaderProps> = ({
                               className="overflow-hidden"
                             >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
-                                {shouldFetchIslandTicket && !hasValidIslandTicket ? (
-                                  islandTicketError ? (
+                                <LiveStatusRegion
+                                  politeness="assertive"
+                                  active={Boolean(shouldFetchIslandTicket && !hasValidIslandTicket && islandTicketError)}
+                                  data-testid="quick-qr-error"
+                                  className="shrink-0"
+                                >
+                                  {shouldFetchIslandTicket && !hasValidIslandTicket && islandTicketError && (
                                     <div
-                                      role="alert"
-                                      data-testid="quick-qr-error"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
+                                      className={`w-[110px] h-[110px] rounded-xl border flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
                                     >
                                       <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
                                       <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
@@ -970,25 +974,36 @@ export const Header: React.FC<HeaderProps> = ({
                                         <span>{t('pairing.ticketRetry')}</span>
                                       </button>
                                     </div>
-                                  ) : (
+                                  )}
+                                </LiveStatusRegion>
+                                <LiveStatusRegion
+                                  politeness="polite"
+                                  active={Boolean(shouldFetchIslandTicket && !hasValidIslandTicket && !islandTicketError)}
+                                  data-testid="quick-qr-loading"
+                                  className="shrink-0"
+                                >
+                                  {shouldFetchIslandTicket && !hasValidIslandTicket && !islandTicketError && (
                                     <div
-                                      role="status"
-                                      data-testid="quick-qr-loading"
-                                      className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
+                                      className={`w-[110px] h-[110px] rounded-xl border flex flex-col items-center justify-center text-center gap-1.5 p-2 ${islandSoftBg} ${islandBorder}`}
                                     >
                                       <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
                                       <span className={`text-[10px] leading-tight ${islandMuted}`}>
                                         {t('pairing.ticketRefreshing')}
                                       </span>
                                     </div>
-                                  )
-                                ) : (
+                                  )}
+                                </LiveStatusRegion>
+                                {!(shouldFetchIslandTicket && !hasValidIslandTicket) && (
                                   <Suspense
                                     fallback={
                                       <div
+                                        role="status"
+                                        aria-live="polite"
+                                        aria-busy="true"
                                         className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
-                                        aria-hidden="true"
-                                      />
+                                      >
+                                        <span className="sr-only">Loading QR code...</span>
+                                      </div>
                                     }
                                   >
                                     <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />

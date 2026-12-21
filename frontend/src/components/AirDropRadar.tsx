@@ -205,7 +205,13 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }}
       >
         {hasStagedItems ? (
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+                Loading staged files...
+              </div>
+            }
+          >
             <StagingQueueCard
               items={stagedItems}
               recipientSummary={recipientSummary}

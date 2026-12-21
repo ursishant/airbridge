@@ -34,6 +34,7 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { PassphraseInput } from './PassphraseInput';
@@ -1073,7 +1074,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Folder Browser (extracted self-contained component) */}
       {activeOpenedFolder ? (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+              Loading folder browser...
+            </div>
+          }
+        >
           <FolderBrowser
             key={activeOpenedFolder.name}
             folder={activeOpenedFolder}
@@ -1691,7 +1698,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {previewFile && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+              Loading file preview...
+            </div>
+          }
+        >
           <FilePreviewModal
             file={previewFile}
             files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
@@ -1704,7 +1717,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {shareModalConfig && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+              Loading share dialog...
+            </div>
+          }
+        >
           <ShareLinkModal
             config={shareModalConfig}
             onClose={() => {
@@ -1718,7 +1737,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </Suspense>
       )}
 
-      <Suspense fallback={null}>
+      <Suspense
+        fallback={
+          <div role="status" aria-live="polite" aria-busy="true" className="sr-only">
+            Loading active links...
+          </div>
+        }
+      >
         <ActiveLinksDrawer
           isOpen={isActiveLinksOpen}
           onClose={() => setIsActiveLinksOpen(false)}
@@ -1858,8 +1883,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 disabled={isDecrypting}
               />
 
+              <LiveStatusRegion politeness="polite" visuallyHidden active={isDecrypting}>
+                {decryptStage === 'decrypting'
+                  ? 'Decrypting file...'
+                  : decryptStage === 'downloading'
+                    ? 'Downloading encrypted file...'
+                    : null}
+              </LiveStatusRegion>
+
               {isDecrypting && (
-                <div className="space-y-1.5" role="status" aria-live="polite">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                     <span>
                       {decryptStage === 'decrypting'
@@ -1876,7 +1909,26 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
+                  <div
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={
+                      decryptStage === 'decrypting'
+                        ? 100
+                        : Math.round(Math.min(100, Math.max(0, decryptProgress?.percent ?? 0)))
+                    }
+                    aria-valuetext={
+                      decryptStage === 'decrypting'
+                        ? 'Decrypting file...'
+                        : decryptProgress && decryptProgress.percent !== null
+                          ? `Downloading ${Math.round(Math.min(100, Math.max(0, decryptProgress.percent)))}%`
+                          : 'Downloading...'
+                    }
+                    aria-label={decryptTarget?.name ? `Decrypting ${decryptTarget.name}` : 'File decryption progress'}
+                    className="w-full h-1.5 rounded-full overflow-hidden"
+                    style={{ background: 'var(--surface-alt)' }}
+                  >
                     <div
                       className="h-full rounded-full transition-all duration-200"
                       style={{
@@ -1888,11 +1940,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 </div>
               )}
 
-              {decryptError && (
-                <p role="alert" className="text-xs font-medium" style={{ color: 'var(--status-danger-text)' }}>
-                  {decryptError}
-                </p>
-              )}
+              <LiveStatusRegion politeness="assertive" active={Boolean(decryptError)}>
+                {decryptError && (
+                  <p className="text-xs font-medium" style={{ color: 'var(--status-danger-text)' }}>
+                    {decryptError}
+                  </p>
+                )}
+              </LiveStatusRegion>
 
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -1988,16 +2042,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               />
             </div>
 
-            {folderError && (
-              <p
-                id="vault-folder-error"
-                role="alert"
-                data-testid="vault-folder-error"
-                className="text-xs text-ab-statusDanger font-medium"
-              >
-                {folderError}
-              </p>
-            )}
+            <LiveStatusRegion
+              id="vault-folder-error"
+              politeness="assertive"
+              active={Boolean(folderError)}
+              data-testid="vault-folder-error"
+            >
+              {folderError && (
+                <p className="text-xs text-ab-statusDanger font-medium">
+                  {folderError}
+                </p>
+              )}
+            </LiveStatusRegion>
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
