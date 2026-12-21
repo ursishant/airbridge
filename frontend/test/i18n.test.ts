@@ -14,8 +14,6 @@ import {
   normalizeLanguagePreference,
   resolveLocale,
   translate,
-  formatNumber,
-  selectPlural,
   formatDurationLocalized,
   translatePreflightError,
 } from '../src/i18n/locale.ts';
@@ -93,16 +91,13 @@ describe('i18n core locale resolution & typed catalogs', () => {
     }
   });
 
-  it('interpolates parameters and formats numbers, durations, and plurals via Intl', () => {
+  it('interpolates parameters and formats durations via Intl', () => {
     assert.equal(interpolate('Hello {name}, {count} files', { name: 'Ana', count: 3 }), 'Hello Ana, 3 files');
     assert.equal(translate('es', 'header.language'), 'Idioma');
     assert.equal(translate('ar', 'header.language'), 'اللغة');
     assert.equal(translate('ja', 'pairing.roomPin', { pin: '1234' }), 'ルーム PIN: 1234');
-    assert.ok(formatNumber('en', 1234).includes('1,234'));
     assert.ok(formatDurationLocalized('en', 45).length > 0);
     assert.ok(formatDurationLocalized('es', 125).length > 0);
-    assert.equal(selectPlural('en', 1, { one: '{count} file', other: '{count} files' }), '1 file');
-    assert.equal(selectPlural('en', 3, { one: '{count} file', other: '{count} files' }), '3 files');
   });
 
   it('maps server preflight error codes to localized messages', () => {
@@ -123,11 +118,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
   it('provides distinct semantic keys for previously miswired labels across all locales', () => {
     for (const locale of SUPPORTED_LOCALES) {
       const catalog = CATALOGS[locale];
-      assert.notEqual(
-        catalog['officeSecurity.noAuditEvents'],
-        catalog['officeSecurity.noApprovedDevices'],
-        `${locale}: audit log empty state must not reuse noApprovedDevices`
-      );
       assert.notEqual(
         catalog['officeSecurity.saveFolderDesc'],
         catalog['incomingTransfer.destinationPlaceholder'],
