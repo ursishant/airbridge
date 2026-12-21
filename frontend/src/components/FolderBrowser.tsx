@@ -2,25 +2,29 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
-  Eye,
   FolderOpen,
-  Link2,
   Loader2,
   Lock,
   Search,
-  SquarePen,
   X,
 } from 'lucide-react';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TransferTimingRecord } from './FileTransfer';
 import type { ShareLinkTarget } from './ShareLinkModal';
-import { normalizeShareRelPath } from '../hooks/useShareLinks';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
+import {
+  VaultDecryptActionButton,
+  VaultDownloadActionButton,
+  VaultPreviewActionButton,
+  VaultRenameActionButton,
+  VaultShareLinkActionButton,
+} from './VaultItemActions';
 import { isPreviewableFile } from '../utils/filePreview';
 import { classifyVaultFile } from '../utils/fileClassification';
+import { getVaultItemSurfaceProps, normalizeVaultSharePath } from '../utils/vaultItemActions';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
@@ -454,8 +458,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   </div>
                 ) : (
                   <InteractiveSurface
-                    onClick={canPreview ? () => onPreviewFile({ ...entry, name: leafName }) : undefined}
-                    aria-label={canPreview ? `Preview ${leafName}` : undefined}
+                    {...getVaultItemSurfaceProps({
+                      itemName: leafName,
+                      isDirectory: false,
+                      canPreview,
+                      onPreview: () => onPreviewFile({ ...entry, name: leafName }),
+                    })}
                     className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
                   >
                     <div
@@ -505,60 +513,40 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
                 {!isEditingThis && (
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
+                  <VaultRenameActionButton
+                    itemName={leafName}
                     onClick={() => setRenamingEntry(entry.name)}
-                    className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--text-secondary)' }}
-                    title={t('common.rename')}
-                    aria-label={`${t('common.rename')} ${leafName}`}
-                  >
-                    <SquarePen className="w-4 h-4" />
-                  </button>
+                  />
                   {canPreview && (
-                    <button
-                      type="button"
+                    <VaultPreviewActionButton
                       onClick={() => onPreviewFile({ ...entry, name: leafName })}
-                      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title={t('common.preview')}
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
+                    />
                   )}
                   {isEncrypted ? (
-                    <button
-                      type="button"
+                    <VaultDecryptActionButton
                       onClick={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
-                      className="ab-btn ab-btn-success h-8 px-2.5 text-xs"
+                      idleLabel={t('encryptedMenu.decryptDownload')}
                       title={t('encryptedMenu.decryptDownload')}
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>{t('encryptedMenu.decryptDownload')}</span>
-                    </button>
+                      paddingClassName="px-2.5"
+                    />
                   ) : (
-                    <button
-                      type="button"
+                    <VaultDownloadActionButton
                       onClick={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                      disabled={isEntryDownloading}
-                      className="ab-btn ab-btn-primary h-8 px-2.5 text-xs"
-                    >
-                      {isEntryDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>
-                        {isEntryDownloading && activeEntryDownload && activeEntryDownload.status === 'active'
-                          ? `${Math.round(activeEntryDownload.percent)}%`
-                          : isEntryDownloading
-                            ? t('transferTray.active')
-                            : t('common.save')}
-                      </span>
-                    </button>
+                      isDownloading={isEntryDownloading}
+                      activeDownload={activeEntryDownload}
+                      idleLabel={t('common.save')}
+                      queuedLabel={t('transferTray.active')}
+                      includeMetrics={false}
+                      paddingClassName="px-2.5"
+                    />
                   )}
                   {onShareFile && (() => {
-                    const entryRelPath = normalizeShareRelPath(`${folder.name}/${entry.name}`);
-                    const hasActiveLink = Boolean(activeLinkPaths?.has(entryRelPath));
+                    const entryRelPath = normalizeVaultSharePath(`${folder.name}/${entry.name}`);
                     return (
-                      <button
-                        type="button"
+                      <VaultShareLinkActionButton
+                        itemName={leafName}
+                        relPath={entryRelPath}
+                        activeLinkPaths={activeLinkPaths}
                         onClick={() =>
                           onShareFile({
                             relPath: entryRelPath,
@@ -567,30 +555,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                             isDirectory: false,
                           })
                         }
-                        className="apple-press relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                        style={
-                          hasActiveLink
-                            ? {
-                                background: 'var(--accent-soft)',
-                                color: 'var(--accent)',
-                              }
-                            : { color: 'var(--text-secondary)' }
-                        }
-                        title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
-                        aria-label={
-                          hasActiveLink
-                            ? `Manage active share link for ${leafName}`
-                            : `Share ${leafName} via Link`
-                        }
-                      >
-                        <Link2 className="w-4 h-4" />
-                        {hasActiveLink && (
-                          <span
-                            className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-emerald-500"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
+                      />
                     );
                   })()}
                   {isEncrypted && (
