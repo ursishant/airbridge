@@ -7,7 +7,9 @@ const { parseArgs, getHelpText } = require('./lib/args');
 const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
 const { collectUploadItems, uploadItems } = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
-const { readStdinText, pushClipboardText } = require('./lib/clipboard');
+const { readStdinText, pushClipboardText, fetchClipboardHistory } = require('./lib/clipboard');
+const { listRemoteFiles, downloadRemoteTarget } = require('./lib/receive');
+const { fetchPeers, formatPeersTable } = require('./lib/peers');
 const { sendDesktopNotification } = require('./lib/notify');
 const {
   installContextMenu,
@@ -25,6 +27,34 @@ function formatBytes(bytes) {
     idx += 1;
   }
   return `${value.toFixed(1)} ${units[idx]}`;
+}
+
+function formatFilesTable(files) {
+  if (!Array.isArray(files) || files.length === 0) {
+    return 'No shared files in vault.';
+  }
+
+  const rows = files.map((file) => {
+    const isDir = Boolean(file && file.isDirectory);
+    const name = file && file.name ? String(file.name) : '-';
+    const displayName = isDir ? `${name}/` : name;
+    const type = isDir ? 'dir' : 'file';
+    const size = formatBytes(Number(file && file.size) || 0);
+    const extra = isDir && Number.isFinite(file && file.fileCount)
+      ? `${file.fileCount} item${file.fileCount === 1 ? '' : 's'}`
+      : '';
+    return { type, size, name: displayName, extra };
+  });
+
+  const typeWidth = Math.max(4, ...rows.map((r) => r.type.length));
+  const sizeWidth = Math.max(4, ...rows.map((r) => r.size.length));
+
+  return rows
+    .map((r) => {
+      const base = `${r.type.padEnd(typeWidth)}  ${r.size.padStart(sizeWidth)}  ${r.name}`;
+      return r.extra ? `${base}  (${r.extra})` : base;
+    })
+    .join('\n');
 }
 
 async function runCli(argv, io = {}) {
@@ -128,7 +158,217 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
+    if (parsed.command === 'ls') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      const { files } = await listRemoteFiles({
+        baseUrl: parsed.baseUrl,
+        pin: parsed.pin,
+        fetchImpl: io.fetchImpl || undefined,
+        headers: io.headers || undefined,
+      });
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify({ files, serverStarted: serverState.started }, null, 2)}\n`);
+      } else {
+        if (serverState.started) {
+          stderr.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+        }
+        stdout.write(`${formatFilesTable(files)}\n`);
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'peers') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      const { devices } = await fetchPeers({
+        baseUrl: parsed.baseUrl,
+        pin: parsed.pin,
+        fetchImpl: io.fetchImpl || undefined,
+        headers: io.headers || undefined,
+      });
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify({ devices, serverStarted: serverState.started }, null, 2)}\n`);
+      } else {
+        if (serverState.started) {
+          stderr.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+        }
+        stdout.write(`${formatPeersTable(devices)}\n`);
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'get') {
+      if (!parsed.all && (!Array.isArray(parsed.paths) || parsed.paths.length === 0)) {
+        throw new Error('At least one file or folder path is required, or pass --all.');
+      }
+      if (parsed.stdout && parsed.paths.length > 1) {
+        throw new Error('--stdout supports only a single file or archive target.');
+      }
+      if (parsed.stdout && parsed.json) {
+        throw new Error('Cannot combine --stdout with --json.');
+      }
+
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      if (serverState.started && parsed.stdout) {
+        stderr.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+      }
+
+      const destDir = path.resolve(cwd, parsed.outDir || '.');
+      const allDownloaded = [];
+      let totalBytes = 0;
+
+      if (parsed.all) {
+        const result = await downloadRemoteTarget({
+          baseUrl: parsed.baseUrl,
+          all: true,
+          outDir: destDir,
+          toStdout: parsed.stdout,
+          zip: parsed.zip,
+          overwrite: parsed.overwrite,
+          pin: parsed.pin,
+          stdout,
+          fetchImpl: io.fetchImpl || undefined,
+          headers: io.headers || undefined,
+        });
+        allDownloaded.push(...result.files);
+        totalBytes += result.totalBytes;
+      } else {
+        for (const targetPath of parsed.paths) {
+          const result = await downloadRemoteTarget({
+            baseUrl: parsed.baseUrl,
+            targetPath,
+            all: false,
+            outDir: destDir,
+            toStdout: parsed.stdout,
+            zip: parsed.zip,
+            overwrite: parsed.overwrite,
+            pin: parsed.pin,
+            stdout,
+            fetchImpl: io.fetchImpl || undefined,
+            headers: io.headers || undefined,
+          });
+          allDownloaded.push(...result.files);
+          totalBytes += result.totalBytes;
+        }
+      }
+
+      if (!parsed.stdout) {
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify({
+            success: true,
+            outDir: destDir,
+            files: allDownloaded,
+            totalBytes,
+            serverStarted: serverState.started,
+          }, null, 2)}\n`);
+        } else {
+          if (serverState.started) {
+            stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          }
+          if (allDownloaded.length === 0) {
+            stdout.write('No files downloaded.\n');
+          } else {
+            stdout.write(`Downloaded ${allDownloaded.length} file(s) (${formatBytes(totalBytes)}) to ${destDir}:\n`);
+            for (const file of allDownloaded) {
+              stdout.write(`  - ${file.relativePath} (${formatBytes(file.size)})\n`);
+            }
+          }
+        }
+      }
+
+      if (parsed.notify) {
+        const msg = allDownloaded.length === 1
+          ? `Downloaded ${allDownloaded[0].relativePath} (${formatBytes(totalBytes)})`
+          : `Downloaded ${allDownloaded.length} files (${formatBytes(totalBytes)})`;
+        await sendDesktopNotification('AirBridge', msg);
+      }
+      return 0;
+    }
+
     if (parsed.command === 'clipboard') {
+      if (parsed.clipboardGet) {
+        const serverState = await ensureServerRunning({
+          baseUrl: parsed.baseUrl,
+          host: parsed.host,
+          port: parsed.port,
+          autoStart: parsed.autoStart,
+          projectRoot,
+          env,
+        });
+
+        if (serverState.started && !parsed.json) {
+          stderr.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+        }
+
+        const result = await fetchClipboardHistory({
+          baseUrl: parsed.baseUrl,
+          pin: parsed.pin,
+          fetchImpl: io.fetchImpl || undefined,
+          headers: io.headers || undefined,
+        });
+
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify({
+            items: result.items,
+            latest: result.latest,
+            serverStarted: serverState.started,
+          }, null, 2)}\n`);
+        } else if (parsed.all) {
+          if (result.items.length === 0) {
+            throw new Error('No synced clipboard items available.');
+          }
+          const lines = result.items.map((item) => {
+            const from = item && item.from ? item.from : 'Unknown';
+            if (item && item.kind === 'image') {
+              return `[${from}] <image: ${item.filename || item.imageId || 'clipboard-image'}>`;
+            }
+            return `[${from}] ${item && typeof item.text === 'string' ? item.text : ''}`;
+          });
+          stdout.write(`${lines.join('\n')}\n`);
+        } else {
+          const latestText = result.items.find(
+            (item) => item && item.kind !== 'image' && typeof item.text === 'string' && item.text.length > 0
+          );
+          if (!latestText) {
+            throw new Error('No synced clipboard text available.');
+          }
+          stdout.write(latestText.text);
+          if (stdout.isTTY && !latestText.text.endsWith('\n')) {
+            stdout.write('\n');
+          }
+        }
+
+        if (parsed.notify) {
+          await sendDesktopNotification('AirBridge', 'Fetched synced clipboard text.');
+        }
+        return 0;
+      }
+
       let text = parsed.text;
       if (parsed.readStdin) {
         text = await readStdinText(stdin);
@@ -151,6 +391,8 @@ async function runCli(argv, io = {}) {
         text,
         sender: parsed.sender || undefined,
         pin: parsed.pin,
+        fetchImpl: io.fetchImpl || undefined,
+        headers: io.headers || undefined,
       });
 
       if (parsed.json) {

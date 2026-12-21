@@ -304,6 +304,21 @@ function createInfoRouter(options) {
     });
   });
 
+  router.get('/peers', requireOfficeAuth, (req, res) => {
+    const rawDevices = typeof getUniqueDevices === 'function' ? getUniqueDevices() : [];
+    const devices = Array.isArray(rawDevices)
+      ? rawDevices.map((device) => ({
+          id: device && device.id != null ? device.id : null,
+          name: device && typeof device.name === 'string' ? device.name : '',
+          os: device && typeof device.os === 'string' ? device.os : '',
+          ip: device && typeof device.ip === 'string' ? device.ip : '',
+          connectedAt: device && typeof device.connectedAt === 'number' ? device.connectedAt : null,
+          battery: device && device.battery !== undefined ? device.battery : null,
+        }))
+      : [];
+    res.json({ devices });
+  });
+
   router.get('/battery', async (req, res) => {
     const battery = await getHostBattery();
     res.json({ battery });

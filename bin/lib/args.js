@@ -5,11 +5,22 @@ const DEFAULT_PORT = 5050;
 
 const COMMANDS = new Set([
   'send',
+  'ls',
+  'get',
+  'pull',
+  'peers',
+  'devices',
   'clipboard',
+  'paste',
   'context-menu',
   'install-context-menu',
   'uninstall-context-menu',
 ]);
+
+const COMMAND_ALIASES = {
+  pull: 'get',
+  devices: 'peers',
+};
 
 function parsePort(value, flagName) {
   const num = Number(value);
@@ -35,13 +46,25 @@ function getHelpText() {
   return [
     'Usage:',
     '  airbridge [send] [options] <file-or-folder...>',
+    '  airbridge ls [options]',
+    '  airbridge get|pull <path...> [options]',
+    '  airbridge get|pull --all [options]',
+    '  airbridge peers|devices [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
+    '  airbridge clipboard [--get] [--all] [options]',
+    '  airbridge paste [--all] [options]',
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
     '',
     'Options:',
+    '  -o, --out <dir|->           Destination directory for downloads (use "-" for stdout)',
+    '  --stdout                    Write received file bytes directly to stdout',
+    '  --zip                       Download folder or vault as a ZIP archive',
+    '  --all                       Download all vault files or fetch full clipboard history',
+    '  --overwrite                 Overwrite existing files when downloading',
+    '  --get                       Read synced clipboard content instead of pushing',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
@@ -70,6 +93,12 @@ function parseArgs(argv, env = process.env) {
     paths: [],
     text: null,
     readStdin: false,
+    clipboardGet: false,
+    outDir: null,
+    stdout: false,
+    zip: false,
+    all: false,
+    overwrite: false,
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
@@ -121,6 +150,59 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--json') {
       parsed.json = true;
+      continue;
+    }
+
+    if (arg === '--stdout') {
+      parsed.stdout = true;
+      continue;
+    }
+
+    if (arg === '--zip') {
+      parsed.zip = true;
+      continue;
+    }
+
+    if (arg === '--all') {
+      parsed.all = true;
+      continue;
+    }
+
+    if (arg === '--overwrite') {
+      parsed.overwrite = true;
+      continue;
+    }
+
+    if (arg === '--get') {
+      parsed.clipboardGet = true;
+      continue;
+    }
+
+    if (arg === '-o' || arg === '--out') {
+      if (i + 1 >= argv.length) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      const nextOut = argv[++i];
+      if (nextOut === '-') {
+        parsed.stdout = true;
+        parsed.outDir = null;
+      } else {
+        parsed.outDir = nextOut;
+      }
+      continue;
+    }
+
+    if (arg.startsWith('--out=')) {
+      const nextOut = arg.slice('--out='.length);
+      if (!nextOut) {
+        throw new Error('Missing value for --out');
+      }
+      if (nextOut === '-') {
+        parsed.stdout = true;
+        parsed.outDir = null;
+      } else {
+        parsed.outDir = nextOut;
+      }
       continue;
     }
 
@@ -248,7 +330,12 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
-      parsed.command = arg;
+      if (arg === 'paste') {
+        parsed.command = 'clipboard';
+        parsed.clipboardGet = true;
+      } else {
+        parsed.command = COMMAND_ALIASES[arg] || arg;
+      }
       continue;
     }
 
@@ -261,7 +348,7 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (parsed.command === 'clipboard' && parsed.text === null && !parsed.readStdin) {
+    if (parsed.command === 'clipboard' && !parsed.clipboardGet && parsed.text === null && !parsed.readStdin) {
       if (arg === '-') {
         parsed.readStdin = true;
       } else {
@@ -274,10 +361,19 @@ function parseArgs(argv, env = process.env) {
   }
 
   if (!parsed.command) {
-    if (parsed.text !== null || parsed.readStdin) {
+    if (parsed.text !== null || parsed.readStdin || parsed.clipboardGet) {
       parsed.command = 'clipboard';
     } else if (parsed.paths.length > 0) {
       parsed.command = 'send';
+    }
+  }
+
+  if (parsed.command === 'clipboard') {
+    if (parsed.clipboardGet && (parsed.text !== null || parsed.readStdin)) {
+      throw new Error('Cannot combine --get with clipboard text input (-t/--text).');
+    }
+    if (parsed.text === null && !parsed.readStdin) {
+      parsed.clipboardGet = true;
     }
   }
 
