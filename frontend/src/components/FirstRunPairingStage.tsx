@@ -2,18 +2,9 @@ import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { AlertCircle, ArrowRight, Check, Copy, RefreshCw, Wifi } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
-import { usePairingTicket } from '../hooks/usePairingTicket';
+import { usePairingState } from '../hooks/usePairingState';
 import { copyToClipboard } from '../utils/clipboard';
-import {
-  buildPairingBaseUrl,
-  formatNetworkIpOptionLabel,
-  formatPairingQrLabel,
-  formatTicketCountdown,
-  resolveActiveIp,
-  resolveDefaultAddressMode,
-  resolvePairingUrl,
-  type PairingAddressMode,
-} from '../utils/pairing';
+import { formatNetworkIpOptionLabel } from '../utils/pairing';
 import { useTranslation } from '../i18n';
 
 interface FirstRunPairingStageProps {
@@ -33,49 +24,30 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 }) => {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
-  const [selectedIp, setSelectedIp] = useState<string>('');
-  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
 
   const isHost = Boolean(serverInfo?.isHost);
   const shouldFetchTicket = officeSecurityEnabled && isHost;
   const {
-    joinTicket,
+    setSelectedIp,
+    setAddressModeOverride,
     loadingTicket,
-    status: ticketStatus,
-    remainingSeconds,
-    error: ticketError,
+    ticketStatus,
+    ticketError,
     refreshJoinTicket,
-  } = usePairingTicket({
-    enabled: shouldFetchTicket,
+    hasMdns,
+    useMdns,
+    activeIp,
+    fallbackIpPort,
+    baseUrl,
+    hasValidTicket,
+    currentUrl,
+    qrLabel,
+    ticketButtonLabel,
+  } = usePairingState({
+    serverInfo,
+    requiresTicket: shouldFetchTicket,
     resetKey: officePin,
   });
-
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
-  const addressMode: PairingAddressMode = hasMdns
-    ? (addressModeOverride ?? defaultAddressMode)
-    : 'ip';
-  const useMdns = hasMdns && addressMode === 'mdns';
-
-  const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  const fallbackIpPort = activeIp && serverInfo?.port ? `${activeIp}:${serverInfo.port}` : '';
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, addressMode });
-  const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
-  const currentUrl = resolvePairingUrl(baseUrl, {
-    requiresTicket: shouldFetchTicket,
-    ticket: hasValidTicket ? joinTicket : '',
-  });
-  const qrLabel = formatPairingQrLabel(currentUrl);
-  const countdownText = formatTicketCountdown(remainingSeconds);
-
-  const ticketButtonLabel =
-    ticketStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : ticketStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidTicket
-          ? t('pairing.expiresIn', { time: countdownText })
-          : t('pairing.ticketRefreshing');
 
   const handleCopy = async () => {
     if (!currentUrl) return;

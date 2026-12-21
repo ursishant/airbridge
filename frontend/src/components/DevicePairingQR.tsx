@@ -22,16 +22,10 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   TICKET_EXPIRING_THRESHOLD_SECONDS,
-  buildPairingBaseUrl,
   formatNetworkIpOptionLabel,
-  formatPairingQrLabel,
   formatTicketCountdown,
-  resolveActiveIp,
-  resolveDefaultAddressMode,
-  resolvePairingUrl,
-  type PairingAddressMode,
 } from '../utils/pairing';
-import { usePairingTicket } from '../hooks/usePairingTicket';
+import { usePairingState } from '../hooks/usePairingState';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
@@ -58,54 +52,35 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const { t } = useTranslation();
   const titleId = useId();
   const [copied, setCopied] = useState(false);
-  const [selectedIp, setSelectedIp] = useState<string>('');
-  const [protocol, setProtocol] = useState<'https' | 'http'>('http');
-  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
 
   const isHost = Boolean(serverInfo?.isHost);
   const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost;
   const {
-    joinTicket,
+    setSelectedIp,
+    setProtocol,
+    setAddressModeOverride,
     loadingTicket,
-    status: ticketStatus,
+    ticketStatus,
     remainingSeconds,
-    error: ticketError,
+    ticketError,
     refreshJoinTicket,
-  } = usePairingTicket({
-    enabled: shouldFetchTicket,
+    hasHttps,
+    useHttps,
+    hasMdns,
+    useMdns,
+    activeIp,
+    fallbackIpPort,
+    hasValidTicket,
+    currentUrl,
+    qrLabel,
+    ticketButtonLabel,
+  } = usePairingState({
+    serverInfo,
+    requiresTicket: shouldFetchTicket,
     resetKey: officePin,
   });
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && protocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
-  const addressMode: PairingAddressMode = hasMdns
-    ? (addressModeOverride ?? defaultAddressMode)
-    : 'ip';
-  const useMdns = hasMdns && addressMode === 'mdns';
-
-  const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
-  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
-  const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
-  const currentUrl = resolvePairingUrl(baseUrl, {
-    requiresTicket: shouldFetchTicket,
-    ticket: hasValidTicket ? joinTicket : '',
-  });
-  const qrLabel = formatPairingQrLabel(currentUrl);
-  const countdownText = formatTicketCountdown(remainingSeconds);
   const autoRefreshSeconds = Math.max(0, remainingSeconds - TICKET_EXPIRING_THRESHOLD_SECONDS);
-
-  const ticketButtonLabel =
-    ticketStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : ticketStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidTicket
-          ? t('pairing.expiresIn', { time: countdownText })
-          : t('pairing.ticketRefreshing');
 
   const linkKickerText = !shouldFetchTicket
     ? t('pairing.directBrowserLink')

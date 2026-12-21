@@ -50,15 +50,7 @@ const HeaderQuickQr = lazy(() =>
 );
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import { copyToClipboard } from '../utils/clipboard';
-import { usePairingTicket } from '../hooks/usePairingTicket';
-import {
-  buildPairingBaseUrl,
-  formatPairingQrLabel,
-  formatTicketCountdown,
-  resolveDefaultAddressMode,
-  resolvePairingUrl,
-  type PairingAddressMode,
-} from '../utils/pairing';
+import { usePairingState } from '../hooks/usePairingState';
 import { formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
@@ -150,8 +142,6 @@ export const Header: React.FC<HeaderProps> = ({
   const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
   const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
   const [showIslandQr, setShowIslandQr] = useState(false);
-  const [pairingProtocol, setPairingProtocol] = useState<'https' | 'http'>('http');
-  const [pairingAddressOverride, setPairingAddressOverride] = useState<PairingAddressMode | null>(null);
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
@@ -183,14 +173,24 @@ export const Header: React.FC<HeaderProps> = ({
 
   const shouldFetchIslandTicket = isExpanded && showIslandQr && officeSecurityEnabled && isHost;
   const {
-    joinTicket: islandTicket,
+    setProtocol: setPairingProtocol,
+    setAddressModeOverride: setPairingAddressOverride,
     loadingTicket: loadingIslandTicket,
-    status: islandTicketStatus,
-    remainingSeconds: islandTicketRemainingSeconds,
-    error: islandTicketError,
+    ticketStatus: islandTicketStatus,
+    ticketError: islandTicketError,
     refreshJoinTicket: refreshIslandTicket,
-  } = usePairingTicket({
-    enabled: shouldFetchIslandTicket,
+    hasHttps,
+    useHttps,
+    hasMdns,
+    useMdns,
+    baseUrl: rawPairingUrl,
+    hasValidTicket: hasValidIslandTicket,
+    currentUrl: pairingUrl,
+    qrLabel: quickQrLabel,
+    ticketButtonLabel: islandTicketLabel,
+  } = usePairingState({
+    serverInfo,
+    requiresTicket: shouldFetchIslandTicket,
     resetKey: officePin,
   });
   const hostLabel = getHostLabel(serverInfo);
@@ -206,35 +206,6 @@ export const Header: React.FC<HeaderProps> = ({
     setTempRoomName(syncedRoomName);
     setTempMaxLimit(syncedMaxLimit);
   }
-
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && pairingProtocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const pairingAddressMode: PairingAddressMode = hasMdns
-    ? (pairingAddressOverride ?? resolveDefaultAddressMode(serverInfo))
-    : 'ip';
-  const useMdns = hasMdns && pairingAddressMode === 'mdns';
-
-  const rawPairingUrl = buildPairingBaseUrl(serverInfo, {
-    protocol: pairingProtocol,
-    addressMode: pairingAddressMode,
-  });
-  const hasValidIslandTicket =
-    Boolean(islandTicket) && islandTicketStatus !== 'expired' && !islandTicketError;
-  const pairingUrl = resolvePairingUrl(rawPairingUrl, {
-    requiresTicket: shouldFetchIslandTicket,
-    ticket: hasValidIslandTicket ? islandTicket : '',
-  });
-  const quickQrLabel = formatPairingQrLabel(pairingUrl);
-  const islandTicketCountdown = formatTicketCountdown(islandTicketRemainingSeconds);
-  const islandTicketLabel =
-    islandTicketStatus === 'error'
-      ? t('pairing.ticketRetry')
-      : islandTicketStatus === 'expired'
-        ? t('pairing.ticketExpired')
-        : hasValidIslandTicket
-          ? t('pairing.expiresIn', { time: islandTicketCountdown })
-          : t('pairing.ticketRefreshing');
 
   useEffect(() => {
     if (!isExpanded) return;
