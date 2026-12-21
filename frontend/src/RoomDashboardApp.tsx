@@ -7,6 +7,7 @@ import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
+import { TabPanelSkeletonFallback, ModalSkeletonFallback } from './components/SuspenseFallbacks';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
@@ -1279,7 +1280,7 @@ const RoomDashboardContent: React.FC = () => {
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
-              <Suspense fallback={null}>
+              <Suspense fallback={<TabPanelSkeletonFallback />}>
                 <FirstRunPairingStage
                   serverInfo={serverInfo}
                   officeSecurityEnabled={officeSecurityEnabled}
@@ -1457,7 +1458,7 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={<TabPanelSkeletonFallback />}>
               <UniversalClipboard
                 items={clipboardItems}
                 onSendClipboard={sendClipboard}
@@ -1482,7 +1483,7 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={<TabPanelSkeletonFallback />}>
               <PeerChat
                 devices={cleanDevices}
                 myDeviceId={myDeviceId}
@@ -1512,7 +1513,7 @@ const RoomDashboardContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={<TabPanelSkeletonFallback />}>
               <DeviceRemoteTools
                 isConnected={isConnected}
                 devices={cleanDevices}
@@ -1601,8 +1602,8 @@ const RoomDashboardContent: React.FC = () => {
       />
 
       {/* Modals */}
-      <Suspense fallback={null}>
-        {isQrOpen && (
+      {isQrOpen && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setIsQrOpen(false)} />}>
           <DevicePairingQR
             isOpen={isQrOpen}
             onClose={() => setIsQrOpen(false)}
@@ -1612,9 +1613,11 @@ const RoomDashboardContent: React.FC = () => {
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOfficeLocked && (
+      {isOfficeLocked && (
+        <Suspense fallback={<ModalSkeletonFallback />}>
           <OfficeLockModal
             isOpen={isOfficeLocked}
             isConnected={isConnected}
@@ -1622,9 +1625,11 @@ const RoomDashboardContent: React.FC = () => {
             showToast={showToast}
             serverInfo={serverInfo}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOfficeSecurityOpen && (
+      {isOfficeSecurityOpen && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setIsOfficeSecurityOpen(false)} />}>
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
@@ -1639,9 +1644,11 @@ const RoomDashboardContent: React.FC = () => {
             onApproveDevice={handleApproveDevice}
             showToast={showToast}
           />
-        )}
+        </Suspense>
+      )}
 
-        {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+      {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+        <Suspense fallback={<ModalSkeletonFallback />}>
           <IncomingTransferModal
             key={pendingTransferReviews[0].sessionId}
             session={pendingTransferReviews[0]}
@@ -1649,9 +1656,11 @@ const RoomDashboardContent: React.FC = () => {
             onPreview={previewTransferReview}
             onRespond={respondToTransferReview}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isCameraSnapOpen && (
+      {isCameraSnapOpen && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setIsCameraSnapOpen(false)} />}>
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
@@ -1659,9 +1668,11 @@ const RoomDashboardContent: React.FC = () => {
             showToast={showToast}
             confettiEnabled={uiPrefs.confettiEnabled}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isOnTheGoOpen && (
+      {isOnTheGoOpen && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setIsOnTheGoOpen(false)} />}>
           <OnTheGoModal
             key={onTheGoTab}
             isOpen={isOnTheGoOpen}
@@ -1670,9 +1681,11 @@ const RoomDashboardContent: React.FC = () => {
             onInstallPwa={handleInstallPwa}
             initialTab={onTheGoTab}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isDiagnosticsOpen && (
+      {isDiagnosticsOpen && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setIsDiagnosticsOpen(false)} />}>
           <NetworkTroubleshooterModal
             isOpen={isDiagnosticsOpen}
             onClose={() => setIsDiagnosticsOpen(false)}
@@ -1684,17 +1697,21 @@ const RoomDashboardContent: React.FC = () => {
             onOpenOnTheGo={openOnTheGo}
             showToast={showToast}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isRinging && (
+      {isRinging && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={dismissRing} />}>
           <RingingModal
             isOpen={isRinging}
             ringSource={ringSource}
             onDismiss={dismissRing}
           />
-        )}
+        </Suspense>
+      )}
 
-        {isCommandOpen && (
+      {isCommandOpen && (
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setIsCommandOpen(false)} />}>
           <CommandPaletteModal
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
@@ -1716,8 +1733,8 @@ const RoomDashboardContent: React.FC = () => {
               });
             }}
           />
-        )}
-      </Suspense>
+        </Suspense>
+      )}
     </div>
     </MotionConfig>
   );

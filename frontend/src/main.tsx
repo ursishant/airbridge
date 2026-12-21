@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
+import { RouteSkeletonFallback } from './components/SuspenseFallbacks.tsx'
 import { I18nProvider } from './i18n/I18nProvider.tsx'
 
 // oxlint-disable-next-line react/only-export-components
@@ -12,7 +13,7 @@ const ExtensionHostGate = lazy(() =>
 
 const dashboard = window.location.protocol === 'chrome-extension:'
   ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RouteSkeletonFallback />}>
       <ExtensionHostGate><App /></ExtensionHostGate>
     </Suspense>
   )

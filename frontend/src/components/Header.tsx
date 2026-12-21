@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useId, lazy, Suspense } from 'react';
+import { HeaderQrSkeleton } from './SuspenseFallbacks';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -983,14 +984,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     </div>
                                   )
                                 ) : (
-                                  <Suspense
-                                    fallback={
-                                      <div
-                                        className="w-[110px] h-[110px] bg-white rounded-xl border border-black/10 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                    }
-                                  >
+                                  <Suspense fallback={<HeaderQrSkeleton />}>
                                     <HeaderQuickQr value={pairingUrl} label={quickQrLabel} />
                                   </Suspense>
                                 )}

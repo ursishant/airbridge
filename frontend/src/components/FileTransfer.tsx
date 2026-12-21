@@ -1,5 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useMemo, useRef, lazy, Suspense } from 'react';
+import { TabPanelSkeletonFallback, ModalSkeletonFallback } from './SuspenseFallbacks';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -1073,7 +1074,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Folder Browser (extracted self-contained component) */}
       {activeOpenedFolder ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<TabPanelSkeletonFallback fullWidth />}>
           <FolderBrowser
             key={activeOpenedFolder.name}
             folder={activeOpenedFolder}
@@ -1691,7 +1692,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {previewFile && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeletonFallback onClose={() => setPreviewFile(null)} />}>
           <FilePreviewModal
             file={previewFile}
             files={activeOpenedFolder ? activeOpenedFolder.files.map((entry) => ({ ...entry, name: entry.name.split('/').pop() || entry.name })) : filteredFiles}
@@ -1704,7 +1705,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
 
       {shareModalConfig && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <ModalSkeletonFallback
+              onClose={() => {
+                setShareModalConfig(null);
+                onActiveShareModalLinkChange?.(null);
+              }}
+            />
+          }
+        >
           <ShareLinkModal
             config={shareModalConfig}
             onClose={() => {
@@ -1718,43 +1728,45 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         </Suspense>
       )}
 
-      <Suspense fallback={null}>
-        <ActiveLinksDrawer
-          isOpen={isActiveLinksOpen}
-          onClose={() => setIsActiveLinksOpen(false)}
-          links={activeShareLinks}
-          serverInfo={serverInfo}
-          onEditLink={(item) => {
-            setIsActiveLinksOpen(false);
-            if (item.mode === 'receive') {
-              setShareModalConfig({ mode: 'receive', linkId: item.id });
-            } else {
-              const items = Array.isArray(item.items) && item.items.length > 0
-                ? item.items.map((entry) => ({
-                    relPath: entry.relPath,
-                    name: entry.name,
-                    size: entry.size,
-                    isDirectory: entry.isDirectory,
-                    fileCount: entry.fileCount ?? undefined,
-                  }))
-                : [
-                    {
-                      relPath: item.path,
-                      name: item.name,
-                      size: item.size,
-                      isDirectory: item.isDirectory,
-                      fileCount: item.fileCount ?? undefined,
-                    },
-                  ];
-              setShareModalConfig({ mode: 'send', items });
-            }
-          }}
-          onRevokeLink={revokeLink}
-          onDecideRequest={decideShareRequest}
-          decidingRequestId={decidingShareRequestId}
-          showToast={showToast}
-        />
-      </Suspense>
+      {isActiveLinksOpen && (
+        <Suspense fallback={<ModalSkeletonFallback variant="drawer" onClose={() => setIsActiveLinksOpen(false)} />}>
+          <ActiveLinksDrawer
+            isOpen={isActiveLinksOpen}
+            onClose={() => setIsActiveLinksOpen(false)}
+            links={activeShareLinks}
+            serverInfo={serverInfo}
+            onEditLink={(item) => {
+              setIsActiveLinksOpen(false);
+              if (item.mode === 'receive') {
+                setShareModalConfig({ mode: 'receive', linkId: item.id });
+              } else {
+                const items = Array.isArray(item.items) && item.items.length > 0
+                  ? item.items.map((entry) => ({
+                      relPath: entry.relPath,
+                      name: entry.name,
+                      size: entry.size,
+                      isDirectory: entry.isDirectory,
+                      fileCount: entry.fileCount ?? undefined,
+                    }))
+                  : [
+                      {
+                        relPath: item.path,
+                        name: item.name,
+                        size: item.size,
+                        isDirectory: item.isDirectory,
+                        fileCount: item.fileCount ?? undefined,
+                      },
+                    ];
+                setShareModalConfig({ mode: 'send', items });
+              }
+            }}
+            onRevokeLink={revokeLink}
+            onDecideRequest={decideShareRequest}
+            decidingRequestId={decidingShareRequestId}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         isOpen={!!deleteTarget}

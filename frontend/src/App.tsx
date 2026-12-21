@@ -1,4 +1,5 @@
 import React, { lazy, Suspense } from 'react';
+import { RouteSkeletonFallback } from './components/SuspenseFallbacks';
 
 const RoomDashboardApp = lazy(() =>
   import('./RoomDashboardApp').then((m) => ({ default: m.RoomDashboardApp }))
@@ -22,13 +23,13 @@ export const App: React.FC = () => {
   const shareToken = getScopedShareTokenFromLocation();
   if (shareToken) {
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={<RouteSkeletonFallback />}>
         <ShareDownloadPage token={shareToken} />
       </Suspense>
     );
   }
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RouteSkeletonFallback />}>
       <RoomDashboardApp />
     </Suspense>
   );

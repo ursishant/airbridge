@@ -1,4 +1,5 @@
 import React, { useState, useRef, lazy, Suspense } from 'react';
+import { InlineCardSkeletonFallback } from './SuspenseFallbacks';
 import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
@@ -205,7 +206,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }}
       >
         {hasStagedItems ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={<InlineCardSkeletonFallback />}>
             <StagingQueueCard
               items={stagedItems}
               recipientSummary={recipientSummary}

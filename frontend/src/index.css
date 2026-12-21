@@ -302,6 +302,33 @@ button, [role="button"], a {
     font-family: 'JetBrains Mono', monospace;
   }
 
+  /* ── Shared Skeleton Primitives ── */
+  .ab-skeleton-surface {
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  .ab-skeleton-block {
+    background: var(--surface-alt);
+  }
+
+  .ab-skeleton-block-strong {
+    background: var(--border);
+  }
+
+  .dark .ab-skeleton-block {
+    background: var(--surface-alt);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+
+  .dark .ab-skeleton-block-strong {
+    background: var(--border-hover);
+  }
+
+  .ab-skeleton-pulse {
+    animation: ab-skeleton-shimmer 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
   /* Legacy compat aliases used by modal components */
   .bento-card { @apply ab-card; }
   .bento-card-interactive { @apply ab-card-flush; border-color: var(--border); }
@@ -325,12 +352,22 @@ button, [role="button"], a {
 .scrollbar-none::-webkit-scrollbar { display: none; }
 .scrollbar-none { -ms-overflow-style: none; scrollbar-width: none; }
 
+@keyframes ab-skeleton-shimmer {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .ab-skeleton-pulse {
+    animation: none !important;
+    opacity: 1 !important;
   }
 }
 
