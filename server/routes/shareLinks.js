@@ -965,6 +965,11 @@ function createShareLinksPublicRouter({
         err.status = 400;
         return cb(err);
       }
+      if (ctx.aborted || req.aborted) {
+        const err = new Error('Upload aborted by client');
+        err.status = 499;
+        return cb(err);
+      }
 
       let rawRel = file.originalname || '';
       const pathsArray = getCachedUploadPaths(req);
@@ -1042,6 +1047,11 @@ function createShareLinksPublicRouter({
         err.status = 400;
         return cb(err);
       }
+      if (ctx.aborted || req.aborted) {
+        const err = new Error('Upload aborted by client');
+        err.status = 499;
+        return cb(err);
+      }
 
       let finalName = meta.fileName;
       const relKey = meta.cleanRel.toLowerCase();
@@ -1050,7 +1060,14 @@ function createShareLinksPublicRouter({
         const base = path.basename(finalName, ext);
         finalName = `${base}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}${ext}`;
       }
-      ctx.link.uploadedNames.add(`${path.relative(ctx.dropDir, meta.targetDir).replace(/\\/g, '/')}/${finalName}`.toLowerCase());
+      const uploadedKey = `${path.relative(ctx.dropDir, meta.targetDir).replace(/\\/g, '/')}/${finalName}`.toLowerCase();
+      ctx.link.uploadedNames.add(uploadedKey);
+      if (Array.isArray(ctx.writtenFiles)) {
+        ctx.writtenFiles.push({
+          fullPath: path.resolve(meta.targetDir, finalName),
+          uploadedKey,
+        });
+      }
       return cb(null, finalName);
     },
   });
@@ -1696,6 +1713,62 @@ function createShareLinksPublicRouter({
   router.get('/:token/download', handleScopedDownload);
   router.head('/:token/download', handleScopedDownload);
 
+  async function cleanupShareUploadFiles(ctx, extraFiles = []) {
+    if (!ctx || !ctx.ROOT || !ctx.dropDir) return;
+    const { ROOT, dropDir, link } = ctx;
+    const pathsToUnlink = new Set();
+
+    if (Array.isArray(ctx.writtenFiles)) {
+      for (const entry of ctx.writtenFiles) {
+        if (entry && entry.fullPath) {
+          pathsToUnlink.add(path.resolve(entry.fullPath));
+        }
+        if (entry && entry.uploadedKey && link && link.uploadedNames) {
+          link.uploadedNames.delete(entry.uploadedKey);
+        }
+      }
+    }
+
+    if (Array.isArray(extraFiles)) {
+      for (const f of extraFiles) {
+        if (f && f.path) {
+          pathsToUnlink.add(path.resolve(f.path));
+        }
+      }
+    }
+
+    const dirsToPrune = new Set();
+    await Promise.all(
+      Array.from(pathsToUnlink).map(async (resolvedPath) => {
+        const rel = path.relative(ROOT, resolvedPath);
+        if (
+          rel &&
+          !rel.startsWith('..') &&
+          !path.isAbsolute(rel) &&
+          resolvedPath.startsWith(dropDir + path.sep) &&
+          resolvedPath.startsWith(ROOT + path.sep)
+        ) {
+          await fs.promises.unlink(resolvedPath).catch(() => {});
+          dirsToPrune.add(path.dirname(resolvedPath));
+        }
+      })
+    );
+
+    // Prune any newly emptied nested subdirectories strictly inside dropDir (never dropDir itself)
+    const sortedDirs = Array.from(dirsToPrune).sort((a, b) => b.length - a.length);
+    for (const startDir of sortedDirs) {
+      let current = startDir;
+      while (current && current !== dropDir && current.startsWith(dropDir + path.sep)) {
+        try {
+          await fs.promises.rmdir(current);
+          current = path.dirname(current);
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+
   // Public scoped Receive-via-Link upload endpoint (strictly isolated drop folder, never mints office_user session)
   router.post('/:token/upload', async (req, res, next) => {
     const link = resolveShareLinkOrRespond(req, res);
@@ -1739,17 +1812,71 @@ function createShareLinksPublicRouter({
       return res.status(403).json({ error: 'Forbidden: invalid drop folder' });
     }
 
-    shareUploadContextMap.set(req, {
+    const uploadCtx = {
       link,
       ROOT,
       dropDir,
       fileCounter: 0,
+      aborted: false,
+      completed: false,
+      writtenFiles: [],
+    };
+    shareUploadContextMap.set(req, uploadCtx);
+
+    const scheduleAbortCleanup = () => {
+      void cleanupShareUploadFiles(uploadCtx, req.files);
+      const followUpTimer = setTimeout(() => {
+        if (uploadCtx.aborted && !uploadCtx.completed) {
+          void cleanupShareUploadFiles(uploadCtx, req.files);
+        }
+      }, 60);
+      if (typeof followUpTimer.unref === 'function') {
+        followUpTimer.unref();
+      }
+    };
+
+    const markAborted = () => {
+      if (uploadCtx.completed || uploadCtx.aborted) return;
+      uploadCtx.aborted = true;
+      scheduleAbortCleanup();
+    };
+
+    const onReqClose = () => {
+      if (!req.complete && !uploadCtx.completed) {
+        markAborted();
+      }
+    };
+
+    const detachAbortListeners = () => {
+      req.off('aborted', markAborted);
+      req.off('close', onReqClose);
+    };
+
+    req.on('aborted', markAborted);
+    req.on('close', onReqClose);
+    res.once('finish', () => {
+      uploadCtx.completed = true;
+      detachAbortListeners();
     });
 
-    return shareDropUpload.array('files')(req, res, (err) => {
+    return shareDropUpload.array('files')(req, res, async (err) => {
+      if (uploadCtx.aborted || req.aborted || (req.destroyed && !req.complete)) {
+        uploadCtx.aborted = true;
+        detachAbortListeners();
+        await cleanupShareUploadFiles(uploadCtx, req.files);
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          return res.status(499).json({ error: 'Upload canceled', aborted: true });
+        }
+        return;
+      }
       if (err) {
-        const status = err.status || (err.code === 'LIMIT_FILE_COUNT' ? 400 : 400);
-        return res.status(status).json({ error: err.message || 'Upload failed' });
+        detachAbortListeners();
+        await cleanupShareUploadFiles(uploadCtx, req.files);
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          const status = err.status || (err.code === 'LIMIT_FILE_COUNT' ? 400 : 400);
+          return res.status(status).json({ error: err.message || 'Upload failed' });
+        }
+        return;
       }
       return next();
     });
@@ -1760,24 +1887,35 @@ function createShareLinksPublicRouter({
     }
 
     const { link, ROOT } = ctx;
-    if (!Array.isArray(req.files) || req.files.length === 0) {
-      return res.status(400).json({ error: 'No files uploaded' });
+    const isClientAborted = () => Boolean(ctx.aborted || req.aborted || (req.destroyed && !req.complete));
+    const cleanupUploadedFiles = () => cleanupShareUploadFiles(ctx, req.files);
+
+    if (isClientAborted()) {
+      ctx.aborted = true;
+      await cleanupUploadedFiles();
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        return res.status(499).json({ error: 'Upload canceled', aborted: true });
+      }
+      return;
     }
 
-    const cleanupUploadedFiles = async () => {
-      await Promise.all(req.files.map(async (f) => {
-        if (!f || !f.path) return;
-        const resolvedPath = path.resolve(f.path);
-        const rel = path.relative(ROOT, resolvedPath);
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && resolvedPath.startsWith(ROOT + path.sep)) {
-          await fs.promises.unlink(resolvedPath).catch(() => {});
-        }
-      }));
-    };
+    if (!Array.isArray(req.files) || req.files.length === 0) {
+      await cleanupUploadedFiles();
+      return res.status(400).json({ error: 'No files uploaded' });
+    }
 
     if (typeof hasSufficientDiskSpace === 'function' && !(await hasSufficientDiskSpace())) {
       await cleanupUploadedFiles();
       return res.status(507).json({ error: 'Insufficient disk space on host storage' });
+    }
+
+    if (isClientAborted()) {
+      ctx.aborted = true;
+      await cleanupUploadedFiles();
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        return res.status(499).json({ error: 'Upload canceled', aborted: true });
+      }
+      return;
     }
 
     if (!consumeShareUpload(link)) {

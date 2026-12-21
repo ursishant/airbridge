@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Download,
   Upload,
+  CloudUpload,
   Lock,
   LockOpen,
   Clock,
@@ -13,9 +14,13 @@ import {
   FileText,
   Sparkles,
   RotateCw,
+  RefreshCw,
   X,
+  XCircle,
   Files,
   ShieldCheck,
+  Info,
+  AlertTriangle,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
@@ -23,6 +28,24 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { PassphraseInput } from './PassphraseInput';
 import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  extractFilesFromList,
+  scanDataTransferItems,
+  type TraversedFile,
+} from '../utils/folderUpload';
+import {
+  GUEST_UPLOAD_BATCH_SIZE,
+  formatEtaSeconds,
+  formatTransferSpeed,
+  runGuestUploadQueue,
+  stageGuestFiles,
+  summarizeGuestQueue,
+  type GuestQueueItem,
+  type GuestQueueItemStatus,
+  type GuestUploadHandle,
+  type GuestUploadProgress,
+  type GuestUploadQueueResult,
+} from '../utils/guestUpload';
 import {
   buildHttpsSwitchUrl,
   decryptBufferAesGcm,
@@ -118,17 +141,28 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [isRequestingAccess, setIsRequestingAccess] = useState(false);
 
   // Receive-via-Link upload state
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [queuedItems, setQueuedItems] = useState<GuestQueueItem[]>([]);
+  const [skippedHiddenCount, setSkippedHiddenCount] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<GuestUploadProgress | null>(null);
+  const [uploadCanceled, setUploadCanceled] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadDoneCount, setUploadDoneCount] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const selectedFilesRef = useRef<File[]>([]);
+  const queuedItemsRef = useRef<GuestQueueItem[]>([]);
+  const activeUploadHandleRef = useRef<GuestUploadHandle<GuestUploadQueueResult> | null>(null);
 
   useEffect(() => {
-    selectedFilesRef.current = selectedFiles;
-  }, [selectedFiles]);
+    queuedItemsRef.current = queuedItems;
+  }, [queuedItems]);
+
+  useEffect(() => {
+    return () => {
+      activeUploadHandleRef.current?.abort();
+      activeUploadHandleRef.current = null;
+    };
+  }, [token]);
 
   const webCryptoReady = isWebCryptoAvailable();
   const isEncrypted = Boolean(
@@ -159,7 +193,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setPendingApproval(null);
     setApprovalFeedback('');
     setUploadDoneCount(null);
-    setSelectedFiles([]);
+    setQueuedItems([]);
+    setSkippedHiddenCount(0);
+    setUploadProgress(null);
+    setUploadCanceled(false);
+    setUploadError('');
+    setIsUploading(false);
   }
 
   useEffect(() => {
@@ -516,46 +555,112 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const executeGuestUpload = useCallback(
-    async (filesToSend: File[], approvalToken?: string) => {
-      if (filesToSend.length === 0) return;
+    async (itemsToUpload: GuestQueueItem[], approvalToken?: string) => {
+      const pendingItems = itemsToUpload.filter((item) => item.status !== 'done');
+      if (pendingItems.length === 0) return;
+
+      if (meta?.singleUse && pendingItems.length > GUEST_UPLOAD_BATCH_SIZE) {
+        setUploadError(
+          t('shareDownload.singleUseBatchLimit', {
+            limit: GUEST_UPLOAD_BATCH_SIZE,
+            excess: pendingItems.length - GUEST_UPLOAD_BATCH_SIZE,
+          }),
+        );
+        return;
+      }
+
       setIsUploading(true);
       setUploadError('');
-      try {
-        const formData = new FormData();
-        for (const file of filesToSend) {
-          formData.append('files', file, file.name);
-        }
-        const headers: Record<string, string> = {};
-        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
-        if (approvalToken) headers['x-airbridge-share-approval'] = approvalToken;
+      setUploadCanceled(false);
+      setUploadDoneCount(null);
 
-        const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/upload`), {
-          method: 'POST',
-          headers,
-          body: formData,
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 410 || res.status === 404) {
-          setMeta(null);
-          setErrorState({
-            status: (data.status as ShareErrorStatus) || 'expired',
-            message: data.error || 'This share link is no longer active',
-          });
+      const headers: Record<string, string> = {};
+      if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+      if (approvalToken) headers['x-airbridge-share-approval'] = approvalToken;
+
+      const handle = runGuestUploadQueue({
+        url: serverUrl(`/api/share/${encodeURIComponent(token)}/upload`),
+        items: pendingItems,
+        headers,
+        batchSize: GUEST_UPLOAD_BATCH_SIZE,
+        onProgress: (progress) => {
+          setUploadProgress(progress);
+        },
+        onItemStatuses: (updates: Map<string, GuestQueueItemStatus>) => {
+          setQueuedItems((prev) =>
+            prev.map((item) => {
+              const nextStatus = updates.get(item.id);
+              return nextStatus ? { ...item, status: nextStatus } : item;
+            }),
+          );
+        },
+      });
+      activeUploadHandleRef.current = handle;
+
+      try {
+        const result = await handle.promise;
+        if (activeUploadHandleRef.current === handle) {
+          activeUploadHandleRef.current = null;
+        }
+
+        if (result.aborted) {
+          setUploadCanceled(true);
+          setUploadProgress(null);
           return;
         }
-        if (!res.ok) {
-          throw new Error(data.error || 'Upload failed');
+
+        if (!result.ok) {
+          if (result.status === 410 || result.status === 404) {
+            setMeta(null);
+            setErrorState({
+              status: (result.data?.status as ShareErrorStatus) || 'expired',
+              message:
+                (typeof result.data?.error === 'string' && result.data.error) ||
+                'This share link is no longer active',
+            });
+            return;
+          }
+          if (result.status === 401) {
+            setVerified(false);
+            setAccessToken('');
+            setPinError('PIN verification required. Enter the 4-digit PIN to upload.');
+            setQueuedItems((prev) =>
+              prev.map((item) => (item.status === 'done' ? item : { ...item, status: 'staged' })),
+            );
+            return;
+          }
+          if (result.status === 403 && result.data?.requireApproval) {
+            setApprovalFeedback(result.error || 'Host approval is required before uploading.');
+            setQueuedItems((prev) =>
+              prev.map((item) => (item.status === 'done' ? item : { ...item, status: 'staged' })),
+            );
+            return;
+          }
+          setUploadError(result.error || 'Upload failed');
+          setQueuedItems((prev) =>
+            prev.map((item) => (item.status === 'done' ? item : { ...item, status: 'staged' })),
+          );
+          return;
         }
-        setUploadDoneCount(Number(data.uploadedCount) || filesToSend.length);
-        setSelectedFiles([]);
-      } catch (err) {
-        setUploadError(err instanceof Error ? err.message : 'Upload failed');
+
+        setUploadDoneCount(result.uploadedCount || pendingItems.length);
+        setQueuedItems([]);
+        setSkippedHiddenCount(0);
+        setUploadProgress(null);
       } finally {
+        if (activeUploadHandleRef.current === handle) {
+          activeUploadHandleRef.current = null;
+        }
         setIsUploading(false);
+        setUploadProgress(null);
       }
     },
-    [accessToken, token]
+    [accessToken, meta?.singleUse, t, token],
   );
+
+  const handleCancelUpload = useCallback(() => {
+    activeUploadHandleRef.current?.abort();
+  }, []);
 
   // Poll host approval status when a guest request is pending
   useEffect(() => {
@@ -595,7 +700,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setPendingApproval(null);
           setApprovalFeedback('');
           if (action === 'upload') {
-            void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+            void executeGuestUpload(queuedItemsRef.current, data.approvalToken);
           } else if (pendingDecryptPassphraseRef.current) {
             const activePass = pendingDecryptPassphraseRef.current;
             pendingDecryptPassphraseRef.current = '';
@@ -722,7 +827,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         if (opts.action === 'upload') {
-          await executeGuestUpload(selectedFiles, data.approvalToken);
+          await executeGuestUpload(queuedItemsRef.current, data.approvalToken);
         } else if (pendingDecryptPassphraseRef.current) {
           const activePass = pendingDecryptPassphraseRef.current;
           pendingDecryptPassphraseRef.current = '';
@@ -763,37 +868,116 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const handleUploadAction = () => {
-    if (!meta || selectedFiles.length === 0) return;
-    setApprovalFeedback('');
-    setUploadError('');
-    if (meta.autoAccept) {
-      void executeGuestUpload(selectedFiles);
+    const pendingItems = queuedItems.filter((item) => item.status !== 'done');
+    if (!meta || pendingItems.length === 0) return;
+    if (meta.singleUse && pendingItems.length > GUEST_UPLOAD_BATCH_SIZE) {
+      setUploadError(
+        t('shareDownload.singleUseBatchLimit', {
+          limit: GUEST_UPLOAD_BATCH_SIZE,
+          excess: pendingItems.length - GUEST_UPLOAD_BATCH_SIZE,
+        }),
+      );
       return;
     }
-    const totalSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+    setApprovalFeedback('');
+    setUploadError('');
+    setUploadCanceled(false);
+    if (meta.autoAccept) {
+      void executeGuestUpload(pendingItems);
+      return;
+    }
+    const totalSize = pendingItems.reduce((sum, item) => sum + item.size, 0);
     const label =
-      selectedFiles.length === 1
-        ? selectedFiles[0].name
-        : `${selectedFiles.length} files (${formatByteCount(totalSize)})`;
+      pendingItems.length === 1
+        ? pendingItems[0].relativePath
+        : `${pendingItems.length} files (${formatByteCount(totalSize)})`;
     void requestHostApproval({
       action: 'upload',
       itemIndex: null,
       label,
-      fileNames: selectedFiles.map((f) => f.name),
+      fileNames: pendingItems.map((item) => item.relativePath),
       totalSize,
     });
   };
 
-  const appendSelectedFiles = (incoming: FileList | File[]) => {
-    const arr = Array.from(incoming);
-    if (arr.length === 0) return;
+  const appendTraversedFiles = (incoming: TraversedFile[]) => {
+    if (incoming.length === 0) return;
     setUploadDoneCount(null);
     setUploadError('');
-    setSelectedFiles((prev) => [...prev, ...arr]);
+    setUploadCanceled(false);
+    const normalizedExisting = queuedItemsRef.current.map((item) =>
+      item.status === 'canceled' ? { ...item, status: 'staged' as const } : item,
+    );
+    const staged = stageGuestFiles(normalizedExisting, incoming);
+    setQueuedItems(staged.items);
+    if (staged.skippedHiddenCount > 0) {
+      setSkippedHiddenCount((prev) => prev + staged.skippedHiddenCount);
+    }
   };
 
-  const removeSelectedFile = (index: number) => {
-    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+  const handlePickFiles = () => {
+    if (isUploading || isRequestingAccess || !fileInputRef.current) return;
+    const input = fileInputRef.current;
+    input.value = '';
+    (input as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).webkitdirectory = false;
+    (input as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).directory = false;
+    input.removeAttribute('webkitdirectory');
+    input.removeAttribute('directory');
+    input.click();
+  };
+
+  const handlePickFolder = () => {
+    if (isUploading || isRequestingAccess || !fileInputRef.current) return;
+    const input = fileInputRef.current;
+    input.value = '';
+    (input as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).webkitdirectory = true;
+    (input as HTMLInputElement & { webkitdirectory?: boolean; directory?: boolean }).directory = true;
+    input.setAttribute('webkitdirectory', '');
+    input.setAttribute('directory', '');
+    input.click();
+  };
+
+  const handleDropzoneDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (isUploading || isRequestingAccess) return;
+    try {
+      const scanned = await scanDataTransferItems(e.dataTransfer.items);
+      if (scanned.length > 0) {
+        appendTraversedFiles(scanned);
+        return;
+      }
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        appendTraversedFiles(extractFilesFromList(e.dataTransfer.files));
+      }
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read the dropped files. Select them again using Select Files or Select Folder.',
+      );
+    }
+  };
+
+  const removeQueuedItem = (id: string) => {
+    if (isUploading) return;
+    setQueuedItems((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      if (next.length === 0) {
+        setSkippedHiddenCount(0);
+        setUploadCanceled(false);
+      }
+      return next;
+    });
+  };
+
+  const clearQueuedItems = () => {
+    if (isUploading) return;
+    setQueuedItems([]);
+    setSkippedHiddenCount(0);
+    setUploadCanceled(false);
+    setUploadError('');
   };
 
   const getErrorHeading = (status: ShareErrorStatus) => {
@@ -816,7 +1000,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
   const isReceiveMode = meta?.mode === 'receive';
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
-  const totalSelectedUploadSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+  const pendingUploadItems = queuedItems.filter((item) => item.status !== 'done');
+  const queueSummary = summarizeGuestQueue(queuedItems);
+  const pendingSummary = summarizeGuestQueue(pendingUploadItems);
+  const exceedsSingleUseLimit = Boolean(
+    meta?.singleUse && pendingUploadItems.length > GUEST_UPLOAD_BATCH_SIZE,
+  );
+  const totalSelectedUploadSize = pendingSummary.totalBytes;
   const badgeLabel = isReceiveMode
     ? t('shareDownload.receiveTitle')
     : isBundle
@@ -1093,111 +1283,386 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     multiple
                     className="hidden"
                     onChange={(e) => {
-                      if (e.target.files) {
-                        appendSelectedFiles(e.target.files);
+                      if (e.target.files && e.target.files.length > 0) {
+                        appendTraversedFiles(extractFilesFromList(e.target.files));
                       }
                       e.target.value = '';
+                      const input = e.target as HTMLInputElement & {
+                        webkitdirectory?: boolean;
+                        directory?: boolean;
+                      };
+                      input.webkitdirectory = false;
+                      input.directory = false;
+                      e.target.removeAttribute('webkitdirectory');
+                      e.target.removeAttribute('directory');
                     }}
                   />
 
+                  {/* Compact Dual-Button Folder Dropzone */}
                   <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => fileInputRef.current?.click()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
-                    }}
+                    aria-label={t('shareDownload.receiveSubtitle')}
                     onDragOver={(e) => {
+                      if (isUploading) return;
                       e.preventDefault();
                       setIsDragging(true);
                     }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragging(false);
-                      if (e.dataTransfer.files) {
-                        appendSelectedFiles(e.dataTransfer.files);
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setIsDragging(false);
                       }
                     }}
-                    className={`rounded-xl p-6 text-center cursor-pointer transition-colors ${
-                      isDragging ? 'border-blue-500 bg-blue-500/10' : ''
+                    onDrop={(e) => void handleDropzoneDrop(e)}
+                    className={`rounded-xl px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 transition-colors ${
+                      isUploading
+                        ? 'opacity-60 cursor-not-allowed select-none'
+                        : isDragging
+                          ? 'bg-blue-500/10'
+                          : ''
                     }`}
                     style={{
                       background: isDragging ? undefined : 'var(--surface)',
-                      border: `1.5px dashed ${isDragging ? '#3b82f6' : 'var(--border)'}`,
+                      border: `1.5px dashed ${isDragging ? 'var(--accent)' : 'var(--border-hover)'}`,
                     }}
                   >
-                    <Upload className="w-6 h-6 mx-auto mb-2" style={{ color: 'var(--text-secondary)' }} />
-                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {t('shareDownload.receiveSubtitle')}
-                    </p>
-                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                      Files are saved directly to an isolated drop folder on the host
-                    </p>
+                    <div className="flex items-center gap-2.5 min-w-0" style={{ color: 'var(--text-secondary)' }}>
+                      <CloudUpload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-medium text-center sm:text-start">
+                        {t('shareDownload.dropFilesOrFolders')}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isUploading || isRequestingAccess}
+                        onClick={handlePickFiles}
+                        className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs font-medium"
+                        style={{ background: 'var(--surface)' }}
+                      >
+                        {t('shareDownload.selectFiles')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploading || isRequestingAccess}
+                        onClick={handlePickFolder}
+                        className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs font-medium"
+                        style={{ background: 'var(--surface)' }}
+                      >
+                        {t('shareDownload.selectFolder')}
+                      </button>
+                    </div>
                   </div>
 
-                  {selectedFiles.length > 0 && (
+                  {/* Hidden System Files Skip Notice */}
+                  {skippedHiddenCount > 0 && (
                     <div
-                      className="rounded-xl overflow-hidden divide-y max-h-48 overflow-y-auto"
-                      style={{
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        borderColor: 'var(--border)',
-                      }}
+                      role="status"
+                      aria-live="polite"
+                      className="flex items-center gap-1.5 px-1 text-[11px] font-mono"
+                      style={{ color: 'var(--text-secondary)' }}
+                      data-testid="share-hidden-skipped-notice"
                     >
-                      {selectedFiles.map((file, idx) => (
-                        <div
-                          key={`${file.name}-${file.size}-${idx}`}
-                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                          style={{ borderColor: 'var(--border)' }}
-                        >
-                          <div className="min-w-0 flex items-center gap-2">
-                            <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                            <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                              {file.name}
-                            </span>
-                            <span className="font-mono text-[11px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                              {formatByteCount(file.size)}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => removeSelectedFile(idx)}
-                            aria-label={`Remove ${file.name}`}
-                            className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                            style={{ color: 'var(--text-tertiary)' }}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
+                      <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {skippedHiddenCount === 1
+                          ? t('shareDownload.hiddenFilesSkippedOne')
+                          : t('shareDownload.hiddenFilesSkippedMany', { count: skippedHiddenCount })}
+                      </span>
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={selectedFiles.length === 0 || isUploading || isRequestingAccess}
-                    onClick={handleUploadAction}
-                    className="ab-btn ab-btn-primary w-full h-11 text-sm disabled:opacity-50"
-                  >
-                    {isUploading || isRequestingAccess ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Upload className="w-4 h-4" />
-                    )}
-                    <span>
-                      {isUploading
-                        ? t('shareDownload.sendingFiles')
-                        : selectedFiles.length === 1
-                          ? t('shareDownload.sendOneFile', { size: formatByteCount(totalSelectedUploadSize) })
-                          : selectedFiles.length > 1
-                            ? t('shareDownload.sendManyFiles', { count: selectedFiles.length, size: formatByteCount(totalSelectedUploadSize) })
-                            : t('shareDownload.sendFiles')}
-                    </span>
-                  </button>
+                  {/* Single-Use >200 Files Pre-Upload Warning */}
+                  {exceedsSingleUseLimit && (
+                    <div
+                      role="alert"
+                      className="rounded-xl px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium ab-badge-warning"
+                      data-testid="share-single-use-limit-warning"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {t('shareDownload.singleUseBatchLimit', {
+                          limit: GUEST_UPLOAD_BATCH_SIZE,
+                          excess: pendingUploadItems.length - GUEST_UPLOAD_BATCH_SIZE,
+                        })}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Active Upload Progress Panel */}
+                  {isUploading && uploadProgress && (
+                    <div
+                      className="rounded-xl p-4 flex flex-col gap-3"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                      }}
+                      data-testid="share-upload-progress-panel"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="text-xs font-semibold truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {queueSummary.singleFolderName && queueSummary.fileCount > 1
+                            ? t('shareDownload.uploadingFromFolder', {
+                                count: queueSummary.fileCount,
+                                folder: queueSummary.singleFolderName,
+                              })
+                            : queueSummary.fileCount === 1
+                              ? t('shareDownload.uploadingOneFile')
+                              : t('shareDownload.uploadingCount', { count: queueSummary.fileCount })}
+                          {uploadProgress.totalBatches > 1
+                            ? ` · ${t('shareDownload.batchProgress', {
+                                current: uploadProgress.currentBatch,
+                                total: uploadProgress.totalBatches,
+                              })}`
+                            : ''}
+                        </span>
+                        <span
+                          className="text-xs font-mono font-semibold tabular-nums shrink-0"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          {uploadProgress.percent}%
+                        </span>
+                      </div>
+
+                      <div
+                        role="progressbar"
+                        aria-label={t('shareDownload.uploadProgressAria')}
+                        aria-valuenow={uploadProgress.percent}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="w-full h-1.5 rounded-full overflow-hidden"
+                        style={{ background: 'var(--surface-alt)' }}
+                      >
+                        <div
+                          className="h-full rounded-full transition-all duration-200"
+                          style={{
+                            width: `${uploadProgress.percent}%`,
+                            background: 'var(--accent)',
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-0.5">
+                        <span
+                          className="text-[11px] font-mono tabular-nums leading-snug"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t('shareDownload.bytesOfTotal', {
+                            loaded: formatByteCount(uploadProgress.loadedBytes),
+                            total: formatByteCount(uploadProgress.totalBytes),
+                          })}
+                          {uploadProgress.bytesPerSec > 0
+                            ? ` · ${formatTransferSpeed(uploadProgress.bytesPerSec)}`
+                            : ''}
+                          {uploadProgress.etaSeconds !== null && uploadProgress.etaSeconds > 0
+                            ? ` · ${t('shareDownload.etaRemaining', {
+                                eta: formatEtaSeconds(uploadProgress.etaSeconds),
+                              })}`
+                            : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCancelUpload}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition-colors hover:opacity-85"
+                          style={{
+                            border: '1px solid rgba(185, 28, 28, 0.3)',
+                            background: 'rgba(185, 28, 28, 0.08)',
+                            color: 'var(--status-danger-text)',
+                          }}
+                        >
+                          {t('shareDownload.cancelUpload')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Staged & Active Per-File Queue */}
+                  {queuedItems.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      {!isUploading && (
+                        <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-mono tabular-nums">
+                          <span style={{ color: 'var(--text-secondary)' }}>
+                            {queueSummary.fileCount === 1
+                              ? `1 ${t('common.file')}`
+                              : `${queueSummary.fileCount} ${t('common.files')}`}
+                            {queueSummary.folderCount > 0
+                              ? ` · ${
+                                  queueSummary.folderCount === 1
+                                    ? t('shareDownload.folderCountOne')
+                                    : t('shareDownload.folderCountMany', { count: queueSummary.folderCount })
+                                }`
+                              : ''}
+                            {` · ${formatByteCount(queueSummary.totalBytes)}`}
+                            {!meta.singleUse && queueSummary.batchCount > 1
+                              ? ` · ${t('shareDownload.batchProgress', {
+                                  current: 1,
+                                  total: queueSummary.batchCount,
+                                })}`
+                              : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={clearQueuedItems}
+                            className="font-sans font-medium hover:underline"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {t('common.clear')}
+                          </button>
+                        </div>
+                      )}
+
+                      <div
+                        role="region"
+                        aria-label={t('shareDownload.stagedQueueAria')}
+                        tabIndex={0}
+                        className="rounded-xl overflow-hidden divide-y max-h-60 overflow-y-auto"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          borderColor: 'var(--border)',
+                        }}
+                        data-testid="share-upload-queue"
+                      >
+                        {queuedItems.map((item) => {
+                          const isItemUploading = item.status === 'uploading';
+                          const isItemDone = item.status === 'done';
+                          const isItemQueued = item.status === 'queued';
+                          const isItemCanceled = item.status === 'canceled';
+                          const showStatusLabel = isUploading || isItemDone || isItemCanceled;
+
+                          return (
+                            <div
+                              key={item.id}
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                              style={{
+                                borderColor: 'var(--border)',
+                                background: isItemUploading ? 'var(--accent-soft)' : undefined,
+                              }}
+                            >
+                              <div className="min-w-0 flex items-center gap-2.5">
+                                {isItemDone ? (
+                                  <CheckCircle2
+                                    className="w-4 h-4 shrink-0"
+                                    style={{ color: 'var(--status-success-text)' }}
+                                    aria-hidden="true"
+                                  />
+                                ) : isItemUploading ? (
+                                  <RefreshCw
+                                    className="w-4 h-4 shrink-0 animate-spin"
+                                    style={{ color: 'var(--accent)' }}
+                                    aria-hidden="true"
+                                  />
+                                ) : isItemQueued ? (
+                                  <Clock
+                                    className="w-4 h-4 shrink-0"
+                                    style={{ color: 'var(--text-tertiary)' }}
+                                    aria-hidden="true"
+                                  />
+                                ) : isItemCanceled ? (
+                                  <XCircle
+                                    className="w-4 h-4 shrink-0"
+                                    style={{ color: 'var(--status-danger-text)' }}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <FileText
+                                    className="w-4 h-4 shrink-0"
+                                    style={{ color: 'var(--text-tertiary)' }}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span
+                                  className="truncate font-medium"
+                                  title={item.relativePath}
+                                  style={{
+                                    color: isItemQueued ? 'var(--text-secondary)' : 'var(--text-primary)',
+                                  }}
+                                >
+                                  {item.relativePath}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-2.5 shrink-0">
+                                <span
+                                  className="font-mono text-[11px] tabular-nums"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {formatByteCount(item.size)}
+                                </span>
+
+                                {showStatusLabel && (
+                                  <span
+                                    className="font-mono text-[11px] font-medium w-16 text-end"
+                                    style={{
+                                      color: isItemDone
+                                        ? 'var(--status-success-text)'
+                                        : isItemUploading
+                                          ? 'var(--accent)'
+                                          : isItemCanceled
+                                            ? 'var(--status-danger-text)'
+                                            : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {isItemDone
+                                      ? t('shareDownload.queueStatusDone')
+                                      : isItemUploading
+                                        ? t('shareDownload.queueStatusUploading')
+                                        : isItemCanceled
+                                          ? t('shareDownload.queueStatusCanceled')
+                                          : t('shareDownload.queueStatusQueued')}
+                                  </span>
+                                )}
+
+                                {!isUploading && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeQueuedItem(item.id)}
+                                    aria-label={`Remove ${item.relativePath}`}
+                                    className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                  >
+                                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {!isUploading && (
+                    <button
+                      type="button"
+                      disabled={
+                        pendingUploadItems.length === 0 ||
+                        isRequestingAccess ||
+                        exceedsSingleUseLimit
+                      }
+                      onClick={handleUploadAction}
+                      className="ab-btn ab-btn-primary w-full h-11 text-sm disabled:opacity-50"
+                    >
+                      {isRequestingAccess ? (
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Upload className="w-4 h-4" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isRequestingAccess
+                          ? t('shareDownload.sendingFiles')
+                          : pendingUploadItems.length === 1
+                            ? t('shareDownload.sendOneFile', { size: formatByteCount(totalSelectedUploadSize) })
+                            : pendingUploadItems.length > 1
+                              ? t('shareDownload.sendManyFiles', {
+                                  count: pendingUploadItems.length,
+                                  size: formatByteCount(totalSelectedUploadSize),
+                                })
+                              : t('shareDownload.sendFiles')}
+                      </span>
+                    </button>
+                  )}
 
                   {approvalFeedback && (
                     <p role="alert" className="text-xs font-medium text-center" style={{ color: 'var(--status-danger-text)' }}>
@@ -1216,11 +1681,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     aria-live="polite"
                     aria-atomic="true"
                     className={
-                      uploadDoneCount !== null
+                      uploadDoneCount !== null || uploadCanceled
                         ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
                         : 'sr-only'
                     }
-                    style={uploadDoneCount !== null ? { color: 'var(--status-success-text)' } : undefined}
+                    style={
+                      uploadDoneCount !== null
+                        ? { color: 'var(--status-success-text)' }
+                        : uploadCanceled
+                          ? { color: 'var(--text-secondary)' }
+                          : undefined
+                    }
                     data-testid="share-upload-status"
                   >
                     {uploadDoneCount !== null ? (
@@ -1230,6 +1701,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
                           {meta.singleUse ? ' · Single-use link completed' : ''}
                         </span>
+                      </>
+                    ) : uploadCanceled ? (
+                      <>
+                        <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('shareDownload.uploadCanceled')}</span>
                       </>
                     ) : null}
                   </div>
