@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { serverUrl } from '../utils/serverUrl';
 import { getAuthHeaders } from '../utils/device';
+import { formatVaultFetchError } from '../utils/vaultState';
 import type { UploadedFileItem } from './useWebSocket';
 
 export interface VaultFileItem extends UploadedFileItem {
@@ -34,8 +35,14 @@ function persistCachedFiles(files: VaultFileItem[]): void {
 
 export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
   const [files, setFiles] = useState<VaultFileItem[]>(readCachedFiles);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const isMountedRef = useRef(true);
+  const hasLoadedOnceRef = useRef(false);
+  const filesCountRef = useRef(files.length);
+  const lastUploadedFilesRef = useRef<UploadedFileItem[] | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef<Promise<void> | null>(null);
   const pendingRefetchRef = useRef(false);
@@ -55,14 +62,30 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
             const data = await res.json();
             const filesList: VaultFileItem[] = Array.isArray(data.files) ? data.files : [];
             persistCachedFiles(filesList);
+            filesCountRef.current = filesList.length;
             if (isMountedRef.current) {
               setFiles(filesList);
+              setError(null);
+            }
+          } else {
+            const errPayload = await res.json().catch(() => null);
+            const message = formatVaultFetchError(res.status, errPayload);
+            if (isMountedRef.current) {
+              setError(message);
             }
           }
         } catch (e) {
           console.error('Failed to fetch files:', e);
+          if (isMountedRef.current) {
+            setError(formatVaultFetchError(null));
+          }
         } finally {
+          hasLoadedOnceRef.current = true;
           inFlightRef.current = null;
+          if (isMountedRef.current) {
+            setIsLoading(false);
+            setIsRefreshing(false);
+          }
           if (pendingRefetchRef.current && isMountedRef.current) {
             pendingRefetchRef.current = false;
             if (debounceTimerRef.current) {
@@ -70,6 +93,9 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
             }
             debounceTimerRef.current = setTimeout(() => {
               debounceTimerRef.current = null;
+              if (isMountedRef.current && hasLoadedOnceRef.current) {
+                setIsRefreshing(true);
+              }
               void runFetch();
             }, REFRESH_DEBOUNCE_MS);
           }
@@ -89,8 +115,25 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
     }
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
+      if (isMountedRef.current && hasLoadedOnceRef.current) {
+        setIsRefreshing(true);
+      }
       void fetchFiles();
     }, REFRESH_DEBOUNCE_MS);
+  }, [fetchFiles]);
+
+  const retryFetch = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (filesCountRef.current === 0) {
+      setError(null);
+      setIsLoading(true);
+    } else {
+      setIsRefreshing(true);
+    }
+    void fetchFiles();
   }, [fetchFiles]);
 
   const removeFilesOptimistically = useCallback((names: string | string[]) => {
@@ -99,6 +142,7 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
     setFiles((prev) => {
       const updated = prev.filter((f) => !targets.has(f.name));
       if (updated.length === prev.length) return prev;
+      filesCountRef.current = updated.length;
       persistCachedFiles(updated);
       return updated;
     });
@@ -115,10 +159,18 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
     };
   }, []);
 
-  // Coalesce initial mount and upload/delete updates to recentUploadedFiles
+  // Fetch immediately on mount; debounce subsequent upload/delete updates to recentUploadedFiles
   useEffect(() => {
-    scheduleRefresh();
-  }, [recentUploadedFiles, scheduleRefresh]);
+    if (lastUploadedFilesRef.current === null) {
+      lastUploadedFilesRef.current = recentUploadedFiles;
+      void fetchFiles();
+      return;
+    }
+    if (lastUploadedFilesRef.current !== recentUploadedFiles) {
+      lastUploadedFilesRef.current = recentUploadedFiles;
+      scheduleRefresh();
+    }
+  }, [recentUploadedFiles, fetchFiles, scheduleRefresh]);
 
   // Listen for WebSocket file_deleted / files_deleted broadcasts and coalesce burst refreshes
   useEffect(() => {
@@ -147,7 +199,11 @@ export function useVaultFiles(recentUploadedFiles: UploadedFileItem[]) {
 
   return {
     files,
+    isLoading,
+    isRefreshing,
+    error,
     removeFilesOptimistically,
     refreshFiles: scheduleRefresh,
+    retryFetch,
   };
 }

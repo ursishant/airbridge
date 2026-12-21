@@ -24,6 +24,8 @@ import {
   Folder,
   Check,
   ChevronDown,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -49,6 +51,12 @@ import {
   buildVaultItemInteractiveSurfaceProps,
   getDecryptProgressBarWidth,
 } from '../utils/vaultItemActions';
+import {
+  canRevealInHostFileManager,
+  formatOpenInFinderError,
+  resolveVaultDisplayState,
+  shouldShowStaleVaultBanner,
+} from '../utils/vaultState';
 
 import { InlineLoadingShell, ModalLoadingShell } from './LoadingShells';
 import {
@@ -103,15 +111,19 @@ interface FileTransferProps {
   isWindows?: boolean;
   serverInfo?: ServerInfo | null;
   files: VaultFileItem[];
+  isLoading?: boolean;
+  isRefreshing?: boolean;
+  loadError?: string | null;
   onOptimisticRemove: (names: string | string[]) => void;
   onRefreshFiles: () => void;
+  onRetryLoad?: () => void;
   transferTimings?: Record<string, TransferTimingRecord>;
   autoReceiveDrops: boolean;
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
   encryptEnabled?: boolean;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
   roomSettings?: RoomSettings;
@@ -138,8 +150,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   isWindows = false,
   serverInfo,
   files: allFiles,
+  isLoading = false,
+  isRefreshing = false,
+  loadError = null,
   onOptimisticRemove,
   onRefreshFiles,
+  onRetryLoad,
   transferTimings = {},
   autoReceiveDrops,
   onToggleAutoReceiveDrops,
@@ -449,7 +465,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const canRevealInFileManager = canRevealInHostFileManager({
+    isHost: serverInfo?.isHost,
+    isMac,
+    isWindows,
+    serverIsWindows: serverInfo?.isWindows,
+  });
+
   const handleOpenInFinder = async (filename?: string) => {
+    const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
+    const managerLabel = isWin ? 'Explorer' : 'Finder';
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(serverUrl('/api/open-in-finder'), {
@@ -458,11 +483,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         body: JSON.stringify({ filename }),
       });
       if (res.ok) {
-        const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
-        showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
+        showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder', 'success');
+      } else {
+        const errData = await res.json().catch(() => null);
+        showToast(formatOpenInFinderError(res.status, managerLabel, errData), 'error');
       }
     } catch {
-      showToast('Failed to open file manager');
+      showToast(formatOpenInFinderError(null, managerLabel), 'error');
     }
   };
 
@@ -687,6 +714,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     .replace(/^\/Users\/[^/]+/, '~')
     .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~');
 
+  const vaultDisplayState = resolveVaultDisplayState({
+    totalFilesCount: allFiles.length,
+    filteredFilesCount: filteredFiles.length,
+    isLoading,
+    loadError,
+  });
+  const showStaleVaultBanner = !activeOpenedFolder && shouldShowStaleVaultBanner(allFiles.length, loadError);
+  const handleRetryVaultLoad = onRetryLoad ?? onRefreshFiles;
+
   return (
     <div className="w-full space-y-4">
       {/* Header Row: shows item count + total size + save folder pill + host controls */}
@@ -696,8 +732,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             {t('fileTransfer.sharedVault')}
           </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-            {t('fileTransfer.itemsCount', { count: allFiles.length })}
-            {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
+            {isLoading && allFiles.length === 0 ? (
+              t('common.loading')
+            ) : (
+              <>
+                {t('fileTransfer.itemsCount', { count: allFiles.length })}
+                {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
+              </>
+            )}
           </span>
           {serverInfo?.isHost && onUpdateVaultDestination ? (
             <button
@@ -825,7 +867,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </label>
           )}
 
-          {(isMac || isWindows || serverInfo?.isWindows) && (
+          {canRevealInFileManager && (
             <button
               onClick={() => handleOpenInFinder()}
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
@@ -1086,6 +1128,41 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         )
       )}
 
+      {/* Non-blocking stale-data banner when cached files exist but refresh failed */}
+      {showStaleVaultBanner && (
+        <div
+          role="alert"
+          data-testid="vault-stale-error-banner"
+          className="px-3.5 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2.5 text-xs"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" style={{ color: 'var(--status-warning-text)' }} />
+            <div className="min-w-0">
+              <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Showing cached files.
+              </span>{' '}
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {loadError}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetryVaultLoad}
+            disabled={isRefreshing}
+            data-testid="vault-stale-retry-btn"
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>{t('common.retry')}</span>
+          </button>
+        </div>
+      )}
+
       {/* Folder Browser (extracted self-contained component) */}
       {activeOpenedFolder ? (
         <Suspense
@@ -1113,7 +1190,107 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onRefreshVault={onRefreshFiles}
           />
         </Suspense>
-      ) : filteredFiles.length === 0 ? (
+      ) : vaultDisplayState === 'loading' ? (
+        viewMode === 'table' ? (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            aria-label={t('common.loading')}
+            data-testid="vault-loading-skeleton"
+            className="rounded-2xl divide-y"
+            style={{ border: '1px solid var(--border)' }}
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-3 first:rounded-t-2xl last:rounded-b-2xl animate-pulse"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                  <div className="w-6 h-6 rounded-md shrink-0" style={{ background: 'var(--surface-alt)' }} />
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg shrink-0" style={{ background: 'var(--surface-alt)' }} />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div
+                      className="h-3.5 rounded-md"
+                      style={{ background: 'var(--surface-alt)', width: idx % 2 === 0 ? '42%' : '58%' }}
+                    />
+                    <div
+                      className="h-2.5 rounded-md"
+                      style={{ background: 'var(--surface-alt)', width: idx % 2 === 0 ? '26%' : '32%' }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="w-16 h-8 rounded-lg" style={{ background: 'var(--surface-alt)' }} />
+                  <div className="w-8 h-8 rounded-lg" style={{ background: 'var(--surface-alt)' }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            aria-label={t('common.loading')}
+            data-testid="vault-loading-skeleton"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+          >
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="rounded-xl p-3.5 flex flex-col justify-between gap-3 animate-pulse"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                <div className="w-full h-28 rounded-lg" style={{ background: 'var(--surface)' }} />
+                <div className="space-y-2">
+                  <div className="h-3.5 w-3/4 rounded-md" style={{ background: 'var(--surface)' }} />
+                  <div className="h-2.5 w-1/2 rounded-md" style={{ background: 'var(--surface)' }} />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="h-8 w-20 rounded-lg" style={{ background: 'var(--surface)' }} />
+                  <div className="h-8 w-8 rounded-lg" style={{ background: 'var(--surface)' }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : vaultDisplayState === 'error' ? (
+        <div
+          role="alert"
+          data-testid="vault-error-card"
+          className="py-10 px-4 text-center rounded-2xl flex flex-col items-center justify-center gap-2.5"
+          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+        >
+          <div
+            className="w-10 h-10 rounded-full flex items-center justify-center"
+            style={{ background: 'var(--surface-alt)' }}
+          >
+            <AlertCircle className="w-5 h-5" style={{ color: 'var(--status-danger-text)' }} />
+          </div>
+          <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+            Couldn&apos;t load shared files
+          </p>
+          <p className="text-xs max-w-md" style={{ color: 'var(--text-secondary)' }}>
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={handleRetryVaultLoad}
+            disabled={isRefreshing}
+            data-testid="vault-error-retry-btn"
+            className="ab-btn ab-btn-primary h-9 px-4 text-xs mt-1"
+          >
+            {isRefreshing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>{t('common.retry')}</span>
+          </button>
+        </div>
+      ) : vaultDisplayState === 'empty' ? (
         <div
           {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
           className="py-10 text-center rounded-2xl"
@@ -1295,7 +1472,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       })
                     }
                     onReveal={
-                      isMac || isWindows || serverInfo?.isWindows
+                      canRevealInFileManager
                         ? () => handleOpenInFinder(file.name)
                         : undefined
                     }

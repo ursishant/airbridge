@@ -18,12 +18,15 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
+import { buildRetryableMediaUrl, isMediaPreviewKind } from '../utils/vaultState';
 import { useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
@@ -109,6 +112,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const fileSize = file?.size ?? 0;
   const fileKey = fileName && filePath ? `${fileName}:${filePath}:${fileSize}:${kind}` : null;
   const [textLoading, setTextLoading] = useState(() => Boolean(filePath && kind === 'code'));
+  const [mediaStatus, setMediaStatus] = useState<'loading' | 'loaded' | 'error'>(() =>
+    filePath && isMediaPreviewKind(kind) ? 'loading' : 'loaded'
+  );
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const [prevFileKey, setPrevFileKey] = useState<string | null>(fileKey);
   if (prevFileKey !== fileKey) {
@@ -118,6 +125,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     setTextContent(null);
     setTextError(null);
     setTextLoading(Boolean(filePath && kind === 'code'));
+    setMediaStatus(filePath && isMediaPreviewKind(kind) ? 'loading' : 'loaded');
+    setRetryNonce(0);
   }
 
   useEffect(() => {
@@ -156,7 +165,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [filePath, fileSize, kind]);
+  }, [filePath, fileSize, kind, retryNonce]);
 
   useEffect(() => {
     if (!file) return;
@@ -181,7 +190,76 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     }
   };
 
-  const mediaUrl = file ? buildRawMediaUrl(file.path) : '';
+  const handleRetryMedia = () => {
+    setMediaStatus('loading');
+    setRetryNonce((n) => n + 1);
+  };
+
+  const handleRetryText = () => {
+    setTextError(null);
+    setTextContent(null);
+    setTextLoading(true);
+    setRetryNonce((n) => n + 1);
+  };
+
+  const baseMediaUrl = file ? buildRawMediaUrl(file.path) : '';
+  const mediaUrl = buildRetryableMediaUrl(baseMediaUrl, retryNonce);
+  const mediaElementKey = `${fileKey ?? 'none'}:${retryNonce}`;
+
+  const renderMediaErrorFallback = (detail?: string) => (
+    <div
+      role="alert"
+      data-testid="preview-error-fallback"
+      className="h-full w-full p-6 flex flex-col items-center justify-center text-center gap-3"
+    >
+      <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300">
+        <AlertCircle className="w-5 h-5" />
+      </div>
+      <div className="space-y-1 max-w-sm">
+        <p className="font-display text-sm font-semibold text-white">
+          {t('filePreview.loadError')}
+        </p>
+        <p className="text-xs text-slate-300">
+          {detail || 'You can retry loading the preview or download the file directly.'}
+        </p>
+      </div>
+      {file && (
+        <div className="flex items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={kind === 'code' ? handleRetryText : handleRetryMedia}
+            data-testid="preview-retry-btn"
+            className="apple-press inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t('common.retry')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDownload(file)}
+            data-testid="preview-fallback-download-btn"
+            className="apple-press inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{t('filePreview.download')}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderMediaLoadingOverlay = () => (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      data-testid="preview-loading-indicator"
+      className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0B0E14]/90 text-slate-300"
+    >
+      <Loader2 className="w-5 h-5 animate-spin text-[#60A5FA]" />
+      <span className="text-xs font-medium">{t('common.loading')}</span>
+    </div>
+  );
 
   return (
     <AccessibleModal
@@ -294,61 +372,108 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               {kind === 'image' && (
-                <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
-                  <button
-                    type="button"
-                    onClick={() => setZoomed((z) => !z)}
-                    aria-pressed={zoomed}
-                    aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                    className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
-                      zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
-                    }`}
-                  >
-                    <img
-                      src={mediaUrl}
-                      alt={file.name}
-                      className={`transition-transform duration-300 ${
-                        zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                mediaStatus === 'error' ? (
+                  renderMediaErrorFallback()
+                ) : (
+                  <div className={`relative w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
+                    {mediaStatus === 'loading' && renderMediaLoadingOverlay()}
+                    <button
+                      type="button"
+                      onClick={() => setZoomed((z) => !z)}
+                      aria-pressed={zoomed}
+                      aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
+                      className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
+                        zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
                       }`}
-                    />
-                  </button>
-                </div>
+                    >
+                      <img
+                        key={mediaElementKey}
+                        src={mediaUrl}
+                        alt={file.name}
+                        onLoad={() => setMediaStatus('loaded')}
+                        onError={() => setMediaStatus('error')}
+                        className={`transition-all duration-300 ${
+                          mediaStatus === 'loading' ? 'opacity-0' : 'opacity-100'
+                        } ${
+                          zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )
               )}
 
               {kind === 'video' && (
-                <video
-                  src={mediaUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="ab-focus-inset w-full h-full max-h-[76vh] rounded-3xl bg-black"
-                />
+                mediaStatus === 'error' ? (
+                  renderMediaErrorFallback()
+                ) : (
+                  <div className="relative w-full h-full flex items-center justify-center bg-black">
+                    {mediaStatus === 'loading' && renderMediaLoadingOverlay()}
+                    <video
+                      key={mediaElementKey}
+                      src={mediaUrl}
+                      controls
+                      autoPlay
+                      playsInline
+                      onLoadedData={() => setMediaStatus('loaded')}
+                      onCanPlay={() => setMediaStatus('loaded')}
+                      onError={() => setMediaStatus('error')}
+                      className="ab-focus-inset w-full h-full max-h-[76vh] rounded-3xl bg-black"
+                    />
+                  </div>
+                )
               )}
 
               {kind === 'audio' && (
-                <div className="w-full max-w-md p-8 text-center space-y-6">
-                  <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
-                    <div className="flex items-end gap-1.5 h-10">
-                      <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-                      <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-                      <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+                mediaStatus === 'error' ? (
+                  renderMediaErrorFallback()
+                ) : (
+                  <div className="relative w-full h-full flex items-center justify-center">
+                    {mediaStatus === 'loading' && renderMediaLoadingOverlay()}
+                    <div className="w-full max-w-md p-8 text-center space-y-6">
+                      <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
+                        <div className="flex items-end gap-1.5 h-10">
+                          <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
+                          <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
+                          <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
+                          <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+                        </div>
+                      </div>
+                      <div>
+                        <h4 className="font-display text-base font-bold text-white truncate">{file.name}</h4>
+                        <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
+                      </div>
+                      <audio
+                        key={mediaElementKey}
+                        src={mediaUrl}
+                        controls
+                        autoPlay
+                        onLoadedMetadata={() => setMediaStatus('loaded')}
+                        onCanPlay={() => setMediaStatus('loaded')}
+                        onError={() => setMediaStatus('error')}
+                        className="w-full"
+                      />
                     </div>
                   </div>
-                  <div>
-                    <h4 className="font-display text-base font-bold text-white truncate">{file.name}</h4>
-                    <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
-                  </div>
-                  <audio src={mediaUrl} controls autoPlay className="w-full" />
-                </div>
+                )
               )}
 
               {kind === 'pdf' && (
-                <iframe
-                  src={mediaUrl}
-                  title={file.name}
-                  className="w-full h-[76vh] bg-white border-0"
-                />
+                mediaStatus === 'error' ? (
+                  renderMediaErrorFallback()
+                ) : (
+                  <div className="relative w-full h-[76vh]">
+                    {mediaStatus === 'loading' && renderMediaLoadingOverlay()}
+                    <iframe
+                      key={mediaElementKey}
+                      src={mediaUrl}
+                      title={file.name}
+                      onLoad={() => setMediaStatus('loaded')}
+                      onError={() => setMediaStatus('error')}
+                      className="w-full h-[76vh] bg-white border-0"
+                    />
+                  </div>
+                )
               )}
 
               {kind === 'code' && (
@@ -358,14 +483,18 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
                 >
                   {textLoading ? (
-                    <div className="h-full flex items-center justify-center gap-2 text-slate-400">
-                      <Loader2 className="w-4 h-4 animate-spin" />
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      aria-busy="true"
+                      data-testid="preview-loading-indicator"
+                      className="h-full flex items-center justify-center gap-2 text-slate-300"
+                    >
+                      <Loader2 className="w-4 h-4 animate-spin text-[#60A5FA]" />
                       <span>{t('common.loading')}</span>
                     </div>
                   ) : textError ? (
-                    <div className="h-full flex items-center justify-center text-rose-400">
-                      {t('filePreview.loadError')} ({textError})
-                    </div>
+                    renderMediaErrorFallback(textError)
                   ) : (
                     <pre className="whitespace-pre-wrap break-words">{textContent}</pre>
                   )}

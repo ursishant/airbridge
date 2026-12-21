@@ -869,8 +869,12 @@ const RoomDashboardContent: React.FC = () => {
 
   const {
     files: vaultFilesList,
+    isLoading: isVaultLoading,
+    isRefreshing: isVaultRefreshing,
+    error: vaultLoadError,
     removeFilesOptimistically,
     refreshFiles: refreshVaultFiles,
+    retryFetch: retryVaultFiles,
   } = useVaultFiles(recentUploadedFiles);
 
   useEffect(() => {
@@ -1554,8 +1558,12 @@ const RoomDashboardContent: React.FC = () => {
               onUpdateRoomSettings={updateRoomSettings}
               onUpdateVaultDestination={updateVaultDestination}
               files={vaultFilesList}
+              isLoading={isVaultLoading}
+              isRefreshing={isVaultRefreshing}
+              loadError={vaultLoadError}
               onOptimisticRemove={removeFilesOptimistically}
               onRefreshFiles={refreshVaultFiles}
+              onRetryLoad={retryVaultFiles}
               transferTimings={transferTimings}
               autoReceiveDrops={autoReceiveDrops}
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
