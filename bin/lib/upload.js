@@ -49,20 +49,26 @@ async function collectUploadItems(inputPaths, cwd = process.cwd()) {
       stat = await fs.promises.stat(resolved);
     } catch (err) {
       if (err && err.code === 'ENOENT') {
-        throw new Error(`Path not found: ${rawInput}`);
+        throw new Error(`Path not found: ${rawInput}`, { cause: err });
       }
-      throw new Error(`Unable to read path "${rawInput}": ${err.message}`);
+      throw new Error(`Unable to read path "${rawInput}": ${err.message}`, {
+        cause: err,
+      });
     }
 
     const baseName = path.basename(resolved);
     if (stat.isDirectory()) {
       if (baseName.startsWith('.')) {
-        throw new Error(`Hidden dot-prefixed directories are not supported by AirBridge: ${rawInput}`);
+        throw new Error(
+          `Hidden dot-prefixed directories are not supported by AirBridge: ${rawInput}`,
+        );
       }
       await walkDirectory(resolved, baseName, items, skippedHidden);
     } else if (stat.isFile()) {
       if (baseName.startsWith('.')) {
-        throw new Error(`Hidden dot-prefixed files are not supported by AirBridge: ${rawInput}`);
+        throw new Error(
+          `Hidden dot-prefixed files are not supported by AirBridge: ${rawInput}`,
+        );
       }
       items.push({
         fullPath: resolved,
@@ -116,7 +122,7 @@ async function uploadItems(options) {
     body: form,
   });
 
-  let payload = null;
+  let payload;
   try {
     payload = await response.json();
   } catch {
@@ -124,7 +130,9 @@ async function uploadItems(options) {
   }
 
   if (!response.ok) {
-    const reason = (payload && payload.error) || `Upload failed with HTTP ${response.status}`;
+    const reason =
+      (payload && payload.error) ||
+      `Upload failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
     throw err;

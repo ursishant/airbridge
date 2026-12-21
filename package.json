@@ -21,6 +21,9 @@
     "check:server": "npm --prefix server run check",
     "check:extension": "node scripts/check-syntax.mjs bin extension native-host scripts",
     "check:versions": "node scripts/check-version-parity.mjs",
+    "lint:non-frontend": "eslint --max-warnings 0 bin server extension native-host scripts eslint.config.mjs",
+    "format:check": "prettier --check \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\" eslint.config.mjs",
+    "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"extension/**/*.{js,cjs,mjs}\" \"native-host/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\" eslint.config.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "package:extension": "node scripts/package-extension.mjs",
     "start": "node server/index.js",
@@ -45,6 +48,12 @@
     "peer-to-peer"
   ],
   "author": "",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3"
+  }
 }
-

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "check": "node ../scripts/check-syntax.mjs .",
+    "lint": "cd .. && node node_modules/eslint/bin/eslint.js --max-warnings 0 server",
     "test": "node --test"
   },
   "keywords": [],

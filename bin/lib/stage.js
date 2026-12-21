@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 
 const { getAppDataDir } = require('../../server/lib/stateStore');
-const { getHostTokenFilePath } = require('../../server/security/hostRuntimeToken');
+const {
+  getHostTokenFilePath,
+} = require('../../server/security/hostRuntimeToken');
 const { isLoopbackHost } = require('./serverControl');
 
 const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
@@ -14,16 +16,24 @@ function resolveLoopbackStageUrl(baseUrl) {
   try {
     parsed = new URL(String(baseUrl || ''));
   } catch {
-    throw new Error('Local staging is restricted to loopback server addresses.');
+    throw new Error(
+      'Local staging is restricted to loopback server addresses.',
+    );
   }
-  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !isLoopbackHost(parsed.hostname)) {
-    throw new Error('Local staging is restricted to loopback server addresses.');
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    !isLoopbackHost(parsed.hostname)
+  ) {
+    throw new Error(
+      'Local staging is restricted to loopback server addresses.',
+    );
   }
   return `${parsed.origin}/api/host/stage`;
 }
 
 function readHostRuntimeToken(port, env = process.env, options = {}) {
-  const appDataDir = options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
+  const appDataDir =
+    options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
   const tokenPath = getHostTokenFilePath(appDataDir, port);
   if (!tokenPath) {
     return null;
@@ -34,7 +44,11 @@ function readHostRuntimeToken(port, env = process.env, options = {}) {
     fd = fs.openSync(tokenPath, 'r');
     const raw = fs.readFileSync(fd, 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.token === 'string' && HEX_TOKEN_RE.test(parsed.token)) {
+    if (
+      parsed &&
+      typeof parsed.token === 'string' &&
+      HEX_TOKEN_RE.test(parsed.token)
+    ) {
       return parsed.token;
     }
     return null;
@@ -42,7 +56,11 @@ function readHostRuntimeToken(port, env = process.env, options = {}) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
     }
   }
 }
@@ -82,7 +100,7 @@ async function stageLocalPaths(options) {
     body: JSON.stringify(body),
   });
 
-  let payload = null;
+  let payload;
   try {
     payload = await response.json();
   } catch {
@@ -90,7 +108,9 @@ async function stageLocalPaths(options) {
   }
 
   if (!response.ok) {
-    const reason = (payload && payload.error) || `Local staging failed with HTTP ${response.status}`;
+    const reason =
+      (payload && payload.error) ||
+      `Local staging failed with HTTP ${response.status}`;
     const err = new Error(reason);
     err.statusCode = response.status;
     throw err;

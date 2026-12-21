@@ -13,7 +13,7 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
   [ -z "$file" ] && continue
 
   case "$file" in
-    extension/assets/*|frontend/*|server/public/*|*/node_modules/*|node_modules/*)
+    extension/assets/*|frontend/*|server/public/*|dist/*|*/node_modules/*|node_modules/*)
       continue
       ;;
   esac
@@ -47,6 +47,38 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
       ;;
   esac
 done
+
+STAGED_NON_FRONTEND_JS=$(
+  printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
+    [ -z "$file" ] && continue
+
+    case "$file" in
+      extension/assets/*|frontend/*|server/public/*|dist/*|*/node_modules/*|node_modules/*)
+        continue
+        ;;
+    esac
+
+    case "$file" in
+      *.js|*.cjs|*.mjs)
+        printf '%s\n' "$file"
+        ;;
+    esac
+  done
+)
+
+if [ -n "$STAGED_NON_FRONTEND_JS" ]; then
+  if [ ! -f node_modules/eslint/bin/eslint.js ] || [ ! -f node_modules/prettier/bin/prettier.cjs ]; then
+    echo "[pre-commit] Missing root node_modules. Run: npm ci --ignore-scripts" >&2
+    exit 1
+  fi
+  printf '%s\n' "$STAGED_NON_FRONTEND_JS" | while IFS= read -r file; do
+    [ -z "$file" ] && continue
+    echo "[pre-commit] Linting: $file"
+    node node_modules/eslint/bin/eslint.js --max-warnings 0 "$file"
+    echo "[pre-commit] Checking format: $file"
+    node node_modules/prettier/bin/prettier.cjs --check "$file"
+  done
+fi
 
 if printf '%s\n' "$STAGED_FILES" | grep -E '^frontend/' | grep -vq '^frontend/dist/'; then
   if [ ! -d frontend/node_modules ]; then
