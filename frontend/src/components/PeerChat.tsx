@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode } from 'lucide-react';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Users } from 'lucide-react';
 import type { ConnectedDevice, ChatMessage, ServerInfo } from '../hooks/useWebSocket';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -88,13 +88,16 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [chatMessages]);
 
   const otherDevices = devices.filter((d) => d.id !== myDeviceId);
-  const peerDevice =
-    otherDevices.find((d) => d.name.toLowerCase() !== deviceName.toLowerCase()) || otherDevices[0] || null;
-
-  const isPeerOnline = !!peerDevice;
+  const connectedPeerCount = otherDevices.length;
+  const isPeerOnline = connectedPeerCount > 0;
   const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
-  const peerOs = peerDevice?.os || (isHost ? 'Android' : hostLabel);
-  const peerDisplayName = peerDevice ? peerDevice.name : t('header.noPeers');
+  const fallbackSenderOs = isHost ? 'Android' : hostLabel;
+  const roomSubtitle =
+    connectedPeerCount === 0
+      ? t('chat.roomNoPeers')
+      : connectedPeerCount === 1
+        ? t('chat.roomConnectedOne')
+        : t('chat.roomConnectedMany', { count: connectedPeerCount });
 
   const handleSend = (e?: React.SubmitEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
@@ -160,7 +163,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       )}
 
       <div className="ab-card overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]">
-        {/* Clean Minimal Chat Header */}
+        {/* Room Chat Header */}
         <div
           className="px-5 py-3.5 flex items-center justify-between gap-3 shrink-0"
           style={{ borderBottom: '1px solid var(--border)' }}
@@ -171,7 +174,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 className="w-9 h-9 rounded-xl flex items-center justify-center"
                 style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
               >
-                <DeviceOsIcon os={peerOs} className="w-5 h-5" active={isPeerOnline} />
+                <Users
+                  className="w-4 h-4"
+                  style={{ color: isPeerOnline ? 'var(--accent)' : 'var(--text-tertiary)' }}
+                  aria-hidden="true"
+                />
               </div>
               <span
                 className={`absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 rounded-full border-2 ${
@@ -182,11 +189,21 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </div>
 
             <div className="min-w-0">
-              <h1 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                {peerDisplayName}
-              </h1>
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="font-display text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {t('chat.roomTitle')}
+                </h1>
+                {connectedPeerCount > 0 && (
+                  <span
+                    className="inline-flex shrink-0 items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    {t('header.peersOnline', { count: connectedPeerCount })}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                {isPeerOnline ? t('common.online') : t('chat.subtitle')}
+                {roomSubtitle}
               </p>
             </div>
           </div>
@@ -234,17 +251,17 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           role="log"
           aria-live="polite"
           aria-relevant="additions text"
-          aria-label={t('chat.title')}
+          aria-label={t('chat.roomTitle')}
           className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3"
         >
           {chatMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
               <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
               <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('chat.title')}
+                {t('chat.roomTitle')}
               </p>
               <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                {t('chat.emptyHint')}
+                {t('chat.roomEmptyHint')}
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 {!isPeerOnline && onOpenPairing ? (
@@ -296,7 +313,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                         className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
                         style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                       >
-                        <DeviceOsIcon os={msg.from || peerOs} className="w-4 h-4" active />
+                        <DeviceOsIcon os={msg.from || fallbackSenderOs} className="w-4 h-4" active />
                       </div>
                     )}
 
@@ -406,7 +423,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   e.nativeEvent.stopPropagation();
                 }
               }}
-              placeholder={t('chat.placeholder')}
+              placeholder={t('chat.roomPlaceholder')}
               className="ab-input flex-1 h-10 px-3.5 text-sm"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {

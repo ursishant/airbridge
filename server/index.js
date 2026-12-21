@@ -1361,6 +1361,90 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'send_direct_text': {
+          if (!ws.isHost && s.roomSettings && s.roomSettings.allowChat === false) {
+            ws.send(JSON.stringify({
+              type: 'toast',
+              toastType: 'error',
+              message: 'Peer chat is disabled by the room host',
+            }));
+            break;
+          }
+          if (!msg.payload || typeof msg.payload !== 'object' || typeof msg.payload.text !== 'string') {
+            break;
+          }
+          const trimmedText = msg.payload.text.trim().slice(0, 16384);
+          if (!trimmedText) break;
+
+          const rawTargets = Array.isArray(msg.payload.targetIds) ? msg.payload.targetIds : [];
+          const targetIdSet = new Set();
+          for (const rawId of rawTargets) {
+            if (typeof rawId !== 'string') continue;
+            const normalized = rawId.trim().slice(0, 128);
+            if (!normalized || normalized === clientId) continue;
+            targetIdSet.add(normalized);
+            if (targetIdSet.size >= 50) break;
+          }
+
+          if (targetIdSet.size === 0) {
+            ws.send(JSON.stringify({
+              type: 'toast',
+              toastType: 'error',
+              message: 'Select at least one online peer to send private text',
+            }));
+            break;
+          }
+
+          const directMsg = {
+            id: (typeof msg.payload.id === 'string' && msg.payload.id.trim().slice(0, 80)) || ('dtxt_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
+            text: trimmedText,
+            from: (typeof msg.payload.from === 'string' && msg.payload.from.trim().slice(0, 80)) || initialDeviceInfo.name,
+            fromId: clientId,
+            timestamp: typeof msg.payload.timestamp === 'number' && Number.isFinite(msg.payload.timestamp) ? msg.payload.timestamp : Date.now(),
+          };
+
+          const isSecEnabled = Boolean(s.officeSecurity?.enabled);
+          const deliveredDeviceIds = new Set();
+          const outboundPayload = JSON.stringify({
+            type: 'direct_text_received',
+            payload: directMsg,
+          });
+
+          for (const clientWs of wss.clients) {
+            if (clientWs === ws || clientWs.readyState !== WebSocket.OPEN) continue;
+            if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+            const targetInfo = connectedClients.get(clientWs);
+            if (!targetInfo?.id || !targetIdSet.has(targetInfo.id)) continue;
+            clientWs.send(outboundPayload);
+            deliveredDeviceIds.add(targetInfo.id);
+          }
+
+          if (deliveredDeviceIds.size === 0) {
+            ws.send(JSON.stringify({
+              type: 'toast',
+              toastType: 'error',
+              message: targetIdSet.size === 1
+                ? 'Target peer is offline — private text was not delivered'
+                : 'Selected peers are offline — private text was not delivered',
+            }));
+          } else if (deliveredDeviceIds.size < targetIdSet.size) {
+            ws.send(JSON.stringify({
+              type: 'toast',
+              toastType: 'warning',
+              message: `Private text delivered to ${deliveredDeviceIds.size} of ${targetIdSet.size} peers`,
+            }));
+          } else {
+            ws.send(JSON.stringify({
+              type: 'toast',
+              toastType: 'success',
+              message: deliveredDeviceIds.size === 1
+                ? 'Private text sent'
+                : `Private text sent to ${deliveredDeviceIds.size} peers`,
+            }));
+          }
+          break;
+        }
+
         case 'clear_chat': {
           if (!ws.isHost) {
             ws.send(JSON.stringify({ type: 'toast', message: 'Only the host machine can clear chat history' }));

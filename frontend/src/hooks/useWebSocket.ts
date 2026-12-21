@@ -176,6 +176,14 @@ export interface ClipboardItem {
   isPhone: boolean;
 }
 
+export interface DirectTextMessage {
+  id: string;
+  text: string;
+  from: string;
+  fromId: string;
+  timestamp: number;
+}
+
 export interface UploadedFileItem {
   name: string;
   originalName?: string;
@@ -323,6 +331,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [ringSource, setRingSource] = useState<string>('');
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
   const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
+  const [incomingDirectTexts, setIncomingDirectTexts] = useState<DirectTextMessage[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -988,7 +997,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'toast': {
               if (data.message) {
-                showToast(data.message);
+                const toastType =
+                  data.toastType === 'error' ||
+                  data.toastType === 'success' ||
+                  data.toastType === 'warning' ||
+                  data.toastType === 'info'
+                    ? data.toastType
+                    : 'info';
+                showToast(data.message, toastType);
               }
               break;
             }
@@ -1136,6 +1152,43 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   title: `New message from ${incoming.from || 'Peer'}`,
                   body: preview,
                   tag: `airbridge-chat-${incoming.fromId || incoming.id}`,
+                });
+              }
+              break;
+            }
+
+            case 'direct_text_received': {
+              const incoming = data.payload as DirectTextMessage | undefined;
+              if (!incoming || typeof incoming.text !== 'string' || !incoming.text.trim()) {
+                break;
+              }
+              const normalized: DirectTextMessage = {
+                id: typeof incoming.id === 'string' && incoming.id.trim()
+                  ? incoming.id
+                  : 'dtxt_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+                text: incoming.text,
+                from: typeof incoming.from === 'string' && incoming.from.trim() ? incoming.from : 'Peer',
+                fromId: typeof incoming.fromId === 'string' ? incoming.fromId : '',
+                timestamp: typeof incoming.timestamp === 'number' && Number.isFinite(incoming.timestamp)
+                  ? incoming.timestamp
+                  : Date.now(),
+              };
+              setIncomingDirectTexts((prev) => {
+                if (prev.some((m) => m.id === normalized.id)) return prev;
+                return [...prev, normalized];
+              });
+              SoundEffects.playReceive();
+              if (
+                shouldNotifyPeerEvent({
+                  myDeviceId: myDeviceIdRef.current,
+                  senderDeviceId: normalized.fromId,
+                })
+              ) {
+                notifyIfHidden({
+                  enabled: desktopNotificationsEnabledRef.current,
+                  title: `Private text from ${normalized.from}`,
+                  body: 'Open AirBridge to view and copy',
+                  tag: `airbridge-direct-text-${normalized.id}`,
                 });
               }
               break;
@@ -1649,6 +1702,50 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return true;
   }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
 
+  const sendDirectText = useCallback((text: string, targetIds: string[]) => {
+    const trimmed = text.trim().slice(0, 16384);
+    if (!trimmed) return false;
+    const uniqueTargets = Array.from(
+      new Set(
+        targetIds
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0 && id !== myDeviceId)
+      )
+    );
+    if (uniqueTargets.length === 0) {
+      showToast('Select at least one online peer to send private text', 'error');
+      return false;
+    }
+    if (!serverInfo?.isHost && !roomSettings.allowChat) {
+      showToast('Peer chat is disabled by the room host', 'error');
+      return false;
+    }
+    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      showToast('Not connected to the room', 'error');
+      return false;
+    }
+
+    const payload = {
+      id: 'dtxt_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      text: trimmed,
+      from: deviceName,
+      fromId: myDeviceId,
+      targetIds: uniqueTargets,
+      timestamp: Date.now(),
+    };
+
+    wsRef.current.send(JSON.stringify({ type: 'send_direct_text', payload }));
+    return true;
+  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+
+  const dismissDirectText = useCallback((id?: string) => {
+    setIncomingDirectTexts((prev) => {
+      if (!id) return prev.slice(1);
+      return prev.filter((item) => item.id !== id);
+    });
+  }, []);
+
   const clearChat = useCallback(async (): Promise<boolean> => {
     if (isClearingChatRef.current) return false;
     isClearingChatRef.current = true;
@@ -1923,6 +2020,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     ringSource,
     recentUploadedFiles,
     pendingTransferReviews,
+    incomingDirectTexts,
+    dismissDirectText,
     previewTransferReview,
     respondToTransferReview,
     activeToast,
@@ -1933,6 +2032,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     pingMac: pingHost,
     pingHost,
     sendChatMessage,
+    sendDirectText,
     clearChat,
     showToast,
     handleApproveDevice,

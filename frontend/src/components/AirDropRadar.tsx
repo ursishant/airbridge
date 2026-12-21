@@ -1,5 +1,5 @@
 import React, { useState, useRef, lazy, Suspense } from 'react';
-import { FolderUp, Upload, Clock, Lock, Unlock, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, Lock, Unlock, QrCode, MessageSquare } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -33,6 +33,7 @@ interface AirDropRadarProps {
   selectedTargetIds?: string[];
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
+  onOpenSendText?: (targetIds: string[]) => void;
   onOpenQR: () => void;
   onRingDevice: (target: 'android' | 'mac') => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
@@ -60,6 +61,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   selectedTargetIds = [],
   onToggleTargetDevice,
   onClearTargetDevices,
+  onOpenSendText,
   onOpenQR,
   onRingDevice,
   onDropFiles,
@@ -402,7 +404,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         </div>
       ) : (
         <div className="mt-5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <span className="ab-kicker flex items-center gap-1.5">
               {t('radar.title')} ({otherDevices.length})
               {selectedTargetIds.length > 0 && (
@@ -412,9 +414,26 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               )}
             </span>
             {selectedTargetIds.length > 0 && (
-              <button type="button" onClick={() => onClearTargetDevices?.()} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                {t('common.clear')}
-              </button>
+              <div className="flex items-center gap-2.5">
+                {onOpenSendText && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSendText(selectedTargetIds)}
+                    className="ab-btn ab-btn-accent h-8 px-3 text-xs font-semibold"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('radar.sendText')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onClearTargetDevices?.()}
+                  className="ab-target-min text-xs font-medium px-2 py-1 rounded-lg transition-colors"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  {t('common.clear')}
+                </button>
+              </div>
             )}
           </div>
 
@@ -423,16 +442,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               const isTargeted = selectedTargetIds.includes(dev.id);
               const isDropHover = hoveredTargetPeerId === dev.id;
               return (
-                <InteractiveSurface
+                <div
                   key={dev.id}
-                  onClick={() => {
-                    if (onToggleTargetDevice) {
-                      if ('vibrate' in navigator) navigator.vibrate?.(8);
-                      onToggleTargetDevice(dev.id);
-                    } else {
-                      handleDeviceClick(dev);
-                    }
-                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -443,25 +454,48 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                     setHoveredTargetPeerId((c) => (c === dev.id ? null : c));
                   }}
                   onDrop={(e) => handlePeerDrop(e, dev.id)}
-                  aria-pressed={onToggleTargetDevice ? isTargeted : undefined}
-                  className="apple-press flex items-center gap-2 px-3 py-2 rounded-xl shrink-0 transition-all duration-150"
+                  className="flex items-center gap-1 rounded-xl shrink-0 transition-all duration-150 pe-1.5"
                   style={{
                     background: isDropHover || isTargeted ? 'var(--accent-soft)' : 'var(--surface-alt)',
                     border: `1px solid ${isDropHover || isTargeted ? 'var(--accent)' : 'var(--border)'}`,
                   }}
-                  title={`Click to target ${dev.name}`}
                 >
-                  <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
-                  <span className="min-w-0 block">
-                    <span className="block text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
-                      {dev.name}
+                  <InteractiveSurface
+                    onClick={() => {
+                      if (onToggleTargetDevice) {
+                        if ('vibrate' in navigator) navigator.vibrate?.(8);
+                        onToggleTargetDevice(dev.id);
+                      } else {
+                        handleDeviceClick(dev);
+                      }
+                    }}
+                    aria-pressed={onToggleTargetDevice ? isTargeted : undefined}
+                    className="apple-press flex items-center gap-2 ps-3 pe-2 py-2 rounded-xl transition-all duration-150"
+                    title={`Click to target ${dev.name}`}
+                  >
+                    <DeviceOsIcon os={dev.os} className="w-4 h-4 shrink-0" active />
+                    <span className="min-w-0 block">
+                      <span className="block text-xs font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
+                        {dev.name}
+                      </span>
+                      <span className="block text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                        {isDropHover ? 'Drop here' : dev.os}
+                      </span>
                     </span>
-                    <span className="block text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                      {isDropHover ? 'Drop here' : dev.os}
-                    </span>
-                  </span>
-                  {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ms-0.5" />}
-                </InteractiveSurface>
+                    {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} className="ms-0.5" />}
+                  </InteractiveSurface>
+                  {onOpenSendText && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSendText([dev.id])}
+                      aria-label={t('radar.sendTextToPeer', { name: dev.name })}
+                      title={t('radar.sendTextToPeer', { name: dev.name })}
+                      className="apple-press flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ab-icon-btn-muted transition-colors cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

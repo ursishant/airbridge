@@ -35,8 +35,10 @@ const OnTheGoModal = lazy(() => import('./components/OnTheGoModal').then((m) => 
 const NetworkTroubleshooterModal = lazy(() => import('./components/NetworkTroubleshooterModal').then((m) => ({ default: m.NetworkTroubleshooterModal })));
 const OfficeSecuritySettingsModal = lazy(() => import('./components/OfficeSecuritySettingsModal').then((m) => ({ default: m.OfficeSecuritySettingsModal })));
 const IncomingTransferModal = lazy(() => import('./components/IncomingTransferModal').then((m) => ({ default: m.IncomingTransferModal })));
+const SendDirectTextModal = lazy(() => import('./components/SendDirectTextModal').then((m) => ({ default: m.SendDirectTextModal })));
+const ReceiveDirectTextModal = lazy(() => import('./components/ReceiveDirectTextModal').then((m) => ({ default: m.ReceiveDirectTextModal })));
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
-import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { useWebSocket, deduplicateDevices, type ConnectedDevice } from './hooks/useWebSocket';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
   useShareLinks,
@@ -147,6 +149,8 @@ const RoomDashboardContent: React.FC = () => {
     ringSource,
     recentUploadedFiles,
     pendingTransferReviews,
+    incomingDirectTexts,
+    dismissDirectText,
     previewTransferReview,
     respondToTransferReview,
     activeToast,
@@ -157,6 +161,7 @@ const RoomDashboardContent: React.FC = () => {
     pingMac,
     pingHost,
     sendChatMessage,
+    sendDirectText,
     clearChat,
     showToast,
   } = useWebSocket({
@@ -277,6 +282,7 @@ const RoomDashboardContent: React.FC = () => {
   } | null>(null);
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+  const [sendTextTargets, setSendTextTargets] = useState<ConnectedDevice[] | null>(null);
   const [decryptTarget, setDecryptTarget] = useState<TransferEncryptedSource | null>(null);
 
   const {
@@ -1299,6 +1305,14 @@ const RoomDashboardContent: React.FC = () => {
                   setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
+                onOpenSendText={(targetIds) => {
+                  const uniqueTargets = cleanDevices.filter(
+                    (dev) => dev.id !== myDeviceId && targetIds.includes(dev.id)
+                  );
+                  if (uniqueTargets.length > 0) {
+                    setSendTextTargets(uniqueTargets);
+                  }
+                }}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
@@ -1648,6 +1662,26 @@ const RoomDashboardContent: React.FC = () => {
             queueCount={pendingTransferReviews.length}
             onPreview={previewTransferReview}
             onRespond={respondToTransferReview}
+          />
+        )}
+
+        {sendTextTargets && sendTextTargets.length > 0 && (
+          <SendDirectTextModal
+            key={sendTextTargets.map((d) => d.id).join(',')}
+            isOpen={true}
+            targetPeers={sendTextTargets}
+            onSend={sendDirectText}
+            onClose={() => setSendTextTargets(null)}
+          />
+        )}
+
+        {incomingDirectTexts.length > 0 && (
+          <ReceiveDirectTextModal
+            key={incomingDirectTexts[0].id}
+            message={incomingDirectTexts[0]}
+            queueCount={incomingDirectTexts.length}
+            onDismiss={() => dismissDirectText(incomingDirectTexts[0].id)}
+            showToast={showToast}
           />
         )}
 
