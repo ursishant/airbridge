@@ -1,8 +1,16 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
-import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
+import { ExternalLink, Globe, QrCode, WifiOff, Star, Pencil } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
+import type { PeerTargetMeta } from '../hooks/usePeerPreferences';
+import {
+  resolvePeerDisplayLabel,
+  sortPeersByFavorite,
+  type PeerPreferenceRecord,
+} from '../utils/peerPreferences';
+import { PeerRenamePopover } from './PeerRenamePopover';
+import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { getAuthHeaders } from '../utils/device';
 import { M3BatteryPill, M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -19,6 +27,9 @@ interface DeviceRemoteToolsProps {
   showToast: (msg: string) => void;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
+  peerPreferences?: Record<string, PeerPreferenceRecord>;
+  onToggleFavorite?: (peer: PeerTargetMeta) => void;
+  onSetNickname?: (peer: PeerTargetMeta, nickname: string) => void;
 }
 
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
@@ -31,10 +42,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   showToast,
   onOpenPairing,
   onOpenDiagnostics,
+  peerPreferences = {},
+  onToggleFavorite,
+  onSetNickname,
 }) => {
   const { t } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
+  const [renamingPeerId, setRenamingPeerId] = useState<string | null>(null);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
   const hostLabel = getHostLabel(serverInfo);
@@ -91,7 +106,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
   const hasRemotePeers = otherDevices.length > 0;
   const hasMobilePeers = mobilePeers.length > 0;
-  const displayDevices =
+  const rawDisplayDevices =
     cleanDevices.length > 0
       ? cleanDevices
       : isConnected
@@ -106,6 +121,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           },
         ]
       : [];
+  const displayDevices = sortPeersByFavorite(rawDisplayDevices, peerPreferences);
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-6">
@@ -146,42 +162,121 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
 
         {displayDevices.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {displayDevices.map((device) => (
-              <div
-                key={device.id}
-                className={`ab-card-flush px-4 py-3 flex items-center justify-between gap-3 ${!isConnected ? 'opacity-75' : ''}`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
-                    <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active={isConnected} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {device.name}
-                    </p>
-                    <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
-                      {device.os}
-                    </p>
-                  </div>
-                </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
+            {displayDevices.map((device) => {
+              const isRemotePeer = device.id !== myDeviceId && device.id !== 'local_host';
+              const pref = isRemotePeer ? peerPreferences[device.id] : undefined;
+              const resolved = resolvePeerDisplayLabel(device, pref);
+              const isRenaming = renamingPeerId === device.id;
+              return (
+                <div
+                  key={device.id}
+                  className={`ab-card-flush px-3.5 py-3 ${!isConnected ? 'opacity-75' : ''}`}
+                  style={
+                    resolved.isFavorite
+                      ? { borderColor: 'rgba(245, 158, 11, 0.45)' }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {isRemotePeer && onToggleFavorite && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onToggleFavorite({
+                              id: device.id,
+                              name: device.name,
+                              os: device.os,
+                              isOnline: isConnected,
+                            })
+                          }
+                          aria-pressed={resolved.isFavorite}
+                          aria-label={
+                            resolved.isFavorite
+                              ? `Remove ${resolved.primaryName} from favorites`
+                              : `Add ${resolved.primaryName} to favorites`
+                          }
+                          title={resolved.isFavorite ? 'Unpin favorite' : 'Pin as favorite'}
+                          className={`apple-press min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{
+                            color: resolved.isFavorite ? 'var(--status-warning-bar)' : 'var(--icon-muted)',
+                          }}
+                        >
+                          <Star
+                            className="w-3.5 h-3.5"
+                            fill={resolved.isFavorite ? 'currentColor' : 'none'}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                      <div
+                        className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      >
+                        <DeviceOsIcon os={device.os || device.name} className="w-5 h-5" active={isConnected} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {resolved.primaryName}
+                        </p>
+                        <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
+                          {resolved.secondaryLabel}
+                        </p>
+                      </div>
+                    </div>
 
-                {!isConnected ? (
-                  <span className="text-[11px] font-mono font-semibold shrink-0" style={{ color: 'var(--status-danger-text)' }}>
-                    {t('common.offline')}
-                  </span>
-                ) : device.battery ? (
-                  <M3BatteryPill level={device.battery.level} charging={device.battery.charging} />
-                ) : (
-                  <span className="text-[11px] font-mono" style={{ color: 'var(--status-success-text)' }}>
-                    {t('common.online')}
-                  </span>
-                )}
-              </div>
-            ))}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isConnected ? (
+                        <span className="text-[11px] font-mono font-semibold shrink-0" style={{ color: 'var(--status-danger-text)' }}>
+                          {t('common.offline')}
+                        </span>
+                      ) : device.battery ? (
+                        <M3BatteryPill level={device.battery.level} charging={device.battery.charging} />
+                      ) : (
+                        <span className="text-[11px] font-mono" style={{ color: 'var(--status-success-text)' }}>
+                          {t('common.online')}
+                        </span>
+                      )}
+
+                      {isRemotePeer && onSetNickname && (
+                        <button
+                          type="button"
+                          data-peer-rename-trigger={device.id}
+                          onClick={() => setRenamingPeerId((cur) => (cur === device.id ? null : device.id))}
+                          aria-expanded={isRenaming}
+                          aria-label={`Rename ${resolved.primaryName}`}
+                          title={`Rename ${resolved.primaryName}`}
+                          className={`apple-press min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{
+                            color: isRenaming ? 'var(--text-primary)' : 'var(--icon-muted)',
+                            background: isRenaming ? 'var(--surface-alt)' : 'transparent',
+                          }}
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isRemotePeer && isRenaming && onSetNickname && (
+                    <PeerRenamePopover
+                      peerId={device.id}
+                      rawName={device.name}
+                      initialNickname={pref?.nickname ?? null}
+                      onSave={(nickname) =>
+                        onSetNickname(
+                          { id: device.id, name: device.name, os: device.os, isOnline: isConnected },
+                          nickname,
+                        )
+                      }
+                      onClose={() => setRenamingPeerId(null)}
+                      compact
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

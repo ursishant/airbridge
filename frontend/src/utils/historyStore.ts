@@ -1,14 +1,21 @@
-import type { ChatMessage, ClipboardItem, ConnectedDevice } from '../hooks/useWebSocket';
+import type { ChatMessage, ClipboardItem, ConnectedDevice } from '../hooks/useWebSocket.ts';
+import {
+  normalizePeerOs,
+  sanitizePeerNickname,
+  type PeerPreferenceRecord,
+} from './peerPreferences.ts';
 
 const DB_NAME = 'airbridge_history';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_CHAT = 'chat';
 const STORE_CLIPBOARD = 'clipboard';
 const STORE_DEVICES = 'devices';
+const STORE_PEER_PREFERENCES = 'peerPreferences';
 
 const INDEX_TIMESTAMP = 'timestamp';
 const INDEX_CONNECTED_AT = 'connectedAt';
+const INDEX_LAST_SEEN_AT = 'lastSeenAt';
 
 const LEGACY_CHAT_KEY = 'airbridge_chat_history';
 const LEGACY_CLIPBOARD_KEY = 'airbridge_clipboard_history';
@@ -62,6 +69,10 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
           if (!db.objectStoreNames.contains(STORE_DEVICES)) {
             const devicesStore = db.createObjectStore(STORE_DEVICES, { keyPath: 'id' });
             devicesStore.createIndex(INDEX_CONNECTED_AT, 'connectedAt', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_PEER_PREFERENCES)) {
+            const peerPrefsStore = db.createObjectStore(STORE_PEER_PREFERENCES, { keyPath: 'deviceId' });
+            peerPrefsStore.createIndex(INDEX_LAST_SEEN_AT, 'lastSeenAt', { unique: false });
           }
         } catch {
           // Schema upgrade errors will surface via request.onerror/onabort
@@ -613,4 +624,131 @@ export async function clearClipboardHistory(): Promise<void> {
       resolve();
     }
   });
+}
+
+export function sanitizePeerPreferenceRecord(item: unknown): PeerPreferenceRecord | null {
+  if (!item || typeof item !== 'object') return null;
+  const candidate = item as Partial<PeerPreferenceRecord>;
+  if (typeof candidate.deviceId !== 'string' || !candidate.deviceId.trim()) return null;
+  const deviceId = candidate.deviceId.trim();
+  const isFavorite = Boolean(candidate.isFavorite);
+  const nickname = sanitizePeerNickname(candidate.nickname);
+  const lastKnownName =
+    typeof candidate.lastKnownName === 'string' && candidate.lastKnownName.trim().length > 0
+      ? candidate.lastKnownName.trim()
+      : 'Device';
+  const lastKnownOs = normalizePeerOs(candidate.lastKnownOs);
+  const pinnedAt =
+    isFavorite && typeof candidate.pinnedAt === 'number' && Number.isFinite(candidate.pinnedAt)
+      ? candidate.pinnedAt
+      : isFavorite
+      ? 0
+      : null;
+  const lastSeenAt =
+    typeof candidate.lastSeenAt === 'number' && Number.isFinite(candidate.lastSeenAt)
+      ? candidate.lastSeenAt
+      : 0;
+
+  return {
+    deviceId,
+    isFavorite,
+    nickname,
+    lastKnownName,
+    lastKnownOs,
+    pinnedAt,
+    lastSeenAt,
+  };
+}
+
+export async function getAllPeerPreferences(): Promise<PeerPreferenceRecord[]> {
+  const db = await openHistoryDB();
+  if (!db) return [];
+
+  return new Promise<PeerPreferenceRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PEER_PREFERENCES, 'readonly');
+      const req = tx.objectStore(STORE_PEER_PREFERENCES).getAll();
+      req.onsuccess = () => {
+        const raw = Array.isArray(req.result) ? req.result : [];
+        const sanitized: PeerPreferenceRecord[] = [];
+        for (const item of raw) {
+          const rec = sanitizePeerPreferenceRecord(item);
+          if (rec) sanitized.push(rec);
+        }
+        resolve(sanitized);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function putPeerPreference(record: PeerPreferenceRecord): Promise<void> {
+  const sanitized = sanitizePeerPreferenceRecord(record);
+  if (!sanitized) return;
+
+  const db = await openHistoryDB();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
+      tx.objectStore(STORE_PEER_PREFERENCES).put(sanitized);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function putPeerPreferences(records: PeerPreferenceRecord[]): Promise<void> {
+  if (!Array.isArray(records) || records.length === 0) return;
+
+  const db = await openHistoryDB();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
+      const store = tx.objectStore(STORE_PEER_PREFERENCES);
+      for (const record of records) {
+        const sanitized = sanitizePeerPreferenceRecord(record);
+        if (sanitized) {
+          store.put(sanitized);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deletePeerPreference(deviceId: string): Promise<void> {
+  if (typeof deviceId !== 'string' || !deviceId.trim()) return;
+
+  const db = await openHistoryDB();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
+      tx.objectStore(STORE_PEER_PREFERENCES).delete(deviceId.trim());
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export function resetHistoryDBForTests(): void {
+  dbPromise = null;
+  migrationPromise = null;
 }

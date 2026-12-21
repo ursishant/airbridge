@@ -58,6 +58,8 @@ const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import { usePeerPreferences } from './hooks/usePeerPreferences';
+import { resolvePeerDisplayLabel } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
@@ -838,12 +840,22 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
+  const {
+    peerPreferences,
+    offlineFavorites,
+    toggleFavorite: togglePeerFavorite,
+    setNickname: setPeerNickname,
+  } = usePeerPreferences(cleanDevices, myDeviceId);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const isUploading = transferJobs.some(
     (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
   );
   const showFirstRunPairingStage =
-    remoteDevices.length === 0 && !pairingStageDismissed && !isUploading && stagedItems.length === 0;
+    remoteDevices.length === 0 &&
+    offlineFavorites.length === 0 &&
+    !pairingStageDismissed &&
+    !isUploading &&
+    stagedItems.length === 0;
 
   const wasWaitingForFirstPeerRef = useRef(false);
   useEffect(() => {
@@ -854,13 +866,16 @@ const RoomDashboardContent: React.FC = () => {
     if (remoteDevices.length > 0 && wasWaitingForFirstPeerRef.current) {
       wasWaitingForFirstPeerRef.current = false;
       const joinedPeer = remoteDevices[0];
+      const joinedName = joinedPeer
+        ? resolvePeerDisplayLabel(joinedPeer, peerPreferences[joinedPeer.id]).primaryName
+        : '';
       const msg =
-        remoteDevices.length === 1 && joinedPeer?.name
-          ? `${joinedPeer.name} connected, ready to transfer`
+        remoteDevices.length === 1 && joinedName
+          ? `${joinedName} connected, ready to transfer`
           : `${remoteDevices.length} devices connected, ready to transfer`;
       showToast(msg, 'success');
     }
-  }, [isConnected, remoteDevices, showToast]);
+  }, [isConnected, remoteDevices, peerPreferences, showToast]);
 
   const handleReopenPairingStage = () => {
     setPairingStageDismissed(false);
@@ -1033,6 +1048,9 @@ const RoomDashboardContent: React.FC = () => {
         onRingPhone={() => ringDevice('android')}
         onPingMac={pingHost}
         onShowToast={showToast}
+        peerPreferences={peerPreferences}
+        onToggleFavorite={togglePeerFavorite}
+        onSetNickname={setPeerNickname}
       />
 
       {/* Centered Single-Focus Content */}
@@ -1398,6 +1416,10 @@ const RoomDashboardContent: React.FC = () => {
                 onClearStagedItems={clearStagedItems}
                 onSendStaged={handleSendStaged}
                 isSendingStaged={isSendingStaged}
+                peerPreferences={peerPreferences}
+                offlineFavorites={offlineFavorites}
+                onToggleFavorite={togglePeerFavorite}
+                onSetNickname={setPeerNickname}
               />
             )}
 
@@ -1676,6 +1698,9 @@ const RoomDashboardContent: React.FC = () => {
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
+                peerPreferences={peerPreferences}
+                onToggleFavorite={togglePeerFavorite}
+                onSetNickname={setPeerNickname}
               />
             </Suspense>
           </motion.div>
