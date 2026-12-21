@@ -243,5 +243,24 @@ describe('urlLinks utilities', () => {
       assert.equal(formatExternalOpenLinkLabel('mailto:user@example.com'), 'Open link in new tab');
       assert.equal(formatExternalOpenLinkLabel('ftp://files.example.com/pub'), 'Open link in new tab');
     });
+
+    it('localizes host and fallback labels when a non-English locale is provided', () => {
+      assert.equal(
+        formatExternalOpenLinkLabel('https://example.com/docs', 'es'),
+        'Abrir example.com en una nueva pestaña',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('https://example.com/docs', 'ar'),
+        'فتح example.com في علامة تبويب جديدة',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('', 'fr'),
+        'Ouvrir le lien dans un nouvel onglet',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('not a valid url', 'ja'),
+        '新しいタブでリンクを開く',
+      );
+    });
   });
 });

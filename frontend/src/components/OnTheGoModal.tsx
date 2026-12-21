@@ -43,7 +43,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     tabs: ON_THE_GO_TABS,
     activeTab: activeSubTab,
     onChange: setActiveSubTab,
-    label: 'On The Go connection modes',
+    label: t('onTheGo.connectionModesAria'),
     panelMode: 'per-tab',
   });
 

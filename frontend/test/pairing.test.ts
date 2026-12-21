@@ -194,6 +194,21 @@ describe('pairing utilities', () => {
       assert.equal(formatPairingQrLabel(''), 'QR code to connect to AirBridge');
       assert.equal(formatPairingQrLabel(), 'QR code to connect to AirBridge');
     });
+
+    it('localizes QR accessible label for non-English locales', () => {
+      assert.equal(
+        formatPairingQrLabel('http://192.168.1.42:5050/?ticket=abc', 'es'),
+        'Código QR para conectar a AirBridge en http://192.168.1.42:5050/?ticket=abc'
+      );
+      assert.equal(
+        formatPairingQrLabel('', 'ar'),
+        'رمز QR للاتصال بـ AirBridge'
+      );
+      assert.equal(
+        formatPairingQrLabel('https://airbridge.local:5443', 'de'),
+        'QR-Code zum Verbinden mit AirBridge unter https://airbridge.local:5443'
+      );
+    });
   });
 
   describe('formatNetworkIpOptionLabel', () => {

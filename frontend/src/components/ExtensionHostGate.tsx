@@ -199,7 +199,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
     tabs: SETUP_PATH_TABS,
     activeTab: setupPath,
     onChange: setSetupPath,
-    label: 'Setup mode',
+    label: t('extensionGate.setupModeAria'),
     panelMode: 'per-tab',
   });
 
@@ -338,7 +338,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                       className="inline-flex items-center p-1 rounded-xl gap-1"
                       style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
                       role="group"
-                      aria-label="Operating system"
+                      aria-label={t('extensionGate.osGroupAria')}
                     >
                       {(['macos', 'windows', 'linux'] as DesktopOs[]).map((os) => {
                         const active = selectedOs === os;
@@ -379,7 +379,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                         type="button"
                         onClick={handleCopyCommand}
                         className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
-                        aria-label={`Copy ${osGuide.label} setup command`}
+                        aria-label={t('extensionGate.copySetupCommandAria', { os: osGuide.label })}
                       >
                         {copiedCmd ? (
                           <>
