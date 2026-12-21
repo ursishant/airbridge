@@ -36,6 +36,8 @@ import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySetti
 import { Header } from '/src/components/Header.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
+import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
+import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_SERVER_INFO = {
@@ -205,7 +207,7 @@ function TargetSizeHarness() {
         showToast: () => {},
       })
     );
-  } else if (view === 'header') {
+  } else if (view === 'header' || view === 'header-qr-error') {
     content = React.createElement(
       'main',
       { className: 'min-h-screen', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -231,6 +233,33 @@ function TargetSizeHarness() {
         onUpdateName: () => {},
         onRingPhone: () => {},
         onPingMac: () => {},
+      })
+    );
+  } else if (view === 'share-link-modal') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(ShareLinkModal, {
+        target: {
+          relPath: 'design-deck.pdf',
+          name: 'design-deck.pdf',
+          size: 2048576,
+        },
+        onClose: () => {},
+        serverInfo: MOCK_SERVER_INFO,
+        showToast: () => {},
+      })
+    );
+  } else if (view === 'first-run-pairing') {
+    content = React.createElement(
+      'main',
+      { className: 'min-h-screen max-w-4xl mx-auto p-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(FirstRunPairingStage, {
+        serverInfo: MOCK_SERVER_INFO,
+        officeSecurityEnabled: true,
+        officePin: '1234',
+        onSkipToDropzone: () => {},
+        showToast: () => {},
       })
     );
   } else if (view === 'peer-chat-host' || view === 'peer-chat-peer') {
@@ -338,6 +367,57 @@ async function setupMockRoutes(page) {
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+    });
+  });
+
+  await page.route('**/api/share-links*', async (route) => {
+    const mockShareLink = {
+      id: 'share-link-1',
+      token: 'tok-abc123',
+      sharePath: '/s/tok-abc123',
+      mode: 'send',
+      path: 'design-deck.pdf',
+      items: [
+        {
+          index: 0,
+          relPath: 'design-deck.pdf',
+          name: 'design-deck.pdf',
+          isDirectory: false,
+          size: 2048576,
+          fileCount: null,
+        },
+      ],
+      isBundle: false,
+      dropFolder: null,
+      name: 'design-deck.pdf',
+      isDirectory: false,
+      size: 2048576,
+      fileCount: null,
+      createdAt: Date.now() - 60000,
+      expiresAt: Date.now() + 3540000,
+      expiresIn: '1h',
+      requirePin: true,
+      pin: '4829',
+      singleUse: false,
+      autoAccept: false,
+      downloadCount: 0,
+      uploadCount: 0,
+      pendingRequests: [],
+      revoked: false,
+    };
+    const url = route.request().url();
+    if (url.includes('/api/share-links/share-link-1')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mockShareLink),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ links: [mockShareLink] }),
     });
   });
 }
@@ -461,11 +541,142 @@ const VIEW_SPECS = [
       'button[aria-label="Skip quarterly-presentation.pdf"]',
     ],
   },
+  {
+    view: 'share-link-modal',
+    name: 'ShareLinkModal (Switches & Regenerate PIN)',
+    async prepare(page) {
+      await page.locator('button[aria-label="Regenerate PIN"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.locator('button[role="switch"]').first().waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button[role="switch"][aria-label="Require 4-digit PIN"]',
+      'button[role="switch"][aria-label="Single-use link"]',
+      'button[role="switch"][aria-label="Auto-accept access"]',
+      'button[aria-label="Regenerate PIN"]',
+    ],
+    async extraChecks(page, label, failures) {
+      const layoutIssues = await page.evaluate(() => {
+        const issues = [];
+        const switches = Array.from(document.querySelectorAll('button[role="switch"]'));
+        if (switches.length !== 3) {
+          issues.push(`Expected 3 role="switch" controls in ShareLinkModal, found ${switches.length}`);
+        }
+        for (const sw of switches) {
+          const rect = sw.getBoundingClientRect();
+          if (Math.abs(rect.width - 44) > 1 || Math.abs(rect.height - 24) > 1) {
+            issues.push(
+              `Switch "${sw.getAttribute('aria-label')}" measures ${rect.width.toFixed(2)}x${rect.height.toFixed(2)}px (expected ~44x24px)`
+            );
+          }
+        }
+        const regenBtn = document.querySelector('button[aria-label="Regenerate PIN"]');
+        const pill = regenBtn?.parentElement;
+        const pinSpan = pill?.querySelector('span');
+        if (regenBtn && pill && pinSpan) {
+          const btnRect = regenBtn.getBoundingClientRect();
+          const pillRect = pill.getBoundingClientRect();
+          const pinRect = pinSpan.getBoundingClientRect();
+          if (pinRect.right > btnRect.left + 0.5) {
+            issues.push(
+              `Regenerate PIN button overlaps PIN text (${pinRect.right.toFixed(1)} > ${btnRect.left.toFixed(1)})`
+            );
+          }
+          if (
+            btnRect.top < pillRect.top - 1.5 ||
+            btnRect.bottom > pillRect.bottom + 1.5 ||
+            btnRect.right > pillRect.right + 1.5
+          ) {
+            issues.push(
+              `Regenerate PIN button clips outside pill container`
+            );
+          }
+        }
+        return issues;
+      });
+      for (const issue of layoutIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
+  {
+    view: 'first-run-pairing',
+    name: 'FirstRunPairingStage (Skip to dropzone)',
+    async prepare(page) {
+      await page.getByRole('button', { name: /Skip to dropzone/i }).waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      'button:has-text("Skip to dropzone")',
+    ],
+  },
+  {
+    view: 'header-qr-error',
+    name: 'Header (Quick QR error Retry)',
+    async setupRoutes(page) {
+      const failTicket = async (route) => {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Unable to mint pairing ticket' }),
+        });
+      };
+      await page.route('**/api/office/join-ticket*', failTicket);
+      await page.route('**/api/pairing-ticket*', failTicket);
+    },
+    async prepare(page) {
+      const expandBtn = page.locator('button[aria-expanded="false"]').first();
+      await expandBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await expandBtn.click();
+      const quickQrBtn = page.getByRole('button', { name: /Quick QR/i });
+      await quickQrBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await quickQrBtn.click();
+      await page.locator('[data-testid="quick-qr-error"] button').waitFor({ state: 'visible', timeout: 10000 });
+    },
+    requiredSelectors: [
+      '[data-testid="quick-qr-error"] button',
+    ],
+    async extraChecks(page, label, failures) {
+      const overflowIssues = await page.evaluate(() => {
+        const issues = [];
+        const card = document.querySelector('[data-testid="quick-qr-error"]');
+        const retryBtn = card?.querySelector('button');
+        if (!card || !retryBtn) {
+          issues.push('Quick QR error card or Retry button not found');
+          return issues;
+        }
+        if (card.scrollHeight > card.clientHeight + 1) {
+          issues.push(
+            `Quick QR error card overflows vertically (scrollHeight=${card.scrollHeight} > clientHeight=${card.clientHeight})`
+          );
+        }
+        if (card.scrollWidth > card.clientWidth + 1) {
+          issues.push(
+            `Quick QR error card overflows horizontally (scrollWidth=${card.scrollWidth} > clientWidth=${card.clientWidth})`
+          );
+        }
+        const cardRect = card.getBoundingClientRect();
+        const btnRect = retryBtn.getBoundingClientRect();
+        if (
+          btnRect.left < cardRect.left - 0.5 ||
+          btnRect.right > cardRect.right + 0.5 ||
+          btnRect.top < cardRect.top - 0.5 ||
+          btnRect.bottom > cardRect.bottom + 0.5
+        ) {
+          issues.push(
+            `Quick QR Retry button (${btnRect.left.toFixed(1)},${btnRect.top.toFixed(1)}-${btnRect.right.toFixed(1)},${btnRect.bottom.toFixed(1)}) extends outside 110x110 error card (${cardRect.left.toFixed(1)},${cardRect.top.toFixed(1)}-${cardRect.right.toFixed(1)},${cardRect.bottom.toFixed(1)})`
+          );
+        }
+        return issues;
+      });
+      for (const issue of overflowIssues) {
+        failures.push({ label, reason: issue });
+      }
+    },
+  },
 ];
 
 async function measureInteractiveTargets(page) {
   return page.evaluate((minPx) => {
-    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"]'));
+    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="switch"]'));
     const checked = [];
     const violations = [];
 
@@ -522,6 +733,9 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
     try {
       const page = await context.newPage();
       await setupMockRoutes(page);
+      if (spec.setupRoutes) {
+        await spec.setupRoutes(page);
+      }
       await page.goto(`${baseUrl}/target-size-harness.html?view=${encodeURIComponent(spec.view)}`, {
         waitUntil: 'domcontentloaded',
       });
