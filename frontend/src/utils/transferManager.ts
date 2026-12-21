@@ -678,34 +678,44 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         }
 
         let changed = false;
+        let uploadedCount = 0;
+        let failedCount = 0;
+        let skippedCount = 0;
         const nextFiles = liveJob.files.map((entry) => {
           const update = updateByKey.get(entry.fileKey);
-          if (!update) return entry;
-          if (entry.status === 'skipped' && update.status !== 'skipped') {
-            return entry;
+          let nextEntry = entry;
+          if (update && !(entry.status === 'skipped' && update.status !== 'skipped')) {
+            if (update.status === 'completed' || update.status === 'skipped') {
+              releaseRetainedFile(state, entry.fileKey, entry.relativePath);
+            }
+            changed = true;
+            nextEntry = {
+              ...entry,
+              size: update.size > 0 ? update.size : entry.size,
+              status: update.status,
+              percent: update.percent,
+              loadedBytes: update.loadedBytes,
+              error: update.status === 'failed' ? update.error : undefined,
+              canRetry: update.status === 'failed' && Boolean(state.fileByKey?.has(entry.fileKey)),
+            };
           }
-          if (update.status === 'completed' || update.status === 'skipped') {
-            releaseRetainedFile(state, entry.fileKey, entry.relativePath);
+          if (nextEntry.status === 'completed') {
+            uploadedCount++;
+          } else if (nextEntry.status === 'failed') {
+            failedCount++;
+          } else if (nextEntry.status === 'skipped') {
+            skippedCount++;
           }
-          changed = true;
-          return {
-            ...entry,
-            size: update.size > 0 ? update.size : entry.size,
-            status: update.status,
-            percent: update.percent,
-            loadedBytes: update.loadedBytes,
-            error: update.status === 'failed' ? update.error : undefined,
-            canRetry: update.status === 'failed' && Boolean(state.fileByKey?.has(entry.fileKey)),
-          };
+          return nextEntry;
         });
 
         if (!changed) return;
 
         updateJob(id, {
           files: nextFiles,
-          uploadedCount: nextFiles.filter((f) => f.status === 'completed').length,
-          failedCount: nextFiles.filter((f) => f.status === 'failed').length,
-          skippedCount: nextFiles.filter((f) => f.status === 'skipped').length,
+          uploadedCount,
+          failedCount,
+          skippedCount,
         });
       },
     };

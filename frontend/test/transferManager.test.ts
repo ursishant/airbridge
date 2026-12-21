@@ -1497,5 +1497,277 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(job.error, undefined);
       manager.destroy();
     });
+
+    it('batches 2,000-file preflight failures into one onFileProgress callback and bounded store notifications', async () => {
+      const fileCount = 2000;
+      const items = Array.from({ length: fileCount }, (_, idx) => ({
+        file: new File([new Uint8Array(16)], `preflight-${idx}.bin`),
+        relativePath: `BigFolder/preflight-${idx}.bin`,
+      }));
+
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(
+            JSON.stringify({ status: 'rejected', error: 'Insufficient disk space on host' }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      const fileProgressBatches: number[] = [];
+      let storeNotifications = 0;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (runItems, sender, onProgress, options) => {
+          return uploadMod.uploadFilesSmartly(runItems, sender, onProgress, {
+            ...options,
+            onFileProgress: (updates) => {
+              fileProgressBatches.push(updates.length);
+              options?.onFileProgress?.(updates);
+            },
+          });
+        },
+      });
+      const unsubscribe = manager.subscribe(() => {
+        storeNotifications++;
+      });
+
+      const jobId = manager.enqueueUpload({
+        items,
+        sender: 'MacBook',
+        label: `BigFolder (${fileCount} files)`,
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'failed');
+      const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+
+      assert.deepEqual(
+        fileProgressBatches,
+        [fileCount],
+        `Expected a single onFileProgress batch of ${fileCount} items, got ${fileProgressBatches.length} calls`
+      );
+      assert.ok(
+        storeNotifications <= 6,
+        `Expected bounded store notifications for 2,000-file preflight failure, got ${storeNotifications}`
+      );
+      assert.equal(job.failedCount, fileCount);
+      assert.equal(job.uploadedCount, 0);
+      assert.equal(job.skippedCount, 0);
+      assert.equal(job.files?.[0]?.status, 'failed');
+      assert.equal(job.files?.[0]?.error, 'Insufficient disk space on host');
+      assert.equal(job.files?.[fileCount - 1]?.status, 'failed');
+
+      unsubscribe();
+      manager.destroy();
+    });
+
+    it('batches multi-file batch status transitions into bounded store notifications with exact incremental counts', async () => {
+      const fileCount = 400; // 2 desktop batches of 200 files
+      const items = Array.from({ length: fileCount }, (_, idx) => ({
+        file: new File([new Uint8Array(32)], `batch-${idx}.bin`),
+        relativePath: `BatchFolder/batch-${idx}.bin`,
+      }));
+
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      class InstantBatchXHR {
+        upload: Record<string, any> = {
+          onprogress: null,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        status = 200;
+        responseText = JSON.stringify({ success: true });
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        getResponseHeader() {
+          return null;
+        }
+        send() {
+          queueMicrotask(() => {
+            this.onload?.();
+          });
+        }
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = InstantBatchXHR;
+
+      const fileProgressCalls: Array<{ count: number; statuses: Set<string> }> = [];
+      let storeNotifications = 0;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (runItems, sender, onProgress, options) => {
+          return uploadMod.uploadFilesSmartly(runItems, sender, onProgress, {
+            ...options,
+            onFileProgress: (updates) => {
+              fileProgressCalls.push({
+                count: updates.length,
+                statuses: new Set(updates.map((u) => u.status)),
+              });
+              options?.onFileProgress?.(updates);
+            },
+          });
+        },
+      });
+      const unsubscribe = manager.subscribe(() => {
+        storeNotifications++;
+      });
+
+      const jobId = manager.enqueueUpload({
+        items,
+        sender: 'MacBook',
+        label: `BatchFolder (${fileCount} files)`,
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+
+      // 2 batches * (1 start + 1 completion) = 4 onFileProgress calls instead of 800
+      assert.equal(
+        fileProgressCalls.length,
+        4,
+        `Expected 4 batched onFileProgress calls (2 starts + 2 completions), got ${fileProgressCalls.length}`
+      );
+      for (const call of fileProgressCalls) {
+        assert.equal(call.count, 200);
+      }
+      assert.ok(
+        storeNotifications <= 16,
+        `Expected bounded store notifications for 400-file batch upload, got ${storeNotifications}`
+      );
+      assert.equal(job.uploadedCount, fileCount);
+      assert.equal(job.failedCount, 0);
+      assert.equal(job.skippedCount, 0);
+
+      unsubscribe();
+      manager.destroy();
+    });
+
+    it('batches collision skips, bisect requeues, and batch failures with accurate incremental counts', async () => {
+      const items = Array.from({ length: 8 }, (_, idx) => ({
+        file: new File([new Uint8Array(32)], `item-${idx}.bin`),
+        relativePath: `Mixed/item-${idx}.bin`,
+      }));
+
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/upload-preflight/sess-1/status')) {
+          return new Response(
+            JSON.stringify({
+              status: 'approved',
+              conflictActions: {
+                'Mixed/item-0.bin': 'skip',
+                'Mixed/item-1.bin': 'skip',
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/api/upload-preflight')) {
+          return new Response(
+            JSON.stringify({ status: 'pending', sessionId: 'sess-1' }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      let xhrAttempt = 0;
+      class BisectMockXHR {
+        upload: Record<string, any> = {
+          onprogress: null,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        status = 200;
+        responseText = JSON.stringify({ success: true });
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        addEventListener() {}
+        removeEventListener() {}
+        open() {}
+        setRequestHeader() {}
+        getResponseHeader() {
+          return null;
+        }
+        send() {
+          xhrAttempt++;
+          if (xhrAttempt === 1) {
+            // Initial 6-file batch triggers a bisectable 413 error -> splits into 3 + 3
+            this.status = 413;
+            this.responseText = JSON.stringify({ error: 'Payload too large' });
+          } else if (xhrAttempt === 2) {
+            // First 3-file half succeeds
+            this.status = 200;
+            this.responseText = JSON.stringify({ success: true });
+          } else {
+            // Second 3-file half fails with a non-bisectable 401 error
+            this.status = 401;
+            this.responseText = JSON.stringify({ error: 'Session locked' });
+          }
+          queueMicrotask(() => {
+            this.onload?.();
+          });
+        }
+        abort() {
+          this.onabort?.();
+        }
+      }
+      (globalThis as any).XMLHttpRequest = BisectMockXHR;
+
+      const batchSummaries: Array<{ status: string; count: number }> = [];
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (runItems, sender, onProgress, options) => {
+          return uploadMod.uploadFilesSmartly(runItems, sender, onProgress, {
+            ...options,
+            onFileProgress: (updates) => {
+              const statuses = new Set(updates.map((u) => u.status));
+              assert.equal(statuses.size, 1, 'Each batch transition should flush a uniform status batch');
+              batchSummaries.push({ status: updates[0].status, count: updates.length });
+              options?.onFileProgress?.(updates);
+            },
+          });
+        },
+      });
+
+      const jobId = manager.enqueueUpload({
+        items,
+        sender: 'MacBook',
+        label: 'Mixed (8 files)',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+
+      // Expect 1 batch for skipped(2), 1 for initial uploading(6), 1 for bisect queued(6),
+      // and 1 start + 1 terminal for each 3-file half = 7 total callbacks instead of 26.
+      assert.equal(batchSummaries.length, 7, `Unexpected batch callbacks: ${JSON.stringify(batchSummaries)}`);
+      assert.deepEqual(batchSummaries[0], { status: 'skipped', count: 2 });
+      assert.deepEqual(batchSummaries[1], { status: 'uploading', count: 6 });
+      assert.deepEqual(batchSummaries[2], { status: 'queued', count: 6 });
+      assert.ok(batchSummaries.some((b) => b.status === 'completed' && b.count === 3));
+      assert.ok(batchSummaries.some((b) => b.status === 'failed' && b.count === 3));
+
+      assert.equal(job.skippedCount, 2);
+      assert.equal(job.uploadedCount, 3);
+      assert.equal(job.failedCount, 3);
+      manager.destroy();
+    });
   });
 });
