@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "pairing.shorthandTitle": "Spoken LAN shorthand ({shorthand})",
+  "pairing.manualConnectLabel": "Connect manually",
+  "pairing.manualConnectPlaceholder": "#42 or 192.168.1.42",
+  "pairing.manualConnectButton": "Connect",
+  "pairing.manualConnectConnecting": "Connecting...",
+  "pairing.manualConnectEmpty": "Enter a # octet (e.g. #42) or host IP address.",
+  "pairing.manualConnectInvalidOctet": "Enter a valid IPv4 last octet between #0 and #255.",
+  "pairing.manualConnectInvalidAddress": "Enter a valid IPv4 address, hostname, or http(s) URL.",
+  "pairing.manualConnectNoSubnet": "No local IPv4 subnet detected. Enter a full host address instead.",
+  "pairing.recentHostsLabel": "Recent hosts",
+  "pairing.cantConnect": "Can't connect?",
+  "pairing.runDiagnostics": "Run Diagnostics",
+  "pairing.hotspotMode": "Hotspot Mode",
+  "pairing.usbCable": "USB Cable",
+  "pairing.recoveryActionsAria": "Connection recovery options",
+  "radar.manualConnect": "Connect manually"
 }

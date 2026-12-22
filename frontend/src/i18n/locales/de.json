@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "Zwischenablage-Suche löschen",
   "clipboard.noSearchResults": "Keine Einträge in der Zwischenablage entsprechen deiner Suche",
   "clipboard.deleteItem": "Zwischenablage-Eintrag löschen",
-  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht"
+  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht",
+  "pairing.shorthandTitle": "Gesprochene LAN-Kurzform ({shorthand})",
+  "pairing.manualConnectLabel": "Manuell verbinden",
+  "pairing.manualConnectPlaceholder": "#42 oder 192.168.1.42",
+  "pairing.manualConnectButton": "Verbinden",
+  "pairing.manualConnectConnecting": "Verbinde...",
+  "pairing.manualConnectEmpty": "Gib ein #-Oktett (z. B. #42) oder eine Host-IP-Adresse ein.",
+  "pairing.manualConnectInvalidOctet": "Gib ein gültiges letztes IPv4-Oktett zwischen #0 und #255 ein.",
+  "pairing.manualConnectInvalidAddress": "Gib eine gültige IPv4-Adresse, einen Hostnamen oder eine http(s)-URL ein.",
+  "pairing.manualConnectNoSubnet": "Kein lokales IPv4-Subnetz erkannt. Gib stattdessen eine vollständige Host-Adresse ein.",
+  "pairing.recentHostsLabel": "Letzte Hosts",
+  "pairing.cantConnect": "Keine Verbindung?",
+  "pairing.runDiagnostics": "Diagnose starten",
+  "pairing.hotspotMode": "Hotspot-Modus",
+  "pairing.usbCable": "USB-Kabel",
+  "pairing.recoveryActionsAria": "Optionen zur Verbindungswiederherstellung",
+  "radar.manualConnect": "Manuell verbinden"
 }

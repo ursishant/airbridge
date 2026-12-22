@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "مسح بحث الحافظة",
   "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
   "clipboard.deleteItem": "حذف عنصر الحافظة",
-  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة",
+  "pairing.shorthandTitle": "اختصار الشبكة المحلية المنطوق ({shorthand})",
+  "pairing.manualConnectLabel": "الاتصال يدويًا",
+  "pairing.manualConnectPlaceholder": "#42 أو 192.168.1.42",
+  "pairing.manualConnectButton": "اتصال",
+  "pairing.manualConnectConnecting": "جارٍ الاتصال...",
+  "pairing.manualConnectEmpty": "أدخل رقم # الأخير (مثل #42) أو عنوان IP للمضيف.",
+  "pairing.manualConnectInvalidOctet": "أدخل رقمًا صالحًا للجزء الأخير من IPv4 بين #0 و #255.",
+  "pairing.manualConnectInvalidAddress": "أدخل عنوان IPv4 أو اسم مضيف أو رابط http(s) صالحًا.",
+  "pairing.manualConnectNoSubnet": "لم يتم اكتشاف شبكة IPv4 محلية. أدخل عنوان المضيف الكامل بدلًا من ذلك.",
+  "pairing.recentHostsLabel": "المضيفون الأخيرون",
+  "pairing.cantConnect": "تعذر الاتصال؟",
+  "pairing.runDiagnostics": "تشغيل التشخيص",
+  "pairing.hotspotMode": "وضع نقطة الاتصال",
+  "pairing.usbCable": "كابل USB",
+  "pairing.recoveryActionsAria": "خيارات استعادة الاتصال",
+  "radar.manualConnect": "الاتصال يدويًا"
 }

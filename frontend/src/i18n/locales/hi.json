@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
   "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
   "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
-  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया",
+  "pairing.shorthandTitle": "बोलचाल का LAN शॉर्टहैंड ({shorthand})",
+  "pairing.manualConnectLabel": "मैन्युअल रूप से कनेक्ट करें",
+  "pairing.manualConnectPlaceholder": "#42 या 192.168.1.42",
+  "pairing.manualConnectButton": "कनेक्ट करें",
+  "pairing.manualConnectConnecting": "कनेक्ट हो रहा है...",
+  "pairing.manualConnectEmpty": "कृपया # ऑक्टेट (जैसे #42) या होस्ट IP पता दर्ज करें।",
+  "pairing.manualConnectInvalidOctet": "कृपया #0 से #255 के बीच एक मान्य IPv4 अंतिम ऑक्टेट दर्ज करें।",
+  "pairing.manualConnectInvalidAddress": "कृपया एक मान्य IPv4 पता, होस्टनाम, या http(s) URL दर्ज करें।",
+  "pairing.manualConnectNoSubnet": "कोई स्थानीय IPv4 सबनेट नहीं मिला। कृपया पूरा होस्ट पता दर्ज करें।",
+  "pairing.recentHostsLabel": "हाल के होस्ट",
+  "pairing.cantConnect": "कनेक्ट नहीं हो पा रहा?",
+  "pairing.runDiagnostics": "डायग्नोस्टिक्स चलाएं",
+  "pairing.hotspotMode": "हॉटस्पॉट मोड",
+  "pairing.usbCable": "USB केबल",
+  "pairing.recoveryActionsAria": "कनेक्शन रिकवरी विकल्प",
+  "radar.manualConnect": "मैन्युअल रूप से कनेक्ट करें"
 }

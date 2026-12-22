@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "クリップボード検索をクリア",
   "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
   "clipboard.deleteItem": "クリップボード項目を削除",
-  "clipboard.itemDeleted": "クリップボード項目を削除しました"
+  "clipboard.itemDeleted": "クリップボード項目を削除しました",
+  "pairing.shorthandTitle": "LAN 短縮番号 ({shorthand})",
+  "pairing.manualConnectLabel": "手動で接続",
+  "pairing.manualConnectPlaceholder": "#42 または 192.168.1.42",
+  "pairing.manualConnectButton": "接続",
+  "pairing.manualConnectConnecting": "接続中...",
+  "pairing.manualConnectEmpty": "# オクテット（例: #42）またはホスト IP アドレスを入力してください。",
+  "pairing.manualConnectInvalidOctet": "#0 から #255 の有効な IPv4 最終オクテットを入力してください。",
+  "pairing.manualConnectInvalidAddress": "有効な IPv4 アドレス、ホスト名、または http(s) URL を入力してください。",
+  "pairing.manualConnectNoSubnet": "ローカル IPv4 サブネットが検出されませんでした。完全なホストアドレスを入力してください。",
+  "pairing.recentHostsLabel": "最近のホスト",
+  "pairing.cantConnect": "接続できませんか？",
+  "pairing.runDiagnostics": "診断を実行",
+  "pairing.hotspotMode": "テザリング",
+  "pairing.usbCable": "USB ケーブル",
+  "pairing.recoveryActionsAria": "接続復旧オプション",
+  "radar.manualConnect": "手動で接続"
 }

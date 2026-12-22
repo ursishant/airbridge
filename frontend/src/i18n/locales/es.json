@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
   "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
   "clipboard.deleteItem": "Eliminar elemento del portapapeles",
-  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado",
+  "pairing.shorthandTitle": "Abreviatura LAN hablada ({shorthand})",
+  "pairing.manualConnectLabel": "Conectar manualmente",
+  "pairing.manualConnectPlaceholder": "#42 o 192.168.1.42",
+  "pairing.manualConnectButton": "Conectar",
+  "pairing.manualConnectConnecting": "Conectando...",
+  "pairing.manualConnectEmpty": "Ingresa un octeto # (ej. #42) o una dirección IP del host.",
+  "pairing.manualConnectInvalidOctet": "Ingresa un último octeto IPv4 válido entre #0 y #255.",
+  "pairing.manualConnectInvalidAddress": "Ingresa una dirección IPv4, nombre de host o URL http(s) válidos.",
+  "pairing.manualConnectNoSubnet": "No se detectó una subred IPv4 local. Ingresa la dirección completa del host.",
+  "pairing.recentHostsLabel": "Hosts recientes",
+  "pairing.cantConnect": "¿No puedes conectar?",
+  "pairing.runDiagnostics": "Ejecutar diagnóstico",
+  "pairing.hotspotMode": "Modo punto de acceso",
+  "pairing.usbCable": "Cable USB",
+  "pairing.recoveryActionsAria": "Opciones de recuperación de conexión",
+  "radar.manualConnect": "Conectar manualmente"
 }

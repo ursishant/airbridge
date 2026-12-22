@@ -1,4 +1,3 @@
-import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useId } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -6,7 +5,6 @@ import {
   Battery,
   BatteryCharging,
   ShieldCheck,
-  Download,
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -26,8 +24,13 @@ import {
   PairingIpSelector,
   PairingProtocolToggle,
   PairingQrFrame,
+  PairingRecoveryStrip,
+  PairingShorthandBadge,
   PairingTicketRefreshButton,
+  PairingTlsFingerprintBar,
 } from './PairingControls';
+import { ManualConnectPanel } from './ManualConnectPanel';
+import type { OnTheGoTab } from './OnTheGoModal';
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
@@ -40,6 +43,8 @@ interface DevicePairingQRProps {
   myDeviceId: string;
   officeSecurityEnabled?: boolean;
   officePin?: string;
+  onOpenDiagnostics?: () => void;
+  onOpenOnTheGo?: (tab: OnTheGoTab) => void;
 }
 
 export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
@@ -50,6 +55,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   myDeviceId,
   officeSecurityEnabled = false,
   officePin = '',
+  onOpenDiagnostics,
+  onOpenOnTheGo,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
@@ -72,6 +79,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     hasMdns,
     useMdns,
     activeIp,
+    hostShorthand,
     fallbackIpPort,
     hasValidTicket,
     currentUrl,
@@ -225,9 +233,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     {ticketError ? t('pairing.ticketErrorHint') : t('pairing.ticketLoading')}
                   </span>
                 ) : (
-                  <span dir="ltr" className="text-xs font-mono text-ab-accent font-medium truncate block tabular-nums mt-0.5 text-start">
-                    {currentUrl}
-                  </span>
+                  <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                    <span dir="ltr" className="text-xs font-mono text-ab-accent font-medium truncate block tabular-nums text-start">
+                      {currentUrl}
+                    </span>
+                    <PairingShorthandBadge shorthand={hostShorthand} />
+                  </div>
                 )}
                 {useMdns && fallbackIpPort && (!shouldFetchTicket || hasValidTicket) && (
                   <span className="text-[11px] text-ab-textSecondary truncate block tabular-nums mt-0.5">
@@ -259,24 +270,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             </div>
 
             {useHttps && serverInfo?.tlsFingerprint && (
-              <div className="mt-2.5 p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
-                <div className="min-w-0">
-                  <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">
-                    {t('pairing.tlsFingerprint')}
-                  </span>
-                  <span dir="ltr" className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate block text-start">
-                    {serverInfo.tlsFingerprint}
-                  </span>
-                </div>
-                <a
-                  href={serverUrl('/api/office/tls-cert')}
-                  download="airbridge-local-cert.pem"
-                  className="bento-btn-secondary px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>{t('pairing.certDownload')}</span>
-                </a>
-              </div>
+              <PairingTlsFingerprintBar
+                fingerprint={serverInfo.tlsFingerprint}
+                variant="modal"
+              />
             )}
 
             {/* Wi-Fi IP Dropdown if multiple */}
@@ -288,6 +285,35 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 variant="modal"
               />
             )}
+
+            {/* Manual Connect & Inline Recovery */}
+            <div className="mt-4 border-t border-black/[0.06] dark:border-white/[0.06] pt-3.5 space-y-3">
+              <ManualConnectPanel
+                serverInfo={serverInfo}
+                activeIp={activeIp}
+                useHttps={useHttps}
+                variant="modal"
+              />
+              <PairingRecoveryStrip
+                onOpenDiagnostics={
+                  onOpenDiagnostics
+                    ? () => {
+                        onClose();
+                        onOpenDiagnostics();
+                      }
+                    : undefined
+                }
+                onOpenOnTheGo={
+                  onOpenOnTheGo
+                    ? (tab) => {
+                        onClose();
+                        onOpenOnTheGo(tab);
+                      }
+                    : undefined
+                }
+                variant="modal"
+              />
+            </div>
 
             {/* Connected Devices List */}
             <div className="mt-4 border-t border-black/[0.06] dark:border-white/[0.06] pt-3.5">

@@ -7,9 +7,15 @@ import { copyToClipboard } from '../utils/clipboard';
 import {
   PairingAddressModeToggle,
   PairingIpSelector,
+  PairingProtocolToggle,
   PairingQrFrame,
+  PairingRecoveryStrip,
+  PairingShorthandBadge,
   PairingTicketRefreshButton,
+  PairingTlsFingerprintBar,
 } from './PairingControls';
+import { ManualConnectPanel } from './ManualConnectPanel';
+import type { OnTheGoTab } from './OnTheGoModal';
 import { useTranslation } from '../i18n';
 
 interface FirstRunPairingStageProps {
@@ -17,6 +23,8 @@ interface FirstRunPairingStageProps {
   officeSecurityEnabled?: boolean;
   officePin?: string;
   onSkipToDropzone: () => void;
+  onOpenDiagnostics?: () => void;
+  onOpenOnTheGo?: (tab: OnTheGoTab) => void;
   showToast?: (message: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
 
@@ -25,6 +33,8 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
   onSkipToDropzone,
+  onOpenDiagnostics,
+  onOpenOnTheGo,
   showToast,
 }) => {
   const { t } = useTranslation();
@@ -39,10 +49,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     autoRefreshCount,
     refreshJoinTicket,
     selectIp,
+    setProtocol,
     setAddressMode,
+    hasHttps,
+    useHttps,
     hasMdns,
     useMdns,
     activeIp,
+    hostShorthand,
     fallbackIpPort,
     baseUrl,
     hasValidTicket,
@@ -72,9 +86,26 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
       aria-label={t('pairing.sectionLabel')}
       className="ab-card p-5 sm:p-7 transition-colors"
     >
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-center">
-        {/* Left Column: QR Code, PIN Badge, LAN URL & IP Selector */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-start">
+        {/* Left Column: Protocol/Mode Toggles, QR Code, URL + Shorthand, TLS Bar & IP Selector */}
         <div className="md:col-span-5 flex flex-col items-center justify-center gap-3">
+          {(hasHttps || hasMdns) && (
+            <div className="w-full max-w-xs flex flex-wrap items-center justify-center gap-2">
+              {hasHttps && (
+                <PairingProtocolToggle
+                  useHttps={useHttps}
+                  onSelectProtocol={setProtocol}
+                />
+              )}
+              {hasMdns && (
+                <PairingAddressModeToggle
+                  useMdns={useMdns}
+                  onSelectAddressMode={setAddressMode}
+                />
+              )}
+            </div>
+          )}
+
           <PairingQrFrame
             variant="stage"
             isPending={shouldFetchTicket && !hasValidTicket}
@@ -115,32 +146,31 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </div>
           )}
 
-          {hasMdns && (
-            <PairingAddressModeToggle
-              useMdns={useMdns}
-              onSelectAddressMode={setAddressMode}
-            />
-          )}
-
           <div className="flex flex-col items-center gap-2 w-full max-w-xs">
-            <div
-              className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
-              style={{
-                background: 'var(--surface-alt)',
-                border: '1px solid var(--border)',
-                color: shouldFetchTicket && !hasValidTicket && ticketError
-                  ? 'var(--status-danger-text)'
-                  : shouldFetchTicket && !hasValidTicket
-                    ? 'var(--text-secondary)'
-                    : 'var(--text-primary)',
-              }}
-              title={currentUrl || undefined}
-            >
-              {shouldFetchTicket && !hasValidTicket
-                ? ticketError
-                  ? t('pairing.ticketError')
-                  : t('pairing.ticketLoading')
-                : baseUrl || t('pairing.detectingAddress')}
+            <div className="w-full flex items-center justify-center gap-1.5">
+              <div
+                dir="ltr"
+                className="flex-1 min-w-0 text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: shouldFetchTicket && !hasValidTicket && ticketError
+                    ? 'var(--status-danger-text)'
+                    : shouldFetchTicket && !hasValidTicket
+                      ? 'var(--text-secondary)'
+                      : 'var(--text-primary)',
+                }}
+                title={currentUrl || undefined}
+              >
+                {shouldFetchTicket && !hasValidTicket
+                  ? ticketError
+                    ? t('pairing.ticketError')
+                    : t('pairing.ticketLoading')
+                  : baseUrl || t('pairing.detectingAddress')}
+              </div>
+              {hostShorthand && (!shouldFetchTicket || hasValidTicket) && (
+                <PairingShorthandBadge shorthand={hostShorthand} />
+              )}
             </div>
 
             {useMdns && fallbackIpPort && (
@@ -172,6 +202,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </button>
           </div>
 
+          {useHttps && serverInfo?.tlsFingerprint && (
+            <PairingTlsFingerprintBar
+              fingerprint={serverInfo.tlsFingerprint}
+              variant="stage"
+            />
+          )}
+
           {serverInfo && (
             <PairingIpSelector
               allIps={serverInfo.allIps}
@@ -183,7 +220,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           )}
         </div>
 
-        {/* Right Column: Heading, 3-Step Checklist & Skip Toggle */}
+        {/* Right Column: Heading, 3-Step Checklist, Manual Connect & Inline Recovery */}
         <div className="md:col-span-7 flex flex-col justify-between gap-5">
           <div className="space-y-1.5">
             <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
@@ -236,29 +273,34 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               >
                 3
               </span>
-              <div className="flex items-center gap-2.5 pt-1">
-                <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
-                  <span
-                    className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
-                    style={{ background: 'var(--accent)' }}
-                  />
-                  <span
-                    className="relative inline-flex rounded-full h-2.5 w-2.5"
-                    style={{ background: 'var(--accent)' }}
-                  />
-                </span>
-                <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  {t('pairing.step3Desc')}
-                </span>
-              </div>
+              <span className="text-sm pt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                {t('pairing.step3Desc')}
+              </span>
             </li>
           </ol>
 
-          <div className="pt-1">
+          <ManualConnectPanel
+            serverInfo={serverInfo}
+            activeIp={activeIp}
+            useHttps={useHttps}
+            variant="stage"
+            showToast={showToast}
+          />
+
+          <div
+            className="pt-4 border-t flex flex-wrap items-center justify-between gap-3"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <PairingRecoveryStrip
+              onOpenDiagnostics={onOpenDiagnostics}
+              onOpenOnTheGo={onOpenOnTheGo}
+              variant="stage"
+            />
+
             <button
               type="button"
               onClick={onSkipToDropzone}
-              className="apple-press ab-target-min py-1 gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors"
+              className="apple-press ab-target-min py-1 gap-1.5 text-xs font-medium underline underline-offset-4 transition-colors shrink-0"
               style={{ color: 'var(--text-secondary)' }}
             >
               <span>{t('pairing.skipToDropzone')}</span>

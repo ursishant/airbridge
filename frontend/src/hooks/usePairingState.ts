@@ -4,6 +4,7 @@ import { usePairingTicket } from './usePairingTicket';
 import { useTranslation } from '../i18n';
 import {
   buildPairingBaseUrl,
+  deriveIpv4Shorthand,
   formatPairingQrLabel,
   formatTicketCountdown,
   resolveActiveIp,
@@ -41,6 +42,7 @@ export interface UsePairingStateResult {
   addressMode: PairingAddressMode;
   useMdns: boolean;
   activeIp: string;
+  hostShorthand: string | null;
   fallbackIpPort: string;
   baseUrl: string;
   hasValidTicket: boolean;
@@ -93,6 +95,7 @@ export function usePairingState({
   const useMdns = hasMdns && addressMode === 'mdns';
 
   const activeIp = resolveActiveIp(serverInfo, selectedIp);
+  const hostShorthand = deriveIpv4Shorthand(activeIp);
   const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
   const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
   const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
@@ -134,6 +137,7 @@ export function usePairingState({
     addressMode,
     useMdns,
     activeIp,
+    hostShorthand,
     fallbackIpPort,
     baseUrl,
     hasValidTicket,

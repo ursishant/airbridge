@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
   "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
   "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
-  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé",
+  "pairing.shorthandTitle": "Raccourci LAN oral ({shorthand})",
+  "pairing.manualConnectLabel": "Connexion manuelle",
+  "pairing.manualConnectPlaceholder": "#42 ou 192.168.1.42",
+  "pairing.manualConnectButton": "Connecter",
+  "pairing.manualConnectConnecting": "Connexion...",
+  "pairing.manualConnectEmpty": "Saisissez un octet # (ex. #42) ou une adresse IP hôte.",
+  "pairing.manualConnectInvalidOctet": "Saisissez un dernier octet IPv4 valide entre #0 et #255.",
+  "pairing.manualConnectInvalidAddress": "Saisissez une adresse IPv4, un nom d'hôte ou une URL http(s) valide.",
+  "pairing.manualConnectNoSubnet": "Aucun sous-réseau IPv4 local détecté. Saisissez une adresse hôte complète.",
+  "pairing.recentHostsLabel": "Hôtes récents",
+  "pairing.cantConnect": "Impossible de se connecter ?",
+  "pairing.runDiagnostics": "Lancer le diagnostic",
+  "pairing.hotspotMode": "Mode point d'accès",
+  "pairing.usbCable": "Câble USB",
+  "pairing.recoveryActionsAria": "Options de récupération de connexion",
+  "radar.manualConnect": "Connexion manuelle"
 }

@@ -1,6 +1,8 @@
 import React from 'react';
-import { AlertCircle, Lock, RefreshCw, Wifi } from 'lucide-react';
+import { Activity, AlertCircle, Cable, Download, Lock, Radio, RefreshCw, Wifi } from 'lucide-react';
 import { useTranslation } from '../i18n';
+import { serverUrl } from '../utils/serverUrl';
+import type { OnTheGoTab } from './OnTheGoModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import {
   formatNetworkIpOptionLabel,
@@ -411,6 +413,187 @@ export const PairingIpSelector: React.FC<PairingIpSelectorProps> = ({
           </option>
         ))}
       </select>
+    </div>
+  );
+};
+
+interface PairingShorthandBadgeProps {
+  shorthand: string | null;
+}
+
+export const PairingShorthandBadge: React.FC<PairingShorthandBadgeProps> = ({ shorthand }) => {
+  const { t } = useTranslation();
+  if (!shorthand) return null;
+  return (
+    <span
+      dir="ltr"
+      title={t('pairing.shorthandTitle', { shorthand })}
+      data-testid="pairing-host-shorthand"
+      className="inline-flex items-center px-2.5 py-1 rounded-full font-mono text-xs font-semibold tabular-nums shrink-0"
+      style={{
+        background: 'rgba(14, 165, 233, 0.12)',
+        border: '1px solid rgba(14, 165, 233, 0.28)',
+        color: 'var(--status-info-text)',
+      }}
+    >
+      {shorthand}
+    </span>
+  );
+};
+
+interface PairingTlsFingerprintBarProps {
+  fingerprint: string;
+  variant?: 'stage' | 'modal';
+}
+
+export const PairingTlsFingerprintBar: React.FC<PairingTlsFingerprintBarProps> = ({
+  fingerprint,
+  variant = 'stage',
+}) => {
+  const { t } = useTranslation();
+
+  if (variant === 'modal') {
+    return (
+      <div
+        data-testid="pairing-tls-fingerprint"
+        className="mt-2.5 p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px]"
+      >
+        <div className="min-w-0">
+          <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">
+            {t('pairing.tlsFingerprint')}
+          </span>
+          <span
+            dir="ltr"
+            className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate block text-start"
+          >
+            {fingerprint}
+          </span>
+        </div>
+        <a
+          href={serverUrl('/api/office/tls-cert')}
+          download="airbridge-local-cert.pem"
+          className="bento-btn-secondary ab-target-min px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
+        >
+          <Download className="w-3 h-3" aria-hidden="true" />
+          <span>{t('pairing.certDownload')}</span>
+        </a>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="first-run-tls-fingerprint"
+      className="w-full max-w-xs flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-[11px]"
+      style={{
+        background: 'var(--surface-alt)',
+        border: '1px solid var(--border)',
+      }}
+    >
+      <div className="min-w-0 flex-1">
+        <span className="font-semibold block truncate" style={{ color: 'var(--text-primary)' }}>
+          {t('pairing.tlsFingerprint')}
+        </span>
+        <span
+          dir="ltr"
+          title={fingerprint}
+          className="font-mono text-[10px] truncate block text-start"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {fingerprint}
+        </span>
+      </div>
+      <a
+        href={serverUrl('/api/office/tls-cert')}
+        download="airbridge-local-cert.pem"
+        className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-lg shrink-0"
+      >
+        <Download className="w-3 h-3" aria-hidden="true" />
+        <span>{t('pairing.certDownload')}</span>
+      </a>
+    </div>
+  );
+};
+
+interface PairingRecoveryStripProps {
+  onOpenDiagnostics?: () => void;
+  onOpenOnTheGo?: (tab: OnTheGoTab) => void;
+  variant?: 'stage' | 'modal';
+}
+
+export const PairingRecoveryStrip: React.FC<PairingRecoveryStripProps> = ({
+  onOpenDiagnostics,
+  onOpenOnTheGo,
+  variant = 'stage',
+}) => {
+  const { t } = useTranslation();
+
+  if (!onOpenDiagnostics && !onOpenOnTheGo) {
+    return null;
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label={t('pairing.recoveryActionsAria')}
+      className={
+        variant === 'modal'
+          ? 'flex flex-wrap items-center gap-1.5 px-2.5 py-2 rounded-xl'
+          : 'inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl'
+      }
+      style={{
+        background: 'var(--surface-alt)',
+        border: '1px solid var(--border)',
+      }}
+    >
+      <span className="text-[11px] font-medium me-1" style={{ color: 'var(--text-secondary)' }}>
+        {t('pairing.cantConnect')}
+      </span>
+      {onOpenDiagnostics && (
+        <button
+          type="button"
+          onClick={onOpenDiagnostics}
+          className="apple-press ab-target-pill gap-1 text-[11px] font-medium transition-colors"
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <Activity className="w-3 h-3 shrink-0" aria-hidden="true" />
+          <span>{t('pairing.runDiagnostics')}</span>
+        </button>
+      )}
+      {onOpenOnTheGo && (
+        <>
+          <button
+            type="button"
+            onClick={() => onOpenOnTheGo('hotspot')}
+            className="apple-press ab-target-pill gap-1 text-[11px] font-medium transition-colors"
+            style={{
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Radio className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{t('pairing.hotspotMode')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenOnTheGo('usb')}
+            className="apple-press ab-target-pill gap-1 text-[11px] font-medium transition-colors"
+            style={{
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Cable className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{t('pairing.usbCable')}</span>
+          </button>
+        </>
+      )}
     </div>
   );
 };

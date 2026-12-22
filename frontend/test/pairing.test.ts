@@ -1,21 +1,36 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { afterEach, before, beforeEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
 import { SUPPORTED_LOCALES, loadLocaleCatalog } from '../src/i18n/locale.ts';
 import {
   DEFAULT_JOIN_TICKET_TTL_MS,
+  MAX_RECENT_MANUAL_HOSTS,
+  RECENT_MANUAL_HOSTS_STORAGE_KEY,
   TICKET_AUTO_REFRESH_LEAD_MS,
   appendJoinTicket,
   buildPairingBaseUrl,
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
+  deriveIpv4Shorthand,
   derivePairingTicketStatus,
+  extractLocalIpv4Subnets,
   formatNetworkIpOptionLabel,
   formatPairingQrLabel,
+  formatRecentHostLabel,
   formatTicketCountdown,
+  isValidIpv4,
+  loadRecentManualHosts,
   mintJoinTicket,
+  parseManualConnectInput,
+  probeManualConnectCandidates,
   resolveActiveIp,
   resolveDefaultAddressMode,
   resolvePairingUrl,
+  saveRecentManualHost,
   type PairingServerInfo,
 } from '../src/utils/pairing.ts';
 
@@ -497,6 +512,350 @@ describe('pairing utilities', () => {
         resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: false, ticket: '' }),
         'http://192.168.1.42:5050'
       );
+    });
+  });
+
+  describe('# IP shorthand, subnet expansion, and manual connect parsing', () => {
+    it('derives #last-octet shorthand only for valid IPv4 addresses', () => {
+      assert.equal(isValidIpv4('192.168.1.42'), true);
+      assert.equal(isValidIpv4('0.0.0.0'), true);
+      assert.equal(isValidIpv4('255.255.255.255'), true);
+      assert.equal(isValidIpv4('192.168.1.256'), false);
+      assert.equal(isValidIpv4('::1'), false);
+
+      assert.equal(deriveIpv4Shorthand('192.168.1.42'), '#42');
+      assert.equal(deriveIpv4Shorthand('10.0.0.0'), '#0');
+      assert.equal(deriveIpv4Shorthand('172.20.10.255'), '#255');
+      assert.equal(deriveIpv4Shorthand('fe80::1'), null);
+      assert.equal(deriveIpv4Shorthand('192.168.1.300'), null);
+      assert.equal(deriveIpv4Shorthand(''), null);
+      assert.equal(deriveIpv4Shorthand(null), null);
+    });
+
+    it('extracts deduplicated local IPv4 subnet prefixes prioritizing active and non-virtual adapters', () => {
+      const multiSubnetInfo: PairingServerInfo = {
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        allIps: [
+          { interface: 'docker0', address: '172.17.0.1', isWifi: false, isVirtual: true },
+          { interface: 'en0', address: '192.168.1.42', isWifi: true },
+          { interface: 'en1', address: '192.168.1.99', isWifi: true },
+          { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
+          { interface: 'utun3', address: '10.8.0.2', isWifi: false, isVpn: true },
+        ],
+      };
+
+      assert.deepEqual(extractLocalIpv4Subnets(multiSubnetInfo, '10.0.0.15'), [
+        '10.0.0',
+        '192.168.1',
+        '172.17.0',
+        '10.8.0',
+      ]);
+
+      assert.deepEqual(extractLocalIpv4Subnets(null, undefined, 'http://192.168.50.10:5050'), [
+        '192.168.50',
+      ]);
+      assert.deepEqual(extractLocalIpv4Subnets(null, undefined, 'http://localhost:5050'), []);
+    });
+
+    it('expands valid # last-octet shorthand across local subnet prefixes with protocol and port', () => {
+      const httpParsed = parseManualConnectInput('#42', {
+        serverInfo: sampleServerInfo,
+        activeIp: '192.168.1.42',
+        useHttps: false,
+      });
+      assert.deepEqual(httpParsed, {
+        ok: true,
+        mode: 'shorthand',
+        octet: 42,
+        candidates: [
+          'http://192.168.1.42:5050',
+          'http://172.20.10.42:5050',
+          'http://10.0.0.42:5050',
+          'http://10.8.0.42:5050',
+        ],
+      });
+
+      const httpsParsed = parseManualConnectInput('#0', {
+        serverInfo: sampleServerInfo,
+        activeIp: '192.168.1.42',
+        useHttps: true,
+      });
+      assert.equal(httpsParsed.ok, true);
+      if (httpsParsed.ok) {
+        assert.equal(httpsParsed.mode, 'shorthand');
+        assert.equal(httpsParsed.candidates[0], 'https://192.168.1.0:5443');
+      }
+
+      const explicitPort = parseManualConnectInput('#255:6060', {
+        serverInfo: sampleServerInfo,
+        activeIp: '192.168.1.42',
+      });
+      assert.equal(explicitPort.ok, true);
+      if (explicitPort.ok) {
+        assert.equal(explicitPort.candidates[0], 'http://192.168.1.255:6060');
+      }
+    });
+
+    it('rejects out-of-range # octets, missing subnets, and unsafe or malformed addresses', () => {
+      assert.deepEqual(parseManualConnectInput('   ', { serverInfo: sampleServerInfo }), {
+        ok: false,
+        errorCode: 'empty',
+      });
+
+      for (const bad of ['#', '#256', '#999', '#-1', '#abc', '#12.34']) {
+        assert.deepEqual(parseManualConnectInput(bad, { serverInfo: sampleServerInfo }), {
+          ok: false,
+          errorCode: 'invalidOctet',
+        });
+      }
+
+      assert.deepEqual(
+        parseManualConnectInput('#42', { serverInfo: null, currentOrigin: 'http://localhost:5050' }),
+        {
+          ok: false,
+          errorCode: 'noSubnet',
+        }
+      );
+
+      for (const badAddr of [
+        'javascript:alert(1)',
+        'ftp://192.168.1.42',
+        '192.168.1.999',
+        '192.168.1.42:99999',
+        'http://192.168.1.300:5050',
+        'bad host',
+      ]) {
+        assert.deepEqual(parseManualConnectInput(badAddr, { serverInfo: sampleServerInfo }), {
+          ok: false,
+          errorCode: 'invalidAddress',
+        });
+      }
+    });
+
+    it('parses direct IPv4, hostname, and http(s) URL inputs cleanly', () => {
+      assert.deepEqual(parseManualConnectInput('192.168.1.18', { serverInfo: sampleServerInfo }), {
+        ok: true,
+        mode: 'direct',
+        candidates: ['http://192.168.1.18:5050'],
+      });
+      assert.deepEqual(
+        parseManualConnectInput('studio-mac.local:5443', {
+          serverInfo: sampleServerInfo,
+          useHttps: true,
+        }),
+        {
+          ok: true,
+          mode: 'direct',
+          candidates: ['https://studio-mac.local:5443'],
+        }
+      );
+      assert.deepEqual(
+        parseManualConnectInput('https://192.168.1.18:5443/some/path', {
+          serverInfo: sampleServerInfo,
+        }),
+        {
+          ok: true,
+          mode: 'direct',
+          candidates: ['https://192.168.1.18:5443'],
+        }
+      );
+    });
+
+    it('probes multi-subnet candidates and falls back to primary candidate when all fail', async () => {
+      assert.equal(await probeManualConnectCandidates(['http://192.168.1.42:5050']), 'http://192.168.1.42:5050');
+      assert.equal(await probeManualConnectCandidates([]), null);
+
+      const winner = await probeManualConnectCandidates(
+        ['http://192.168.1.42:5050', 'http://10.0.0.42:5050'],
+        {
+          timeoutMs: 200,
+          fetchImpl: (async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.startsWith('http://10.0.0.42:5050')) {
+              return new Response(JSON.stringify({ ok: true }), { status: 200 });
+            }
+            throw new Error('ECONNREFUSED');
+          }) as typeof fetch,
+        }
+      );
+      assert.equal(winner, 'http://10.0.0.42:5050');
+
+      const fallback = await probeManualConnectCandidates(
+        ['http://192.168.1.42:5050', 'http://10.0.0.42:5050'],
+        {
+          timeoutMs: 200,
+          fetchImpl: (async () => {
+            throw new Error('ECONNREFUSED');
+          }) as typeof fetch,
+        }
+      );
+      assert.equal(fallback, 'http://192.168.1.42:5050');
+    });
+  });
+
+  describe('recent manual host persistence', () => {
+    it('stores up to 5 deduplicated origins with timestamps only and no PII', () => {
+      const storage = createMemoryStorage();
+      assert.deepEqual(loadRecentManualHosts(storage), []);
+
+      for (let i = 1; i <= 7; i++) {
+        saveRecentManualHost(`http://192.168.1.${i}:5050/extra`, 1000 + i, storage);
+      }
+
+      const loaded = loadRecentManualHosts(storage);
+      assert.equal(loaded.length, MAX_RECENT_MANUAL_HOSTS);
+      assert.deepEqual(
+        loaded.map((entry) => entry.origin),
+        [
+          'http://192.168.1.7:5050',
+          'http://192.168.1.6:5050',
+          'http://192.168.1.5:5050',
+          'http://192.168.1.4:5050',
+          'http://192.168.1.3:5050',
+        ]
+      );
+
+      // Re-saving an existing origin promotes it to the front without duplicating
+      saveRecentManualHost('http://192.168.1.4:5050', 9999, storage);
+      const promoted = loadRecentManualHosts(storage);
+      assert.equal(promoted.length, MAX_RECENT_MANUAL_HOSTS);
+      assert.equal(promoted[0].origin, 'http://192.168.1.4:5050');
+      assert.equal(promoted[0].lastUsedAt, 9999);
+
+      // Verify raw JSON only contains origin and lastUsedAt (no PII)
+      const raw = JSON.parse(storage.getItem(RECENT_MANUAL_HOSTS_STORAGE_KEY) || '[]');
+      for (const item of raw) {
+        assert.deepEqual(Object.keys(item).sort(), ['lastUsedAt', 'origin']);
+      }
+
+      assert.equal(formatRecentHostLabel('http://192.168.1.42:5050'), '192.168.1.42:5050 · #42');
+      assert.equal(formatRecentHostLabel('https://studio.local:5443'), 'studio.local:5443');
+    });
+
+    it('recovers gracefully from malformed storage payloads and non-http origins', () => {
+      const storage = createMemoryStorage();
+      storage.setItem(RECENT_MANUAL_HOSTS_STORAGE_KEY, '{not-json');
+      assert.deepEqual(loadRecentManualHosts(storage), []);
+
+      storage.setItem(
+        RECENT_MANUAL_HOSTS_STORAGE_KEY,
+        JSON.stringify([
+          { origin: 'javascript:alert(1)', lastUsedAt: 10 },
+          { origin: 'https://192.168.1.20:5443', lastUsedAt: 20 },
+          null,
+        ])
+      );
+      assert.deepEqual(loadRecentManualHosts(storage), [
+        { origin: 'https://192.168.1.20:5443', lastUsedAt: 20 },
+      ]);
+    });
+  });
+
+  describe('FirstRunPairingStage recovery callbacks and HTTPS/TLS rendering', () => {
+    it('renders HTTPS toggle, # shorthand badge, manual connect, and wires recovery callbacks without dismissing stage', async () => {
+      await loadLocaleCatalog('en');
+      const testDir = path.dirname(fileURLToPath(import.meta.url));
+      const frontendRoot = path.resolve(testDir, '..');
+      const vite = await createServer({
+        root: frontendRoot,
+        logLevel: 'silent',
+        server: { middlewareMode: true, hmr: false },
+        appType: 'custom',
+      });
+
+      try {
+        const [{ FirstRunPairingStage }, { PairingRecoveryStrip }, { I18nProvider }, { loadLocaleCatalog: loadSsrLocale }] =
+          await Promise.all([
+            vite.ssrLoadModule('/src/components/FirstRunPairingStage.tsx'),
+            vite.ssrLoadModule('/src/components/PairingControls.tsx'),
+            vite.ssrLoadModule('/src/i18n/index.ts'),
+            vite.ssrLoadModule('/src/i18n/locale.ts'),
+          ]);
+        await loadSsrLocale('en');
+
+        let diagnosticsCalls = 0;
+        const onTheGoTabs: string[] = [];
+        let skipCalls = 0;
+
+        const html = renderToStaticMarkup(
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(FirstRunPairingStage, {
+              serverInfo: {
+                primaryIp: '192.168.1.42',
+                allIps: [{ interface: 'en0', address: '192.168.1.42', isWifi: true }],
+                port: 5050,
+                httpsPort: 5443,
+                tlsFingerprint: 'A4:9F:2C:11:22:33:81',
+                isHost: true,
+              },
+              onSkipToDropzone: () => {
+                skipCalls += 1;
+              },
+              onOpenDiagnostics: () => {
+                diagnosticsCalls += 1;
+              },
+              onOpenOnTheGo: (tab: string) => {
+                onTheGoTabs.push(tab);
+              },
+            })
+          )
+        );
+
+        assert.ok(html.includes('HTTPS (PWA)'), 'FirstRunPairingStage must render PairingProtocolToggle');
+        assert.ok(html.includes('#42'), 'FirstRunPairingStage must display host #42 shorthand badge');
+        assert.ok(html.includes('Connect manually'), 'FirstRunPairingStage must render ManualConnectPanel');
+        assert.ok(html.includes('Run Diagnostics'), 'FirstRunPairingStage must render Run Diagnostics trigger');
+        assert.ok(html.includes('Hotspot Mode'), 'FirstRunPairingStage must render Hotspot Mode trigger');
+        assert.ok(html.includes('USB Cable'), 'FirstRunPairingStage must render USB Cable trigger');
+
+        const buttonHandlers: Array<() => void> = [];
+        const collectButtons = (node: unknown) => {
+          if (!node || typeof node !== 'object') return;
+          if (Array.isArray(node)) {
+            node.forEach(collectButtons);
+            return;
+          }
+          const el = node as { type?: unknown; props?: { onClick?: () => void; children?: unknown } };
+          if (el.type === 'button' && typeof el.props?.onClick === 'function') {
+            buttonHandlers.push(el.props.onClick);
+          }
+          if (el.props?.children) {
+            collectButtons(el.props.children);
+          }
+        };
+
+        const RecoveryHarness: React.FC = () => {
+          const rendered = PairingRecoveryStrip({
+            onOpenDiagnostics: () => {
+              diagnosticsCalls += 1;
+            },
+            onOpenOnTheGo: (tab: string) => {
+              onTheGoTabs.push(tab);
+            },
+            variant: 'stage',
+          });
+          collectButtons(rendered);
+          return rendered;
+        };
+
+        renderToStaticMarkup(
+          React.createElement(I18nProvider, null, React.createElement(RecoveryHarness))
+        );
+
+        assert.equal(buttonHandlers.length, 3, 'PairingRecoveryStrip must expose 3 recovery buttons');
+        for (const click of buttonHandlers) {
+          click();
+        }
+        assert.equal(diagnosticsCalls, 1);
+        assert.deepEqual(onTheGoTabs, ['hotspot', 'usb']);
+        assert.equal(skipCalls, 0);
+      } finally {
+        await vite.close();
+      }
     });
   });
 });

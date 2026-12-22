@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, Hash } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -21,6 +21,7 @@ import {
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
+import { ManualConnectPanel } from './ManualConnectPanel';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 import { useTranslation } from '../i18n';
@@ -98,6 +99,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [showManualConnect, setShowManualConnect] = useState(false);
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -363,25 +365,47 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         <div
           role="region"
           aria-label={t('radar.title')}
-          className="mt-4 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
+          className="mt-4 px-4 py-2.5 rounded-xl flex flex-col gap-3 text-xs"
           style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
-          <span style={{ color: 'var(--text-secondary)' }}>
-            {t('header.noPeers')}
-          </span>
-          <button
-            type="button"
-            onClick={onOpenQR}
-            {...createPrefetchHandlers(() =>
-              otherDevices.length === 0
-                ? LazyFirstRunPairingStage.preload()
-                : LazyDevicePairingQR.preload()
-            )}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
-          >
-            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{t('header.pair')}</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {t('header.noPeers')}
+            </span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowManualConnect((prev) => !prev)}
+                aria-expanded={showManualConnect}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+              >
+                <Hash className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('radar.manualConnect')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenQR}
+                {...createPrefetchHandlers(() =>
+                  otherDevices.length === 0
+                    ? LazyFirstRunPairingStage.preload()
+                    : LazyDevicePairingQR.preload()
+                )}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+              >
+                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('header.pair')}</span>
+              </button>
+            </div>
+          </div>
+          {showManualConnect && (
+            <div className="pt-2.5 border-t" style={{ borderColor: 'var(--border)' }}>
+              <ManualConnectPanel
+                serverInfo={serverInfo}
+                variant="radar"
+                showToast={(message) => showToast(message)}
+              />
+            </div>
+          )}
         </div>
       ) : (
         <RoomDirectoryCard

@@ -641,5 +641,21 @@
   "clipboard.clearSearch": "清除剪贴板搜索",
   "clipboard.noSearchResults": "没有与搜索匹配的剪贴板条目",
   "clipboard.deleteItem": "删除剪贴板条目",
-  "clipboard.itemDeleted": "已删除剪贴板条目"
+  "clipboard.itemDeleted": "已删除剪贴板条目",
+  "pairing.shorthandTitle": "局域网简码（{shorthand}）",
+  "pairing.manualConnectLabel": "手动连接",
+  "pairing.manualConnectPlaceholder": "#42 或 192.168.1.42",
+  "pairing.manualConnectButton": "连接",
+  "pairing.manualConnectConnecting": "连接中...",
+  "pairing.manualConnectEmpty": "请输入 # 末段数字（如 #42）或主机 IP 地址。",
+  "pairing.manualConnectInvalidOctet": "请输入 #0 到 #255 之间的有效 IPv4 末段数字。",
+  "pairing.manualConnectInvalidAddress": "请输入有效的 IPv4 地址、主机名或 http(s) 网址。",
+  "pairing.manualConnectNoSubnet": "未检测到本地 IPv4 子网，请输入完整的主机地址。",
+  "pairing.recentHostsLabel": "最近连接的主机",
+  "pairing.cantConnect": "无法连接？",
+  "pairing.runDiagnostics": "运行诊断",
+  "pairing.hotspotMode": "热点模式",
+  "pairing.usbCable": "USB 数据线",
+  "pairing.recoveryActionsAria": "连接恢复选项",
+  "radar.manualConnect": "手动连接"
 }
