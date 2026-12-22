@@ -1,6 +1,7 @@
 import React, { useState, useRef, Suspense } from 'react';
 import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
+import type { RingTarget } from '../utils/ringDevice';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
@@ -47,7 +48,7 @@ interface AirDropRadarProps {
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   onOpenQR: () => void;
-  onRingDevice: (target: 'android' | 'mac') => void;
+  onRingDevice: (target: RingTarget) => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
   showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;

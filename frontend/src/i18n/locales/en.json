@@ -166,6 +166,7 @@
   "officeSecurity.approve": "Approve",
   "officeSecurity.deny": "Deny",
   "officeSecurity.saving": "Saving...",
+  "officeSecurity.hostOnlyNotice": "View-only mode. Only the host machine can change Office Security settings.",
   "shareDownload.loading": "Loading shared link...",
   "shareDownload.expired": "Expired",
   "shareDownload.expiresIn": "Expires in {duration}",

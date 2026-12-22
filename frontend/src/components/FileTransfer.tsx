@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, Suspense } from 'react';
+import React, { useState, useMemo, useRef, useEffect, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -121,6 +121,8 @@ interface FileTransferProps {
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
+  pendingFolder?: VaultFileItem | null;
+  onConsumePendingFolder?: () => void;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
@@ -160,6 +162,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   showToast,
   decryptTarget: controlledDecryptTarget,
   onDecryptTargetChange,
+  pendingFolder = null,
+  onConsumePendingFolder,
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
@@ -524,6 +528,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       setLoadingFolderName(null);
     }
   };
+
+  const openFolderRef = useRef(handleOpenFolder);
+  useEffect(() => {
+    openFolderRef.current = handleOpenFolder;
+  });
+
+  useEffect(() => {
+    if (!pendingFolder || !pendingFolder.isDirectory) return;
+    let cancelled = false;
+    onConsumePendingFolder?.();
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        return openFolderRef.current(pendingFolder);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingFolder, onConsumePendingFolder]);
 
   const handleSafeDownload = (
     url: string,

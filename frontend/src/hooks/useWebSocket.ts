@@ -2,6 +2,13 @@ import { serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
+import { extractOfficeSecurityErrorMessage } from '../utils/commandPalette';
+import {
+  getRingToastMessage,
+  resolveRingClientOs,
+  shouldRingForTarget,
+  type RingTarget,
+} from '../utils/ringDevice';
 import {
   getDeviceId,
   setDeviceId,
@@ -1066,10 +1073,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'ring_device': {
-              const myOs = isAndroid ? 'android' : isMac ? 'mac' : 'browser';
-              const target = data.target;
+              const myRingOs = resolveRingClientOs({ isAndroid, isIOS, isMac });
 
-              if (target === 'all' || target === myOs) {
+              if (shouldRingForTarget(data.target, myRingOs)) {
                 setIsRinging(true);
                 setRingSource(data.from || 'Remote Device');
                 SoundEffects.startRinging();
@@ -1362,7 +1368,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1621,8 +1627,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
         return true;
       }
+      const errData = await res.json().catch(() => null);
+      showToast(extractOfficeSecurityErrorMessage(res.status, errData), 'error');
       return false;
     } catch {
+      showToast('Failed to update office security', 'error');
       return false;
     }
   }, [showToast]);
@@ -1791,13 +1800,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
-  const ringDevice = useCallback((target: 'android' | 'mac' | 'all') => {
+  const ringDevice = useCallback((target: RingTarget) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({
         type: 'ring_device',
         target,
       }));
-      showToast(`Ringing ${target === 'android' ? 'Android Device' : 'Host Device'}...`);
+      showToast(getRingToastMessage(target));
     }
   }, [showToast]);
 

@@ -12,11 +12,14 @@ import {
   Volume2,
   Zap,
   Download,
+  Folder,
+  Lock,
   ArrowRight,
   CornerDownLeft,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
 import type { TabType } from '../utils/uiPreferences';
+import { getVaultCommandAction, shouldIncludeSecurityCommand } from '../utils/commandPalette';
 import { AccessibleModal } from './AccessibleModal';
 import { useTranslation } from '../i18n';
 
@@ -33,6 +36,7 @@ interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
   theme: 'dark' | 'light';
+  isHost?: boolean;
   files: UploadedFileItem[];
   onNavigate: (tab: TabType) => void;
   onToggleTheme: () => void;
@@ -47,6 +51,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
   theme,
+  isHost = false,
   files,
   onNavigate,
   onToggleTheme,
@@ -117,14 +122,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <QrCode className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
         onSelect: onOpenQR,
       },
-      {
-        id: 'act-shield',
-        label: t('commandPalette.openSecurity'),
-        subtitle: t('officeSecurity.title'),
-        category: actCat,
-        icon: <Shield className="w-4 h-4 text-[#10B981]" />,
-        onSelect: onOpenSecurity,
-      },
+      ...(shouldIncludeSecurityCommand(isHost)
+        ? [
+            {
+              id: 'act-shield',
+              label: t('commandPalette.openSecurity'),
+              subtitle: t('officeSecurity.title'),
+              category: actCat,
+              icon: <Shield className="w-4 h-4 text-[#10B981]" />,
+              onSelect: onOpenSecurity,
+            },
+          ]
+        : []),
       {
         id: 'act-theme',
         label: t('commandPalette.toggleTheme'),
@@ -151,14 +160,31 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
     ];
 
-    const fileCommands: CommandItem[] = files.slice(0, 12).map((f) => ({
-      id: `file-${f.name}`,
-      label: f.name,
-      subtitle: t('common.download'),
-      category: vaultCat,
-      icon: <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
-      onSelect: () => onDownloadFile(f),
-    }));
+    const fileCommands: CommandItem[] = files.slice(0, 12).map((f) => {
+      const action = getVaultCommandAction(f);
+      const subtitle =
+        action === 'folder'
+          ? t('common.open')
+          : action === 'decrypt'
+            ? t('encryptedMenu.decryptDownload')
+            : t('common.download');
+      const icon =
+        action === 'folder' ? (
+          <Folder className="w-4 h-4 text-amber-500" />
+        ) : action === 'decrypt' ? (
+          <Lock className="w-4 h-4 text-[#10B981]" />
+        ) : (
+          <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+        );
+      return {
+        id: `file-${f.name}`,
+        label: f.name,
+        subtitle,
+        category: vaultCat,
+        icon,
+        onSelect: () => onDownloadFile(f),
+      };
+    });
 
     const all = [...base, ...fileCommands];
     const q = query.trim().toLowerCase();
@@ -169,7 +195,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         item.subtitle.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
     );
-  }, [files, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile, t]);
+  }, [files, isHost, query, theme, onNavigate, onOpenQR, onOpenSecurity, onToggleTheme, onRingPhone, onPingMac, onDownloadFile, t]);
 
   useEffect(() => {
     if (!isOpen) return;

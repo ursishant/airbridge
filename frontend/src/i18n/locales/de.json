@@ -166,6 +166,7 @@
   "officeSecurity.approve": "Genehmigen",
   "officeSecurity.deny": "Ablehnen",
   "officeSecurity.saving": "Speichert...",
+  "officeSecurity.hostOnlyNotice": "Nur-Lese-Modus. Nur der Host-Computer kann die Büro-Sicherheitseinstellungen ändern.",
   "shareDownload.loading": "Geteiltes Element wird geladen...",
   "shareDownload.expired": "Abgelaufen",
   "shareDownload.expiresIn": "Läuft ab in {duration}",

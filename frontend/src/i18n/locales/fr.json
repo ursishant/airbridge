@@ -166,6 +166,7 @@
   "officeSecurity.approve": "Approuver",
   "officeSecurity.deny": "Refuser",
   "officeSecurity.saving": "Enregistrement...",
+  "officeSecurity.hostOnlyNotice": "Mode lecture seule. Seul l'ordinateur hôte peut modifier les paramètres de sécurité du bureau.",
   "shareDownload.loading": "Chargement de l'élément partagé...",
   "shareDownload.expired": "Expiré",
   "shareDownload.expiresIn": "Expire dans {duration}",

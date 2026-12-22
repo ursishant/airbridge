@@ -166,6 +166,7 @@
   "officeSecurity.approve": "批准",
   "officeSecurity.deny": "拒绝",
   "officeSecurity.saving": "正在保存...",
+  "officeSecurity.hostOnlyNotice": "只读模式。只有主机设备可以更改办公安全设置。",
   "shareDownload.loading": "正在加载共享项目...",
   "shareDownload.expired": "已过期",
   "shareDownload.expiresIn": "{duration} 后过期",

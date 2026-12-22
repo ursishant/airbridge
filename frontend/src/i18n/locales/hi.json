@@ -166,6 +166,7 @@
   "officeSecurity.approve": "स्वीकृत करें",
   "officeSecurity.deny": "अस्वीकार करें",
   "officeSecurity.saving": "सहेजा जा रहा है...",
+  "officeSecurity.hostOnlyNotice": "केवल देखने का मोड। केवल होस्ट कंप्यूटर ही ऑफिस सुरक्षा सेटिंग्स बदल सकता है।",
   "shareDownload.loading": "साझा आइटम लोड हो रहा है...",
   "shareDownload.expired": "समय समाप्त",
   "shareDownload.expiresIn": "{duration} में समाप्त होगा",

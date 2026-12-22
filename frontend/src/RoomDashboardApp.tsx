@@ -16,6 +16,8 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './utils/deviceOs';
+import { dispatchCommandPaletteVaultSelection } from './utils/commandPalette';
+import type { VaultFileItem } from './hooks/useVaultFiles';
 import {
   copyToClipboard,
   copyImageToClipboard,
@@ -332,6 +334,7 @@ const RoomDashboardContent: React.FC = () => {
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [decryptTarget, setDecryptTarget] = useState<TransferEncryptedSource | null>(null);
+  const [pendingFolder, setPendingFolder] = useState<VaultFileItem | null>(null);
 
   const {
     jobs: transferJobs,
@@ -1041,7 +1044,7 @@ const RoomDashboardContent: React.FC = () => {
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
-        onRingPhone={() => ringDevice('android')}
+        onRingPhone={() => ringDevice('mobile')}
         onPingMac={pingHost}
         onShowToast={showToast}
       />
@@ -1583,6 +1586,8 @@ const RoomDashboardContent: React.FC = () => {
               showToast={showToast}
               decryptTarget={decryptTarget}
               onDecryptTargetChange={setDecryptTarget}
+              pendingFolder={pendingFolder}
+              onConsumePendingFolder={() => setPendingFolder(null)}
               shareLinks={shareLinks}
               activeLinkPaths={activeLinkPaths}
               onRevokeShareLink={revokeShareLink}
@@ -1692,7 +1697,7 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
-                onRingPhone={() => ringDevice('android')}
+                onRingPhone={() => ringDevice('mobile')}
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
@@ -1941,20 +1946,30 @@ const RoomDashboardContent: React.FC = () => {
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
             theme={theme}
+            isHost={Boolean(serverInfo?.isHost)}
             files={vaultFilesList}
             onNavigate={handleTabChange}
             onToggleTheme={toggleTheme}
             onOpenQR={() => setIsQrOpen(true)}
             onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-            onRingPhone={() => ringDevice('android')}
+            onRingPhone={() => ringDevice('mobile')}
             onPingMac={pingMac}
             onDownloadFile={(f) => {
-              enqueueDownload({
-                path: f.path,
-                filename: f.name,
-                fileSize: f.size,
-                trackingKey: f.name,
-                mobileTurboParallel,
+              dispatchCommandPaletteVaultSelection(f, {
+                onOpenFolder: (folder) => {
+                  handleTabChange('files');
+                  setPendingFolder({ ...folder });
+                },
+                onDecryptFile: (target) => {
+                  handleTabChange('files');
+                  setDecryptTarget({ ...target });
+                },
+                onDownloadFile: (target) => {
+                  enqueueDownload({
+                    ...target,
+                    mobileTurboParallel,
+                  });
+                },
               });
             }}
           />

@@ -166,6 +166,7 @@
   "officeSecurity.approve": "موافقة",
   "officeSecurity.deny": "رفض",
   "officeSecurity.saving": "جارٍ الحفظ...",
+  "officeSecurity.hostOnlyNotice": "وضع العرض فقط. يمكن للجهاز المضيف فقط تغيير إعدادات أمان المكتب.",
   "shareDownload.loading": "جارٍ تحميل العنصر المشارك...",
   "shareDownload.expired": "منتهي الصلاحية",
   "shareDownload.expiresIn": "ينتهي خلال {duration}",

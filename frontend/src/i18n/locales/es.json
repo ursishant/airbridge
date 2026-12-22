@@ -166,6 +166,7 @@
   "officeSecurity.approve": "Aprobar",
   "officeSecurity.deny": "Rechazar",
   "officeSecurity.saving": "Guardando...",
+  "officeSecurity.hostOnlyNotice": "Modo de solo lectura. Solo el equipo anfitrión puede cambiar la configuración de seguridad de oficina.",
   "shareDownload.loading": "Cargando elemento compartido...",
   "shareDownload.expired": "Caducado",
   "shareDownload.expiresIn": "Caduca en {duration}",
