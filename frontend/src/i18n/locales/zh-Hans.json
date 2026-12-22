@@ -564,6 +564,8 @@
   "chat.privateEmptyTitle": "与 {name} 的私密聊天",
   "chat.privateEmptyHint": "此处发送的消息仅对你和 {name} 可见。",
   "chat.unreadLabel": "{count} 条未读",
+  "chat.dismissOfflineChannel": "关闭 {name} 的离线聊天",
+  "chat.offlineDraftNotice": "{name} 已离线。草稿会保留在此处，待对方重新连接后可发送。",
   "radar.messagePeer": "给 {name} 发消息",
   "externalLink.openHostInNewTab": "打开 {destination}（新标签页）",
   "externalLink.openLinkInNewTab": "打开链接（新标签页）",

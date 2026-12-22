@@ -564,6 +564,8 @@
   "chat.privateEmptyTitle": "Chat privado con {name}",
   "chat.privateEmptyHint": "Los mensajes enviados aquí solo son visibles para ti y {name}.",
   "chat.unreadLabel": "{count} sin leer",
+  "chat.dismissOfflineChannel": "Descartar chat sin conexión de {name}",
+  "chat.offlineDraftNotice": "{name} está sin conexión. Tu borrador se guarda aquí hasta que vuelva a conectarse.",
   "radar.messagePeer": "Enviar mensaje a {name}",
   "externalLink.openHostInNewTab": "Abrir {destination} en una nueva pestaña",
   "externalLink.openLinkInNewTab": "Abrir enlace en una nueva pestaña",

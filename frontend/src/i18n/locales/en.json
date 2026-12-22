@@ -564,6 +564,8 @@
   "chat.privateEmptyTitle": "Private chat with {name}",
   "chat.privateEmptyHint": "Messages sent here are only visible to you and {name}.",
   "chat.unreadLabel": "{count} unread",
+  "chat.dismissOfflineChannel": "Dismiss {name} offline chat",
+  "chat.offlineDraftNotice": "{name} is offline. Your draft is saved here until they reconnect.",
   "radar.messagePeer": "Message {name}",
   "externalLink.openHostInNewTab": "Open {destination} in new tab",
   "externalLink.openLinkInNewTab": "Open link in new tab",

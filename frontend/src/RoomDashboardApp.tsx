@@ -60,7 +60,7 @@ const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
-import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
+import { ROOM_BROADCAST_CHANNEL, collectDmPeerIds, getMessageChannelId } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
   useShareLinks,
@@ -160,6 +160,7 @@ const RoomDashboardContent: React.FC = () => {
   const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
+  const [dismissedOfflineChannelIds, setDismissedOfflineChannelIds] = useState<string[]>([]);
   const myDeviceIdRef = useRef<string>('');
 
   const {
@@ -221,6 +222,9 @@ const RoomDashboardContent: React.FC = () => {
     onChatMessage: (message) => {
       if (message.fromId === myDeviceIdRef.current) return;
       const channelId = getMessageChannelId(message, myDeviceIdRef.current);
+      setDismissedOfflineChannelIds((prev) =>
+        prev.includes(channelId) ? prev.filter((id) => id !== channelId) : prev
+      );
       if (activeTabRef.current === 'chat' && activeChatChannelIdRef.current === channelId) {
         return;
       }
@@ -469,12 +473,21 @@ const RoomDashboardContent: React.FC = () => {
   const handleSelectChatChannel = useCallback((channelId: string) => {
     setActiveChatChannelId(channelId);
     activeChatChannelIdRef.current = channelId;
+    setDismissedOfflineChannelIds((prev) =>
+      prev.includes(channelId) ? prev.filter((id) => id !== channelId) : prev
+    );
     setUnreadByChannel((prev) => {
       if (!prev[channelId]) return prev;
       const next = { ...prev };
       delete next[channelId];
       return next;
     });
+  }, []);
+
+  const handleDismissOfflineChannel = useCallback((channelId: string) => {
+    setDismissedOfflineChannelIds((prev) =>
+      prev.includes(channelId) ? prev : [...prev, channelId]
+    );
   }, []);
 
   const handleTabChange = useCallback((tab: TabType) => {
@@ -845,6 +858,18 @@ const RoomDashboardContent: React.FC = () => {
 
   const cleanDevices = deduplicateDevices(devices);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
+
+  if (dismissedOfflineChannelIds.length > 0) {
+    const onlineRemoteIds = new Set(remoteDevices.map((d) => d.id));
+    if (dismissedOfflineChannelIds.some((id) => onlineRemoteIds.has(id))) {
+      setDismissedOfflineChannelIds((prev) => prev.filter((id) => !onlineRemoteIds.has(id)));
+    }
+  }
+
+  const dmPeerIds = useMemo(
+    () => collectDmPeerIds(chatMessages, myDeviceId, unreadByChannel),
+    [chatMessages, myDeviceId, unreadByChannel]
+  );
   const isUploading = transferJobs.some(
     (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
   );
@@ -1393,6 +1418,8 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
+                dmChannelIds={dmPeerIds}
+                unreadByChannel={unreadByChannel}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
@@ -1647,6 +1674,7 @@ const RoomDashboardContent: React.FC = () => {
             >
               <PeerChat
                 devices={cleanDevices}
+                roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 deviceName={deviceName}
                 chatMessages={chatMessages}
@@ -1665,6 +1693,8 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                dismissedChannelIds={dismissedOfflineChannelIds}
+                onDismissOfflineChannel={handleDismissOfflineChannel}
               />
             </Suspense>
           </m.div>

@@ -41,6 +41,8 @@ interface AirDropRadarProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
+  dmChannelIds?: ReadonlySet<string> | readonly string[];
+  unreadByChannel?: Record<string, number>;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
     updates: { roomAlias?: string | null; isPinned?: boolean }
@@ -75,6 +77,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
+  dmChannelIds,
+  unreadByChannel,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
   onOpenQR,
@@ -394,6 +398,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onToggleTargetDevice={onToggleTargetDevice}
           onClearTargetDevices={onClearTargetDevices}
           onMessagePeer={onMessagePeer}
+          dmChannelIds={dmChannelIds}
+          unreadByChannel={unreadByChannel}
           onPeerDragOver={(e, deviceId) => {
             e.preventDefault();
             e.stopPropagation();

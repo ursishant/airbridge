@@ -564,6 +564,8 @@
   "chat.privateEmptyTitle": "{name} とのプライベートチャット",
   "chat.privateEmptyHint": "ここで送信されたメッセージはあなたと {name} にのみ表示されます。",
   "chat.unreadLabel": "{count} 件の未読",
+  "chat.dismissOfflineChannel": "{name} のオフラインチャットを閉じる",
+  "chat.offlineDraftNotice": "{name} はオフラインです。再接続するまで下書きはここに保持されます。",
   "radar.messagePeer": "{name} にメッセージ",
   "externalLink.openHostInNewTab": "開く: {destination}（新しいタブ）",
   "externalLink.openLinkInNewTab": "開く: リンク（新しいタブ）",

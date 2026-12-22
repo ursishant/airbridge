@@ -21,6 +21,8 @@ export interface RoomDirectoryCardProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
+  dmChannelIds?: ReadonlySet<string> | readonly string[];
+  unreadByChannel?: Record<string, number>;
   onPeerDragOver?: (e: React.DragEvent, deviceId: string) => void;
   onPeerDragLeave?: (e: React.DragEvent, deviceId: string) => void;
   onPeerDrop?: (e: React.DragEvent, deviceId: string) => void;
@@ -41,6 +43,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
+  dmChannelIds,
+  unreadByChannel,
   onPeerDragOver,
   onPeerDragLeave,
   onPeerDrop,
@@ -52,6 +56,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+
+  const dmChannelIdSet =
+    dmChannelIds instanceof Set
+      ? dmChannelIds
+      : new Set(Array.isArray(dmChannelIds) ? dmChannelIds : []);
 
   const { pinned, others, onlineCount, offlineCount, totalCount } = partitionRoomDirectory(
     entries,
@@ -117,6 +126,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isEditing = editingDeviceId === entry.deviceId;
     const isBusy = busyDeviceId === entry.deviceId;
     const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
+    const unreadCount = unreadByChannel?.[entry.deviceId] || 0;
+    const canMessagePeer = Boolean(
+      onMessagePeer && (entry.isOnline || dmChannelIdSet.has(entry.deviceId) || unreadCount > 0)
+    );
 
     const statusLine = entry.isOnline
       ? isDropHover
@@ -218,11 +231,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {entry.isOnline && onMessagePeer && (
+            {canMessagePeer && onMessagePeer && (
               <button
                 type="button"
                 onClick={() => onMessagePeer(entry.deviceId)}
-                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                className={`relative apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
                 style={{
                   background: 'var(--surface)',
                   borderColor: 'var(--border)',
@@ -232,6 +245,13 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 aria-label={t('radar.messagePeer', { name: resolvedName })}
               >
                 <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                {unreadCount > 0 && (
+                  <span
+                    className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full"
+                    style={{ background: 'var(--accent)' }}
+                    aria-label={t('chat.unreadLabel', { count: unreadCount })}
+                  />
+                )}
               </button>
             )}
 

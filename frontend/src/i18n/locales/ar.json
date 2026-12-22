@@ -564,6 +564,8 @@
   "chat.privateEmptyTitle": "دردشة خاصة مع {name}",
   "chat.privateEmptyHint": "الرسائل المرسلة هنا مرئية لك ولـ {name} فقط.",
   "chat.unreadLabel": "{count} غير مقروءة",
+  "chat.dismissOfflineChannel": "إخفاء محادثة {name} غير المتصلة",
+  "chat.offlineDraftNotice": "{name} غير متصل حاليًا. تبقى مسودتك محفوظة هنا حتى يعيد الاتصال.",
   "radar.messagePeer": "مراسلة {name}",
   "externalLink.openHostInNewTab": "فتح {destination} في علامة تبويب جديدة",
   "externalLink.openLinkInNewTab": "فتح الرابط في علامة تبويب جديدة",

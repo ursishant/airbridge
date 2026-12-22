@@ -564,6 +564,8 @@
   "chat.privateEmptyTitle": "Discussion privée avec {name}",
   "chat.privateEmptyHint": "Les messages envoyés ici ne sont visibles que par vous et {name}.",
   "chat.unreadLabel": "{count} non lu(s)",
+  "chat.dismissOfflineChannel": "Masquer la discussion hors ligne avec {name}",
+  "chat.offlineDraftNotice": "{name} est hors ligne. Votre brouillon reste enregistré ici jusqu'à sa reconnexion.",
   "radar.messagePeer": "Envoyer un message à {name}",
   "externalLink.openHostInNewTab": "Ouvrir {destination} dans un nouvel onglet",
   "externalLink.openLinkInNewTab": "Ouvrir le lien dans un nouvel onglet",
