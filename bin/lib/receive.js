@@ -224,7 +224,35 @@ async function writeChunkWithBackpressure(stream, chunk) {
   });
 }
 
-async function pipeResponseBodyToStream(response, destinationStream) {
+function parseContentLength(headers) {
+  if (!headers) return null;
+  let raw = null;
+  if (typeof headers.get === 'function') {
+    raw = headers.get('content-length');
+  } else if (typeof headers === 'object') {
+    raw = headers['content-length'] || headers['Content-Length'] || null;
+  }
+  if (raw === null || raw === undefined || raw === '') {
+    return null;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) {
+    return null;
+  }
+  return Math.floor(num);
+}
+
+async function pipeResponseBodyToStream(
+  response,
+  destinationStream,
+  options = {},
+) {
+  const { onContentLength = null, onChunk = null } = options;
+  const contentLength = parseContentLength(response && response.headers);
+  if (contentLength !== null && typeof onContentLength === 'function') {
+    onContentLength(contentLength);
+  }
+
   let bytesWritten = 0;
 
   if (!response.body) {
@@ -233,6 +261,9 @@ async function pipeResponseBodyToStream(response, destinationStream) {
       if (buf.length > 0) {
         await writeChunkWithBackpressure(destinationStream, buf);
         bytesWritten += buf.length;
+        if (typeof onChunk === 'function') {
+          onChunk(buf.length, bytesWritten, contentLength);
+        }
       }
     }
     return bytesWritten;
@@ -248,6 +279,9 @@ async function pipeResponseBodyToStream(response, destinationStream) {
     if (buf.length > 0) {
       await writeChunkWithBackpressure(destinationStream, buf);
       bytesWritten += buf.length;
+      if (typeof onChunk === 'function') {
+        onChunk(buf.length, bytesWritten, contentLength);
+      }
     }
   }
 
@@ -316,7 +350,15 @@ async function fetchFolderManifest(options) {
 }
 
 async function downloadUrlToStream(options) {
-  const { url, pin = null, destinationStream, fetchImpl = fetch } = options;
+  const {
+    url,
+    pin = null,
+    destinationStream,
+    fetchImpl = fetch,
+    progress = null,
+    onProgress = null,
+    currentFile = null,
+  } = options;
 
   const response = await fetchImpl(url, {
     method: 'GET',
@@ -327,10 +369,37 @@ async function downloadUrlToStream(options) {
     throw await parseErrorResponse(response, 'Download failed');
   }
 
+  if (progress && currentFile) {
+    progress.update({ currentFile }, false);
+  }
+
   const bytesWritten = await pipeResponseBodyToStream(
     response,
     destinationStream,
+    {
+      onContentLength: (len) => {
+        if (progress && len > 0) {
+          progress.addTotals({ totalBytes: len });
+        }
+      },
+      onChunk: (delta, written, contentLength) => {
+        if (progress) {
+          progress.addBytes(delta);
+        }
+        if (typeof onProgress === 'function') {
+          onProgress({
+            bytesDelta: delta,
+            bytesWritten: written,
+            totalBytes: contentLength,
+            currentFile,
+          });
+        }
+      },
+    },
   );
+  if (progress) {
+    progress.incrementFiles(1, currentFile, true);
+  }
   return { bytesWritten };
 }
 
@@ -343,6 +412,12 @@ async function downloadUrlToFile(options) {
     createdDirs = null,
     inFlightDirs = null,
     fetchImpl = fetch,
+    progress = null,
+    onProgress = null,
+    trackTotalBytes = true,
+    trackFileCount = false,
+    trackFileCompletion = true,
+    currentFile = null,
   } = options;
 
   const response = await fetchImpl(url, {
@@ -352,6 +427,15 @@ async function downloadUrlToFile(options) {
 
   if (!response.ok) {
     throw await parseErrorResponse(response, 'Download failed');
+  }
+
+  if (progress) {
+    if (trackFileCount) {
+      progress.addTotals({ totalFiles: 1 });
+    }
+    if (currentFile) {
+      progress.update({ currentFile }, false);
+    }
   }
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
@@ -381,12 +465,35 @@ async function downloadUrlToFile(options) {
       fileStream.once('error', onError);
     });
 
-    const bytesWritten = await pipeResponseBodyToStream(response, fileStream);
+    const bytesWritten = await pipeResponseBodyToStream(response, fileStream, {
+      onContentLength: (len) => {
+        if (progress && trackTotalBytes && len > 0) {
+          progress.addTotals({ totalBytes: len });
+        }
+      },
+      onChunk: (delta, written, contentLength) => {
+        if (progress) {
+          progress.addBytes(delta);
+        }
+        if (typeof onProgress === 'function') {
+          onProgress({
+            bytesDelta: delta,
+            bytesWritten: written,
+            totalBytes: contentLength,
+            currentFile,
+          });
+        }
+      },
+    });
 
     await new Promise((resolve, reject) => {
       fileStream.once('error', reject);
       fileStream.end(() => resolve());
     });
+
+    if (progress && trackFileCompletion) {
+      progress.incrementFiles(1, currentFile);
+    }
 
     return {
       path: destPath,
@@ -423,6 +530,8 @@ async function downloadArchiveToDir(options) {
     createdDirs = null,
     inFlightDirs = null,
     fetchImpl = fetch,
+    progress = null,
+    onProgress = null,
   } = options;
 
   const response = await fetchImpl(url, {
@@ -462,6 +571,11 @@ async function downloadArchiveToDir(options) {
     throw err;
   }
 
+  const contentLength = parseContentLength(response.headers);
+  if (progress && contentLength !== null && contentLength > 0) {
+    progress.addTotals({ totalBytes: contentLength });
+  }
+
   let stream = response.body;
   if (!stream) {
     if (typeof response.arrayBuffer === 'function') {
@@ -472,6 +586,7 @@ async function downloadArchiveToDir(options) {
     }
   }
 
+  let archiveBytesRead = 0;
   try {
     return await extractZipStream({
       stream,
@@ -481,6 +596,31 @@ async function downloadArchiveToDir(options) {
         ensureDirCached(dirPath, createdDirs, inFlightDirs),
       normalizeSafeRelativePath,
       resolveSafeOutputPath,
+      onBytes: (delta) => {
+        archiveBytesRead += delta;
+        if (progress) {
+          progress.addBytes(delta);
+        }
+        if (typeof onProgress === 'function') {
+          onProgress({
+            bytesDelta: delta,
+            bytesWritten: archiveBytesRead,
+            totalBytes: contentLength,
+          });
+        }
+      },
+      onEntry: (entry) => {
+        if (progress) {
+          progress.incrementFiles(1, entry.remotePath);
+        }
+        if (typeof onProgress === 'function') {
+          onProgress({
+            entry,
+            completedFiles: entry.completedFiles,
+            totalBytes: contentLength,
+          });
+        }
+      },
     });
   } catch (err) {
     if (response.body && typeof response.body.cancel === 'function') {
@@ -501,6 +641,8 @@ async function downloadFolderViaManifest(options) {
     createdDirs = new Set(),
     inFlightDirs = new Map(),
     fetchImpl = fetch,
+    progress = null,
+    onProgress = null,
   } = options;
 
   const manifest = await fetchFolderManifest({
@@ -509,6 +651,13 @@ async function downloadFolderViaManifest(options) {
     pin,
     fetchImpl,
   });
+
+  if (progress) {
+    progress.addTotals({
+      totalBytes: manifest.totalBytes,
+      totalFiles: manifest.files.length,
+    });
+  }
 
   const safeFolderName = normalizeSafeRelativePath(
     manifest.folderName || remotePath,
@@ -541,6 +690,12 @@ async function downloadFolderViaManifest(options) {
         createdDirs,
         inFlightDirs,
         fetchImpl,
+        progress,
+        onProgress,
+        trackTotalBytes: false,
+        trackFileCount: false,
+        trackFileCompletion: true,
+        currentFile: combinedRel,
       });
       return {
         remotePath: combinedRel,
@@ -565,11 +720,21 @@ async function downloadFolder(options) {
     createdDirs = new Set(),
     inFlightDirs = new Map(),
     fetchImpl = fetch,
+    progress = null,
+    onProgress = null,
+    expectedFileCount = null,
   } = options;
 
   if (archiveStream) {
     const archiveUrl = `${baseUrl}/api/download-folder/${encodeRemotePath(remotePath)}?compress=0`;
     try {
+      if (
+        progress &&
+        Number.isFinite(expectedFileCount) &&
+        expectedFileCount > 0
+      ) {
+        progress.addTotals({ totalFiles: expectedFileCount });
+      }
       return await downloadArchiveToDir({
         url: archiveUrl,
         outDir,
@@ -578,6 +743,8 @@ async function downloadFolder(options) {
         createdDirs,
         inFlightDirs,
         fetchImpl,
+        progress,
+        onProgress,
       });
     } catch (err) {
       if (!err || !err.archiveStreamUnsupported) {
@@ -596,6 +763,8 @@ async function downloadFolder(options) {
     createdDirs,
     inFlightDirs,
     fetchImpl,
+    progress,
+    onProgress,
   });
 }
 
@@ -613,6 +782,8 @@ async function downloadTargets(options) {
     pin = null,
     stdout = process.stdout,
     fetchImpl = fetch,
+    progress = null,
+    onProgress = null,
   } = options;
 
   if (all && targets.length > 0) {
@@ -641,11 +812,17 @@ async function downloadTargets(options) {
     if (zip) {
       const url = `${baseUrl}/api/download-zip`;
       if (toStdout) {
+        if (progress) {
+          progress.addTotals({ totalFiles: 1 });
+        }
         const res = await downloadUrlToStream({
           url,
           pin,
           destinationStream: stdout,
           fetchImpl,
+          progress,
+          onProgress,
+          currentFile: 'AirBridge_Files.zip',
         });
         return {
           mode: 'stdout',
@@ -668,6 +845,12 @@ async function downloadTargets(options) {
         createdDirs,
         inFlightDirs,
         fetchImpl,
+        progress,
+        onProgress,
+        trackTotalBytes: true,
+        trackFileCount: true,
+        trackFileCompletion: true,
+        currentFile: 'AirBridge_Files.zip',
       });
       downloaded.push({
         remotePath: 'AirBridge_Files.zip',
@@ -692,6 +875,8 @@ async function downloadTargets(options) {
           createdDirs,
           inFlightDirs,
           fetchImpl,
+          progress,
+          onProgress,
         });
         const totalBytes = extracted.reduce(
           (sum, f) => sum + (Number(f.size) || 0),
@@ -728,6 +913,8 @@ async function downloadTargets(options) {
             createdDirs,
             inFlightDirs,
             fetchImpl,
+            progress,
+            onProgress,
           });
         }
         const { destPath } = resolveSafeOutputPath(outDir, safeName);
@@ -740,6 +927,12 @@ async function downloadTargets(options) {
           createdDirs,
           inFlightDirs,
           fetchImpl,
+          progress,
+          onProgress,
+          trackTotalBytes: true,
+          trackFileCount: true,
+          trackFileCompletion: true,
+          currentFile: safeName,
         });
         return [
           { remotePath: safeName, localPath: res.path, size: res.bytesWritten },
@@ -782,12 +975,18 @@ async function downloadTargets(options) {
     const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
 
     if (zip) {
+      if (progress) {
+        progress.addTotals({ totalFiles: 1 });
+      }
       const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
       const res = await downloadUrlToStream({
         url,
         pin,
         destinationStream: stdout,
         fetchImpl,
+        progress,
+        onProgress,
+        currentFile: safeTarget,
       });
       return {
         mode: 'stdout',
@@ -804,6 +1003,9 @@ async function downloadTargets(options) {
       );
     }
 
+    if (progress) {
+      progress.addTotals({ totalFiles: 1 });
+    }
     const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
     try {
       const res = await downloadUrlToStream({
@@ -811,6 +1013,9 @@ async function downloadTargets(options) {
         pin,
         destinationStream: stdout,
         fetchImpl,
+        progress,
+        onProgress,
+        currentFile: safeTarget,
       });
       return {
         mode: 'stdout',
@@ -855,6 +1060,12 @@ async function downloadTargets(options) {
             createdDirs,
             inFlightDirs,
             fetchImpl,
+            progress,
+            onProgress,
+            trackTotalBytes: true,
+            trackFileCount: true,
+            trackFileCompletion: true,
+            currentFile: zipName,
           });
           return [
             {
@@ -876,6 +1087,12 @@ async function downloadTargets(options) {
           createdDirs,
           inFlightDirs,
           fetchImpl,
+          progress,
+          onProgress,
+          expectedFileCount:
+            topLevelEntry && Number.isFinite(topLevelEntry.fileCount)
+              ? topLevelEntry.fileCount
+              : null,
         });
       }
 
@@ -892,6 +1109,12 @@ async function downloadTargets(options) {
           createdDirs,
           inFlightDirs,
           fetchImpl,
+          progress,
+          onProgress,
+          trackTotalBytes: true,
+          trackFileCount: true,
+          trackFileCompletion: true,
+          currentFile: zipName,
         });
         return [
           {
@@ -913,6 +1136,12 @@ async function downloadTargets(options) {
           createdDirs,
           inFlightDirs,
           fetchImpl,
+          progress,
+          onProgress,
+          trackTotalBytes: true,
+          trackFileCount: true,
+          trackFileCompletion: true,
+          currentFile: safeTarget,
         });
         return [
           {
@@ -934,6 +1163,8 @@ async function downloadTargets(options) {
             createdDirs,
             inFlightDirs,
             fetchImpl,
+            progress,
+            onProgress,
           });
         }
         throw err;

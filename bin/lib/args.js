@@ -1,5 +1,7 @@
 'use strict';
 
+const { parseQrExpireDuration } = require('./qr');
+
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
@@ -57,10 +59,28 @@ function appendRecipients(targetList, rawValue) {
   }
 }
 
+function parseQrPin(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d{4}$/.test(trimmed)) {
+    throw new Error(
+      `Invalid PIN for ${flagName}: ${value} (expected exactly 4 digits)`,
+    );
+  }
+  return trimmed;
+}
+
+function requireNonEmptyValue(value, flagName) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  return value;
+}
+
 function getHelpText() {
   return [
     'Usage:',
     '  airbridge [send] [options] <file-or-folder...>',
+    '  airbridge send [options] [--name <filename>] -',
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
@@ -85,6 +105,13 @@ function getHelpText() {
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
+    '  --name <filename>           Filename for piped stdin uploads (default: stdin.bin)',
+    '  --exclude <pattern>         Exclude matching files/folders when sending (repeatable glob)',
+    '  --exclude-file <path>       Read newline-separated exclude glob patterns from a file (repeatable)',
+    '  --qr                        Create a scoped share link and render a terminal QR code after send',
+    '  --qr-pin <4-digits>         Protect the --qr share link with a 4-digit PIN',
+    '  --qr-expire <duration>      Share link expiry for --qr (e.g. 15m, 1h, 24h)',
+    '  --no-progress               Disable live stderr transfer progress output',
     '  --host <host>               AirBridge server host (default: 127.0.0.1)',
     '  -p, --port <port>           AirBridge server port (default: PORT env or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
@@ -123,6 +150,13 @@ function parseArgs(argv, env = process.env) {
     overwrite: false,
     concurrency: DEFAULT_CONCURRENCY,
     archiveStream: true,
+    progress: true,
+    name: null,
+    exclude: [],
+    excludeFiles: [],
+    qr: false,
+    qrPin: null,
+    qrExpire: null,
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
@@ -205,6 +239,90 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      continue;
+    }
+
+    if (arg === '--no-progress') {
+      parsed.progress = false;
+      continue;
+    }
+
+    if (arg === '--qr') {
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-pin') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --qr-pin');
+      }
+      parsed.qrPin = parseQrPin(argv[++i], '--qr-pin');
+      continue;
+    }
+
+    if (arg.startsWith('--qr-pin=')) {
+      parsed.qrPin = parseQrPin(arg.slice('--qr-pin='.length), '--qr-pin');
+      continue;
+    }
+
+    if (arg === '--qr-expire') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --qr-expire');
+      }
+      parsed.qrExpire = parseQrExpireDuration(argv[++i]);
+      continue;
+    }
+
+    if (arg.startsWith('--qr-expire=')) {
+      parsed.qrExpire = parseQrExpireDuration(arg.slice('--qr-expire='.length));
+      continue;
+    }
+
+    if (arg === '--name') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --name');
+      }
+      parsed.name = requireNonEmptyValue(argv[++i], '--name');
+      continue;
+    }
+
+    if (arg.startsWith('--name=')) {
+      parsed.name = requireNonEmptyValue(arg.slice('--name='.length), '--name');
+      continue;
+    }
+
+    if (arg === '--exclude') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --exclude');
+      }
+      parsed.exclude.push(requireNonEmptyValue(argv[++i], '--exclude'));
+      continue;
+    }
+
+    if (arg.startsWith('--exclude=')) {
+      parsed.exclude.push(
+        requireNonEmptyValue(arg.slice('--exclude='.length), '--exclude'),
+      );
+      continue;
+    }
+
+    if (arg === '--exclude-file') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --exclude-file');
+      }
+      parsed.excludeFiles.push(
+        requireNonEmptyValue(argv[++i], '--exclude-file'),
+      );
+      continue;
+    }
+
+    if (arg.startsWith('--exclude-file=')) {
+      parsed.excludeFiles.push(
+        requireNonEmptyValue(
+          arg.slice('--exclude-file='.length),
+          '--exclude-file',
+        ),
+      );
       continue;
     }
 
@@ -462,6 +580,16 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
     throw new Error('Cannot combine --stdout with --json.');
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.paths.includes('-') &&
+    parsed.paths.length > 1
+  ) {
+    throw new Error(
+      'Cannot combine stdin ("-") with local file or folder paths.',
+    );
   }
 
   if (parsed.url) {

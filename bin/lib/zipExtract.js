@@ -50,11 +50,13 @@ function computeCrc32(buf, prevCrc = 0) {
 }
 
 class AsyncByteReader {
-  constructor(iterable) {
+  constructor(iterable, options = {}) {
     this.iterator = iterable[Symbol.asyncIterator]();
     this.chunks = [];
     this.buffered = 0;
     this.eof = false;
+    this.onBytes =
+      typeof options.onBytes === 'function' ? options.onBytes : null;
   }
 
   async _pull() {
@@ -68,6 +70,9 @@ class AsyncByteReader {
     if (buf.length > 0) {
       this.chunks.push(buf);
       this.buffered += buf.length;
+      if (this.onBytes) {
+        this.onBytes(buf.length);
+      }
     }
     return true;
   }
@@ -747,6 +752,8 @@ async function extractZipStream(options) {
     ensureDir,
     normalizeSafeRelativePath,
     resolveSafeOutputPath,
+    onBytes = null,
+    onEntry = null,
   } = options;
 
   const iterable =
@@ -754,7 +761,7 @@ async function extractZipStream(options) {
       ? Readable.fromWeb(stream)
       : stream;
 
-  const reader = new AsyncByteReader(iterable);
+  const reader = new AsyncByteReader(iterable, { onBytes });
   const downloaded = [];
   const extractedByPath = new Map();
 
@@ -924,6 +931,12 @@ async function extractZipStream(options) {
       };
       downloaded.push(record);
       extractedByPath.set(rawName, { localPath: destPath, createdFile });
+      if (typeof onEntry === 'function') {
+        onEntry({
+          ...record,
+          completedFiles: downloaded.length,
+        });
+      }
     }
 
     return downloaded;
