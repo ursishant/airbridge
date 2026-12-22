@@ -38,7 +38,7 @@ import {
   translate,
   translatePreflightError,
 } from '../i18n/locale';
-import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+import { markRoomDirectoryOffline, type RoomDirectoryEntry } from '../utils/roomDirectory';
 
 export type { RoomDirectoryEntry };
 
@@ -558,6 +558,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setIsConnected(false);
+      setRoomDirectory((prev) => markRoomDirectoryOffline(prev));
       if (!lockoutStateRef.current) {
         setConnectionState('offline');
         setLastCloseEvent({
@@ -1289,6 +1290,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return;
         }
         setIsConnected(false);
+        setRoomDirectory((prev) => markRoomDirectoryOffline(prev));
         wsRef.current = null;
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
@@ -1461,6 +1463,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         reconnectTimeoutRef.current = null;
       }
       setIsConnected(false);
+      setRoomDirectory((prev) => markRoomDirectoryOffline(prev));
       if (!lockoutStateRef.current) {
         setConnectionState('offline');
         setLastCloseEvent({
@@ -2070,6 +2073,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       deviceId: string,
       updates: { roomAlias?: string | null; isPinned?: boolean }
     ): Promise<boolean> => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
       try {
         const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch(
@@ -2086,16 +2090,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
           }
           if (Object.prototype.hasOwnProperty.call(updates, 'roomAlias')) {
-            showToast(updates.roomAlias ? 'Room alias updated' : 'Room alias cleared', 'success');
+            showToast(
+              translate(
+                activeLocale,
+                updates.roomAlias ? 'roomDirectory.toastAliasUpdated' : 'roomDirectory.toastAliasCleared'
+              ),
+              'success'
+            );
           } else if (typeof updates.isPinned === 'boolean') {
-            showToast(updates.isPinned ? 'Device pinned in room' : 'Device unpinned', 'info');
+            showToast(
+              translate(
+                activeLocale,
+                updates.isPinned ? 'roomDirectory.toastDevicePinned' : 'roomDirectory.toastDeviceUnpinned'
+              ),
+              'info'
+            );
           }
           return true;
         }
-        showToast(data.error || 'Failed to update room directory', 'error');
+        showToast(data.error || translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
         return false;
       } catch {
-        showToast('Failed to update room directory', 'error');
+        showToast(translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
         return false;
       }
     },
@@ -2105,6 +2121,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Remove stale device from room directory (Host-only)
   const removeRoomDirectoryEntry = useCallback(
     async (deviceId: string): Promise<boolean> => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
       try {
         const headers = getAuthHeaders();
         const res = await fetch(
@@ -2119,13 +2136,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           if (Array.isArray(data.roomDirectory)) {
             setRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
           }
-          showToast('Removed device from room directory', 'info');
+          showToast(translate(activeLocale, 'roomDirectory.toastDeviceRemoved'), 'info');
           return true;
         }
-        showToast(data.error || 'Failed to remove device from directory', 'error');
+        showToast(data.error || translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
         return false;
       } catch {
-        showToast('Failed to remove device from directory', 'error');
+        showToast(translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
         return false;
       }
     },

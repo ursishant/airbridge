@@ -1,3 +1,6 @@
+import { isLocaleCatalogLoaded, translate } from '../i18n/locale.ts';
+import type { SupportedLocale } from '../i18n/types.ts';
+
 export interface RoomDirectoryEntry {
   deviceId: string;
   roomAlias: string | null;
@@ -28,6 +31,27 @@ export function sanitizeAliasInput(value: string): string {
   return cleaned;
 }
 
+export function resolveNextRoomAlias(
+  draft: string,
+  lastKnownName?: string | null
+): string | null {
+  const cleaned = sanitizeAliasInput(draft).trim();
+  const normalizedOriginal = typeof lastKnownName === 'string' ? lastKnownName.trim() : '';
+  if (!cleaned || (normalizedOriginal && cleaned === normalizedOriginal)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function markRoomDirectoryOffline(
+  entries: RoomDirectoryEntry[]
+): RoomDirectoryEntry[] {
+  if (entries.length === 0 || !entries.some((entry) => entry.isOnline)) {
+    return entries;
+  }
+  return entries.map((entry) => (entry.isOnline ? { ...entry, isOnline: false } : entry));
+}
+
 export function getResolvedDeviceName(entry: {
   roomAlias?: string | null;
   lastKnownName?: string | null;
@@ -42,18 +66,46 @@ export function getResolvedDeviceName(entry: {
   return fallback;
 }
 
-export function formatLastSeen(lastSeenAt: number, now: number = Date.now()): string {
-  if (!Number.isFinite(lastSeenAt) || lastSeenAt <= 0) return 'recently';
+export function formatLastSeen(
+  lastSeenAt: number,
+  now: number = Date.now(),
+  locale: SupportedLocale = 'en'
+): string {
+  const useLocalizedCatalog = isLocaleCatalogLoaded(locale) || isLocaleCatalogLoaded('en');
+
+  if (!Number.isFinite(lastSeenAt) || lastSeenAt <= 0) {
+    return useLocalizedCatalog
+      ? translate(locale, 'roomDirectory.lastSeenRecently')
+      : 'recently';
+  }
   const diffMs = Math.max(0, now - lastSeenAt);
   const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return 'just now';
+  if (diffSec < 60) {
+    return useLocalizedCatalog
+      ? translate(locale, 'roomDirectory.lastSeenJustNow')
+      : 'just now';
+  }
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) {
+    return useLocalizedCatalog
+      ? translate(locale, 'roomDirectory.lastSeenMinutesAgo', { count: diffMin })
+      : `${diffMin}m ago`;
+  }
   const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `${diffHours}h ago`;
+  if (diffHours < 24) {
+    return useLocalizedCatalog
+      ? translate(locale, 'roomDirectory.lastSeenHoursAgo', { count: diffHours })
+      : `${diffHours}h ago`;
+  }
   const diffDays = Math.floor(diffHours / 24);
-  if (diffDays === 1) return 'yesterday';
-  return `${diffDays}d ago`;
+  if (diffDays === 1) {
+    return useLocalizedCatalog
+      ? translate(locale, 'roomDirectory.lastSeenYesterday')
+      : 'yesterday';
+  }
+  return useLocalizedCatalog
+    ? translate(locale, 'roomDirectory.lastSeenDaysAgo', { count: diffDays })
+    : `${diffDays}d ago`;
 }
 
 export interface PartitionedRoomDirectory {

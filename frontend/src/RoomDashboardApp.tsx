@@ -1382,6 +1382,7 @@ const RoomDashboardContent: React.FC = () => {
               </Suspense>
             ) : (
               <AirDropRadar
+                isConnected={isConnected}
                 devices={cleanDevices}
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}

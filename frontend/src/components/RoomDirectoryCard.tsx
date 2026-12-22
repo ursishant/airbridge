@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, MessageSquare, Pencil, Pin, X } from 'lucide-react';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
   formatLastSeen,
   getResolvedDeviceName,
+  markRoomDirectoryOffline,
   partitionRoomDirectory,
+  resolveNextRoomAlias,
   sanitizeAliasInput,
 } from '../utils/roomDirectory';
 import { DeviceOsIcon } from './DeviceOsIcon';
@@ -15,6 +17,7 @@ import { useTranslation } from '../i18n';
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
   isHost: boolean;
+  isConnected?: boolean;
   excludeDeviceId?: string;
   selectedTargetIds?: string[];
   hoveredTargetPeerId?: string | null;
@@ -35,6 +38,7 @@ export interface RoomDirectoryCardProps {
 export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   entries,
   isHost,
+  isConnected = true,
   excludeDeviceId,
   selectedTargetIds = [],
   hoveredTargetPeerId = null,
@@ -48,13 +52,27 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onRemoveEntry,
   className = '',
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
+  const [confirmRemoveDeviceId, setConfirmRemoveDeviceId] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!confirmRemoveDeviceId) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setConfirmRemoveDeviceId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmRemoveDeviceId]);
+
+  const effectiveEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
   const { pinned, others, onlineCount, offlineCount, totalCount } = partitionRoomDirectory(
-    entries,
+    effectiveEntries,
     { excludeDeviceId }
   );
 
@@ -63,6 +81,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   }
 
   const startEditing = (entry: RoomDirectoryEntry) => {
+    setConfirmRemoveDeviceId(null);
     setEditingDeviceId(entry.deviceId);
     setAliasDraft(entry.roomAlias || entry.lastKnownName || '');
   };
@@ -72,15 +91,27 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     setAliasDraft('');
   };
 
+  const toggleRemoveConfirmation = (entry: RoomDirectoryEntry) => {
+    if (confirmRemoveDeviceId === entry.deviceId) {
+      setConfirmRemoveDeviceId(null);
+      return;
+    }
+    if (editingDeviceId === entry.deviceId) {
+      cancelEditing();
+    }
+    setConfirmRemoveDeviceId(entry.deviceId);
+  };
+
   const submitAlias = async (entry: RoomDirectoryEntry) => {
     if (!onUpdateEntry || busyDeviceId) return;
-    const cleaned = sanitizeAliasInput(aliasDraft).trim();
-    const nextAlias = cleaned && cleaned !== entry.lastKnownName ? cleaned : cleaned || null;
+    const nextAlias = resolveNextRoomAlias(aliasDraft, entry.lastKnownName);
     setBusyDeviceId(entry.deviceId);
     try {
-      await onUpdateEntry(entry.deviceId, { roomAlias: nextAlias });
-      setEditingDeviceId(null);
-      setAliasDraft('');
+      const saved = await onUpdateEntry(entry.deviceId, { roomAlias: nextAlias });
+      if (saved !== false) {
+        setEditingDeviceId(null);
+        setAliasDraft('');
+      }
     } finally {
       setBusyDeviceId(null);
     }
@@ -103,7 +134,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       if (editingDeviceId === entry.deviceId) {
         cancelEditing();
       }
-      await onRemoveEntry(entry.deviceId);
+      const removed = await onRemoveEntry(entry.deviceId);
+      if (removed !== false) {
+        setConfirmRemoveDeviceId((curr) => (curr === entry.deviceId ? null : curr));
+      }
     } finally {
       setBusyDeviceId(null);
     }
@@ -115,18 +149,25 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isTargeted = entry.isOnline && selectedTargetIds.includes(entry.deviceId);
     const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;
     const isEditing = editingDeviceId === entry.deviceId;
+    const isConfirmingRemove = confirmRemoveDeviceId === entry.deviceId;
     const isBusy = busyDeviceId === entry.deviceId;
     const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
+    const canRemove = Boolean(isHost && onRemoveEntry && (!entry.isOnline || entry.isPinned || hasCustomAlias));
 
     const statusLine = entry.isOnline
       ? isDropHover
-        ? 'Drop files to send directly'
+        ? t('roomDirectory.dropFilesDirect')
         : hasCustomAlias
-          ? `Original: ${entry.lastKnownName} · ${entry.battery ? `${entry.battery.level}%` : 'Online'}`
+          ? t('roomDirectory.originalWithStatus', {
+              name: entry.lastKnownName,
+              status: entry.battery ? `${entry.battery.level}%` : t('common.online'),
+            })
           : entry.battery
             ? `${entry.os} · ${entry.battery.level}%`
-            : 'Online'
-      : `Offline · Last seen ${formatLastSeen(entry.lastSeenAt)}`;
+            : t('common.online')
+      : t('roomDirectory.offlineLastSeen', {
+          time: formatLastSeen(entry.lastSeenAt, undefined, locale),
+        });
 
     const rowBg = isDropHover || isTargeted
       ? 'var(--accent-soft)'
@@ -174,7 +215,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   border: '1px solid var(--border)',
                 }}
               >
-                Offline
+                {t('common.offline')}
               </span>
             )}
           </div>
@@ -208,7 +249,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 onToggleTargetDevice?.(entry.deviceId);
               }}
               aria-pressed={isTargeted}
-              title={`Click to target ${resolvedName}`}
+              title={t('roomDirectory.clickToTarget', { name: resolvedName })}
               className="flex items-center min-w-0 flex-1 rounded-lg text-start"
             >
               {mainContent}
@@ -292,25 +333,77 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               </>
             )}
 
-            {isHost && onRemoveEntry && (!entry.isOnline || entry.isPinned || hasCustomAlias) && (
+            {canRemove && (
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void handleRemove(entry)}
+                onClick={() => toggleRemoveConfirmation(entry)}
+                aria-expanded={isConfirmingRemove}
                 title={t('roomDirectory.removeDevice', { name: resolvedName })}
                 aria-label={t('roomDirectory.removeDevice', { name: resolvedName })}
                 className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={{
-                  background: 'var(--surface)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
+                style={
+                  isConfirmingRemove
+                    ? {
+                        background: 'rgba(225, 29, 72, 0.12)',
+                        borderColor: 'rgba(225, 29, 72, 0.45)',
+                        color: 'rgb(225, 29, 72)',
+                      }
+                    : {
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-secondary)',
+                      }
+                }
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
         </div>
+
+        {canRemove && isConfirmingRemove && (
+          <div
+            role="region"
+            aria-label={
+              entry.isOnline
+                ? t('roomDirectory.confirmClearSavedMeta', { name: resolvedName })
+                : t('roomDirectory.confirmRemoveOffline', { name: resolvedName })
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setConfirmRemoveDeviceId(null);
+              }
+            }}
+            className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <p className="text-[11px] leading-snug flex-1 min-w-0" style={{ color: 'var(--text-secondary)' }}>
+              {entry.isOnline
+                ? t('roomDirectory.confirmClearSavedMeta', { name: resolvedName })
+                : t('roomDirectory.confirmRemoveOffline', { name: resolvedName })}
+            </p>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleRemove(entry)}
+                className={`ab-btn h-8 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white shrink-0 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              >
+                {t('roomDirectory.confirmAction')}
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setConfirmRemoveDeviceId(null)}
+                className={`ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {isHost && isEditing && (
           <form
