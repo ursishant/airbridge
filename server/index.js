@@ -12,7 +12,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { Transform } = require('stream');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const multer = require('multer');
 let compression = null;
 try {
@@ -24,6 +24,8 @@ const { StateStore } = require('./lib/stateStore');
 const {
   evaluateNetworkInterfaces,
   resolveStartupNetworkConfig,
+  probePortAvailable,
+  buildDetachedRestartEnv,
 } = require('./lib/networkSettings');
 const { createStorageManager } = require('./lib/storageManager');
 const {
@@ -2275,6 +2277,179 @@ app.use(
   }),
 );
 
+let lifecycleActionInProgress = false;
+
+function cleanupRuntimeTokenSync() {
+  if (writtenRuntimeTokenPort !== null) {
+    try {
+      removeHostRuntimeToken({
+        appDataDir: stateStore.appDataDir,
+        port: writtenRuntimeTokenPort,
+        pid: process.pid,
+      });
+    } catch {}
+    writtenRuntimeTokenPort = null;
+  }
+}
+
+function closeServerListeners(onComplete) {
+  if (osClipboardPoller) {
+    try {
+      osClipboardPoller.stop();
+    } catch {}
+  }
+
+  for (const wsClient of wss.clients) {
+    try {
+      wsClient.close(1001, 'Server restarting');
+    } catch {}
+  }
+
+  let finished = false;
+  const finishOnce = () => {
+    if (finished) return;
+    finished = true;
+    cleanupRuntimeTokenSync();
+    onComplete();
+  };
+
+  const forceTimer = setTimeout(finishOnce, 1500);
+  forceTimer.unref?.();
+
+  Promise.resolve(mdnsResponder.stop())
+    .catch(() => {})
+    .finally(() => {
+      const closeHttp = () => {
+        try {
+          if (server.listening) {
+            server.close(() => {
+              clearTimeout(forceTimer);
+              finishOnce();
+            });
+            server.closeIdleConnections?.();
+          } else {
+            clearTimeout(forceTimer);
+            finishOnce();
+          }
+        } catch {
+          clearTimeout(forceTimer);
+          finishOnce();
+        }
+      };
+
+      try {
+        if (httpsServer && httpsServer.listening) {
+          httpsServer.close(() => closeHttp());
+          httpsServer.closeIdleConnections?.();
+        } else {
+          closeHttp();
+        }
+      } catch {
+        closeHttp();
+      }
+    });
+}
+
+async function prepareServerRestart({ targetSettings, activeRuntime }) {
+  if (lifecycleActionInProgress) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'A server restart or shutdown is already in progress',
+    };
+  }
+
+  const supervised = process.env.AIRBRIDGE_SUPERVISED === '1';
+  const currentHttp = Number(activeRuntime?.httpPort) || activeHttpPort;
+  const currentHttps = activeRuntime?.httpsPort
+    ? Number(activeRuntime.httpsPort)
+    : activeHttpsPort;
+
+  // Validate target port availability before closing listeners to avoid EADDRINUSE exit loops
+  if (
+    targetSettings.httpPort !== currentHttp &&
+    targetSettings.httpPort !== currentHttps
+  ) {
+    const httpProbe = await probePortAvailable(targetSettings.httpPort);
+    if (!httpProbe.ok) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `Target HTTP port ${targetSettings.httpPort} is already in use`,
+      };
+    }
+  }
+
+  if (
+    targetSettings.httpsEnabled &&
+    targetSettings.httpsPort !== currentHttps &&
+    targetSettings.httpsPort !== currentHttp
+  ) {
+    const httpsProbe = await probePortAvailable(targetSettings.httpsPort);
+    if (!httpsProbe.ok) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `Target HTTPS port ${targetSettings.httpsPort} is already in use`,
+      };
+    }
+  }
+
+  lifecycleActionInProgress = true;
+  return {
+    ok: true,
+    supervised,
+    execute: () => {
+      setTimeout(() => {
+        closeServerListeners(() => {
+          if (supervised) {
+            process.exit(0);
+            return;
+          }
+          try {
+            const child = spawn(process.execPath, [__filename], {
+              cwd: path.resolve(__dirname, '..'),
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+              env: buildDetachedRestartEnv(process.env),
+            });
+            child.unref();
+          } catch (err) {
+            console.error(
+              '[AirBridge Server] Failed to spawn restarted server process:',
+              err && err.message ? err.message : err,
+            );
+          }
+          process.exit(0);
+        });
+      }, 60);
+    },
+  };
+}
+
+async function prepareServerStop() {
+  if (lifecycleActionInProgress) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'A server restart or shutdown is already in progress',
+    };
+  }
+
+  lifecycleActionInProgress = true;
+  return {
+    ok: true,
+    execute: () => {
+      setTimeout(() => {
+        closeServerListeners(() => {
+          process.exit(0);
+        });
+      }, 60);
+    },
+  };
+}
+
 app.use(
   '/api',
   createNetworkSettingsRouter({
@@ -2283,6 +2458,8 @@ app.use(
     getHttpPort: () => activeHttpPort,
     getHttpsPort: () => activeHttpsPort,
     broadcast,
+    onRestartServer: prepareServerRestart,
+    onStopServer: prepareServerStop,
   }),
 );
 

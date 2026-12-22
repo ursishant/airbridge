@@ -4,7 +4,14 @@
 const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
-const { ensureServerRunning, isLoopbackHost } = require('./lib/serverControl');
+const {
+  ensureServerRunning,
+  isLoopbackHost,
+  readPersistedHttpPort,
+  getServerStatus,
+  stopServer,
+  restartServer,
+} = require('./lib/serverControl');
 const { collectUploadItems, uploadItems } = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
 const {
@@ -60,7 +67,144 @@ async function runCli(argv, io = {}) {
     return 0;
   }
 
+  if (!parsed.portExplicit && !parsed.url && isLoopbackHost(parsed.host)) {
+    const persistedPort = readPersistedHttpPort(env, {
+      appDataDir: io.appDataDir || undefined,
+    });
+    if (persistedPort && persistedPort !== parsed.port) {
+      parsed.port = persistedPort;
+      const formattedHost =
+        parsed.host.includes(':') && !parsed.host.startsWith('[')
+          ? `[${parsed.host}]`
+          : parsed.host;
+      parsed.baseUrl = `http://${formattedHost}:${parsed.port}`;
+    }
+  }
+
   try {
+    if (parsed.command === 'status') {
+      const status = await getServerStatus({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        env,
+        appDataDir: io.appDataDir || undefined,
+      });
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+      } else if (status.running) {
+        const httpsSuffix = status.httpsPort
+          ? `, HTTPS ${status.httpsPort}`
+          : '';
+        const pidSuffix = status.pid ? ` (PID ${status.pid})` : '';
+        stdout.write(
+          `AirBridge is running at ${status.url}${pidSuffix} [HTTP ${status.port}${httpsSuffix}]\n`,
+        );
+      } else if (status.status === 'occupied') {
+        stdout.write(
+          `Port ${status.port} at ${status.url} is occupied by another service.\n`,
+        );
+      } else {
+        stdout.write(`AirBridge is stopped (${status.url}).\n`);
+      }
+      return status.running ? 0 : 1;
+    }
+
+    if (parsed.command === 'start') {
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        autoStart: true,
+        projectRoot,
+        env,
+        appDataDir: io.appDataDir || undefined,
+      });
+
+      const payload = {
+        started: serverState.started,
+        running: true,
+        url: parsed.baseUrl,
+        port: Number(serverState.info?.port) || parsed.port,
+        httpsPort:
+          typeof serverState.info?.httpsPort === 'number'
+            ? serverState.info.httpsPort
+            : null,
+        pid: serverState.pid || null,
+      };
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+      } else if (serverState.started) {
+        const pidSuffix = payload.pid ? ` (PID ${payload.pid})` : '';
+        stdout.write(
+          `Started AirBridge server at ${payload.url}${pidSuffix}\n`,
+        );
+      } else {
+        const pidSuffix = payload.pid ? ` (PID ${payload.pid})` : '';
+        stdout.write(
+          `AirBridge server is already running at ${payload.url}${pidSuffix}\n`,
+        );
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'stop') {
+      const result = await stopServer({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        env,
+        appDataDir: io.appDataDir || undefined,
+      });
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else if (result.wasRunning) {
+        const pidSuffix = result.pid ? ` (PID ${result.pid})` : '';
+        stdout.write(`Stopped AirBridge server at ${result.url}${pidSuffix}\n`);
+      } else {
+        stdout.write(`AirBridge server is not running at ${result.url}.\n`);
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'restart') {
+      const result = await restartServer({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        projectRoot,
+        env,
+        appDataDir: io.appDataDir || undefined,
+      });
+
+      const payload = {
+        restarted: true,
+        wasRunning: result.wasRunning,
+        previousPid: result.previousPid,
+        pid: result.pid,
+        port: result.port,
+        httpsPort:
+          typeof result.info?.httpsPort === 'number'
+            ? result.info.httpsPort
+            : null,
+        url: result.url,
+      };
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+      } else {
+        const pidSuffix = payload.pid ? ` (PID ${payload.pid})` : '';
+        stdout.write(
+          `Restarted AirBridge server at ${payload.url}${pidSuffix}\n`,
+        );
+      }
+      return 0;
+    }
     if (parsed.command === 'context-menu') {
       const action = parsed.contextMenuAction || 'status';
       if (action === 'on' || action === 'enable' || action === 'install') {

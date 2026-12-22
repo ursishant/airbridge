@@ -149,7 +149,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
     );
   });
 
-  it('maps all 22 server security audit event codes across all 8 locales and formats unknown codes cleanly', async () => {
+  it('maps all 25 server security audit event codes across all 8 locales and formats unknown codes cleanly', async () => {
     const expectedCodes = [
       'origin_rejected',
       'sec_fetch_blocked',
@@ -172,6 +172,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'symlink_blocked',
       'host_stage_denied',
       'network_settings_updated',
+      'server_restart_requested',
+      'server_stop_requested',
+      'autostart_updated',
       'ws_device_reg_rate_limited',
     ] as const;
 

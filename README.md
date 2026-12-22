@@ -154,12 +154,19 @@ Or with PowerShell:
 
 #### On macOS & Linux
 
-**Option A: 24/7 Background Daemon (macOS)**
+**Option A: 24/7 Background Daemon (macOS & Linux)**
+On macOS (`launchd`):
 ```bash
 ./install-service.sh
 ```
-- Runs via native macOS `launchd`.
 - To uninstall: run `./uninstall-service.sh`.
+
+On Linux (`systemd --user` with XDG autostart fallback):
+```bash
+./install-service-linux.sh
+```
+- Installs `~/.config/systemd/user/airbridge.service` (or `~/.config/autostart/airbridge.desktop` when `systemd --user` is unavailable) without root privileges.
+- To uninstall: run `./uninstall-service-linux.sh`.
 
 **Option B: Interactive Launcher**
 ```bash
@@ -234,6 +241,12 @@ airbridge clipboard --get   # or: airbridge paste
 
 # List connected peer IDs for targeted transfers
 airbridge peers --url http://192.168.1.20:5050 --pin 1234
+
+# Inspect or control a local background AirBridge server (respects custom ports)
+airbridge status
+airbridge start
+airbridge restart
+airbridge stop
 ```
 
 > **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
@@ -258,7 +271,11 @@ If you ever wish to stop or completely remove AirBridge from your system:
   ```
   *Removes the startup task from `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` and stops the background process.*
 
-- **On Linux / Terminal Mode**:
+- **On Linux**:
+  ```bash
+  ./uninstall-service-linux.sh
+  ```
+  *Disables and removes `~/.config/systemd/user/airbridge.service` and `~/.config/autostart/airbridge.desktop`, and stops the background process.*
   If running interactively (`./start.sh` or `npm start`), press `Ctrl + C` in your terminal.
 
 ### 2. Remove Repository & Saved Data (Optional)

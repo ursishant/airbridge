@@ -302,6 +302,9 @@ export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<Record<string, TranslationKe
   symlink_blocked: 'officeSecurity.auditEvent.symlink_blocked',
   host_stage_denied: 'officeSecurity.auditEvent.host_stage_denied',
   network_settings_updated: 'officeSecurity.auditEvent.network_settings_updated',
+  server_restart_requested: 'officeSecurity.auditEvent.server_restart_requested',
+  server_stop_requested: 'officeSecurity.auditEvent.server_stop_requested',
+  autostart_updated: 'officeSecurity.auditEvent.autostart_updated',
   ws_device_reg_rate_limited: 'officeSecurity.auditEvent.ws_device_reg_rate_limited',
 };
 

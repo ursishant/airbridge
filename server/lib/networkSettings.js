@@ -426,6 +426,56 @@ function isRestartRequired(savedSettings, activeRuntime) {
   return false;
 }
 
+const net = require('net');
+
+function probePortAvailable(port) {
+  return new Promise((resolve) => {
+    const safePort = Number(port);
+    if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) {
+      resolve({ ok: false, code: 'EINVAL', message: `Invalid port: ${port}` });
+      return;
+    }
+    const probeServer = net.createServer();
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    probeServer.once('error', (err) => {
+      try {
+        probeServer.close();
+      } catch {}
+      finish({
+        ok: false,
+        code: (err && err.code) || 'ERROR',
+        message: (err && err.message) || `Port ${safePort} is unavailable`,
+      });
+    });
+    probeServer.once('listening', () => {
+      probeServer.close(() => finish({ ok: true }));
+    });
+    try {
+      probeServer.listen(safePort, '0.0.0.0');
+    } catch (err) {
+      finish({
+        ok: false,
+        code: (err && err.code) || 'ERROR',
+        message: (err && err.message) || `Port ${safePort} is unavailable`,
+      });
+    }
+  });
+}
+
+function buildDetachedRestartEnv(baseEnv = process.env) {
+  const nextEnv = { ...baseEnv };
+  delete nextEnv.PORT;
+  delete nextEnv.HTTPS_PORT;
+  delete nextEnv.DISABLE_HTTPS;
+  nextEnv.AUTO_OPEN = 'false';
+  return nextEnv;
+}
+
 module.exports = {
   DEFAULT_NETWORK_SETTINGS,
   isValidPort,
@@ -436,4 +486,6 @@ module.exports = {
   evaluateNetworkInterfaces,
   resolveStartupNetworkConfig,
   isRestartRequired,
+  probePortAvailable,
+  buildDetachedRestartEnv,
 };

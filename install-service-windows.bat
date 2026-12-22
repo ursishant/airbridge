@@ -2,15 +2,21 @@
 setlocal
 
 set "INSTALL_CONTEXT_MENU=1"
+set "NO_PAUSE=0"
+set "START_SERVICE=1"
 :parse_args
 if "%~1"=="" goto args_done
 if /I "%~1"=="--no-context-menu" set "INSTALL_CONTEXT_MENU=0"
 if /I "%~1"=="/no-context-menu" set "INSTALL_CONTEXT_MENU=0"
+if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
+if /I "%~1"=="--no-start" set "START_SERVICE=0"
 if /I "%~1"=="--help" (
-    echo Usage: install-service-windows.bat [--no-context-menu]
+    echo Usage: install-service-windows.bat [--no-context-menu] [--no-pause] [--no-start]
     echo.
     echo Options:
     echo   --no-context-menu  Skip registering the Windows Explorer context menu (HKCU) and SendTo action
+    echo   --no-pause         Exit without waiting for a keypress
+    echo   --no-start         Register startup launcher without starting immediately
     exit /b 0
 )
 shift
@@ -64,8 +70,14 @@ if "%INSTALL_CONTEXT_MENU%"=="1" (
 )
 echo.
 echo AirBridge will now start automatically in the background whenever Windows boots.
-echo Starting service now in background...
-cscript //nologo "%VBS_FILE%"
-echo AirBridge is now running on http://localhost:5050
+set "ACTIVE_PORT=5050"
+pushd "%SCRIPT_DIR%"
+for /f "usebackq delims=" %%p in (`node -e "const fs=require('fs'),path=require('path'),{getAppDataDir}=require('./server/lib/stateStore'),{resolveStartupNetworkConfig}=require('./server/lib/networkSettings');try{const s=path.join(getAppDataDir(),'.airbridge_state.json');const d=fs.existsSync(s)?JSON.parse(fs.readFileSync(s,'utf8')):{};const e={...process.env};delete e.PORT;console.log(resolveStartupNetworkConfig(e,d.networkSettings).httpPort||5050);}catch{console.log(5050);}"`) do set "ACTIVE_PORT=%%p"
+popd
+if "%START_SERVICE%"=="1" (
+    echo Starting service now in background...
+    cscript //nologo "%VBS_FILE%"
+    echo AirBridge is now running on http://localhost:%ACTIVE_PORT%
+)
 echo.
-pause
+if "%NO_PAUSE%"=="0" if not "%AIRBRIDGE_NONINTERACTIVE%"=="1" pause

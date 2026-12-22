@@ -19,9 +19,16 @@ const {
   evaluateNetworkInterfaces,
   resolveStartupNetworkConfig,
   isRestartRequired,
+  probePortAvailable,
+  buildDetachedRestartEnv,
 } = require('../lib/networkSettings');
 const { StateStore } = require('../lib/stateStore');
+const { getAutostartStatus } = require('../lib/autostart');
+const { createNetworkSettingsRouter } = require('../routes/networkSettings');
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
+const express = require('express');
+const http = require('http');
+const net = require('net');
 
 after(async () => {
   try {
@@ -366,6 +373,289 @@ describe('Host-only /api/network-settings endpoints', () => {
     } finally {
       state.networkSettings = prevNetworkSettings;
       await stateStore.save();
+    }
+  });
+});
+
+describe('server lifecycle, port probing, and autostart endpoints', () => {
+  it('probePortAvailable detects free vs occupied ports and buildDetachedRestartEnv strips port overrides', async () => {
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, '0.0.0.0', resolve));
+    const busyPort = blocker.address().port;
+
+    try {
+      const busyResult = await probePortAvailable(busyPort);
+      assert.equal(busyResult.ok, false);
+      assert.equal(busyResult.code, 'EADDRINUSE');
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+
+    const freeResult = await probePortAvailable(busyPort);
+    assert.equal(freeResult.ok, true);
+
+    const env = buildDetachedRestartEnv({
+      PORT: '5050',
+      HTTPS_PORT: '5443',
+      DISABLE_HTTPS: '1',
+      AIRBRIDGE_DATA_DIR: '/tmp/custom',
+    });
+    assert.equal('PORT' in env, false);
+    assert.equal('HTTPS_PORT' in env, false);
+    assert.equal('DISABLE_HTTPS' in env, false);
+    assert.equal(env.AUTO_OPEN, 'false');
+    assert.equal(env.AIRBRIDGE_DATA_DIR, '/tmp/custom');
+  });
+
+  it('getAutostartStatus detects Linux systemd-user, XDG desktop, macOS LaunchAgent, and Windows Startup entries', () => {
+    const fakeHome = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-autostart-test-'),
+    );
+    try {
+      const linuxOff = getAutostartStatus({
+        platform: 'linux',
+        homeDir: fakeHome,
+        env: {},
+      });
+      assert.equal(linuxOff.supported, true);
+      assert.equal(linuxOff.enabled, false);
+
+      const xdgPath = path.join(
+        fakeHome,
+        '.config',
+        'autostart',
+        'airbridge.desktop',
+      );
+      fs.mkdirSync(path.dirname(xdgPath), { recursive: true });
+      fs.writeFileSync(xdgPath, '[Desktop Entry]\nName=AirBridge\n');
+      const linuxXdg = getAutostartStatus({
+        platform: 'linux',
+        homeDir: fakeHome,
+        env: {},
+      });
+      assert.equal(linuxXdg.enabled, true);
+      assert.equal(linuxXdg.method, 'xdg-autostart');
+
+      const systemdPath = path.join(
+        fakeHome,
+        '.config',
+        'systemd',
+        'user',
+        'airbridge.service',
+      );
+      fs.mkdirSync(path.dirname(systemdPath), { recursive: true });
+      fs.writeFileSync(systemdPath, '[Unit]\nDescription=AirBridge\n');
+      const linuxSystemd = getAutostartStatus({
+        platform: 'linux',
+        homeDir: fakeHome,
+        env: {},
+      });
+      assert.equal(linuxSystemd.enabled, true);
+      assert.equal(linuxSystemd.method, 'systemd-user');
+
+      const macPlist = path.join(
+        fakeHome,
+        'Library',
+        'LaunchAgents',
+        'com.airbridge.server.plist',
+      );
+      fs.mkdirSync(path.dirname(macPlist), { recursive: true });
+      fs.writeFileSync(macPlist, '<plist/>');
+      assert.equal(
+        getAutostartStatus({ platform: 'darwin', homeDir: fakeHome, env: {} })
+          .enabled,
+        true,
+      );
+
+      const winVbs = path.join(
+        fakeHome,
+        'AppData',
+        'Roaming',
+        'Microsoft',
+        'Windows',
+        'Start Menu',
+        'Programs',
+        'Startup',
+        'AirBridge.vbs',
+      );
+      fs.mkdirSync(path.dirname(winVbs), { recursive: true });
+      fs.writeFileSync(
+        winVbs,
+        'Set WshShell = CreateObject("WScript.Shell")\n',
+      );
+      assert.equal(
+        getAutostartStatus({ platform: 'win32', homeDir: fakeHome, env: {} })
+          .enabled,
+        true,
+      );
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces isHostRequest(req, true) and validates target port availability on restart', async () => {
+    if (!server.listening) {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    }
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const state = stateStore.getState();
+    const prevNetworkSettings = { ...state.networkSettings };
+
+    // Unauthenticated (non-host) requests must be rejected with 403
+    for (const [method, endpoint] of [
+      ['GET', '/api/network-settings/autostart'],
+      ['POST', '/api/network-settings/autostart'],
+      ['POST', '/api/server/restart'],
+      ['POST', '/api/server/stop'],
+    ]) {
+      const res = await fetch(`${baseUrl}${endpoint}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'POST' ? JSON.stringify({ enabled: true }) : undefined,
+      });
+      assert.equal(
+        res.status,
+        403,
+        `${method} ${endpoint} should require host token`,
+      );
+    }
+
+    // Occupy a port and configure it as target httpPort -> POST /api/server/restart must return 409
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, '0.0.0.0', resolve));
+    const occupiedPort = blocker.address().port;
+
+    try {
+      state.networkSettings = {
+        ...prevNetworkSettings,
+        httpPort: occupiedPort,
+        httpsEnabled: false,
+      };
+      await stateStore.save();
+
+      const res = await fetch(`${baseUrl}/api/server/restart`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(res.status, 409);
+      const body = await res.json();
+      assert.match(body.error, /already in use/i);
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+      state.networkSettings = prevNetworkSettings;
+      await stateStore.save();
+    }
+  });
+
+  it('invokes injected restart, stop, and autostart handlers via router', async () => {
+    let restartExecuted = false;
+    let stopExecuted = false;
+    let autostartEnabled = false;
+
+    const testApp = express();
+    testApp.use(express.json());
+    testApp.use(
+      '/api',
+      createNetworkSettingsRouter({
+        stateStore,
+        getNetworkIps: () => ({
+          primaryIp: '127.0.0.1',
+          allIps: [],
+          allIgnored: false,
+        }),
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        onRestartServer: async () => ({
+          ok: true,
+          supervised: false,
+          execute: () => {
+            restartExecuted = true;
+          },
+        }),
+        onStopServer: async () => ({
+          ok: true,
+          execute: () => {
+            stopExecuted = true;
+          },
+        }),
+        autostartManager: {
+          getStatus: () => ({
+            supported: true,
+            enabled: autostartEnabled,
+            platform: 'linux',
+            method: 'systemd-user',
+            path: '/tmp/airbridge.service',
+          }),
+          setEnabled: async (next) => {
+            autostartEnabled = next;
+            return {
+              supported: true,
+              enabled: autostartEnabled,
+              platform: 'linux',
+              method: 'systemd-user',
+              path: '/tmp/airbridge.service',
+            };
+          },
+        },
+      }),
+    );
+
+    const testServer = http.createServer(testApp);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      const autoGet = await fetch(`${baseUrl}/api/network-settings/autostart`, {
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      assert.equal(autoGet.status, 200);
+      assert.equal((await autoGet.json()).enabled, false);
+
+      const autoPost = await fetch(
+        `${baseUrl}/api/network-settings/autostart`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      assert.equal(autoPost.status, 200);
+      assert.equal((await autoPost.json()).enabled, true);
+
+      const restartRes = await fetch(`${baseUrl}/api/server/restart`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(restartRes.status, 202);
+      const restartBody = await restartRes.json();
+      assert.equal(restartBody.restarting, true);
+      assert.equal(restartExecuted, true);
+
+      const stopRes = await fetch(`${baseUrl}/api/server/stop`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(stopRes.status, 202);
+      assert.equal((await stopRes.json()).stopping, true);
+      assert.equal(stopExecuted, true);
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
     }
   });
 });

@@ -985,3 +985,145 @@ describe('CLI streaming ZIP folder pulls and bounded multi-file concurrency', ()
     }
   });
 });
+
+describe('CLI server lifecycle commands (start, status, restart, stop)', () => {
+  it('parses start, stop, restart, and status commands with portExplicit tracking', () => {
+    const statusDefault = parseArgs(['status'], {});
+    assert.equal(statusDefault.command, 'status');
+    assert.equal(statusDefault.portExplicit, false);
+
+    const startExplicit = parseArgs(['start', '--port', '6123'], {});
+    assert.equal(startExplicit.command, 'start');
+    assert.equal(startExplicit.port, 6123);
+    assert.equal(startExplicit.portExplicit, true);
+
+    const restartCmd = parseArgs(['restart', '--json'], {});
+    assert.equal(restartCmd.command, 'restart');
+    assert.equal(restartCmd.json, true);
+
+    const stopCmd = parseArgs(['stop'], {});
+    assert.equal(stopCmd.command, 'stop');
+  });
+
+  it('starts, inspects, restarts, and stops a detached server on a custom persisted port', async () => {
+    const customPort = await getFreePort();
+    const isolatedDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-cli-lifecycle-'),
+    );
+    const dataDir = path.join(isolatedDir, 'data');
+    const uploadsDir = path.join(isolatedDir, 'uploads');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, '.airbridge_state.json'),
+      JSON.stringify({
+        networkSettings: {
+          httpPort: customPort,
+          httpsEnabled: false,
+          httpsPort: customPort + 1,
+          interfaceFilterMode: 'none',
+          interfacePatterns: [],
+        },
+      }),
+      'utf8',
+    );
+
+    const env = {
+      ...process.env,
+      AIRBRIDGE_DATA_DIR: dataDir,
+      AIRBRIDGE_UPLOADS_DIR: uploadsDir,
+      DISABLE_HTTPS: '1',
+    };
+    delete env.PORT;
+
+    try {
+      // 1. status before start -> exit code 1, stopped, resolves persisted customPort
+      const statusBeforeOut = createCaptureStream();
+      const statusBeforeCode = await runCli(['status', '--json'], {
+        stdout: statusBeforeOut,
+        stderr: createCaptureStream(),
+        env,
+        appDataDir: dataDir,
+      });
+      assert.equal(statusBeforeCode, 1);
+      const statusBefore = JSON.parse(statusBeforeOut.getText());
+      assert.equal(statusBefore.running, false);
+      assert.equal(statusBefore.port, customPort);
+
+      // 2. start -> launches detached server on customPort
+      const startOut = createCaptureStream();
+      const startErr = createCaptureStream();
+      const startCode = await runCli(['start', '--json'], {
+        stdout: startOut,
+        stderr: startErr,
+        env,
+        appDataDir: dataDir,
+      });
+      assert.equal(startCode, 0, startErr.getText());
+      const started = JSON.parse(startOut.getText());
+      assert.equal(started.started, true);
+      assert.equal(started.port, customPort);
+      assert.ok(started.pid > 0);
+
+      // 3. status while running -> exit code 0, running on customPort
+      const statusRunOut = createCaptureStream();
+      const statusRunCode = await runCli(['status', '--json'], {
+        stdout: statusRunOut,
+        stderr: createCaptureStream(),
+        env,
+        appDataDir: dataDir,
+      });
+      assert.equal(statusRunCode, 0);
+      const statusRun = JSON.parse(statusRunOut.getText());
+      assert.equal(statusRun.running, true);
+      assert.equal(statusRun.port, customPort);
+      assert.equal(statusRun.pid, started.pid);
+
+      // 4. restart -> spawns new PID on customPort
+      const restartOut = createCaptureStream();
+      const restartErr = createCaptureStream();
+      const restartCode = await runCli(['restart', '--json'], {
+        stdout: restartOut,
+        stderr: restartErr,
+        env,
+        appDataDir: dataDir,
+      });
+      assert.equal(restartCode, 0, restartErr.getText());
+      const restarted = JSON.parse(restartOut.getText());
+      assert.equal(restarted.restarted, true);
+      assert.equal(restarted.port, customPort);
+      assert.ok(restarted.pid > 0);
+      assert.notEqual(restarted.pid, started.pid);
+
+      // 5. stop -> terminates cleanly and removes runtime token file
+      const stopOut = createCaptureStream();
+      const stopErr = createCaptureStream();
+      const stopCode = await runCli(['stop', '--json'], {
+        stdout: stopOut,
+        stderr: stopErr,
+        env,
+        appDataDir: dataDir,
+      });
+      assert.equal(stopCode, 0, stopErr.getText());
+      const stopped = JSON.parse(stopOut.getText());
+      assert.equal(stopped.stopped, true);
+      assert.equal(stopped.wasRunning, true);
+
+      const tokenFile = path.join(dataDir, `host-token-${customPort}.json`);
+      assert.equal(fs.existsSync(tokenFile), false);
+    } finally {
+      // Safety net cleanup in case an assertion failed mid-test
+      try {
+        await runCli(['stop'], {
+          stdout: createCaptureStream(),
+          stderr: createCaptureStream(),
+          env,
+          appDataDir: dataDir,
+        });
+      } catch {}
+      try {
+        fs.rmSync(isolatedDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+});
