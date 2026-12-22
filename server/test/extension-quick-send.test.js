@@ -15,8 +15,16 @@ process.env.AIRBRIDGE_NO_AUTO_OPEN = '1';
 
 const { server, stateStore } = require('../index');
 const { AIRBRIDGE_EXTENSION_ORIGIN } = require('../security/networkOrigin');
+const api = require('../../extension/api.js');
 const background = require('../../extension/background.js');
 const popup = require('../../extension/popup.js');
+const sidepanel = require('../../extension/sidepanel.js');
+
+// Valid 1x1 PNG pixel for clipboard image upload tests
+const TINY_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+  'base64',
+);
 
 after(async () => {
   try {
@@ -59,12 +67,13 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
   });
 }
 
-function createMockChrome({ ensureServerImpl } = {}) {
+function createMockChrome({ ensureServerImpl, activeTabs = [] } = {}) {
   const createdMenus = [];
   let removeAllCalls = 0;
   const badgeTexts = [];
   const badgeColors = [];
   const nativeCalls = [];
+  const sidePanelOpenCalls = [];
 
   const chromeApi = {
     runtime: {
@@ -99,6 +108,18 @@ function createMockChrome({ ensureServerImpl } = {}) {
       },
       setBadgeTextColor: async () => {},
     },
+    sidePanel: {
+      open: async (opts) => {
+        sidePanelOpenCalls.push(opts);
+      },
+    },
+    tabs: {
+      query: async () => activeTabs,
+    },
+    windows: {
+      getCurrent: async () => ({ id: 42 }),
+      getLastFocused: async () => ({ id: 42 }),
+    },
   };
 
   return {
@@ -108,6 +129,7 @@ function createMockChrome({ ensureServerImpl } = {}) {
     badgeTexts,
     badgeColors,
     nativeCalls,
+    sidePanelOpenCalls,
   };
 }
 
@@ -121,9 +143,13 @@ describe('Extension manifest and quick-send helpers', () => {
 
     assert.ok(manifest.permissions.includes('contextMenus'));
     assert.ok(manifest.permissions.includes('activeTab'));
+    assert.ok(manifest.permissions.includes('sidePanel'));
     assert.ok(manifest.permissions.includes('clipboardRead'));
     assert.ok(manifest.permissions.includes('clipboardWrite'));
     assert.ok(manifest.permissions.includes('nativeMessaging'));
+    assert.equal(manifest.side_panel?.default_path, 'sidepanel.html');
+    assert.ok(manifest.commands?.['open-side-panel']);
+    assert.ok(manifest.commands?.['send-current-tab']);
     assert.ok(manifest.host_permissions.includes('http://localhost/*'));
     assert.ok(
       manifest.content_security_policy.extension_pages.includes(
@@ -133,12 +159,12 @@ describe('Extension manifest and quick-send helpers', () => {
     );
   });
 
-  it('registers the three AirBridge context menu items cleanly', async () => {
+  it('registers the four AirBridge context menu items cleanly', async () => {
     const mock = createMockChrome();
     await background.registerContextMenus(mock.chromeApi);
 
     assert.equal(mock.getRemoveAllCalls(), 1);
-    assert.equal(mock.createdMenus.length, 3);
+    assert.equal(mock.createdMenus.length, 4);
     assert.deepEqual(
       mock.createdMenus.map((item) => ({
         id: item.id,
@@ -161,8 +187,80 @@ describe('Extension manifest and quick-send helpers', () => {
           title: 'Send page URL to AirBridge',
           contexts: ['page'],
         },
+        {
+          id: 'airbridge-send-image',
+          title: 'Send image to AirBridge',
+          contexts: ['image'],
+        },
       ],
     );
+  });
+
+  it('provides shared formatting, popup side-panel opener, and sidepanel inbox helpers', async () => {
+    assert.equal(api.formatBytes(512), '512 B');
+    assert.equal(api.formatBytes(2048), '2.0 KB');
+    assert.equal(api.formatBytes(1.5 * 1024 * 1024), '1.5 MB');
+    assert.equal(api.formatRelativeTime(10000, 15000), 'Just now');
+    assert.equal(api.formatRelativeTime(0, 180000), 'Just now');
+    assert.equal(api.formatRelativeTime(1000, 1000 + 3 * 60 * 1000), '3m ago');
+    assert.equal(
+      api.extractFilenameFromUrl('https://cdn.example.com/path/photo%201.png'),
+      'photo 1.png',
+    );
+    assert.equal(
+      sidepanel.getSafeClipImageUrl({ imageUrl: '/api/clipboard/image/abc' }),
+      'http://localhost:5050/api/clipboard/image/abc',
+    );
+    assert.equal(
+      sidepanel.getSafeClipImageUrl({ imageUrl: 'https://evil.example/x.png' }),
+      '',
+    );
+
+    const merged = sidepanel.mergeClipboardItems(
+      [{ id: 'c1', text: 'older', timestamp: 100 }],
+      [
+        { id: 'c2', text: 'newer', timestamp: 200 },
+        { id: 'c1', text: 'updated', timestamp: 150 },
+      ],
+    );
+    assert.deepEqual(
+      merged.map((c) => c.id),
+      ['c2', 'c1'],
+    );
+    assert.equal(merged[1].text, 'updated');
+    assert.deepEqual(
+      sidepanel.removeClipboardItem(merged, 'c1').map((c) => c.id),
+      ['c2'],
+    );
+
+    // Popup Open side panel launcher calls chrome.sidePanel.open
+    const mockPopup = createMockChrome();
+    await popup.openSidePanelFromPopup(mockPopup.chromeApi);
+    assert.deepEqual(mockPopup.sidePanelOpenCalls, [{ windowId: 42 }]);
+
+    // Side panel WebSocket subscriber closes cleanly on stop()
+    let closedArgs = null;
+    class FakeWebSocket {
+      constructor() {
+        this.readyState = 1;
+      }
+      close(code, reason) {
+        this.readyState = 3;
+        closedArgs = { code, reason };
+      }
+    }
+    const states = [];
+    const sub = sidepanel.createWsSubscriber({
+      wsUrl: 'ws://localhost:5050/ws',
+      WebSocketImpl: FakeWebSocket,
+      onStateChange: (s) => states.push(s),
+    });
+    sub.start();
+    assert.equal(sub.isActive(), true);
+    sub.stop();
+    assert.equal(sub.isActive(), false);
+    assert.deepEqual(closedArgs, { code: 1000, reason: 'Side panel closed' });
+    assert.equal(states[states.length - 1], 'offline');
   });
 
   it('validates composer input for empty and 256 KiB UTF-8 limits', () => {
@@ -450,6 +548,157 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
           }),
         /Host setup required/,
       );
+
+      // 9. Context menu: Send image to AirBridge uploads binary PNG via POST /api/clipboard/image
+      const mockImage = createMockChrome();
+      const imageBroadcast = waitForWsMessage(
+        ws,
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.kind === 'image' &&
+          msg.payload?.filename === 'diagram.png',
+      );
+      const imageRes = await background.handleContextMenuClick(
+        {
+          menuItemId: background.MENU_IDS.IMAGE,
+          srcUrl: 'https://assets.example.com/images/diagram.png',
+        },
+        { url: 'https://assets.example.com' },
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          imageFetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'image/png' }),
+            arrayBuffer: async () =>
+              TINY_PNG_BYTES.buffer.slice(
+                TINY_PNG_BYTES.byteOffset,
+                TINY_PNG_BYTES.byteOffset + TINY_PNG_BYTES.byteLength,
+              ),
+          }),
+          chromeApi: mockImage.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(imageRes.ok, true);
+      assert.equal(imageRes.mode, 'image');
+      const imgMsg = await imageBroadcast;
+      assert.ok(imgMsg.payload.imageUrl.startsWith('/api/clipboard/image/'));
+      assert.equal(mockImage.badgeTexts[0], '✓');
+      assert.equal(mockImage.badgeColors[0], '#10b981');
+
+      // 10. Context menu: Send image falls back to URL text when cross-origin fetch fails
+      const mockImageFallback = createMockChrome();
+      const fallbackUrl = 'https://protected.example.com/private/photo.jpg';
+      const fallbackBroadcast = waitForWsMessage(
+        ws,
+        (msg) =>
+          msg.type === 'clipboard_sync' && msg.payload?.text === fallbackUrl,
+      );
+      const fallbackRes = await background.handleContextMenuClick(
+        {
+          menuItemId: background.MENU_IDS.IMAGE,
+          srcUrl: fallbackUrl,
+        },
+        { url: 'https://protected.example.com' },
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          imageFetchImpl: async () => {
+            throw new TypeError('CORS blocked');
+          },
+          chromeApi: mockImageFallback.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(fallbackRes.ok, true);
+      assert.equal(fallbackRes.mode, 'url-fallback');
+      await fallbackBroadcast;
+      assert.equal(mockImageFallback.badgeTexts[0], '✓');
+
+      // 11. Keyboard command: open-side-panel opens Chrome Side Panel for active window
+      const mockOpenCmd = createMockChrome({
+        activeTabs: [{ id: 9, windowId: 77, url: 'https://example.com' }],
+      });
+      const openCmdRes = await background.handleCommand(
+        background.COMMAND_NAMES.OPEN_SIDE_PANEL,
+        { id: 9, windowId: 77, url: 'https://example.com' },
+        { chromeApi: mockOpenCmd.chromeApi },
+      );
+      assert.equal(openCmdRes.ok, true);
+      assert.deepEqual(mockOpenCmd.sidePanelOpenCalls, [{ windowId: 77 }]);
+
+      // 12. Keyboard command: send-current-tab sends active tab URL and flashes badge
+      const mockTabCmd = createMockChrome({
+        activeTabs: [
+          {
+            id: 12,
+            windowId: 77,
+            url: 'https://github.com/ursishant/airbridge',
+          },
+        ],
+      });
+      const tabCmdBroadcast = waitForWsMessage(
+        ws,
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'https://github.com/ursishant/airbridge',
+      );
+      const tabCmdRes = await background.handleCommand(
+        background.COMMAND_NAMES.SEND_CURRENT_TAB,
+        null,
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockTabCmd.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(tabCmdRes.ok, true);
+      await tabCmdBroadcast;
+      assert.equal(mockTabCmd.badgeTexts[0], '✓');
+      assert.equal(mockTabCmd.badgeColors[0], '#10b981');
+
+      // 13. Keyboard command: send-current-tab rejects chrome:// URL and flashes error badge
+      const mockBadTabCmd = createMockChrome({
+        activeTabs: [{ id: 13, windowId: 77, url: 'chrome://extensions' }],
+      });
+      const badTabRes = await background.handleCommand(
+        background.COMMAND_NAMES.SEND_CURRENT_TAB,
+        null,
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockBadTabCmd.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(badTabRes.ok, false);
+      assert.equal(mockBadTabCmd.badgeTexts[0], '!');
+      assert.equal(mockBadTabCmd.badgeColors[0], '#ef4444');
+
+      // 14. Shared API: GET /api/clipboard and POST /api/upload work against loopback server
+      const clipboardItems = await api.fetchClipboardItems({
+        apiBase,
+        fetchImpl: extensionFetch,
+      });
+      assert.ok(Array.isArray(clipboardItems));
+      assert.ok(
+        clipboardItems.some(
+          (item) => item.text === 'https://github.com/ursishant/airbridge',
+        ),
+      );
+
+      const sampleFile = new File(['hello sidepanel'], 'notes.txt', {
+        type: 'text/plain',
+      });
+      const uploadRes = await api.uploadFilesWithAutoStart([sampleFile], {
+        apiBase,
+        fetchImpl: extensionFetch,
+      });
+      assert.equal(uploadRes.startedServer, false);
+      assert.ok(uploadRes.data);
     } finally {
       state.officeSecurity = prevSec;
       if (ws) {

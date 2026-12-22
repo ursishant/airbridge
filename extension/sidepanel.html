@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AirBridge — Side Panel</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+    <script defer src="api.js"></script>
+    <script defer src="sidepanel.js"></script>
+  </head>
+  <body>
+    <div class="sidepanel-shell">
+      <header class="topbar">
+        <div class="brand-group">
+          <div class="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" class="brand-svg">
+              <path
+                d="M12 14.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+                fill="currentColor"
+              />
+              <path
+                d="M8.46 16.04a5 5 0 1 1 7.08 0"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              />
+              <path
+                d="M5.64 18.86a9 9 0 1 1 12.72 0"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              />
+            </svg>
+          </div>
+          <div class="brand-meta">
+            <h1 class="brand-title">AirBridge</h1>
+            <div class="status-line" aria-live="polite">
+              <span
+                id="status-dot"
+                class="status-dot"
+                aria-hidden="true"
+              ></span>
+              <p id="status-detail" class="status-detail">Checking server...</p>
+            </div>
+          </div>
+        </div>
+
+        <button
+          id="power-toggle"
+          class="power-pill"
+          type="button"
+          aria-pressed="false"
+          aria-label="Toggle local network sharing"
+          disabled
+        >
+          <span id="power-label" class="power-label">...</span>
+          <span
+            id="power-knob"
+            class="power-knob"
+            aria-hidden="true"
+          ></span>
+        </button>
+      </header>
+
+      <main class="main-content">
+        <section class="send-card" aria-label="Quick send">
+          <div class="tab-share-block">
+            <button
+              id="send-tab-btn"
+              class="primary-btn"
+              type="button"
+              disabled
+            >
+              <svg
+                class="icon-sm"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8.333 10.833a4.167 4.167 0 0 0 6.283.45l2.5-2.5a4.167 4.167 0 0 0-5.891-5.891l-1.434 1.425"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M11.667 9.167a4.167 4.167 0 0 0-6.284-.45l-2.5 2.5a4.167 4.167 0 0 0 5.892 5.891l1.425-1.425"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>Send current tab</span>
+            </button>
+            <div class="tab-url-wrap">
+              <span id="current-tab-url" class="tab-url-text" title="">
+                Checking active tab...
+              </span>
+            </div>
+          </div>
+
+          <div
+            id="dropzone"
+            class="dropzone"
+            role="region"
+            aria-label="File dropzone"
+          >
+            <div class="dropzone-prompt">
+              <svg
+                class="icon-sm dropzone-icon"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M10 13V4.5m0 0L6.75 7.75M10 4.5l3.25 3.25"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M4 13.5v1.25A1.75 1.75 0 0 0 5.75 16.5h8.5A1.75 1.75 0 0 0 16 14.75V13.5"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="dropzone-label">Drop files or paste image here</span>
+            </div>
+            <button
+              id="choose-files-btn"
+              class="choose-btn"
+              type="button"
+            >
+              Choose files
+            </button>
+            <input id="file-input" type="file" multiple hidden />
+            <div
+              id="upload-progress-wrap"
+              class="upload-progress-wrap"
+              hidden
+            >
+              <div class="upload-progress-track">
+                <div
+                  id="upload-progress-bar"
+                  class="upload-progress-bar"
+                  style="width: 0%"
+                ></div>
+              </div>
+              <span id="upload-progress-text" class="upload-progress-text">
+                Uploading...
+              </span>
+            </div>
+          </div>
+
+          <form id="quick-note-form" class="note-form">
+            <input
+              id="quick-note-input"
+              class="note-input"
+              type="text"
+              autocomplete="off"
+              placeholder="Type a link or note to share..."
+              aria-label="Link or note to share"
+            />
+            <button id="send-note-btn" class="note-send-btn" type="submit">
+              Send
+            </button>
+          </form>
+
+          <div
+            id="send-status"
+            class="send-status"
+            role="status"
+            aria-live="polite"
+            hidden
+          >
+            <span id="send-status-text"></span>
+          </div>
+        </section>
+
+        <section class="inbox-section" aria-label="Live inbox">
+          <div class="inbox-header">
+            <h2 class="inbox-title">Recent clips</h2>
+            <div id="live-indicator" class="live-indicator is-offline">
+              <span class="live-dot" aria-hidden="true"></span>
+              <span id="live-label" class="live-label">Offline</span>
+            </div>
+          </div>
+
+          <div
+            id="inbox-list"
+            class="inbox-list"
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
+          >
+            <div id="inbox-empty" class="inbox-empty">
+              No clips yet. Incoming text, links, and images appear here live.
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer-bar">
+        <button id="open-dashboard-btn" class="dashboard-link" type="button">
+          Open dashboard <span aria-hidden="true">↗</span>
+        </button>
+        <span class="footer-caption">Local Wi-Fi</span>
+      </footer>
+    </div>
+  </body>
+</html>

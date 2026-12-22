@@ -15,10 +15,36 @@
     "default_title": "AirBridge controls",
     "default_popup": "popup.html"
   },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "background": {
     "service_worker": "background.js"
   },
-  "permissions": ["clipboardRead", "clipboardWrite", "nativeMessaging", "contextMenus", "activeTab"],
+  "commands": {
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+A",
+        "mac": "Alt+Shift+A"
+      },
+      "description": "Open AirBridge Side Panel"
+    },
+    "send-current-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      },
+      "description": "Send current tab URL to AirBridge"
+    }
+  },
+  "permissions": [
+    "clipboardRead",
+    "clipboardWrite",
+    "nativeMessaging",
+    "contextMenus",
+    "activeTab",
+    "sidePanel"
+  ],
   "host_permissions": ["http://localhost/*"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' http://localhost:5050 ws://localhost:5050 data: blob:; base-uri 'none'"

@@ -1,149 +1,63 @@
-const DISABLED_KEY = 'airbridge_server_enabled';
-const API_BASE = 'http://localhost:5050';
-const NATIVE_HOST_NAME = 'com.airbridge.host';
-const MAX_CLIPBOARD_BYTES = 256 * 1024;
+const api =
+  (typeof globalThis !== 'undefined' && globalThis.AirBridgeApi) ||
+  (typeof require === 'function' ? require('./api.js') : null);
 
-function getUtf8ByteLength(text) {
-  return new TextEncoder().encode(text).length;
-}
+const {
+  DISABLED_KEY,
+  API_BASE,
+  MAX_CLIPBOARD_BYTES,
+  validateClipboardText,
+  formatRoomAddress,
+  formatPeerStatus,
+  formatTabPreview,
+  isShareableTabUrl,
+  formatSentConfirmation,
+  fetchServerInfo,
+  postClipboardPayload,
+  postClipboardWithAutoStart,
+  sendNativeMessage,
+} = api;
 
-function validateClipboardText(text) {
-  if (typeof text !== 'string' || text.trim().length === 0) {
-    return { valid: false, error: 'Enter a link or note to send.' };
+async function openSidePanelFromPopup(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (!chromeApi?.sidePanel || typeof chromeApi.sidePanel.open !== 'function') {
+    throw new Error('Chrome Side Panel is unavailable in this browser.');
   }
-  if (getUtf8ByteLength(text) > MAX_CLIPBOARD_BYTES) {
-    return { valid: false, error: 'Text exceeds the 256 KiB limit.' };
-  }
-  return { valid: true, error: '' };
-}
-
-function formatRoomAddress(info) {
-  if (!info || typeof info !== 'object') return '';
-  if (typeof info.url === 'string' && info.url.trim()) {
-    return info.url.trim().replace(/^https?:\/\//i, '');
-  }
-  if (
-    typeof info.primaryIp === 'string' &&
-    info.primaryIp.trim() &&
-    info.port
-  ) {
-    return `${info.primaryIp.trim()}:${info.port}`;
-  }
-  return '';
-}
-
-function formatPeerStatus(info) {
-  if (!info || typeof info !== 'object') {
-    return {
-      text: 'Available to devices on your local network',
-      isMono: false,
-    };
-  }
-  const count = Number.isFinite(Number(info.connectedCount))
-    ? Math.max(0, Math.floor(Number(info.connectedCount)))
-    : 0;
-  const deviceLabel =
-    count === 1 ? '1 device connected' : `${count} devices connected`;
-  const address = formatRoomAddress(info);
-  return {
-    text: address ? `${deviceLabel} · ${address}` : deviceLabel,
-    isMono: true,
-    connectedCount: count,
-  };
-}
-
-function formatTabPreview(url) {
-  if (typeof url !== 'string' || !url.trim()) return '';
-  return url.trim().replace(/^https?:\/\//i, '');
-}
-
-function isShareableTabUrl(url) {
-  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
-}
-
-function formatSentConfirmation(connectedCount) {
-  if (
-    typeof connectedCount === 'number' &&
-    Number.isFinite(connectedCount) &&
-    connectedCount > 0
-  ) {
-    return connectedCount === 1
-      ? 'Sent to 1 device'
-      : `Sent to ${connectedCount} devices`;
-  }
-  return 'Sent to AirBridge clipboard';
-}
-
-async function fetchServerInfo(options = {}) {
-  const apiBase = options.apiBase || API_BASE;
-  const fetchImpl = options.fetchImpl || fetch;
-  const response = await fetchImpl(`${apiBase}/api/info`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw new Error(`Unable to read server info (${response.status}).`);
-  }
-  return response.json();
-}
-
-async function postClipboardPayload(text, options = {}) {
-  const apiBase = options.apiBase || API_BASE;
-  const fetchImpl = options.fetchImpl || fetch;
-  const response = await fetchImpl(`${apiBase}/api/clipboard`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
-
-  if (!response.ok) {
-    let errorMessage = `Could not send (${response.status}).`;
+  let windowId = null;
+  if (chromeApi.windows && typeof chromeApi.windows.getCurrent === 'function') {
     try {
-      const data = await response.json();
-      if (data && typeof data.error === 'string' && data.error) {
-        errorMessage = data.error;
+      const currentWindow = await chromeApi.windows.getCurrent();
+      if (typeof currentWindow?.id === 'number') {
+        windowId = currentWindow.id;
       }
     } catch {
-      // Ignore non-JSON error responses.
+      // Fallback to active tab lookup below.
     }
-    const err = new Error(errorMessage);
-    err.status = response.status;
-    throw err;
   }
-
-  return response.json();
-}
-
-async function postClipboardWithAutoStart(text, options = {}) {
-  const validation = validateClipboardText(text);
-  if (!validation.valid) {
-    throw new Error(validation.error);
+  if (
+    windowId === null &&
+    chromeApi.tabs &&
+    typeof chromeApi.tabs.query === 'function'
+  ) {
+    const [tab] = await chromeApi.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (typeof tab?.windowId === 'number') {
+      windowId = tab.windowId;
+    }
   }
-
-  try {
-    const data = await postClipboardPayload(text, options);
-    return { data, startedServer: false };
-  } catch (error) {
-    if (error && typeof error.status === 'number') {
-      throw error;
-    }
-    if (typeof options.onStartingServer === 'function') {
-      options.onStartingServer();
-    }
-    if (typeof options.ensureServer !== 'function') {
-      throw new Error(
-        'AirBridge server is offline. Turn on Local network sharing and try again.',
-      );
-    }
-    await options.ensureServer();
-    const data = await postClipboardPayload(text, options);
-    return { data, startedServer: true };
+  if (windowId === null) {
+    throw new Error('Could not determine the active browser window.');
   }
+  await chromeApi.sidePanel.open({ windowId });
 }
 
 function initPopup() {
   const toggleButton = document.getElementById('toggle');
   const openButton = document.getElementById('open-dashboard');
+  const openSidePanelButton = document.getElementById('open-side-panel');
   const statusTitle = document.getElementById('status-title');
   const statusDetail = document.getElementById('status-detail');
   const statusDot = document.getElementById('status-dot');
@@ -210,25 +124,6 @@ function initPopup() {
     toggleButton.classList.toggle('is-on', value);
     toggleButton.disabled = busy;
     openButton.hidden = !value;
-  }
-
-  async function sendNativeMessage(action) {
-    let response;
-    try {
-      response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-        action,
-      });
-    } catch {
-      throw new Error(
-        `Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`,
-      );
-    }
-    if (!response || response.ok !== true) {
-      throw new Error(
-        response?.error || 'AirBridge could not complete that action.',
-      );
-    }
-    return response;
   }
 
   function setExtensionEnabled(value) {
@@ -385,6 +280,26 @@ function initPopup() {
     }
   });
 
+  if (openSidePanelButton) {
+    openSidePanelButton.addEventListener('click', async () => {
+      message.textContent = '';
+      try {
+        await openSidePanelFromPopup();
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.close === 'function'
+        ) {
+          window.close();
+        }
+      } catch (error) {
+        message.textContent =
+          error instanceof Error
+            ? error.message
+            : 'Could not open AirBridge Side Panel.';
+      }
+    });
+  }
+
   openButton.addEventListener('click', async () => {
     await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
   });
@@ -433,5 +348,6 @@ if (typeof module !== 'undefined' && module.exports) {
     fetchServerInfo,
     postClipboardPayload,
     postClipboardWithAutoStart,
+    openSidePanelFromPopup,
   };
 }
