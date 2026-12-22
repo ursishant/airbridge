@@ -221,6 +221,21 @@ describe('wsStartup helpers', () => {
         hookSrc.includes('sendIdentify(null);'),
         'ws.onopen must transmit initial identify immediately before battery resolution'
       );
+      assert.match(
+        hookSrc,
+        /ws\.onopen\s*=\s*\(\)\s*=>\s*\{\s*if\s*\(wsRef\.current\s*!==\s*ws\)/,
+        'ws.onopen must ignore stale WebSocket instances'
+      );
+      assert.match(
+        hookSrc,
+        /ws\.onmessage\s*=\s*\(event\)\s*=>\s*\{\s*if\s*\(wsRef\.current\s*!==\s*ws\)\s*return;/,
+        'ws.onmessage must ignore stale WebSocket instances'
+      );
+      assert.match(
+        hookSrc,
+        /ws\.onclose\s*=\s*\(ev\)\s*=>\s*\{\s*if\s*\(wsRef\.current\s*!==\s*ws\)/,
+        'ws.onclose must ignore stale WebSocket instances so unmount/StrictMode closes cannot clobber active sockets'
+      );
     });
   });
 });

@@ -607,6 +607,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
       wsClientIdRef.current = null;
+      isManualDisconnectRef.current = false;
       let attemptedSessionAuthOnSocket = false;
       let latestBatteryInfo: ClientBatteryInfo | null = null;
       let lastSentIdentifyId: string | null = null;
@@ -630,6 +631,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       };
 
       ws.onopen = () => {
+        if (wsRef.current !== ws) {
+          try {
+            ws.close();
+          } catch {}
+          return;
+        }
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
         lockoutStateRef.current = null;
@@ -685,6 +692,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
         try {
           const data = JSON.parse(event.data);
 
@@ -1300,11 +1308,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       };
 
       ws.onclose = (ev) => {
-        setIsConnected(false);
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-          wsClientIdRef.current = null;
+        if (wsRef.current !== ws) {
+          return;
         }
+        wsRef.current = null;
+        wsClientIdRef.current = null;
+        setIsConnected(false);
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
           return;
@@ -1509,8 +1518,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocus);
       clearInterval(infoPoll);
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-      if (wsRef.current) wsRef.current.close();
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (wsRef.current) {
+        const closingWs = wsRef.current;
+        wsRef.current = null;
+        wsClientIdRef.current = null;
+        try {
+          closingWs.close();
+        } catch {}
+      }
     };
   }, [connect, initialQueryAuth, refreshInfo, showToast]);
 
