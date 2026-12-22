@@ -49,6 +49,10 @@ import {
   type ShareLinkRecord,
 } from '../hooks/useShareLinks';
 import {
+  decideShareRequestWithToast,
+  type ShareRequestDecision,
+} from '../utils/shareLinkApi';
+import {
   buildVaultItemInteractiveSurfaceProps,
   getDecryptProgressBarWidth,
 } from '../utils/vaultItemActions';
@@ -178,13 +182,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const revokeLink = liftedRevokeShareLink ?? localShareLinks.revokeLink;
   const decideShareRequest =
     liftedDecideShareRequest ??
-    (async (linkId: string, requestId: string, decision: 'accept' | 'decline') => {
-      const res = await localShareLinks.decideRequest(linkId, requestId, decision);
-      if (res.ok) {
-        showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
-      } else {
-        showToast(res.error || 'Could not process guest request');
-      }
+    (async (linkId: string, requestId: string, decision: ShareRequestDecision) => {
+      const res = await decideShareRequestWithToast(
+        localShareLinks.decideRequest,
+        linkId,
+        requestId,
+        decision,
+        showToast
+      );
       return res.ok;
     });
   const pendingShareRequestCount = useMemo(
@@ -1574,6 +1579,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               onActiveShareModalLinkChange?.(null);
             }}
             onActiveLinkChange={onActiveShareModalLinkChange}
+            onRevokeLink={revokeLink}
+            onDecideRequest={decideShareRequest}
             serverInfo={serverInfo}
             showToast={showToast}
           />

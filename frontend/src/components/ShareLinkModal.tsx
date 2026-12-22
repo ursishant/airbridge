@@ -2,17 +2,30 @@ import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 
 import { QRCodeSVG } from 'qrcode.react';
 import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
-import type { PendingShareRequest, ShareLinkRecord } from '../hooks/useShareLinks';
+import {
+  filterPendingShareRequests,
+  type PendingShareRequest,
+  type ShareLinkRecord,
+  type ShareRequestDecisionResult,
+} from '../hooks/useShareLinks';
 import { useAnnouncer, useHasLiveAnnouncer } from '../hooks/useAnnouncer';
 import { AccessibleModal } from './AccessibleModal';
 import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { ShareRequestCard } from './ShareRequestCard';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import { useTranslation } from '../i18n';
+import {
+  decideShareRequestApi,
+  getShareRequestDecisionSuccessMessage,
+  revokeShareLinkApi,
+  type ShareLinkRevokeResult,
+  type ShareRequestDecision,
+} from '../utils/shareLinkApi';
 import {
   createShareLinkSyncController,
   mergeShareLinkRecord,
@@ -36,6 +49,12 @@ interface ShareLinkModalProps {
   config?: ShareLinkModalConfig | null;
   onClose: () => void;
   onActiveLinkChange?: (linkId: string | null) => void;
+  onRevokeLink?: (id: string) => Promise<boolean | ShareLinkRevokeResult>;
+  onDecideRequest?: (
+    linkId: string,
+    requestId: string,
+    decision: ShareRequestDecision
+  ) => Promise<boolean | ShareRequestDecisionResult>;
   serverInfo?: ServerInfo | null;
   showToast?: (msg: string) => void;
 }
@@ -68,6 +87,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   config = null,
   onClose,
   onActiveLinkChange,
+  onRevokeLink,
+  onDecideRequest,
   serverInfo,
   showToast,
 }) => {
@@ -107,6 +128,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
   const [decidingRequestId, setDecidingRequestId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -177,6 +199,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       }
     }
     setLink(record);
+    setNowMs(Date.now());
     setExpiresIn(
       record.expiresIn === '15m' || record.expiresIn === '24h' ? record.expiresIn : '1h'
     );
@@ -319,6 +342,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             }
           }
         }
+        setNowMs(Date.now());
         setLink((prev) => mergeShareLinkRecord(prev, fresh));
       },
     });
@@ -480,28 +504,51 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
   };
 
-  const handleRequestDecision = async (requestId: string, decision: 'accept' | 'decline') => {
+  const handleRequestDecision = async (requestId: string, decision: ShareRequestDecision) => {
     if (!link) return;
     setDecidingRequestId(requestId);
     setError('');
     try {
-      const res = await fetch(
-        serverUrl(`/api/share-links/${encodeURIComponent(link.id)}/requests/${encodeURIComponent(requestId)}/decision`),
-        {
-          method: 'POST',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ decision }),
+      if (onDecideRequest) {
+        const raw = await onDecideRequest(link.id, requestId, decision);
+        const result: ShareRequestDecisionResult =
+          typeof raw === 'boolean' ? { ok: raw } : raw;
+        if (!result.ok) {
+          setError(result.error || 'Could not process guest request');
+          return;
         }
-      );
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Could not process guest request');
+        if (result.link) {
+          syncFromLink(result.link);
+        } else {
+          setLink((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pendingRequests: (prev.pendingRequests || []).filter((req) => req.id !== requestId),
+                }
+              : prev
+          );
+        }
+      } else {
+        const result = await decideShareRequestApi(link.id, requestId, decision);
+        if (!result.ok) {
+          setError(result.error || 'Could not process guest request');
+          return;
+        }
+        if (result.link) {
+          syncFromLink(result.link);
+        } else {
+          setLink((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pendingRequests: (prev.pendingRequests || []).filter((req) => req.id !== requestId),
+                }
+              : prev
+          );
+        }
+        showToast?.(getShareRequestDecisionSuccessMessage(decision));
       }
-      const data = (await res.json()) as { link?: ShareLinkRecord };
-      if (data.link) {
-        syncFromLink(data.link);
-      }
-      showToast?.(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not process guest request');
     } finally {
@@ -527,19 +574,20 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     setIsRevoking(true);
     setError('');
     try {
-      const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(link.id)}`), {
-        method: 'DELETE',
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Could not revoke share link');
+      const raw = onRevokeLink
+        ? await onRevokeLink(link.id)
+        : await revokeShareLinkApi(link.id);
+      const result: ShareLinkRevokeResult =
+        typeof raw === 'boolean' ? { ok: raw } : raw;
+      if (!result.ok) {
+        setError(result.error || 'Could not revoke share link');
+        return;
       }
       seenRequestsLinkIdRef.current = null;
       seenRequestIdsRef.current.clear();
       setRequestStatusMessage('');
       setLink(null);
-      showToast?.('Share link revoked');
+      showToast?.(t('shareLink.revoked'));
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not revoke share link');
@@ -558,10 +606,21 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     };
   }, [resolvedConfig, activeModalLinkId, onActiveLinkChange]);
 
+  const hasRawPendingRequests = Boolean(link?.pendingRequests && link.pendingRequests.length > 0);
+  useEffect(() => {
+    if (!hasRawPendingRequests) return;
+    const tick = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(tick);
+    };
+  }, [hasRawPendingRequests]);
+
   const isReceiveMode = resolvedConfig?.mode === 'receive';
   const sendItems = resolvedConfig?.mode === 'send' ? resolvedConfig.items : [];
   const totalBundleSize = sendItems.reduce((sum, item) => sum + (item.size || 0), 0);
-  const pendingRequests = link?.pendingRequests || [];
+  const pendingRequests = filterPendingShareRequests(link?.pendingRequests, nowMs);
 
   const modalTitle = isReceiveMode ? t('shareLink.receiveTitle') : t('shareLink.title');
   const modalSubtitle = isReceiveMode
@@ -971,46 +1030,15 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
             {pendingRequests.length > 0 ? (
               <div className="space-y-3 max-h-[280px] overflow-y-auto pe-0.5">
-                {pendingRequests.map((reqItem) => {
-                  const busy = decidingRequestId === reqItem.id;
-                  return (
-                    <div
-                      key={reqItem.id}
-                      className="rounded-xl p-3.5 space-y-3"
-                      style={{
-                        background: 'var(--surface-alt)',
-                        border: '1px solid var(--border)',
-                      }}
-                    >
-                      <div>
-                        <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          {reqItem.deviceLabel}
-                        </div>
-                        <div className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                          {reqItem.summary || (reqItem.action === 'upload' ? 'Upload request' : 'Download request')}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleRequestDecision(reqItem.id, 'accept')}
-                          className="apple-press ab-btn-success flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50"
-                        >
-                          {t('common.accept')}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleRequestDecision(reqItem.id, 'decline')}
-                          className="apple-press flex-1 rounded-lg border border-rose-500/30 bg-rose-500/15 hover:bg-rose-500/25 px-3 py-1.5 text-xs font-medium text-ab-statusDanger transition-colors disabled:opacity-50"
-                        >
-                          {t('incomingTransfer.decline')}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                {pendingRequests.map((reqItem) => (
+                  <ShareRequestCard
+                    key={reqItem.id}
+                    request={reqItem}
+                    variant="modal"
+                    isBusy={decidingRequestId === reqItem.id}
+                    onDecision={(decision) => void handleRequestDecision(reqItem.id, decision)}
+                  />
+                ))}
               </div>
             ) : (
               <div

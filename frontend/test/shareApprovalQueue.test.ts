@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   collectPendingShareRequests,
   countPendingShareRequests,
+  filterPendingShareRequests,
   formatShareRequestActionText,
   formatShareRequestAnnouncement,
   type ShareLinkRecord,
@@ -180,5 +181,30 @@ describe('Share approval queue helpers', () => {
       }),
     };
     assert.equal(formatShareRequestActionText(uploadGeneric), 'requested to upload to Guest Dropbox');
+  });
+
+  it('filters pending requests by status and optional expiry timestamp', () => {
+    const requests = [
+      makeRequest({ id: 'r-pending-valid', status: 'pending', expiresAt: 15_000 }),
+      makeRequest({ id: 'r-pending-expired', status: 'pending', expiresAt: 4000 }),
+      makeRequest({ id: 'r-declined', status: 'declined', expiresAt: 15_000 }),
+      makeRequest({ id: 'r-empty-status', status: '', expiresAt: 15_000 }),
+      { ...makeRequest({ id: 'r-no-expiry', status: 'pending' }), expiresAt: undefined as unknown as number },
+    ];
+
+    const filteredWithNow = filterPendingShareRequests(requests, 5000);
+    assert.deepEqual(
+      filteredWithNow.map((item) => item.id),
+      ['r-pending-valid', 'r-empty-status', 'r-no-expiry']
+    );
+
+    const filteredWithoutNow = filterPendingShareRequests(requests);
+    assert.deepEqual(
+      filteredWithoutNow.map((item) => item.id),
+      ['r-pending-valid', 'r-pending-expired', 'r-empty-status', 'r-no-expiry']
+    );
+
+    assert.deepEqual(filterPendingShareRequests(null, 5000), []);
+    assert.deepEqual(filterPendingShareRequests(undefined, 5000), []);
   });
 });

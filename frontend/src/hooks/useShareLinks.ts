@@ -5,9 +5,15 @@ import type {
   ShareLinkRecord,
   ShareRequestDecisionResult,
 } from '../utils/shareApprovalQueue';
+import {
+  decideShareRequestApi,
+  revokeShareLinkApi,
+  type ShareRequestDecision,
+} from '../utils/shareLinkApi';
 export {
   collectPendingShareRequests,
   countPendingShareRequests,
+  filterPendingShareRequests,
   formatShareRequestActionText,
   formatShareRequestAnnouncement,
   type PendingShareRequest,
@@ -103,65 +109,38 @@ export function useShareLinks(enabled = true) {
   }, [enabled, refresh]);
 
   const revokeLink = useCallback(async (id: string): Promise<boolean> => {
-    try {
-      const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(id)}`), {
-        method: 'DELETE',
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) return false;
-      setLinks((prev) => prev.filter((item) => item.id !== id));
-      return true;
-    } catch {
-      return false;
-    }
+    const result = await revokeShareLinkApi(id);
+    if (!result.ok) return false;
+    setLinks((prev) => prev.filter((item) => item.id !== id));
+    return true;
   }, []);
 
   const decideRequest = useCallback(
     async (
       linkId: string,
       requestId: string,
-      decision: 'accept' | 'decline'
+      decision: ShareRequestDecision
     ): Promise<ShareRequestDecisionResult> => {
-      try {
-        const res = await fetch(
-          serverUrl(
-            `/api/share-links/${encodeURIComponent(linkId)}/requests/${encodeURIComponent(requestId)}/decision`
-          ),
-          {
-            method: 'POST',
-            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ decision }),
-          }
-        );
-        if (!res.ok) {
-          const errData = (await res.json().catch(() => ({}))) as { error?: string };
-          return { ok: false, error: errData.error || 'Could not process guest request' };
-        }
-        const data = (await res.json()) as { link?: ShareLinkRecord };
-        if (data.link) {
-          const updatedLink = data.link;
-          setLinks((prev) =>
-            prev.map((item) => (item.id === updatedLink.id ? updatedLink : item))
-          );
-          return { ok: true, link: updatedLink };
-        }
+      const result = await decideShareRequestApi(linkId, requestId, decision);
+      if (!result.ok) return result;
+      if (result.link) {
+        const updatedLink = result.link;
         setLinks((prev) =>
-          prev.map((item) =>
-            item.id === linkId
-              ? {
-                  ...item,
-                  pendingRequests: (item.pendingRequests || []).filter((req) => req.id !== requestId),
-                }
-              : item
-          )
+          prev.map((item) => (item.id === updatedLink.id ? updatedLink : item))
         );
-        return { ok: true };
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Could not process guest request',
-        };
+        return result;
       }
+      setLinks((prev) =>
+        prev.map((item) =>
+          item.id === linkId
+            ? {
+                ...item,
+                pendingRequests: (item.pendingRequests || []).filter((req) => req.id !== requestId),
+              }
+            : item
+        )
+      );
+      return result;
     },
     []
   );

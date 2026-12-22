@@ -63,6 +63,10 @@ import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId } from './utils/chatChannels';
 import { useVaultFiles } from './hooks/useVaultFiles';
 import {
+  decideShareRequestWithToast,
+  type ShareRequestDecision,
+} from './utils/shareLinkApi';
+import {
   useShareLinks,
   collectPendingShareRequests,
   formatShareRequestActionText,
@@ -288,17 +292,18 @@ const RoomDashboardContent: React.FC = () => {
   );
 
   const handleDecideShareRequest = useCallback(
-    async (linkId: string, requestId: string, decision: 'accept' | 'decline'): Promise<boolean> => {
+    async (linkId: string, requestId: string, decision: ShareRequestDecision): Promise<boolean> => {
       if (decidingShareRequestId) return false;
       setDecidingShareRequestId(requestId);
       try {
-        const result = await decideShareLinkRequest(linkId, requestId, decision);
-        if (result.ok) {
-          showToast(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
-          return true;
-        }
-        showToast(result.error || 'Could not process guest request', 'error');
-        return false;
+        const result = await decideShareRequestWithToast(
+          decideShareLinkRequest,
+          linkId,
+          requestId,
+          decision,
+          showToast
+        );
+        return result.ok;
       } finally {
         setDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
       }
@@ -1316,7 +1321,7 @@ const RoomDashboardContent: React.FC = () => {
                     ) : (
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
-                    <span>Accept</span>
+                    <span>{t('common.accept')}</span>
                   </button>
                   <button
                     type="button"
@@ -1326,7 +1331,7 @@ const RoomDashboardContent: React.FC = () => {
                     }
                     className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
-                    <span>Decline</span>
+                    <span>{t('incomingTransfer.decline')}</span>
                   </button>
                 </div>
               </m.div>

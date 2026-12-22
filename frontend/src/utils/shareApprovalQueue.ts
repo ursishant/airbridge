@@ -53,6 +53,24 @@ export interface ShareRequestDecisionResult {
   error?: string;
 }
 
+export function filterPendingShareRequests(
+  requests: PendingShareRequest[] | null | undefined,
+  nowMs?: number
+): PendingShareRequest[] {
+  if (!Array.isArray(requests) || requests.length === 0) return [];
+  return requests.filter((request) => {
+    if (request.status && request.status !== 'pending') return false;
+    if (
+      typeof nowMs === 'number' &&
+      typeof request.expiresAt === 'number' &&
+      request.expiresAt <= nowMs
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export function collectPendingShareRequests(
   links: ShareLinkRecord[],
   nowMs?: number,
@@ -63,10 +81,7 @@ export function collectPendingShareRequests(
     if (link.revoked) continue;
     if (typeof nowMs === 'number' && link.expiresAt <= nowMs) continue;
     if (excludeLinkId && link.id === excludeLinkId) continue;
-    const pending = Array.isArray(link.pendingRequests) ? link.pendingRequests : [];
-    for (const request of pending) {
-      if (request.status && request.status !== 'pending') continue;
-      if (typeof nowMs === 'number' && request.expiresAt <= nowMs) continue;
+    for (const request of filterPendingShareRequests(link.pendingRequests, nowMs)) {
       queue.push({ link, request });
     }
   }
