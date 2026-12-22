@@ -25,7 +25,7 @@ function createCorsMiddleware(getActiveOriginPorts) {
       });
       return callback(Object.assign(new Error('Origin not allowed'), { status: 403 }));
     }
-    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range', 'X-Content-SHA256'] });
+    callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Range', 'X-Content-SHA256', 'X-Content-MtimeMs'] });
   });
 }
 
@@ -109,7 +109,8 @@ function isTransferRateLimitExempt(req) {
       normalizedPath === '/files' ||
       normalizedPath.startsWith('/files/') ||
       normalizedPath.startsWith('/files-ranged/') ||
-      normalizedPath.startsWith('/files-raw/')
+      normalizedPath.startsWith('/files-raw/') ||
+      normalizedPath.startsWith('/files-sha256/')
     ) {
       return true;
     }

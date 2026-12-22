@@ -322,6 +322,7 @@ const DOWNLOAD_TOKEN_ALLOWED_PREFIXES = [
   '/api/files/',
   '/api/files-ranged/',
   '/api/files-raw/',
+  '/api/files-sha256/',
   '/api/thumbnails/',
   '/api/download-folder/',
 ];

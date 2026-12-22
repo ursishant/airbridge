@@ -130,14 +130,45 @@ describe('Client download SHA-256 verification', () => {
     fileBytes: Uint8Array,
     options: {
       headerForRange?: (start: number, end: number, index: number) => string | null;
+      mtimeForRange?: (start: number, end: number, index: number) => number | null;
+      digestResponse?:
+        | { sha256: string; size: number; mtimeMs: number }
+        | { status: number }
+        | null;
       corruptByteAt?: number;
+      onDigestFetch?: (url: string) => void;
     } = {}
   ) {
     let rangeCallIndex = 0;
+    const defaultMtimeMs = 1700000000000;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
         return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      if (url.includes('/api/files-sha256/')) {
+        options.onDigestFetch?.(url);
+        if (options.digestResponse && 'status' in options.digestResponse) {
+          return new Response(JSON.stringify({ error: 'Not found' }), {
+            status: options.digestResponse.status,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (options.digestResponse === null) {
+          return new Response(JSON.stringify({ error: 'Not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const payload = options.digestResponse ?? {
+          sha256: sha256Hex(fileBytes),
+          size: fileBytes.byteLength,
+          mtimeMs: defaultMtimeMs,
+        };
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
@@ -158,6 +189,10 @@ describe('Client download SHA-256 verification', () => {
       const respHeaders = new Headers({
         'Content-Range': `bytes ${start}-${end}/${fileBytes.byteLength}`,
       });
+      const mtimeMs = options.mtimeForRange ? options.mtimeForRange(start, end, idx) : defaultMtimeMs;
+      if (mtimeMs !== null) {
+        respHeaders.set('X-Content-MtimeMs', String(mtimeMs));
+      }
       const digest = options.headerForRange
         ? options.headerForRange(start, end, idx)
         : sha256Hex(fileBytes);
@@ -239,26 +274,101 @@ describe('Client download SHA-256 verification', () => {
     assert.equal(clickedLinks.length, 0, 'Must not fall back to native download on mid-transfer digest change');
   });
 
-  it('skips verification cleanly when X-Content-SHA256 header is absent', async () => {
+  it('fetches /api/files-sha256/* in parallel on cold cache misses, verifies valid/corrupted payloads, and rejects mtimeMs/size drift', async () => {
     const fileBytes = makePatternBytes(8 * 1024 * 1024, 31);
+    const digestUrls: string[] = [];
     const { clickedLinks } = setupBrowserStubs();
     mockRangedFetch(fileBytes, {
       headerForRange: () => null,
+      onDigestFetch: (url) => digestUrls.push(url),
     });
 
-    const res = await downloadMod.downloadFileSafely(
-      '/api/files/no-header.bin',
-      'no-header.bin',
+    const okRes = await downloadMod.downloadFileSafely(
+      '/api/files/cold-miss.bin',
+      'cold-miss.bin',
       fileBytes.byteLength,
       undefined,
       undefined,
       { deferBlobRevocation: true }
     );
 
-    assert.equal(res.ok, true);
-    assert.equal(res.status, 'saved');
-    assert.equal(res.mode, 'parallel');
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.status, 'saved');
+    assert.equal(okRes.mode, 'parallel');
     assert.equal(clickedLinks.length, 1);
+    assert.equal(digestUrls.length, 1, 'Should request /api/files-sha256/* once in parallel per cold transfer');
+    assert.match(digestUrls[0], /\/api\/files-sha256\/cold-miss\.bin$/);
+
+    // Corrupted payload on cold cache miss must still fail with checksum mismatch
+    const corruptStubs = setupBrowserStubs();
+    mockRangedFetch(fileBytes, {
+      headerForRange: () => null,
+      corruptByteAt: 4 * 1024 * 1024 + 99,
+    });
+    const corruptRes = await downloadMod.downloadFileSafely(
+      '/api/files/cold-corrupt.bin',
+      'cold-corrupt.bin',
+      fileBytes.byteLength
+    );
+    assert.equal(corruptRes.ok, false);
+    assert.equal(corruptRes.status, 'failed');
+    assert.match(corruptRes.error || '', /checksum mismatch/i);
+    assert.equal(corruptStubs.clickedLinks.length, 0);
+
+    // mtimeMs drift between ranged transfer start and /api/files-sha256/* fails with DownloadChecksumError
+    setupBrowserStubs();
+    mockRangedFetch(fileBytes, {
+      headerForRange: () => null,
+      mtimeForRange: () => 1700000000000,
+      digestResponse: {
+        sha256: sha256Hex(fileBytes),
+        size: fileBytes.byteLength,
+        mtimeMs: 1700000005000,
+      },
+    });
+    const driftRes = await downloadMod.downloadFileSafely(
+      '/api/files/cold-drift.bin',
+      'cold-drift.bin',
+      fileBytes.byteLength
+    );
+    assert.equal(driftRes.ok, false);
+    assert.equal(driftRes.status, 'failed');
+    assert.match(driftRes.error || '', /changed on server/i);
+
+    // Cold-to-warm transition mid-transfer (range 0 misses, range 1 hits matching hash) succeeds cleanly
+    const warmStubs = setupBrowserStubs();
+    mockRangedFetch(fileBytes, {
+      headerForRange: (start) => (start === 0 ? null : sha256Hex(fileBytes)),
+    });
+    const warmRes = await downloadMod.downloadFileSafely(
+      '/api/files/cold-to-warm.bin',
+      'cold-to-warm.bin',
+      fileBytes.byteLength,
+      undefined,
+      undefined,
+      { deferBlobRevocation: true }
+    );
+    assert.equal(warmRes.ok, true);
+    assert.equal(warmRes.status, 'saved');
+    assert.equal(warmStubs.clickedLinks.length, 1);
+
+    // Graceful skip when both header and /api/files-sha256/* are unavailable (404)
+    const fallbackStubs = setupBrowserStubs();
+    mockRangedFetch(fileBytes, {
+      headerForRange: () => null,
+      digestResponse: { status: 404 },
+    });
+    const fallbackRes = await downloadMod.downloadFileSafely(
+      '/api/files/no-digest-endpoint.bin',
+      'no-digest-endpoint.bin',
+      fileBytes.byteLength,
+      undefined,
+      undefined,
+      { deferBlobRevocation: true }
+    );
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fallbackRes.status, 'saved');
+    assert.equal(fallbackStubs.clickedLinks.length, 1);
   });
 
   it('verifies written files in downloadParallelToDisk and aborts uncommitted writable on mid-transfer digest change', async () => {
@@ -454,7 +564,19 @@ describe('Client download SHA-256 verification', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
         }
-        const headers = new Headers();
+        if (url.includes('/api/files-sha256/')) {
+          return new Response(
+            JSON.stringify({
+              sha256: headerHash === null ? validHash : headerHash,
+              size: payload.byteLength,
+              mtimeMs: 1700000000000,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        const headers = new Headers({
+          'X-Content-MtimeMs': '1700000000000',
+        });
         if (headerHash !== null) {
           headers.set('X-Content-SHA256', headerHash);
         }
@@ -470,6 +592,13 @@ describe('Client download SHA-256 verification', () => {
     assert.equal(okRun.res.status, 'saved');
     assert.equal(okRun.closed, true);
     assert.equal(okRun.aborted, false);
+
+    // Cold cache miss in folder-manifest download verifies via /api/files-sha256/*
+    const coldOkRun = await runFolderCase(null);
+    assert.equal(coldOkRun.res.ok, true);
+    assert.equal(coldOkRun.res.status, 'saved');
+    assert.equal(coldOkRun.closed, true);
+    assert.equal(coldOkRun.aborted, false);
 
     const badRun = await runFolderCase(wrongHash);
     assert.equal(badRun.res.ok, false);

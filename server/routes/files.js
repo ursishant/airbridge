@@ -1000,6 +1000,7 @@ function createFilesRouter(options) {
       expectedSha256s = parsedSha256s;
     }
 
+    const verifiedSha256ByPath = new Map();
     if (expectedSha256s) {
       let checksumFailed = false;
       const fallbackChecks = [];
@@ -1025,6 +1026,7 @@ function createFilesRouter(options) {
             checksumFailed = true;
             break;
           }
+          verifiedSha256ByPath.set(resolvedFilePath, file.sha256.toLowerCase());
         } else {
           fallbackChecks.push({
             resolvedFilePath,
@@ -1044,6 +1046,8 @@ function createFilesRouter(options) {
           const actualSha256 = await computeFileSha256(resolvedFilePath);
           if (actualSha256.toLowerCase() !== expected) {
             checksumFailed = true;
+          } else {
+            verifiedSha256ByPath.set(resolvedFilePath, actualSha256.toLowerCase());
           }
         });
       }
@@ -1106,6 +1110,17 @@ function createFilesRouter(options) {
       const relFromUploads = (canonical.ok && canonical.relFromUploads)
         ? canonical.relFromUploads
         : path.relative(fileUploadsRoot, resolvedFilePath).replace(/\\/g, '/');
+      const seedDigest = verifiedSha256ByPath.get(resolvedFilePath)
+        || (typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256) ? file.sha256.toLowerCase() : null);
+      if (seedDigest) {
+        const canonicalPath = (canonical.ok && canonical.canonicalFullPath)
+          ? canonical.canonicalFullPath
+          : resolvedFilePath;
+        const placedStat = await fs.promises.stat(canonicalPath).catch(() => null);
+        if (placedStat && placedStat.isFile()) {
+          setCachedFileSha256(canonicalPath, placedStat, seedDigest);
+        }
+      }
       const isInsideFolder = relFromUploads.includes('/');
       const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
 
@@ -2241,6 +2256,7 @@ function createFilesRouter(options) {
           }
         }
 
+        let verifiedSha256 = null;
         if (transfer.expectedSha256) {
           const actualSha256 = await computeFileSha256(partPath);
           if (actualSha256.toLowerCase() !== transfer.expectedSha256.toLowerCase()) {
@@ -2248,6 +2264,7 @@ function createFilesRouter(options) {
             await fs.promises.unlink(partPath).catch(() => {});
             return res.status(400).json({ error: 'Checksum mismatch: file corrupted in transit' });
           }
+          verifiedSha256 = actualSha256.toLowerCase();
         }
 
         const placement = await placeParallelFileWithPolicy({
@@ -2303,6 +2320,12 @@ function createFilesRouter(options) {
 
         const stats = await fs.promises.stat(finalDest);
         const canonicalFinal = await canonicalizeVaultPathAsync(uploadsRoot, finalDest);
+        if (verifiedSha256) {
+          const canonicalPath = (canonicalFinal.ok && canonicalFinal.canonicalFullPath)
+            ? canonicalFinal.canonicalFullPath
+            : finalDest;
+          setCachedFileSha256(canonicalPath, stats, verifiedSha256);
+        }
         const relFromUploads = (canonicalFinal.ok && canonicalFinal.relFromUploads)
           ? canonicalFinal.relFromUploads
           : path.relative(uploadsRoot, finalDest).replace(/\\/g, '/');
@@ -2898,16 +2921,47 @@ function createFilesRouter(options) {
   const fileSha256Cache = new Map();
   const inflightFileSha256 = new Map();
 
-  function getCachedFileSha256(filePath, stat) {
-    const cacheKey = `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
+  function buildFileSha256CacheKey(filePath, stat) {
+    return `${filePath}\0${stat.size}\0${stat.mtimeMs}`;
+  }
+
+  function peekCachedFileSha256(filePath, stat) {
+    const cacheKey = buildFileSha256CacheKey(filePath, stat);
+    if (!fileSha256Cache.has(cacheKey)) {
+      return null;
+    }
+    const cached = fileSha256Cache.get(cacheKey);
+    // Refresh LRU insertion order
+    fileSha256Cache.delete(cacheKey);
+    fileSha256Cache.set(cacheKey, cached);
+    return cached;
+  }
+
+  function setCachedFileSha256(filePath, stat, digest) {
+    if (typeof digest !== 'string') return null;
+    const normalized = digest.trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(normalized)) return null;
+    const cacheKey = buildFileSha256CacheKey(filePath, stat);
     if (fileSha256Cache.has(cacheKey)) {
-      const cached = fileSha256Cache.get(cacheKey);
-      // Refresh LRU insertion order
       fileSha256Cache.delete(cacheKey);
-      fileSha256Cache.set(cacheKey, cached);
+    } else {
+      while (fileSha256Cache.size >= FILE_SHA256_CACHE_MAX) {
+        const oldestKey = fileSha256Cache.keys().next().value;
+        if (oldestKey === undefined) break;
+        fileSha256Cache.delete(oldestKey);
+      }
+    }
+    fileSha256Cache.set(cacheKey, normalized);
+    return normalized;
+  }
+
+  function getCachedFileSha256(filePath, stat) {
+    const cached = peekCachedFileSha256(filePath, stat);
+    if (cached) {
       return Promise.resolve(cached);
     }
 
+    const cacheKey = buildFileSha256CacheKey(filePath, stat);
     const existing = inflightFileSha256.get(cacheKey);
     if (existing) {
       return existing;
@@ -2915,20 +2969,7 @@ function createFilesRouter(options) {
 
     const promise = Promise.resolve()
       .then(() => computeFileSha256(filePath))
-      .then((digest) => {
-        const normalized = String(digest).toLowerCase();
-        if (fileSha256Cache.has(cacheKey)) {
-          fileSha256Cache.delete(cacheKey);
-        } else {
-          while (fileSha256Cache.size >= FILE_SHA256_CACHE_MAX) {
-            const oldestKey = fileSha256Cache.keys().next().value;
-            if (oldestKey === undefined) break;
-            fileSha256Cache.delete(oldestKey);
-          }
-        }
-        fileSha256Cache.set(cacheKey, normalized);
-        return normalized;
-      })
+      .then((digest) => setCachedFileSha256(filePath, stat, digest) || String(digest).toLowerCase())
       .finally(() => {
         if (inflightFileSha256.get(cacheKey) === promise) {
           inflightFileSha256.delete(cacheKey);
@@ -3034,10 +3075,11 @@ function createFilesRouter(options) {
         return res.sendFile(filePath);
       }
 
-      const contentSha256 = await getCachedFileSha256(filePath, stat);
-      if (res.headersSent || res.destroyed) return;
-
-      res.setHeader('X-Content-SHA256', contentSha256);
+      const cachedSha256 = peekCachedFileSha256(filePath, stat);
+      if (cachedSha256) {
+        res.setHeader('X-Content-SHA256', cachedSha256);
+      }
+      res.setHeader('X-Content-MtimeMs', String(stat.mtimeMs));
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
@@ -3106,12 +3148,22 @@ function createFilesRouter(options) {
         compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
       }
 
+      let streamAborted = false;
+      let streamErrored = false;
+      const shouldWarmSha256Cache = !rangeHeader && !cachedSha256;
+      const streamHash = shouldWarmSha256Cache ? crypto.createHash('sha256') : null;
+      let hashedBytes = 0;
+
       const destroyPipeline = () => {
+        if (!res.writableEnded) {
+          streamAborted = true;
+        }
         if (stream && !stream.destroyed) stream.destroy();
         if (compressor && !compressor.destroyed) compressor.destroy();
       };
       res.on('close', destroyPipeline);
       stream.on('error', (err) => {
+        streamErrored = true;
         console.error('[File Stream Error]:', err);
         destroyPipeline();
         if (!res.headersSent) {
@@ -3120,8 +3172,20 @@ function createFilesRouter(options) {
           res.destroy(err);
         }
       });
+      if (streamHash) {
+        stream.on('data', (chunk) => {
+          hashedBytes += chunk.length;
+          streamHash.update(chunk);
+        });
+        stream.on('end', () => {
+          if (!streamErrored && !streamAborted && hashedBytes === fileSize) {
+            setCachedFileSha256(filePath, stat, streamHash.digest('hex'));
+          }
+        });
+      }
       if (compressor) {
         compressor.on('error', (err) => {
+          streamErrored = true;
           console.error('[File Compress Error]:', err);
           destroyPipeline();
           if (!res.headersSent) {
@@ -3142,11 +3206,52 @@ function createFilesRouter(options) {
     }
   }
 
+  async function handleGetFileSha256(req, res) {
+    try {
+      const resolved = await resolveSafeVaultEntry(req, req.params[0], {
+        invalidPathMessage: 'Forbidden',
+        notFoundMessage: 'File not found',
+        symlinkDetailPrefix: 'Checksum path blocked',
+      });
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+
+      const { fullPath: filePath, relFromUploads, stat } = resolved;
+      const access = isClientPermittedForFile(req, relFromUploads);
+      if (!access.permitted) {
+        return res.status(403).json({ error: access.reason || 'Forbidden' });
+      }
+
+      if (!stat.isFile()) {
+        return res.status(400).json({ error: 'Not a file' });
+      }
+
+      const sha256 = await getCachedFileSha256(filePath, stat);
+      if (res.headersSent || res.destroyed) return;
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({
+        sha256,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      });
+    } catch (err) {
+      console.error('[File SHA-256 Error]:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to compute file SHA-256' });
+      }
+    }
+  }
+
   // Download single file with Range support & targeted check
   router.get(/^\/files\/(.*)/, (req, res) => handleServeFile(req, res));
 
   // Ranged File Download (shares identical permission, lease & download counting)
   router.get(/^\/files-ranged\/(.*)/, (req, res) => handleServeFile(req, res));
+
+  // On-demand SHA-256 digest lookup (never consumes download credits)
+  router.get(/^\/files-sha256\/(.*)/, handleGetFileSha256);
 
   // Raw file preview (sandboxed CSP + attachment fallback for scripting types)
   router.get(/^\/files-raw\/(.*)/, (req, res) => handleServeFile(req, res, { inlineSafe: true }));
