@@ -12,7 +12,8 @@ const TEST_ROOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-test-
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
-const { parseArgs } = require('../../bin/lib/args');
+const { parseArgs, getHelpText, DEFAULT_CONCURRENCY } = require('../../bin/lib/args');
+const { downloadTargets } = require('../../bin/lib/receive');
 const { collectUploadItems } = require('../../bin/lib/upload');
 const { installContextMenu, uninstallContextMenu } = require('../../bin/lib/contextMenu');
 const { ensureServerRunning, isLoopbackHost } = require('../../bin/lib/serverControl');
@@ -589,5 +590,528 @@ describe('CLI app-data and host-token helper reuse', () => {
     const malformedPath = path.join(tokenDir, 'host-token-5058.json');
     fs.writeFileSync(malformedPath, '{invalid json', 'utf8');
     assert.equal(readHostRuntimeToken(5058, {}, { appDataDir: tokenDir }), null);
+  });
+});
+
+describe('CLI download concurrency, directory caching, ordering, and abort cleanup', () => {
+  function createMockResponse(status, body, headers = {}) {
+    const normalizedHeaders = new Map(
+      Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
+    );
+    const buf = Buffer.isBuffer(body)
+      ? body
+      : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: {
+        get(name) {
+          return normalizedHeaders.get(String(name).toLowerCase()) || null;
+        },
+      },
+      body: {
+        async *[Symbol.asyncIterator]() {
+          yield buf;
+        },
+      },
+      async json() {
+        return JSON.parse(buf.toString('utf8'));
+      },
+      async text() {
+        return buf.toString('utf8');
+      },
+      async arrayBuffer() {
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      },
+    };
+  }
+
+  it('parses --concurrency <n> and --concurrency=<n>, documents it in help text, and rejects invalid values', () => {
+    const defaultParsed = parseArgs(['get', 'docs'], {});
+    assert.equal(defaultParsed.concurrency, DEFAULT_CONCURRENCY);
+    assert.equal(defaultParsed.concurrency, 6);
+
+    const spaceFlag = parseArgs(['get', '--all', '--concurrency', '4'], {});
+    assert.equal(spaceFlag.concurrency, 4);
+
+    const eqFlag = parseArgs(['get', 'docs', '--concurrency=12'], {});
+    assert.equal(eqFlag.concurrency, 12);
+
+    assert.equal(parseArgs(['get', 'docs', '--concurrency', '1'], {}).concurrency, 1);
+    assert.equal(parseArgs(['get', 'docs', '--concurrency=32'], {}).concurrency, 32);
+
+    assert.match(getHelpText(), /--concurrency <n>/);
+
+    for (const badArgs of [
+      ['get', 'docs', '--concurrency', '0'],
+      ['get', 'docs', '--concurrency', '-2'],
+      ['get', 'docs', '--concurrency', '33'],
+      ['get', 'docs', '--concurrency', '2.5'],
+      ['get', 'docs', '--concurrency', 'abc'],
+      ['get', 'docs', '--concurrency=0'],
+      ['get', 'docs', '--concurrency=99'],
+      ['get', 'docs', '--concurrency=abc'],
+      ['get', 'docs', '--concurrency='],
+      ['get', 'docs', '--concurrency'],
+    ]) {
+      assert.throws(() => parseArgs(badArgs, {}), /Invalid concurrency|Missing value for --concurrency/);
+    }
+  });
+
+  it('bounds peak in-flight concurrency, deduplicates fs.promises.mkdir, and preserves deterministic order for folder manifests', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-conc-folder-'));
+    const subdirs = ['sub0', 'sub1', 'sub2', 'sub3', 'sub4'];
+    const manifestEntries = [];
+    for (let i = 0; i < 20; i += 1) {
+      const sub = subdirs[i % subdirs.length];
+      manifestEntries.push({
+        relativePath: `${sub}/file-${String(i).padStart(2, '0')}.txt`,
+        size: 16,
+        url: `/api/files/project/${sub}/file-${String(i).padStart(2, '0')}.txt`,
+      });
+    }
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/files')) {
+        return createMockResponse(200, {
+          files: [{ name: 'project', isDirectory: true, size: 320 }],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.includes('/api/folder-manifest/project')) {
+        return createMockResponse(200, {
+          folderName: 'project',
+          totalBytes: 320,
+          files: manifestEntries,
+        }, { 'content-type': 'application/json' });
+      }
+      inFlight += 1;
+      if (inFlight > peakInFlight) {
+        peakInFlight = inFlight;
+      }
+      try {
+        // Earlier indices take longer so later files finish first
+        const match = /file-(\d+)\.txt$/.exec(url);
+        const idx = match ? Number(match[1]) : 0;
+        const delayMs = Math.max(5, 45 - idx * 2);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return createMockResponse(200, `payload-for-file-${idx}`);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const originalMkdir = fs.promises.mkdir;
+    const mkdirDirs = [];
+    fs.promises.mkdir = async (dirPath, opts) => {
+      mkdirDirs.push(path.resolve(dirPath));
+      return originalMkdir(dirPath, opts);
+    };
+
+    let result;
+    try {
+      result = await downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        targets: ['project'],
+        outDir,
+        concurrency: 4,
+        fetchImpl,
+      });
+    } finally {
+      fs.promises.mkdir = originalMkdir;
+    }
+
+    assert.ok(peakInFlight >= 2, `expected concurrent fetches, saw peak ${peakInFlight}`);
+    assert.ok(peakInFlight <= 4, `expected peak concurrency <= 4, saw ${peakInFlight}`);
+    assert.equal(mkdirDirs.length, 5, `expected 5 unique mkdir calls, got ${mkdirDirs.length}`);
+    assert.deepEqual(
+      result.files.map((f) => f.remotePath),
+      manifestEntries.map((e) => `project/${e.relativePath}`)
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'project', 'sub0', 'file-00.txt'), 'utf8'),
+      'payload-for-file-0'
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'project', 'sub4', 'file-19.txt'), 'utf8'),
+      'payload-for-file-19'
+    );
+  });
+
+  it('shares one global concurrency limit across --all top-level files and nested folders and deduplicates mkdir', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-conc-all-'));
+    const topItems = [
+      { name: 'alpha.txt', isDirectory: false, size: 10 },
+      { name: 'dirA', isDirectory: true, size: 40 },
+      { name: 'beta.txt', isDirectory: false, size: 10 },
+      { name: 'dirB', isDirectory: true, size: 40 },
+      { name: 'gamma.txt', isDirectory: false, size: 10 },
+    ];
+    const dirAManifest = [
+      { relativePath: 'a1.txt', size: 10, url: '/api/files/dirA/a1.txt' },
+      { relativePath: 'a2.txt', size: 10, url: '/api/files/dirA/a2.txt' },
+      { relativePath: 'nested/a3.txt', size: 10, url: '/api/files/dirA/nested/a3.txt' },
+      { relativePath: 'nested/a4.txt', size: 10, url: '/api/files/dirA/nested/a4.txt' },
+    ];
+    const dirBManifest = [
+      { relativePath: 'b1.txt', size: 10, url: '/api/files/dirB/b1.txt' },
+      { relativePath: 'b2.txt', size: 10, url: '/api/files/dirB/b2.txt' },
+      { relativePath: 'b3.txt', size: 10, url: '/api/files/dirB/b3.txt' },
+    ];
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/files')) {
+        return createMockResponse(200, { files: topItems }, { 'content-type': 'application/json' });
+      }
+      inFlight += 1;
+      if (inFlight > peakInFlight) {
+        peakInFlight = inFlight;
+      }
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        if (url.includes('/api/folder-manifest/dirA')) {
+          return createMockResponse(200, { folderName: 'dirA', totalBytes: 40, files: dirAManifest }, { 'content-type': 'application/json' });
+        }
+        if (url.includes('/api/folder-manifest/dirB')) {
+          return createMockResponse(200, { folderName: 'dirB', totalBytes: 30, files: dirBManifest }, { 'content-type': 'application/json' });
+        }
+        return createMockResponse(200, `body:${url}`);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const originalMkdir = fs.promises.mkdir;
+    const mkdirDirs = [];
+    fs.promises.mkdir = async (dirPath, opts) => {
+      mkdirDirs.push(path.resolve(dirPath));
+      return originalMkdir(dirPath, opts);
+    };
+
+    let result;
+    try {
+      result = await downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        all: true,
+        outDir,
+        concurrency: 3,
+        fetchImpl,
+      });
+    } finally {
+      fs.promises.mkdir = originalMkdir;
+    }
+
+    assert.ok(peakInFlight >= 2, `expected concurrent fetches, saw peak ${peakInFlight}`);
+    assert.ok(peakInFlight <= 3, `expected global peak concurrency <= 3, saw ${peakInFlight}`);
+    // Unique directories: outDir, outDir/dirA, outDir/dirA/nested, outDir/dirB => 4
+    assert.equal(mkdirDirs.length, 4, `expected 4 unique mkdir calls, got ${mkdirDirs.length}`);
+    assert.deepEqual(
+      result.files.map((f) => f.remotePath),
+      [
+        'alpha.txt',
+        'dirA/a1.txt',
+        'dirA/a2.txt',
+        'dirA/nested/a3.txt',
+        'dirA/nested/a4.txt',
+        'beta.txt',
+        'dirB/b1.txt',
+        'dirB/b2.txt',
+        'dirB/b3.txt',
+        'gamma.txt',
+      ]
+    );
+  });
+
+  it('bounds concurrency and preserves target order across explicit multi-target downloads including nested folder fallback', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-conc-multi-'));
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/files')) {
+        return createMockResponse(200, {
+          files: [
+            { name: 'first.txt', isDirectory: false, size: 5 },
+            { name: 'docs', isDirectory: true, size: 10 },
+            { name: 'last.txt', isDirectory: false, size: 5 },
+          ],
+        }, { 'content-type': 'application/json' });
+      }
+      inFlight += 1;
+      if (inFlight > peakInFlight) {
+        peakInFlight = inFlight;
+      }
+      try {
+        if (url.endsWith('/api/files/nested/dir')) {
+          return createMockResponse(400, { error: 'Requested path is not a file.' }, { 'content-type': 'application/json' });
+        }
+        if (url.includes('/api/folder-manifest/docs')) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          return createMockResponse(200, {
+            folderName: 'docs',
+            totalBytes: 10,
+            files: [
+              { relativePath: 'd1.txt', size: 5, url: '/api/files/docs/d1.txt' },
+              { relativePath: 'd2.txt', size: 5, url: '/api/files/docs/d2.txt' },
+            ],
+          }, { 'content-type': 'application/json' });
+        }
+        if (url.includes('/api/folder-manifest/nested/dir')) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return createMockResponse(200, {
+            folderName: 'nested/dir',
+            totalBytes: 5,
+            files: [
+              { relativePath: 'n1.txt', size: 5, url: '/api/files/nested/dir/n1.txt' },
+            ],
+          }, { 'content-type': 'application/json' });
+        }
+        const delayMs = url.endsWith('first.txt') ? 40 : 10;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return createMockResponse(200, `ok:${url}`);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const result = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['first.txt', 'docs', 'nested/dir', 'last.txt'],
+      outDir,
+      concurrency: 2,
+      fetchImpl,
+    });
+
+    assert.ok(peakInFlight >= 2, `expected concurrent fetches, saw peak ${peakInFlight}`);
+    assert.ok(peakInFlight <= 2, `expected peak concurrency <= 2, saw ${peakInFlight}`);
+    assert.deepEqual(
+      result.files.map((f) => f.remotePath),
+      ['first.txt', 'docs/d1.txt', 'docs/d2.txt', 'nested/dir/n1.txt', 'last.txt']
+    );
+  });
+
+  it('aborts pending transfers, cleans up newly created partial files, and preserves existing files on EEXIST', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-abort-eexist-'));
+    const projectDir = path.join(outDir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    const existingPath = path.join(projectDir, 'conflict.txt');
+    fs.writeFileSync(existingPath, 'keep-existing', 'utf8');
+
+    let slowPartialAborted = false;
+    let slowFirstChunkWrittenResolve;
+    const slowFirstChunkWritten = new Promise((resolve) => {
+      slowFirstChunkWrittenResolve = resolve;
+    });
+    const fetchedUrls = [];
+
+    const fetchImpl = async (url, init = {}) => {
+      fetchedUrls.push(url);
+      if (url.endsWith('/api/files')) {
+        return createMockResponse(200, {
+          files: [{ name: 'project', isDirectory: true, size: 100 }],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.includes('/api/folder-manifest/project')) {
+        return createMockResponse(200, {
+          folderName: 'project',
+          totalBytes: 100,
+          files: [
+            { relativePath: 'slow.txt', size: 50, url: '/api/files/project/slow.txt' },
+            { relativePath: 'conflict.txt', size: 20, url: '/api/files/project/conflict.txt' },
+            { relativePath: 'queued1.txt', size: 10, url: '/api/files/project/queued1.txt' },
+            { relativePath: 'queued2.txt', size: 10, url: '/api/files/project/queued2.txt' },
+          ],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.endsWith('/slow.txt')) {
+        const signal = init.signal;
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            slowPartialAborted = true;
+          }, { once: true });
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: {
+            async *[Symbol.asyncIterator]() {
+              yield Buffer.from('partial-chunk-1');
+              slowFirstChunkWrittenResolve();
+              await new Promise((resolve) => {
+                const timer = setTimeout(resolve, 5000);
+                timer.unref();
+              });
+              yield Buffer.from('partial-chunk-2');
+            },
+          },
+        };
+      }
+      if (url.endsWith('/conflict.txt')) {
+        await slowFirstChunkWritten;
+        return createMockResponse(200, 'new-content-that-must-not-overwrite');
+      }
+      return createMockResponse(200, 'queued-content');
+    };
+
+    await assert.rejects(
+      () => downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        targets: ['project'],
+        outDir,
+        overwrite: false,
+        concurrency: 2,
+        fetchImpl,
+      }),
+      (err) => err && err.code === 'EEXIST' && /--overwrite/.test(err.message)
+    );
+
+    assert.equal(slowPartialAborted, true, 'in-flight fetch signal should have been aborted');
+    assert.equal(fs.readFileSync(existingPath, 'utf8'), 'keep-existing');
+    assert.equal(fs.existsSync(path.join(projectDir, 'slow.txt')), false, 'partial file must be cleaned up');
+    assert.equal(fs.existsSync(path.join(projectDir, 'queued1.txt')), false);
+    assert.equal(fs.existsSync(path.join(projectDir, 'queued2.txt')), false);
+    assert.equal(fetchedUrls.some((u) => u.endsWith('/queued1.txt')), false);
+    assert.equal(fetchedUrls.some((u) => u.endsWith('/queued2.txt')), false);
+  });
+
+  it('aborts pending transfers and cleans up partial files on HTTP 500 error', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-abort-500-'));
+    let slowAborted = false;
+    let firstChunkResolve;
+    const firstChunkWritten = new Promise((resolve) => {
+      firstChunkResolve = resolve;
+    });
+    const fetchedUrls = [];
+
+    const fetchImpl = async (url, init = {}) => {
+      fetchedUrls.push(url);
+      if (url.endsWith('/api/files')) {
+        return createMockResponse(200, {
+          files: [
+            { name: 'slow.txt', isDirectory: false, size: 50 },
+            { name: 'boom.txt', isDirectory: false, size: 10 },
+            { name: 'never.txt', isDirectory: false, size: 10 },
+          ],
+        }, { 'content-type': 'application/json' });
+      }
+      if (url.endsWith('/slow.txt')) {
+        if (init.signal) {
+          init.signal.addEventListener('abort', () => {
+            slowAborted = true;
+          }, { once: true });
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: {
+            async *[Symbol.asyncIterator]() {
+              yield Buffer.from('partial-before-500');
+              firstChunkResolve();
+              await new Promise((resolve) => {
+                const timer = setTimeout(resolve, 5000);
+                timer.unref();
+              });
+              yield Buffer.from('never-written');
+            },
+          },
+        };
+      }
+      if (url.endsWith('/boom.txt')) {
+        await firstChunkWritten;
+        return createMockResponse(500, { error: 'Internal server error' }, { 'content-type': 'application/json' });
+      }
+      return createMockResponse(200, 'never-content');
+    };
+
+    await assert.rejects(
+      () => downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        all: true,
+        outDir,
+        overwrite: false,
+        concurrency: 2,
+        fetchImpl,
+      }),
+      (err) => err && err.statusCode === 500 && /Internal server error/.test(err.message)
+    );
+
+    assert.equal(slowAborted, true, 'in-flight request should be aborted on HTTP 500');
+    assert.equal(fs.existsSync(path.join(outDir, 'slow.txt')), false, 'partial file must be removed');
+    assert.equal(fs.existsSync(path.join(outDir, 'boom.txt')), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'never.txt')), false);
+    assert.equal(fetchedUrls.some((u) => u.endsWith('/never.txt')), false);
+  });
+
+  it('passes --concurrency through runCli get --all --json', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-run-conc-'));
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const mockServer = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          hostname: 'test',
+          primaryIp: '127.0.0.1',
+          allIps: ['127.0.0.1'],
+          platform: process.platform,
+          officeSecurity: { enabled: false },
+          roomSettings: { roomName: 'Test Room' },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/files')) {
+        return createMockResponse(200, {
+          files: Array.from({ length: 8 }, (_, idx) => ({
+            name: `item-${idx}.txt`,
+            isDirectory: false,
+            size: 6,
+          })),
+        }, { 'content-type': 'application/json' });
+      }
+      inFlight += 1;
+      if (inFlight > peakInFlight) {
+        peakInFlight = inFlight;
+      }
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return createMockResponse(200, 'hello!');
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    try {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(
+        ['get', '--all', '--concurrency', '3', '--out', outDir, '--port', String(port), '--no-autostart', '--json'],
+        { stdout: out, stderr: err, fetchImpl }
+      );
+      assert.equal(code, 0, err.getText());
+      const payload = JSON.parse(out.getText());
+      assert.equal(payload.mode, 'files');
+      assert.equal(payload.files.length, 8);
+      assert.deepEqual(
+        payload.files.map((f) => f.remotePath),
+        Array.from({ length: 8 }, (_, idx) => `item-${idx}.txt`)
+      );
+      assert.ok(peakInFlight >= 2 && peakInFlight <= 3, `expected peak concurrency in [2, 3], got ${peakInFlight}`);
+    } finally {
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
   });
 });

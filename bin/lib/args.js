@@ -2,6 +2,9 @@
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
+const DEFAULT_CONCURRENCY = 6;
+const MIN_CONCURRENCY = 1;
+const MAX_CONCURRENCY = 32;
 
 const COMMAND_ALIASES = new Map([
   ['send', 'send'],
@@ -23,6 +26,22 @@ function parsePort(value, flagName) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
     throw new Error(`Invalid port for ${flagName}: ${value}`);
+  }
+  return num;
+}
+
+function parseConcurrency(value, flagName = '--concurrency') {
+  const trimmed = typeof value === 'string' ? value.trim() : String(value ?? '').trim();
+  if (!trimmed || !/^-?\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid concurrency for ${flagName}: ${value}. Expected an integer between ${MIN_CONCURRENCY} and ${MAX_CONCURRENCY}.`
+    );
+  }
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < MIN_CONCURRENCY || num > MAX_CONCURRENCY) {
+    throw new Error(
+      `Invalid concurrency for ${flagName}: ${value}. Expected an integer between ${MIN_CONCURRENCY} and ${MAX_CONCURRENCY}.`
+    );
   }
   return num;
 }
@@ -63,6 +82,7 @@ function getHelpText() {
     '  --zip                       Download folder or --all as a ZIP archive',
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
+    '  --concurrency <n>           Max parallel downloads for "get" (1-32, default: 6)',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --host <host>               AirBridge server host (default: 127.0.0.1)',
@@ -100,6 +120,7 @@ function parseArgs(argv, env = process.env) {
     zip: false,
     all: false,
     overwrite: false,
+    concurrency: DEFAULT_CONCURRENCY,
     recipients: [],
     host: DEFAULT_HOST,
     port: defaultPort,
@@ -177,6 +198,23 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--overwrite') {
       parsed.overwrite = true;
+      continue;
+    }
+
+    if (arg === '--concurrency') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --concurrency');
+      }
+      parsed.concurrency = parseConcurrency(argv[++i], '--concurrency');
+      continue;
+    }
+
+    if (arg.startsWith('--concurrency=')) {
+      const val = arg.slice('--concurrency='.length);
+      if (val.length === 0) {
+        throw new Error('Missing value for --concurrency');
+      }
+      parsed.concurrency = parseConcurrency(val, '--concurrency');
       continue;
     }
 
@@ -414,6 +452,10 @@ function parseArgs(argv, env = process.env) {
 module.exports = {
   DEFAULT_HOST,
   DEFAULT_PORT,
+  DEFAULT_CONCURRENCY,
+  MIN_CONCURRENCY,
+  MAX_CONCURRENCY,
+  parseConcurrency,
   parseArgs,
   getHelpText,
 };
