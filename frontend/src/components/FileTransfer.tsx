@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useRef, Suspense } from 'react';
+import React, { useState, useMemo, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -36,7 +36,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { LiveStatusRegion } from './LiveStatusRegion';
-import { ProgressBar } from './ProgressBar';
+import { DecryptHttpsFallback, DecryptProgressAndAlerts } from './DecryptDownloadControls';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import { PassphraseInput } from './PassphraseInput';
@@ -76,14 +76,8 @@ import {
   buildGridThumbnailPath,
   getGridImageKey,
 } from '../utils/thumbnailGuard';
-import {
-  buildHttpsSwitchUrl,
-  decryptBufferAesGcm,
-  isEncryptedPayloadFilename,
-  isWebCryptoAvailable,
-  readResponseWithProgress,
-  type DownloadProgress,
-} from '../utils/e2ee';
+import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -237,15 +231,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (selectedItems.length === 0) return;
     setShareModalConfig({ mode: 'send', items: selectedItems });
   };
-  const [decryptPassphrase, setDecryptPassphrase] = useState('');
-  const [isDecrypting, setIsDecrypting] = useState(false);
-  const [decryptStage, setDecryptStage] = useState<'idle' | 'downloading' | 'decrypting'>('idle');
-  const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
-  const [decryptError, setDecryptError] = useState('');
   const [encryptedMenuCloseSignal, setEncryptedMenuCloseSignal] = useState(0);
-  const decryptCacheRef = useRef<{ path: string; bytes: Uint8Array<ArrayBuffer> } | null>(null);
-  const webCryptoReady = isWebCryptoAvailable();
-  const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
+  const {
+    passphrase: decryptPassphrase,
+    setPassphrase: setDecryptPassphrase,
+    decryptStage,
+    isDecrypting,
+    decryptProgress,
+    decryptError,
+    webCryptoReady,
+    httpsSwitchUrl,
+    decryptAndSave,
+    reset: resetDecryptState,
+  } = useEncryptedFileDecrypt({
+    cacheKey: decryptTarget?.path ?? null,
+    httpsPort: serverInfo?.httpsPort,
+    emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
+    fallbackErrorMessage: 'Decryption failed',
+    clearCacheOnSuccess: true,
+  });
   const hasEncryptedFiles = useMemo(
     () => allFiles.some((f) => !f.isDirectory && isEncryptedPayloadFilename(f.name)),
     [allFiles]
@@ -253,22 +257,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const openDecryptModal = (target: { path: string; name: string; size?: number }) => {
     setEncryptedMenuCloseSignal((prev) => prev + 1);
-    setDecryptError('');
-    setDecryptPassphrase('');
-    setDecryptStage('idle');
-    setDecryptProgress(null);
-    decryptCacheRef.current = null;
+    resetDecryptState();
     setDecryptTarget(target);
   };
 
   const closeDecryptModal = () => {
     if (isDecrypting) return;
     setDecryptTarget(null);
-    setDecryptError('');
-    setDecryptPassphrase('');
-    setDecryptStage('idle');
-    setDecryptProgress(null);
-    decryptCacheRef.current = null;
+    resetDecryptState();
   };
 
   // Dynamic host save-folder modal state
@@ -543,88 +539,39 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!decryptTarget) return;
-    if (!isWebCryptoAvailable()) {
-      setDecryptError('Private decryption requires a secure HTTPS connection.');
-      return;
-    }
-    if (!decryptPassphrase) {
-      setDecryptError('Enter the passphrase used to encrypt this file.');
-      return;
-    }
+    const target = decryptTarget;
 
-    setIsDecrypting(true);
-    setDecryptError('');
-    try {
-      const startedAt = performance.now();
-      let cipherBytes =
-        decryptCacheRef.current?.path === decryptTarget.path
-          ? decryptCacheRef.current.bytes
-          : null;
-
-      if (!cipherBytes) {
-        setDecryptStage('downloading');
-        setDecryptProgress({
-          loaded: 0,
-          total: decryptTarget.size || 0,
-          percent: decryptTarget.size ? 0 : null,
-        });
+    await decryptAndSave({
+      filename: target.name,
+      expectedSize: target.size,
+      fetchCiphertext: async () => {
         const dlToken = await ensureDownloadToken().catch(() => '');
-        const separator = decryptTarget.path.includes('?') ? '&' : '?';
+        const separator = target.path.includes('?') ? '&' : '?';
         const fetchPath = dlToken
-          ? `${decryptTarget.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
-          : decryptTarget.path;
-        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
-        if (!res.ok) {
-          throw new Error(`Failed to fetch encrypted file (${res.status})`);
-        }
-        cipherBytes = await readResponseWithProgress(res, decryptTarget.size, (progress) => {
-          setDecryptProgress(progress);
+          ? `${target.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
+          : target.path;
+        return fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
+      },
+      onSuccess: ({ decrypted, blobUrl, durationMs }) => {
+        recordCompletedDownload({
+          filename: decrypted.name,
+          totalBytes: decrypted.bytes.byteLength,
+          durationMs,
+          mode: 'parallel',
+          blobUrl,
+          mimeType: decrypted.mimeType,
+          saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
+          isEncryptedSource: true,
+          encryptedSource: {
+            path: target.path,
+            name: target.name,
+            size: target.size,
+          },
         });
-        decryptCacheRef.current = { path: decryptTarget.path, bytes: cipherBytes };
-      }
-      setDecryptStage('decrypting');
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      const decrypted = await decryptBufferAesGcm(cipherBytes, decryptPassphrase, decryptTarget.name);
-      const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
-      const blobUrl = URL.createObjectURL(blob);
-
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = decrypted.name;
-      anchor.style.display = 'none';
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-
-      const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
-      recordCompletedDownload({
-        filename: decrypted.name,
-        totalBytes: decrypted.bytes.byteLength,
-        durationMs,
-        mode: 'parallel',
-        blobUrl,
-        mimeType: decrypted.mimeType,
-        saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
-        isEncryptedSource: true,
-        encryptedSource: {
-          path: decryptTarget.path,
-          name: decryptTarget.name,
-          size: decryptTarget.size,
-        },
-      });
-      showToast(`Unlocked & saved ${decrypted.name}`);
-      decryptCacheRef.current = null;
-      setDecryptTarget(null);
-      setDecryptPassphrase('');
-      setDecryptStage('idle');
-      setDecryptProgress(null);
-    } catch (err: any) {
-      setDecryptError(err?.message || 'Decryption failed');
-    } finally {
-      setIsDecrypting(false);
-      setDecryptStage('idle');
-    }
+        showToast(`Unlocked & saved ${decrypted.name}`);
+        setDecryptTarget(null);
+      },
+    });
   };
 
   const getFileBadge = (name: string, isDirectory?: boolean) => {
@@ -1684,39 +1631,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           </p>
 
           {!webCryptoReady ? (
-            <div className="space-y-4">
-              <div
-                className="rounded-xl p-3.5 text-xs space-y-1.5"
-                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-              >
-                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Secure connection required
-                </p>
-                <p style={{ color: 'var(--text-secondary)' }}>
-                  {httpsSwitchUrl
-                    ? 'Private decryption only runs over HTTPS so your passphrase stays on this device.'
-                    : 'Private decryption requires HTTPS. Enable HTTPS on the host to unlock encrypted files.'}
-                </p>
-              </div>
-              <div className="flex items-center justify-end gap-2">
+            <DecryptHttpsFallback
+              variant="modal"
+              httpsSwitchUrl={httpsSwitchUrl}
+              secondaryActions={
                 <button
                   type="button"
                   onClick={closeDecryptModal}
                   className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
-                {httpsSwitchUrl && (
-                  <a
-                    href={httpsSwitchUrl}
-                    className="ab-btn ab-btn-success h-9 px-4 text-xs"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>Switch to HTTPS</span>
-                  </a>
-                )}
-              </div>
-            </div>
+              }
+            />
           ) : (
             <form onSubmit={handleDecryptAndSave} className="space-y-3">
               <PassphraseInput
@@ -1729,63 +1656,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 disabled={isDecrypting}
               />
 
-              <LiveStatusRegion
-                politeness="polite"
-                visuallyHidden
-                active={isDecrypting}
-                data-testid="vault-decrypt-stage-status"
-              >
-                {isDecrypting
-                  ? decryptStage === 'decrypting'
-                    ? 'Decrypting file...'
-                    : 'Downloading encrypted file...'
-                  : null}
-              </LiveStatusRegion>
-
-              {isDecrypting && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                    <span>
-                      {decryptStage === 'decrypting'
-                        ? 'Decrypting file...'
-                        : decryptProgress && decryptProgress.percent !== null
-                          ? `Downloading ${decryptProgress.percent}%`
-                          : 'Downloading...'}
-                    </span>
-                    {decryptStage === 'downloading' && decryptProgress && (
-                      <span>
-                        {decryptProgress.total > 0
-                          ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
-                          : formatByteCount(decryptProgress.loaded)}
-                      </span>
-                    )}
-                  </div>
-                  <ProgressBar
-                    value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                    label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
-                    valueText={
-                      decryptStage === 'decrypting'
-                        ? 'Decrypting file'
-                        : decryptProgress && decryptProgress.percent !== null
-                          ? `Downloading ${decryptProgress.percent}%`
-                          : 'Downloading'
-                    }
-                    trackStyle={{ background: 'var(--surface-alt)' }}
-                    fillStyle={{ background: 'var(--success)' }}
-                    data-testid="vault-decrypt-progressbar"
-                  />
-                </div>
-              )}
-
-              <LiveStatusRegion
-                politeness="assertive"
-                active={Boolean(decryptError)}
-                data-testid="vault-decrypt-error"
-                className="text-xs font-medium"
-                style={{ color: 'var(--status-danger-text)' }}
-              >
-                {decryptError}
-              </LiveStatusRegion>
+              <DecryptProgressAndAlerts
+                decryptStage={decryptStage}
+                decryptProgress={decryptProgress}
+                decryptError={decryptError}
+                testIdPrefix="vault-decrypt"
+                trackBackground="var(--surface-alt)"
+              />
 
               <div className="flex items-center justify-end gap-2">
                 <button
