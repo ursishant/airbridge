@@ -104,6 +104,42 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
     assert.equal(guestMod.formatGuestUploadEta(72), '1m 12s left');
     assert.equal(guestMod.formatGuestUploadEta(120), '2m left');
     assert.equal(guestMod.formatGuestUploadEta(3660), '1h 1m left');
+    assert.equal(guestMod.formatGuestUploadEta(7200), '2h left');
+    assert.equal(guestMod.formatGuestUploadEta(0), '0s left');
+  });
+
+  it('supports a custom ETA formatter callback for localized durations while preserving default English output', () => {
+    const jaFormatter: import('../src/utils/guestShareUpload.ts').GuestUploadEtaFormatter = (part) => {
+      switch (part.kind) {
+        case 'zero':
+          return '残り 0秒';
+        case 'lessThanOneSecond':
+          return '残り 1秒未満';
+        case 'seconds':
+          return `残り ${part.seconds}秒`;
+        case 'minutes':
+          return `残り ${part.minutes}分`;
+        case 'minutesSeconds':
+          return `残り ${part.minutes}分 ${part.seconds}秒`;
+        case 'hours':
+          return `残り ${part.hours}時間`;
+        case 'hoursMinutes':
+          return `残り ${part.hours}時間 ${part.minutes}分`;
+      }
+    };
+
+    assert.equal(guestMod.formatGuestUploadEta(null, jaFormatter), '');
+    assert.equal(guestMod.formatGuestUploadEta(-5, jaFormatter), '');
+    assert.equal(guestMod.formatGuestUploadEta(0, jaFormatter), '残り 0秒');
+    assert.equal(guestMod.formatGuestUploadEta(0.4, jaFormatter), '残り 1秒未満');
+    assert.equal(guestMod.formatGuestUploadEta(11.1, jaFormatter), '残り 12秒');
+    assert.equal(guestMod.formatGuestUploadEta(120, jaFormatter), '残り 2分');
+    assert.equal(guestMod.formatGuestUploadEta(72, jaFormatter), '残り 1分 12秒');
+    assert.equal(guestMod.formatGuestUploadEta(7200, jaFormatter), '残り 2時間');
+    assert.equal(guestMod.formatGuestUploadEta(3660, jaFormatter), '残り 1時間 1分');
+
+    // Default English output remains unchanged when formatter is omitted
+    assert.equal(guestMod.formatGuestUploadEta(72), '1m 12s left');
   });
 
   it('sends paths before files in FormData, forwards auth headers, emits progress, and resolves uploadedCount', async () => {
@@ -278,7 +314,151 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
 
     assert.deepEqual(errOutcome, {
       status: 'error',
+      errorCode: 'http',
       message: 'Host approval required before uploading',
     });
+  });
+
+  it('maps HTTP 401 to pin_required outcome, network failures to errorCode network, and ignores late onprogress after abort or 401', async () => {
+    type MockProgressXhr = {
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
+    };
+    const capturedPinXhrs: MockProgressXhr[] = [];
+
+    class PinRequiredMockXHR {
+      status = 401;
+      responseText = JSON.stringify({ status: 'pin_required', error: 'PIN verification required' });
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        capturedPinXhrs.push(this);
+        this.onload?.();
+      }
+      abort() {}
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = PinRequiredMockXHR;
+
+    const pinProgressEvents: Array<import('../src/utils/guestShareUpload.ts').GuestUploadProgress> = [];
+    const pinOutcome = await guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-pin/upload',
+      items: [makeItem('doc.pdf', 100)],
+      onProgress: (p) => pinProgressEvents.push(p),
+    }).promise;
+
+    assert.deepEqual(pinOutcome, {
+      status: 'pin_required',
+      httpStatus: 401,
+      message: 'PIN verification required',
+    });
+
+    // Late progress event after 401 settlement must be ignored
+    capturedPinXhrs[0]?.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 });
+    assert.equal(pinProgressEvents.length, 0);
+
+    class Empty401MockXHR {
+      status = 401;
+      responseText = '';
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        this.onload?.();
+      }
+      abort() {}
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = Empty401MockXHR;
+
+    const fallbackPinOutcome = await guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-pin-empty/upload',
+      items: [makeItem('doc.pdf', 100)],
+    }).promise;
+
+    assert.deepEqual(fallbackPinOutcome, {
+      status: 'pin_required',
+      httpStatus: 401,
+      message: 'PIN verification required',
+    });
+
+    class NetworkErrorMockXHR {
+      status = 0;
+      responseText = '';
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        this.onerror?.();
+      }
+      abort() {}
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = NetworkErrorMockXHR;
+
+    const netOutcome = await guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-net/upload',
+      items: [makeItem('doc.pdf', 100)],
+    }).promise;
+
+    assert.deepEqual(netOutcome, {
+      status: 'error',
+      errorCode: 'network',
+      message: 'Upload failed. Check your connection and try again.',
+    });
+
+    // Late progress after abort must also be ignored
+    const capturedAbortXhrs: MockProgressXhr[] = [];
+
+    class DelayedAbortMockXHR {
+      status = 0;
+      responseText = '';
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        capturedAbortXhrs.push(this);
+      }
+      abort() {
+        // Simulate late progress firing before onabort completes
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 80, total: 100 });
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = DelayedAbortMockXHR;
+
+    const abortProgressEvents: Array<import('../src/utils/guestShareUpload.ts').GuestUploadProgress> = [];
+    const abortHandle = guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-late-abort/upload',
+      items: [makeItem('video.mp4', 100)],
+      onProgress: (p) => abortProgressEvents.push(p),
+    });
+
+    abortHandle.abort();
+    const abortOutcome = await abortHandle.promise;
+    capturedAbortXhrs[0]?.upload.onprogress?.({ lengthComputable: true, loaded: 90, total: 100 });
+    assert.deepEqual(abortOutcome, { status: 'aborted' });
+    assert.equal(abortProgressEvents.length, 0);
   });
 });

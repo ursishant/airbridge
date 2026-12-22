@@ -510,4 +510,71 @@ describe('i18n core locale resolution & typed catalogs', () => {
       `Found ${unreferencedKeys.length} unreferenced i18n key(s) in CATALOGS.en: ${unreferencedKeys.join(', ')}`
     );
   });
+
+  it('provides localized guest upload strings with valid LTR and RTL interpolation across all 8 locales', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const guestUploadKeys: readonly TranslationKey[] = [
+      'shareDownload.dropPrompt',
+      'shareDownload.selectFiles',
+      'shareDownload.addFolder',
+      'shareDownload.skippedHiddenOne',
+      'shareDownload.skippedHiddenMany',
+      'shareDownload.batchLimitError',
+      'shareDownload.dropReadError',
+      'shareDownload.sendingProgressOne',
+      'shareDownload.sendingProgressMany',
+      'shareDownload.etaZero',
+      'shareDownload.etaLessThanSecond',
+      'shareDownload.etaSeconds',
+      'shareDownload.etaMinutes',
+      'shareDownload.etaMinutesSeconds',
+      'shareDownload.etaHours',
+      'shareDownload.etaHoursMinutes',
+      'shareDownload.uploadCompleteOne',
+      'shareDownload.uploadCompleteMany',
+      'shareDownload.singleUseCompleted',
+      'shareDownload.uploadCancelled',
+      'shareDownload.pinRequiredUpload',
+      'shareDownload.uploadNetworkError',
+      'shareDownload.uploadFailed',
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of guestUploadKeys) {
+        const raw = translate(locale, key);
+        assert.ok(raw.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(raw, key, `${locale}.${key} must resolve from catalog`);
+      }
+
+      const batchErr = translate(locale, 'shareDownload.batchLimitError', { max: 200, count: 205 });
+      assert.ok(batchErr.includes('200') && batchErr.includes('205'), `${locale}: batchLimitError interpolation failed`);
+      assert.equal(/\{[a-zA-Z0-9_]+\}/.test(batchErr), false, `${locale}: unresolved placeholder in batchLimitError`);
+
+      const progressMany = translate(locale, 'shareDownload.sendingProgressMany', { count: 4, percent: 65 });
+      assert.ok(progressMany.includes('4') && progressMany.includes('65'), `${locale}: sendingProgressMany interpolation failed`);
+      assert.equal(/\{[a-zA-Z0-9_]+\}/.test(progressMany), false, `${locale}: unresolved placeholder in sendingProgressMany`);
+
+      const etaMinSec = translate(locale, 'shareDownload.etaMinutesSeconds', { minutes: 2, seconds: 15 });
+      assert.ok(etaMinSec.includes('2') && etaMinSec.includes('15'), `${locale}: etaMinutesSeconds interpolation failed`);
+      assert.equal(/\{[a-zA-Z0-9_]+\}/.test(etaMinSec), false, `${locale}: unresolved placeholder in etaMinutesSeconds`);
+
+      const etaHourMin = translate(locale, 'shareDownload.etaHoursMinutes', { hours: 1, minutes: 30 });
+      assert.ok(etaHourMin.includes('1') && etaHourMin.includes('30'), `${locale}: etaHoursMinutes interpolation failed`);
+      assert.equal(/\{[a-zA-Z0-9_]+\}/.test(etaHourMin), false, `${locale}: unresolved placeholder in etaHoursMinutes`);
+
+      const completeMany = translate(locale, 'shareDownload.uploadCompleteMany', { count: 7 });
+      assert.ok(completeMany.includes('7'), `${locale}: uploadCompleteMany interpolation failed`);
+    }
+
+    // Spot-check RTL (Arabic) and LTR (English, Japanese) rendering
+    assert.equal(getLocaleDirection('ar'), 'rtl');
+    assert.equal(translate('ar', 'shareDownload.uploadCancelled'), 'تم إلغاء الرفع');
+    assert.equal(translate('en', 'shareDownload.uploadCancelled'), 'Upload cancelled');
+    assert.equal(translate('ja', 'shareDownload.uploadCancelled'), 'アップロードをキャンセルしました');
+    assert.equal(
+      translate('en', 'shareDownload.uploadCompleteOne'),
+      'Uploaded 1 file to host vault'
+    );
+  });
 });

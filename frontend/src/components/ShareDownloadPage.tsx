@@ -157,6 +157,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [skippedHiddenCount, setSkippedHiddenCount] = useState(0);
   const [uploadError, setUploadError] = useState('');
   const [uploadDoneCount, setUploadDoneCount] = useState<number | null>(null);
+  const [uploadCancelled, setUploadCancelled] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const selectedFilesRef = useRef<TraversedFile[]>([]);
@@ -195,6 +196,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setPendingApproval(null);
     setApprovalFeedback('');
     setUploadDoneCount(null);
+    setUploadCancelled(false);
     setSelectedFiles([]);
     setIsUploading(false);
     setUploadProgress(null);
@@ -559,20 +561,48 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     await decryptAndSaveWithUrl(passphrase);
   };
 
+  const formatLocalizedUploadEta = useCallback(
+    (remainingSeconds: number | null) =>
+      formatGuestUploadEta(remainingSeconds, (part) => {
+        switch (part.kind) {
+          case 'zero':
+            return t('shareDownload.etaZero');
+          case 'lessThanOneSecond':
+            return t('shareDownload.etaLessThanSecond');
+          case 'seconds':
+            return t('shareDownload.etaSeconds', { seconds: part.seconds });
+          case 'minutes':
+            return t('shareDownload.etaMinutes', { minutes: part.minutes });
+          case 'minutesSeconds':
+            return t('shareDownload.etaMinutesSeconds', { minutes: part.minutes, seconds: part.seconds });
+          case 'hours':
+            return t('shareDownload.etaHours', { hours: part.hours });
+          case 'hoursMinutes':
+            return t('shareDownload.etaHoursMinutes', { hours: part.hours, minutes: part.minutes });
+        }
+      }),
+    [t]
+  );
+
   const executeGuestUpload = useCallback(
     async (filesToSend: TraversedFile[], approvalToken?: string) => {
       if (filesToSend.length === 0) return;
       if (filesToSend.length > MAX_GUEST_UPLOAD_FILES) {
         setUploadError(
-          `You can send up to ${MAX_GUEST_UPLOAD_FILES} files at a time (${filesToSend.length} selected). Remove some files or send in smaller batches.`
+          t('shareDownload.batchLimitError', {
+            max: MAX_GUEST_UPLOAD_FILES,
+            count: filesToSend.length,
+          })
         );
         return;
       }
 
       const totalBytes = filesToSend.reduce((sum, item) => sum + item.file.size, 0);
+      let uploadActive = true;
       setIsUploading(true);
       setUploadError('');
       setUploadDoneCount(null);
+      setUploadCancelled(false);
       setUploadProgress({
         loaded: 0,
         total: totalBytes,
@@ -587,7 +617,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         accessToken: accessToken || undefined,
         approvalToken,
         onProgress: (progress) => {
-          setUploadProgress(progress);
+          if (uploadActive) {
+            setUploadProgress(progress);
+          }
         },
       });
       activeUploadAbortRef.current = handle.abort;
@@ -602,11 +634,25 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           });
           return;
         }
+        if (outcome.status === 'pin_required') {
+          setMeta((prev) => (prev ? { ...prev, requirePin: true } : prev));
+          setVerified(false);
+          setAccessToken('');
+          setPinError(t('shareDownload.pinRequiredUpload'));
+          return;
+        }
         if (outcome.status === 'aborted') {
+          setUploadCancelled(true);
           return;
         }
         if (outcome.status === 'error') {
-          setUploadError(outcome.message);
+          setUploadError(
+            outcome.errorCode === 'network'
+              ? t('shareDownload.uploadNetworkError')
+              : outcome.message && outcome.message !== 'Upload failed'
+                ? outcome.message
+                : t('shareDownload.uploadFailed')
+          );
           return;
         }
         setUploadDoneCount(outcome.uploadedCount);
@@ -614,6 +660,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setSelectedFiles([]);
         setSkippedHiddenCount(0);
       } finally {
+        uploadActive = false;
         if (activeUploadAbortRef.current === handle.abort) {
           activeUploadAbortRef.current = null;
         }
@@ -621,7 +668,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setUploadProgress(null);
       }
     },
-    [accessToken, token]
+    [accessToken, t, token]
   );
 
   const handleCancelUpload = () => {
@@ -837,12 +884,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     if (!meta || selectedFiles.length === 0) return;
     if (selectedFiles.length > MAX_GUEST_UPLOAD_FILES) {
       setUploadError(
-        `You can send up to ${MAX_GUEST_UPLOAD_FILES} files at a time (${selectedFiles.length} selected). Remove some files or send in smaller batches.`
+        t('shareDownload.batchLimitError', {
+          max: MAX_GUEST_UPLOAD_FILES,
+          count: selectedFiles.length,
+        })
       );
       return;
     }
     setApprovalFeedback('');
     setUploadError('');
+    setUploadCancelled(false);
     if (meta.autoAccept) {
       void executeGuestUpload(selectedFiles);
       return;
@@ -865,12 +916,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     if (incoming.length === 0 || isUploading) return;
     const result = stageGuestUploadFiles(selectedFilesRef.current, incoming, MAX_GUEST_UPLOAD_FILES);
     setUploadDoneCount(null);
+    setUploadCancelled(false);
     if (result.skippedHiddenCount > 0) {
       setSkippedHiddenCount((prev) => prev + result.skippedHiddenCount);
     }
     if (result.limitExceeded) {
       setUploadError(
-        `You can send up to ${MAX_GUEST_UPLOAD_FILES} files at a time (${result.attemptedTotal} selected). Remove some files or send in smaller batches.`
+        t('shareDownload.batchLimitError', {
+          max: MAX_GUEST_UPLOAD_FILES,
+          count: result.attemptedTotal,
+        })
       );
       return;
     }
@@ -906,13 +961,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setUploadError(
         err instanceof Error
           ? err.message
-          : 'Could not read the dropped files. Select them again using Select Files or Add Folder.'
+          : t('shareDownload.dropReadError')
       );
     }
   };
 
   const removeSelectedFile = (index: number) => {
     if (isUploading) return;
+    setUploadCancelled(false);
     const next = selectedFilesRef.current.filter((_, i) => i !== index);
     selectedFilesRef.current = next;
     setSelectedFiles(next);
@@ -1281,7 +1337,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       <Upload className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Drop files or folders here or tap to browse
+                      {t('shareDownload.dropPrompt')}
                     </p>
                     <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                       <button
@@ -1298,7 +1354,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           color: 'var(--text-primary)',
                         }}
                       >
-                        Select Files
+                        {t('shareDownload.selectFiles')}
                       </button>
                       <button
                         type="button"
@@ -1314,7 +1370,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           color: 'var(--text-primary)',
                         }}
                       >
-                        Add Folder
+                        {t('shareDownload.addFolder')}
                       </button>
                     </div>
                   </div>
@@ -1327,7 +1383,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       className="text-[11px] font-medium text-center"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      Skipped {skippedHiddenCount} hidden {skippedHiddenCount === 1 ? 'file' : 'files'} (dot-prefixed entries are not uploaded).
+                      {skippedHiddenCount === 1
+                        ? t('shareDownload.skippedHiddenOne')
+                        : t('shareDownload.skippedHiddenMany', { count: skippedHiddenCount })}
                     </p>
                   )}
 
@@ -1387,7 +1445,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           className="text-xs font-semibold tabular-nums"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          Sending {selectedFiles.length} {selectedFiles.length === 1 ? 'file' : 'files'} · {uploadProgress.percent}%
+                          {selectedFiles.length === 1
+                            ? t('shareDownload.sendingProgressOne', { percent: uploadProgress.percent })
+                            : t('shareDownload.sendingProgressMany', {
+                                count: selectedFiles.length,
+                                percent: uploadProgress.percent,
+                              })}
                         </span>
                         {(uploadProgress.speedBytesPerSec !== null || uploadProgress.remainingSeconds !== null) && (
                           <span
@@ -1396,7 +1459,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           >
                             {uploadProgress.speedBytesPerSec !== null ? `${formatByteCount(uploadProgress.speedBytesPerSec)}/s` : ''}
                             {uploadProgress.speedBytesPerSec !== null && uploadProgress.remainingSeconds !== null ? ' · ' : ''}
-                            {uploadProgress.remainingSeconds !== null ? formatGuestUploadEta(uploadProgress.remainingSeconds) : ''}
+                            {uploadProgress.remainingSeconds !== null ? formatLocalizedUploadEta(uploadProgress.remainingSeconds) : ''}
                           </span>
                         )}
                       </div>
@@ -1475,21 +1538,31 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     aria-live="polite"
                     aria-atomic="true"
                     className={
-                      uploadDoneCount !== null
+                      uploadDoneCount !== null || uploadCancelled
                         ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
                         : 'sr-only'
                     }
-                    style={uploadDoneCount !== null ? { color: 'var(--status-success-text)' } : undefined}
+                    style={
+                      uploadDoneCount !== null
+                        ? { color: 'var(--status-success-text)' }
+                        : uploadCancelled
+                          ? { color: 'var(--text-secondary)' }
+                          : undefined
+                    }
                     data-testid="share-upload-status"
                   >
                     {uploadDoneCount !== null ? (
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
-                          Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
-                          {meta.singleUse ? ' · Single-use link completed' : ''}
+                          {uploadDoneCount === 1
+                            ? t('shareDownload.uploadCompleteOne')
+                            : t('shareDownload.uploadCompleteMany', { count: uploadDoneCount })}
+                          {meta.singleUse ? ` · ${t('shareDownload.singleUseCompleted')}` : ''}
                         </span>
                       </>
+                    ) : uploadCancelled ? (
+                      <span>{t('shareDownload.uploadCancelled')}</span>
                     ) : null}
                   </div>
                 </div>

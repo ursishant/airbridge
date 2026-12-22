@@ -21,8 +21,20 @@ export interface GuestStageResult {
 export type GuestUploadOutcome =
   | { status: 'ok'; uploadedCount: number }
   | { status: 'aborted' }
+  | { status: 'pin_required'; httpStatus: 401; message: string }
   | { status: 'gone'; errorStatus: 'not_found' | 'revoked' | 'expired' | 'exhausted' | 'unavailable' | 'error'; message: string }
-  | { status: 'error'; message: string };
+  | { status: 'error'; errorCode?: 'network' | 'http'; message: string };
+
+export type GuestUploadEtaPart =
+  | { kind: 'zero' }
+  | { kind: 'lessThanOneSecond' }
+  | { kind: 'seconds'; seconds: number }
+  | { kind: 'minutes'; minutes: number }
+  | { kind: 'minutesSeconds'; minutes: number; seconds: number }
+  | { kind: 'hours'; hours: number }
+  | { kind: 'hoursMinutes'; hours: number; minutes: number };
+
+export type GuestUploadEtaFormatter = (part: GuestUploadEtaPart) => string;
 
 export interface GuestUploadXhrHandle {
   promise: Promise<GuestUploadOutcome>;
@@ -106,31 +118,58 @@ export function computeGuestUploadProgress(
   };
 }
 
+function defaultFormatGuestUploadEtaPart(part: GuestUploadEtaPart): string {
+  switch (part.kind) {
+    case 'zero':
+      return '0s left';
+    case 'lessThanOneSecond':
+      return '<1s left';
+    case 'seconds':
+      return `${part.seconds}s left`;
+    case 'minutes':
+      return `${part.minutes}m left`;
+    case 'minutesSeconds':
+      return `${part.minutes}m ${part.seconds}s left`;
+    case 'hours':
+      return `${part.hours}h left`;
+    case 'hoursMinutes':
+      return `${part.hours}h ${part.minutes}m left`;
+  }
+}
+
 /**
  * Formats estimated remaining seconds into compact guest-friendly copy (e.g. "4s left", "1m 12s left").
+ * Accepts an optional formatter callback for localized rendering while defaulting to English.
  */
-export function formatGuestUploadEta(remainingSeconds: number | null): string {
+export function formatGuestUploadEta(
+  remainingSeconds: number | null,
+  formatter: GuestUploadEtaFormatter = defaultFormatGuestUploadEtaPart
+): string {
   if (remainingSeconds === null || !Number.isFinite(remainingSeconds) || remainingSeconds < 0) {
     return '';
   }
   if (remainingSeconds === 0) {
-    return '0s left';
+    return formatter({ kind: 'zero' });
   }
   if (remainingSeconds < 1) {
-    return '<1s left';
+    return formatter({ kind: 'lessThanOneSecond' });
   }
   const rounded = Math.ceil(remainingSeconds);
   if (rounded < 60) {
-    return `${rounded}s left`;
+    return formatter({ kind: 'seconds', seconds: rounded });
   }
   const mins = Math.floor(rounded / 60);
   const secs = rounded % 60;
   if (mins < 60) {
-    return secs > 0 ? `${mins}m ${secs}s left` : `${mins}m left`;
+    return secs > 0
+      ? formatter({ kind: 'minutesSeconds', minutes: mins, seconds: secs })
+      : formatter({ kind: 'minutes', minutes: mins });
   }
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours}h ${remMins}m left` : `${hours}h left`;
+  return remMins > 0
+    ? formatter({ kind: 'hoursMinutes', hours, minutes: remMins })
+    : formatter({ kind: 'hours', hours });
 }
 
 /**
@@ -148,6 +187,8 @@ export function uploadGuestFilesXhr({
   const xhr = new XMLHttpRequest();
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0);
   const startedAt = now();
+
+  let aborted = false;
 
   const promise = new Promise<GuestUploadOutcome>((resolve) => {
     let settled = false;
@@ -168,7 +209,7 @@ export function uploadGuestFilesXhr({
 
     if (xhr.upload) {
       xhr.upload.onprogress = (event) => {
-        if (settled || !onProgress) return;
+        if (settled || aborted || !onProgress) return;
         const effectiveTotal = event.lengthComputable && event.total > 0 ? event.total : totalBytes;
         const progress = computeGuestUploadProgress(event.loaded, effectiveTotal, now() - startedAt);
         onProgress(progress);
@@ -204,9 +245,19 @@ export function uploadGuestFilesXhr({
         return;
       }
 
+      if (xhr.status === 401) {
+        finish({
+          status: 'pin_required',
+          httpStatus: 401,
+          message: typeof data.error === 'string' && data.error ? data.error : 'PIN verification required',
+        });
+        return;
+      }
+
       if (xhr.status < 200 || xhr.status >= 300) {
         finish({
           status: 'error',
+          errorCode: 'http',
           message: typeof data.error === 'string' && data.error ? data.error : 'Upload failed',
         });
         return;
@@ -217,7 +268,11 @@ export function uploadGuestFilesXhr({
     };
 
     xhr.onerror = () => {
-      finish({ status: 'error', message: 'Upload failed. Check your connection and try again.' });
+      finish({
+        status: 'error',
+        errorCode: 'network',
+        message: 'Upload failed. Check your connection and try again.',
+      });
     };
 
     xhr.onabort = () => {
@@ -238,6 +293,7 @@ export function uploadGuestFilesXhr({
   return {
     promise,
     abort: () => {
+      aborted = true;
       xhr.abort();
     },
   };
