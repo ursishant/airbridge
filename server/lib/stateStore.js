@@ -14,16 +14,15 @@ const MAX_ROOM_ALIAS_LENGTH = 40;
 const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_COLLISION_POLICIES = new Set(['auto_suffix', 'overwrite', 'skip']);
 const DEFAULT_COLLISION_POLICY = 'auto_suffix';
+const normalizedRoomDirectoryEntries = new WeakSet();
 
 function sanitizeRoomAlias(value) {
   if (typeof value !== 'string') return null;
   // Strip ASCII and C1 control characters before trimming and capping length
   let stripped = '';
-  for (let i = 0; i < value.length; i += 1) {
+  for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
-      continue;
-    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
     stripped += value[i];
   }
   const trimmed = stripped.trim().slice(0, MAX_ROOM_ALIAS_LENGTH).trim();
@@ -58,7 +57,7 @@ function normalizeRoomDirectoryEntry(raw, fallbackNow = Date.now()) {
   const roomAlias = sanitizeRoomAlias(raw.roomAlias);
   const isPinned = Boolean(raw.isPinned);
 
-  return {
+  const normalized = {
     ...raw,
     id: rawId,
     deviceId: rawId,
@@ -70,6 +69,8 @@ function normalizeRoomDirectoryEntry(raw, fallbackNow = Date.now()) {
     roomAlias,
     isPinned,
   };
+  normalizedRoomDirectoryEntries.add(normalized);
+  return normalized;
 }
 
 function pruneRoomDirectoryEntries(
@@ -350,6 +351,8 @@ class StateStore {
 
     this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
     this.knownDeviceIps = new Map(); // Persisted deviceId -> Set<normalizedIp> bindings
+    this._roomDirectoryCache = null;
+    this._roomDirectorySourceRef = null;
     this._onTargetedRecipientsPruned = null;
     this._deviceIdentitySecret = null;
     this.mutationSeq = 0;
@@ -367,6 +370,7 @@ class StateStore {
     this._compactQueued = false;
     this._pendingSavePromise = null;
     this._snapshotDirty = false;
+    this._flushHooks = new Set();
 
     this.writeQueue = Promise.resolve();
     this.init();
@@ -708,6 +712,7 @@ class StateStore {
             MAX_ROOM_DIRECTORY_ENTRIES,
           );
         }
+        this._invalidateRoomDirectoryCache();
         break;
       }
       case 'room_directory_update': {
@@ -760,6 +765,7 @@ class StateStore {
             MAX_ROOM_DIRECTORY_ENTRIES,
           );
         }
+        this._invalidateRoomDirectoryCache();
         break;
       }
       case 'room_directory_remove': {
@@ -770,6 +776,7 @@ class StateStore {
         this.state.knownDevices = this.state.knownDevices.filter(
           (d) => (d.deviceId || d.id) !== targetId,
         );
+        this._invalidateRoomDirectoryCache();
         break;
       }
       case 'targeted_download': {
@@ -930,6 +937,7 @@ class StateStore {
           hydrated,
           MAX_ROOM_DIRECTORY_ENTRIES,
         );
+        this._invalidateRoomDirectoryCache();
       }
       if (Array.isArray(parsed.approvedDevices))
         this.state.approvedDevices = parsed.approvedDevices;
@@ -1145,11 +1153,28 @@ class StateStore {
     return this.appendMutation('device_upsert', device);
   }
 
+  _invalidateRoomDirectoryCache() {
+    this._roomDirectoryCache = null;
+    this._roomDirectorySourceRef = null;
+  }
+
   getRoomDirectory() {
-    if (!Array.isArray(this.state.knownDevices)) return [];
+    const source = this.state.knownDevices;
+    if (!Array.isArray(source)) {
+      this._invalidateRoomDirectoryCache();
+      return [];
+    }
+    if (this._roomDirectoryCache && this._roomDirectorySourceRef === source) {
+      return this._roomDirectoryCache;
+    }
     const results = [];
-    for (const raw of this.state.knownDevices) {
-      const entry = normalizeRoomDirectoryEntry(raw);
+    for (const raw of source) {
+      const entry =
+        raw &&
+        typeof raw === 'object' &&
+        normalizedRoomDirectoryEntries.has(raw)
+          ? raw
+          : normalizeRoomDirectoryEntry(raw);
       if (!entry) continue;
       results.push({
         deviceId: entry.deviceId,
@@ -1160,6 +1185,8 @@ class StateStore {
         lastSeenAt: entry.lastSeenAt,
       });
     }
+    this._roomDirectoryCache = results;
+    this._roomDirectorySourceRef = source;
     return results;
   }
 
@@ -1521,6 +1548,12 @@ class StateStore {
     return this._pendingSavePromise;
   }
 
+  registerFlushHook(fn) {
+    if (typeof fn === 'function') {
+      this._flushHooks.add(fn);
+    }
+  }
+
   /**
    * Flushes any pending WAL entries and compacts the state snapshot cleanly (e.g. on shutdown).
    */
@@ -1545,6 +1578,15 @@ class StateStore {
       await this._runCompaction();
     }
     await this._walWritePromise.catch(() => {});
+    if (this._flushHooks && this._flushHooks.size > 0) {
+      await Promise.all(
+        Array.from(this._flushHooks).map((fn) =>
+          Promise.resolve()
+            .then(() => fn())
+            .catch(() => {}),
+        ),
+      );
+    }
   }
 }
 
