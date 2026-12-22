@@ -33,6 +33,7 @@ const { CHUNKS_TEMP_DIR, startChunkReaper } = require('./lib/chunkReaper');
 const { resolveUploadTarget, isSafeVaultPathAsync, canonicalizeVaultPathAsync, getCachedUploadPaths, hasHiddenPathSegment } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
+  pollOsClipboardSnapshot,
   readOsClipboard,
   writeOsClipboard,
   getOsClipboardImageSignature,
@@ -1261,6 +1262,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   };
 
   connectedClients.set(ws, initialDeviceInfo);
+  if (osClipboardPoller) {
+    osClipboardPoller.resetBackoff();
+  }
 
   function sendClientInit(targetWs) {
     const s = stateStore.getState();
@@ -1458,6 +1462,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           if (!ws.isHost && text.trim()) {
             lastSyncedOsClip = text;
             writeOsClipboard(text);
+          }
+          if (osClipboardPoller) {
+            osClipboardPoller.resetBackoff();
           }
 
           broadcast({
@@ -1667,6 +1674,7 @@ let lastSyncedOsClipImageHash = '';
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
   osClipboardPoller = createOsClipboardPoller({
+    pollOsClipboardSnapshot,
     readOsClipboard,
     readOsClipboardImage,
     getOsClipboardImageSignature,
@@ -1780,9 +1788,15 @@ app.use('/api/clipboard', requireOfficeAuth, createClipboardRouter({
   clipboardImageStore,
   setLastSyncedOsClip: (text) => {
     lastSyncedOsClip = text;
+    if (osClipboardPoller) {
+      osClipboardPoller.resetBackoff();
+    }
   },
   setLastSyncedOsClipImageHash: (hash) => {
     lastSyncedOsClipImageHash = hash;
+    if (osClipboardPoller) {
+      osClipboardPoller.resetBackoff();
+    }
   },
 }));
 

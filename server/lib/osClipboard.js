@@ -6,6 +6,50 @@ const { execFile: defaultExecFile, spawn: defaultSpawn } = require('child_proces
 const { MAX_CLIPBOARD_IMAGE_BYTES, detectImageFormat } = require('./clipboardImages');
 
 const DEFAULT_MAX_BUFFER = 512 * 1024;
+const VALID_MAC_IMAGE_CLASSES = new Set(['PNGf', 'JPEG', 'TIFF']);
+
+const MAC_CLIPBOARD_SNAPSHOT_SCRIPT = [
+  'set infoList to clipboard info',
+  'set pngSize to 0',
+  'set jpegSize to 0',
+  'set tiffSize to 0',
+  'set hasText to false',
+  'repeat with entry in infoList',
+  'set c to item 1 of entry',
+  'set sz to item 2 of entry',
+  'if c is «class PNGf» and sz > 0 then',
+  'set pngSize to sz',
+  'else if c is «class JPEG» and sz > 0 then',
+  'set jpegSize to sz',
+  'else if c is «class TIFF» and sz > 0 then',
+  'set tiffSize to sz',
+  'else if c is «class utf8» or c is «class ut16» or c is string or c is Unicode text then',
+  'set hasText to true',
+  'end if',
+  'end repeat',
+  'set imgHeader to ""',
+  'if pngSize > 0 then',
+  'set imgHeader to "«class PNGf», " & pngSize',
+  'else if jpegSize > 0 then',
+  'set imgHeader to "«class JPEG», " & jpegSize',
+  'else if tiffSize > 0 then',
+  'set imgHeader to "«class TIFF», " & tiffSize',
+  'end if',
+  'set clipText to ""',
+  'if hasText then',
+  'try',
+  'set clipText to (the clipboard as «class utf8»)',
+  'on error',
+  'try',
+  'set clipText to (the clipboard as Unicode text)',
+  'end try',
+  'end try',
+  'end if',
+  'return imgHeader & linefeed & clipText',
+].join('\n');
+
+const WIN_CLIPBOARD_SNAPSHOT_SCRIPT =
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $text = ''; $imgSig = ''; if ([System.Windows.Forms.Clipboard]::ContainsText()) { $text = [System.Windows.Forms.Clipboard]::GetText() }; if ([System.Windows.Forms.Clipboard]::ContainsImage()) { $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($img) { try { $imgSig = ('WIN:' + $img.Width + 'x' + $img.Height + ':' + $img.RawFormat.Guid.ToString()) } finally { $img.Dispose() } } }; [PSCustomObject]@{ text = $text; imageSignature = $imgSig } | ConvertTo-Json -Compress";
 
 function buildMacUtf8Env(baseEnv = process.env) {
   return {
@@ -125,6 +169,83 @@ function parseMacClipboardImageClass(infoOutput) {
   return null;
 }
 
+function isValidMacImageDescriptor(descriptor) {
+  return Boolean(
+    descriptor &&
+    typeof descriptor === 'object' &&
+    VALID_MAC_IMAGE_CLASSES.has(descriptor.appleClass) &&
+    typeof descriptor.size === 'number' &&
+    Number.isFinite(descriptor.size) &&
+    descriptor.size > 0 &&
+    typeof descriptor.signature === 'string' &&
+    descriptor.signature.length > 0
+  );
+}
+
+function parseMacClipboardSnapshotOutput(stdout) {
+  const raw = String(stdout || '');
+  if (!raw) {
+    return { text: '', imageSignature: '', imageDescriptor: null };
+  }
+  const normalized = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  const newlineIdx = normalized.indexOf('\n');
+  const headerLine = newlineIdx === -1 ? normalized : normalized.slice(0, newlineIdx);
+  const text = newlineIdx === -1 ? '' : normalized.slice(newlineIdx + 1);
+  const imageDescriptor = parseMacClipboardImageClass(headerLine);
+  return {
+    text,
+    imageSignature: imageDescriptor ? imageDescriptor.signature : '',
+    imageDescriptor,
+  };
+}
+
+async function pollOsClipboardSnapshot({
+  platform = process.platform,
+  env = process.env,
+  execFile = defaultExecFile,
+} = {}) {
+  try {
+    if (platform === 'darwin') {
+      const { stdout } = await execFileAsync(
+        execFile,
+        'osascript',
+        ['-e', MAC_CLIPBOARD_SNAPSHOT_SCRIPT],
+        {
+          timeout: 1000,
+          maxBuffer: DEFAULT_MAX_BUFFER,
+          encoding: 'utf8',
+          env: buildMacUtf8Env(env),
+        }
+      );
+      return parseMacClipboardSnapshotOutput(stdout);
+    }
+    if (platform === 'win32') {
+      const { stdout } = await execFileAsync(
+        execFile,
+        'powershell',
+        ['-STA', '-NoProfile', '-Command', WIN_CLIPBOARD_SNAPSHOT_SCRIPT],
+        {
+          timeout: 1500,
+          maxBuffer: DEFAULT_MAX_BUFFER,
+          encoding: 'utf8',
+          env,
+        }
+      );
+      const trimmed = String(stdout || '').trim();
+      if (!trimmed) {
+        return { text: '', imageSignature: '', imageDescriptor: null };
+      }
+      const parsed = JSON.parse(trimmed);
+      return {
+        text: typeof parsed?.text === 'string' ? parsed.text : '',
+        imageSignature: typeof parsed?.imageSignature === 'string' ? parsed.imageSignature.trim() : '',
+        imageDescriptor: null,
+      };
+    }
+  } catch (_) {}
+  return { text: '', imageSignature: '', imageDescriptor: null };
+}
+
 async function getOsClipboardImageSignature({
   platform = process.platform,
   env = process.env,
@@ -186,6 +307,7 @@ async function readOsClipboardImage({
   env = process.env,
   execFile = defaultExecFile,
   maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
+  imageDescriptor = null,
 } = {}) {
   if (platform !== 'darwin' && platform !== 'win32') return null;
   let tmpDir = null;
@@ -196,13 +318,16 @@ async function readOsClipboardImage({
     const tmpPng = path.join(tmpDir, 'read.png');
     if (platform === 'darwin') {
       const macEnv = buildMacUtf8Env(env);
-      const { stdout } = await execFileAsync(
-        execFile,
-        'osascript',
-        ['-e', 'clipboard info'],
-        { timeout: 1000, maxBuffer: 64 * 1024, encoding: 'utf8', env: macEnv }
-      );
-      const parsed = parseMacClipboardImageClass(String(stdout || ''));
+      let parsed = isValidMacImageDescriptor(imageDescriptor) ? imageDescriptor : null;
+      if (!parsed) {
+        const { stdout } = await execFileAsync(
+          execFile,
+          'osascript',
+          ['-e', 'clipboard info'],
+          { timeout: 1000, maxBuffer: 64 * 1024, encoding: 'utf8', env: macEnv }
+        );
+        parsed = parseMacClipboardImageClass(String(stdout || ''));
+      }
       if (!parsed || parsed.size > maxBytes * 3) return null;
 
       const script = [
@@ -374,6 +499,8 @@ async function writeOsClipboardImage(
 module.exports = {
   buildMacUtf8Env,
   parseMacClipboardImageClass,
+  parseMacClipboardSnapshotOutput,
+  pollOsClipboardSnapshot,
   readOsClipboard,
   writeOsClipboard,
   getOsClipboardImageSignature,

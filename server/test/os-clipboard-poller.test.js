@@ -403,4 +403,297 @@ describe('OS Clipboard Poller', () => {
     assert.equal(timers.getPendingCount(), 0);
     assert.equal(timers.getClearedIds().length, 1);
   });
+
+  it('uses combined pollOsClipboardSnapshot with adaptive idle backoff up to 5000ms (12 spawns/min steady state)', async () => {
+    const timers = createFakeTimers();
+    const spawnTimes = [];
+
+    const poller = createOsClipboardPoller({
+      pollOsClipboardSnapshot: async () => {
+        spawnTimes.push(timers.getNow());
+        return { text: '', imageSignature: '', imageDescriptor: null };
+      },
+      readOsClipboard: async () => {
+        throw new Error('readOsClipboard should not be called when pollOsClipboardSnapshot is provided');
+      },
+      getOsClipboardImageSignature: async () => {
+        throw new Error('getOsClipboardImageSignature should not be called when pollOsClipboardSnapshot is provided');
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+
+    // Ramp-up ticks: 900 -> +1800 (2700) -> +3000 (5700) -> +5000 (10700)
+    await timers.advanceBy(11000);
+    assert.deepEqual(spawnTimes, [900, 2700, 5700, 10700]);
+    assert.equal(poller.getCurrentPollIntervalMs(), 5000);
+
+    // Measure 60 seconds of steady-state idle ticks at the 5000ms cap
+    const countBeforeSteady = spawnTimes.length;
+    await timers.advanceBy(60000);
+    const steadyStateSpawns = spawnTimes.length - countBeforeSteady;
+    assert.equal(steadyStateSpawns, 12);
+
+    poller.stop();
+    assert.equal(timers.getPendingCount(), 0);
+  });
+
+  it('resets backoff immediately to 900ms on text change and on resetBackoff()', async () => {
+    const timers = createFakeTimers();
+    let currentText = 'initial';
+    let lastSynced = 'initial';
+    const spawnTimes = [];
+    const broadcasts = [];
+
+    const poller = createOsClipboardPoller({
+      pollOsClipboardSnapshot: async () => {
+        spawnTimes.push(timers.getNow());
+        return { text: currentText, imageSignature: '', imageDescriptor: null };
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      getLastSyncedOsClip: () => lastSynced,
+      setLastSyncedOsClip: (t) => { lastSynced = t; },
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    // Reach 5000ms idle cap: ticks at 900, 2700, 5700, 10700
+    await timers.advanceBy(10700);
+    assert.equal(poller.getCurrentPollIntervalMs(), 5000);
+
+    // Next tick is scheduled for 15700. Trigger resetBackoff() at t=11000 (300ms later).
+    await timers.advanceBy(300);
+    poller.resetBackoff();
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+
+    // Should poll 900ms after resetBackoff() (at t=11900), NOT wait until 15700
+    currentText = 'rapid-copy-1';
+    await timers.advanceBy(900);
+    assert.equal(spawnTimes[spawnTimes.length - 1], 11900);
+    assert.equal(broadcasts.length, 1);
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+
+    // Subsequent consecutive copy syncs within 900ms (t=12800)
+    currentText = 'rapid-copy-2';
+    await timers.advanceBy(900);
+    assert.equal(spawnTimes[spawnTimes.length - 1], 12800);
+    assert.equal(broadcasts.length, 2);
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+
+    poller.stop();
+  });
+
+  it('keeps 900ms interval when resetBackoff() is called while a poll is in flight', async () => {
+    const timers = createFakeTimers();
+    const readDeferred = createDeferred();
+
+    const poller = createOsClipboardPoller({
+      pollOsClipboardSnapshot: () => readDeferred.promise,
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    await timers.advanceBy(900);
+
+    // Remote client activity arrives while unchanged poll is in flight
+    poller.resetBackoff();
+    readDeferred.resolve({ text: '', imageSignature: '', imageDescriptor: null });
+    await timers.flushMicrotasks();
+
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+    poller.stop();
+  });
+
+  it('allows disabling adaptive backoff via adaptiveBackoff: false', async () => {
+    const timers = createFakeTimers();
+    const spawnTimes = [];
+
+    const poller = createOsClipboardPoller({
+      pollOsClipboardSnapshot: async () => {
+        spawnTimes.push(timers.getNow());
+        return { text: '', imageSignature: '', imageDescriptor: null };
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      adaptiveBackoff: false,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    await timers.advanceBy(3600);
+    assert.deepEqual(spawnTimes, [900, 1800, 2700, 3600]);
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+    poller.stop();
+  });
+
+  it('forwards macOS imageDescriptor from snapshot probe into readOsClipboardImage and resets backoff on image sync', async () => {
+    const timers = createFakeTimers();
+    const descriptor = {
+      appleClass: 'PNGf',
+      ext: 'png',
+      mimeType: 'image/png',
+      size: 14230,
+      signature: 'PNGf:14230',
+    };
+    const readArgs = [];
+    const broadcasts = [];
+    let hasImage = false;
+
+    const poller = createOsClipboardPoller({
+      pollOsClipboardSnapshot: async () => (
+        hasImage
+          ? { text: '', imageSignature: descriptor.signature, imageDescriptor: descriptor }
+          : { text: '', imageSignature: '', imageDescriptor: null }
+      ),
+      readOsClipboardImage: async (opts) => {
+        readArgs.push(opts);
+        return {
+          buffer: Buffer.from([1, 2, 3]),
+          mimeType: 'image/png',
+          ext: 'png',
+          size: 3,
+          sha256: 'hash-mac-png',
+          signature: descriptor.signature,
+        };
+      },
+      clipboardImageStore: {
+        saveImage: async () => ({
+          id: 'clipimg_1',
+          imageId: 'clipimg_1',
+          imageUrl: '/api/clipboard/image/clipimg_1',
+          mimeType: 'image/png',
+          size: 3,
+          filename: 'clipboard.png',
+          sha256: 'hash-mac-png',
+          timestamp: 1000,
+        }),
+        pruneToItems: async () => {},
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true }, clipboardHistory: [] }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    // Back off to 1800ms on first idle tick
+    await timers.advanceBy(900);
+    assert.equal(poller.getCurrentPollIntervalMs(), 1800);
+
+    // New macOS image appears on next tick
+    hasImage = true;
+    await timers.advanceBy(1800);
+    assert.equal(readArgs.length, 1);
+    assert.deepEqual(readArgs[0], { imageDescriptor: descriptor });
+    assert.equal(broadcasts.length, 1);
+    assert.equal(poller.getCurrentPollIntervalMs(), 900);
+
+    // Next idle tick sees same PNGf signature and does not re-read image
+    await timers.advanceBy(900);
+    assert.equal(readArgs.length, 1);
+    poller.stop();
+  });
+
+  it('retains Windows WIN: probe signature instead of overwriting with SHA: hash so next idle tick performs 0 redundant image reads', async () => {
+    const timers = createFakeTimers();
+    const winSig = 'WIN:1920x1080:b96b3caa-0728-11d3-9d7b-0000f81ef32e';
+    let imageReads = 0;
+    const broadcasts = [];
+
+    const poller = createOsClipboardPoller({
+      pollOsClipboardSnapshot: async () => ({
+        text: '',
+        imageSignature: winSig,
+        imageDescriptor: null,
+      }),
+      readOsClipboardImage: async () => {
+        imageReads++;
+        return {
+          buffer: Buffer.from([1, 2, 3, 4]),
+          mimeType: 'image/png',
+          ext: 'png',
+          size: 4,
+          sha256: 'win-image-sha256',
+          signature: 'SHA:win-image-sha256',
+        };
+      },
+      clipboardImageStore: {
+        saveImage: async () => ({
+          id: 'clipimg_win_1',
+          imageId: 'clipimg_win_1',
+          imageUrl: '/api/clipboard/image/clipimg_win_1',
+          mimeType: 'image/png',
+          size: 4,
+          filename: 'clipboard.png',
+          sha256: 'win-image-sha256',
+          timestamp: 2000,
+        }),
+        pruneToItems: async () => {},
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true }, clipboardHistory: [] }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    // Tick 1: detects new Windows image and reads it once
+    await timers.advanceBy(900);
+    assert.equal(imageReads, 1);
+    assert.equal(broadcasts.length, 1);
+
+    // Tick 2, 3, 4: same WIN: signature -> 0 redundant readOsClipboardImage() calls
+    await timers.advanceBy(10000);
+    assert.equal(imageReads, 1);
+    assert.equal(broadcasts.length, 1);
+
+    poller.stop();
+  });
 });
