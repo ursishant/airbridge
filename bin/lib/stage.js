@@ -8,6 +8,7 @@ const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
 const { isLoopbackHost } = require('./serverControl');
+const { readJsonResponse } = require('./httpJson');
 
 const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
 
@@ -98,23 +99,7 @@ async function stageLocalPaths(options) {
     body: JSON.stringify(body),
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Local staging failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  return payload;
+  return readJsonResponse(response, 'Local staging failed with HTTP');
 }
 
 module.exports = {

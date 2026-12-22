@@ -4,6 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const zlib = require('node:zlib');
+const {
+  writeChunkWithBackpressure,
+  openOutputFileStream,
+  closeOutputFileStream,
+  cleanupOutputFileStream,
+} = require('./fileStream');
 
 const SIG_LOCAL_FILE_HEADER = 0x04034b50;
 const SIG_DATA_DESCRIPTOR = 0x08074b50;
@@ -244,88 +250,6 @@ function parseZip64ExtraField(extraBuf, rawUncompSize, rawCompSize) {
   }
 
   return { hasZip64, uncompressedSize, compressedSize };
-}
-
-async function writeChunkWithBackpressure(stream, chunk) {
-  if (!chunk || chunk.length === 0) return;
-  if (stream.write(chunk)) return;
-  await new Promise((resolve, reject) => {
-    const onDrain = () => {
-      cleanup();
-      resolve();
-    };
-    const onError = (err) => {
-      cleanup();
-      reject(err);
-    };
-    const cleanup = () => {
-      stream.off('drain', onDrain);
-      stream.off('error', onError);
-    };
-    stream.once('drain', onDrain);
-    stream.once('error', onError);
-  });
-}
-
-async function openOutputFileStream(destPath, overwrite) {
-  let createdFile = false;
-  const fileStream = fs.createWriteStream(destPath, {
-    flags: overwrite ? 'w' : 'wx',
-  });
-
-  try {
-    await new Promise((resolve, reject) => {
-      const onOpen = () => {
-        createdFile = true;
-        cleanup();
-        resolve();
-      };
-      const onError = (err) => {
-        cleanup();
-        reject(err);
-      };
-      const cleanup = () => {
-        fileStream.off('open', onOpen);
-        fileStream.off('error', onError);
-      };
-      fileStream.once('open', onOpen);
-      fileStream.once('error', onError);
-    });
-  } catch (err) {
-    if (!fileStream.destroyed) {
-      fileStream.destroy();
-    }
-    if (err && err.code === 'EEXIST') {
-      const existsErr = new Error(
-        `Destination file already exists: ${destPath}. Pass --overwrite to replace it.`,
-      );
-      existsErr.code = 'EEXIST';
-      throw existsErr;
-    }
-    throw err;
-  }
-
-  return { fileStream, createdFile };
-}
-
-async function closeOutputFileStream(fileStream) {
-  await new Promise((resolve, reject) => {
-    const onError = (err) => {
-      cleanup();
-      reject(err);
-    };
-    const onFinish = () => {
-      cleanup();
-      resolve();
-    };
-    const cleanup = () => {
-      fileStream.off('error', onError);
-      fileStream.off('finish', onFinish);
-    };
-    fileStream.once('error', onError);
-    fileStream.once('finish', onFinish);
-    fileStream.end();
-  });
 }
 
 async function readAndVerifyDataDescriptor(
@@ -904,16 +828,10 @@ async function extractZipStream(options) {
 
         await closeOutputFileStream(fileStream);
       } catch (entryErr) {
-        if (!fileStream.destroyed) {
-          fileStream.destroy();
-        }
-        if (createdFile && !overwrite) {
-          try {
-            await fs.promises.unlink(destPath);
-          } catch {
-            // Ignore cleanup failures
-          }
-        }
+        await cleanupOutputFileStream(fileStream, destPath, {
+          createdFile,
+          overwrite,
+        });
         throw entryErr;
       }
 

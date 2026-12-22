@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readJsonResponse } = require('./httpJson');
 
 async function walkDirectory(dirPath, prefixPosix, items, skippedHidden) {
   const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
@@ -120,23 +121,7 @@ async function uploadItems(options) {
     body: form,
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Upload failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  return payload;
+  return readJsonResponse(response, 'Upload failed with HTTP');
 }
 
 module.exports = {

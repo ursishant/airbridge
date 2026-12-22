@@ -1,6 +1,7 @@
 'use strict';
 
 const os = require('node:os');
+const { readJsonResponse } = require('./httpJson');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
@@ -53,23 +54,7 @@ async function pushClipboardText(options) {
     }),
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Clipboard sync failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  return payload;
+  return readJsonResponse(response, 'Clipboard sync failed with HTTP');
 }
 
 async function fetchClipboardHistory(options) {
@@ -87,21 +72,10 @@ async function fetchClipboardHistory(options) {
     headers,
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Clipboard fetch failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
+  const payload = await readJsonResponse(
+    response,
+    'Clipboard fetch failed with HTTP',
+  );
 
   const items = Array.isArray(payload && payload.items) ? payload.items : [];
   const latest =
