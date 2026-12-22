@@ -17,14 +17,14 @@ body {
 }
 
 .panel {
-  padding: 16px;
+  padding: 14px;
 }
 
 .brand-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding-bottom: 14px;
+  padding-bottom: 12px;
   border-bottom: 1px solid #2b302e;
 }
 
@@ -52,8 +52,8 @@ body {
 }
 
 .status-card {
-  margin: 14px 0 12px;
-  padding: 12px 14px;
+  margin: 12px 0 10px;
+  padding: 11px 13px;
   border: 1px solid #303935;
   border-radius: 12px;
   background: #1b1c1f;
@@ -105,33 +105,78 @@ body {
   font-size: 10.5px;
 }
 
+.segmented-tabs {
+  margin-bottom: 10px;
+  padding: 2px;
+  border: 1px solid #303935;
+  border-radius: 10px;
+  background: #0d0f0e;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+}
+
+.tab-btn {
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #9ba89f;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.tab-btn:hover:not(.is-active) {
+  color: #e4e1e6;
+}
+
+.tab-btn.is-active {
+  background: #1b1c1f;
+  color: #4edea3;
+  border-color: rgba(78, 222, 163, 0.28);
+}
+
+.tab-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 1px;
+}
+
 .quick-send-card {
-  margin-bottom: 12px;
-  padding: 13px 14px;
+  margin-bottom: 10px;
+  padding: 12px 13px;
   border: 1px solid #303935;
   border-radius: 12px;
   background: #1b1c1f;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
+}
+
+.quick-send-card[hidden],
+.inbox-card[hidden] {
+  display: none;
 }
 
 .tab-share-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .primary-btn {
   width: 100%;
-  min-height: 36px;
-  padding: 8px 12px;
+  min-height: 34px;
+  padding: 7px 12px;
   border: 0;
   border-radius: 9px;
   background: #10b981;
   color: #032c1d;
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 650;
   display: inline-flex;
   align-items: center;
@@ -177,13 +222,13 @@ body {
 }
 
 .composer-box {
-  padding: 9px 10px 8px;
+  padding: 8px 10px 7px;
   border: 1px solid #313b36;
   border-radius: 9px;
   background: #101013;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   transition: border-color 140ms ease;
 }
 
@@ -193,14 +238,14 @@ body {
 
 .composer-input {
   width: 100%;
-  min-height: 40px;
+  min-height: 38px;
   margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
   color: #e4e1e6;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.45;
   resize: none;
   outline: none;
@@ -216,15 +261,15 @@ body {
 }
 
 .send-btn {
-  min-width: 56px;
-  min-height: 27px;
-  padding: 4px 12px;
+  min-width: 54px;
+  min-height: 26px;
+  padding: 4px 11px;
   border: 1px solid #3c4a42;
   border-radius: 7px;
   background: #27282b;
   color: #e4e1e6;
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
   transition: background 140ms ease, border-color 140ms ease, transform 100ms ease, opacity 140ms ease;
@@ -247,6 +292,102 @@ body {
 .send-btn:disabled {
   opacity: 0.55;
   cursor: wait;
+}
+
+.dropzone {
+  padding: 9px 10px;
+  border: 1px dashed #3c4a42;
+  border-radius: 9px;
+  background: #141616;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.dropzone:hover,
+.dropzone:focus-visible {
+  border-color: #10b981;
+  outline: none;
+}
+
+.dropzone.is-dragover {
+  border-color: #4edea3;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.dropzone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dropzone-copy {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.dropzone-icon {
+  width: 17px;
+  height: 17px;
+  color: #4edea3;
+  flex: none;
+}
+
+.dropzone-text {
+  color: #a8b5ac;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dropzone-btn {
+  padding: 4px 9px;
+  border: 1px solid #3c4a42;
+  border-radius: 6px;
+  background: #1b1c1f;
+  color: #e4e1e6;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.dropzone-btn:hover:not(:disabled) {
+  border-color: #4edea3;
+  color: #4edea3;
+}
+
+.dropzone-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.upload-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #272b29;
+  overflow: hidden;
+}
+
+.upload-progress[hidden] {
+  display: none;
+}
+
+.upload-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 120ms ease;
 }
 
 .quick-send-status {
@@ -284,12 +425,277 @@ body {
   display: none;
 }
 
+/* Inbox panel */
+.inbox-card {
+  margin-bottom: 10px;
+  border: 1px solid #303935;
+  border-radius: 12px;
+  background: #1b1c1f;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-header {
+  padding: 8px 12px;
+  background: #161818;
+  border-bottom: 1px solid #2b332f;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inbox-header-title {
+  color: #a8b5ac;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inbox-upload-btn {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #4edea3;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.inbox-upload-btn:hover {
+  color: #6ffbbe;
+}
+
+.inbox-upload-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.inbox-list {
+  max-height: 230px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #3c4a42 transparent;
+}
+
+.inbox-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.inbox-list::-webkit-scrollbar-thumb {
+  background: #3c4a42;
+  border-radius: 999px;
+}
+
+.inbox-empty {
+  padding: 22px 14px;
+  text-align: center;
+  color: #9ba89f;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.inbox-item {
+  padding: 10px 12px;
+  border-bottom: 1px solid #2a312e;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  transition: background 120ms ease;
+}
+
+.inbox-item:last-child {
+  border-bottom: 0;
+}
+
+.inbox-item:hover {
+  background: rgba(40, 43, 41, 0.45);
+}
+
+.inbox-item-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.inbox-item-image-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inbox-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid #343f3a;
+  background: #101013;
+  flex: none;
+}
+
+.inbox-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  color: #9ba89f;
+  font-size: 10.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-type-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: #9ba89f;
+}
+
+.inbox-type-icon.is-link {
+  color: #4edea3;
+}
+
+.inbox-url-preview {
+  display: block;
+  margin: 0;
+  padding: 5px 7px;
+  border: 1px solid #303935;
+  border-radius: 6px;
+  background: #101013;
+  color: #e4e1e6;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.35;
+  word-break: break-all;
+  text-decoration: none;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.inbox-url-preview:hover {
+  border-color: #4edea3;
+}
+
+.inbox-text-preview {
+  margin: 0;
+  color: #e4e1e6;
+  font-size: 11.5px;
+  line-height: 1.4;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.inbox-image-caption {
+  margin: 0;
+  color: #e4e1e6;
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding-top: 14px;
+}
+
+.inbox-item.is-image .inbox-actions,
+.inbox-item.is-note .inbox-actions {
+  padding-top: 4px;
+}
+
+.inbox-btn {
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid #3c4a42;
+  border-radius: 6px;
+  background: #131515;
+  color: #e4e1e6;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 550;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.inbox-btn:hover {
+  border-color: #62dcad;
+  color: #62dcad;
+}
+
+.inbox-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 1px;
+}
+
+.inbox-btn.is-primary {
+  border-color: #10b981;
+  background: #10b981;
+  color: #032c1d;
+  font-weight: 650;
+}
+
+.inbox-btn.is-primary:hover {
+  background: #34d399;
+  border-color: #34d399;
+  color: #032c1d;
+}
+
+.inbox-btn.is-copied {
+  border-color: rgba(98, 220, 173, 0.45);
+  background: rgba(16, 185, 129, 0.16);
+  color: #62dcad;
+}
+
+.inbox-status {
+  padding: 6px 12px;
+  border-top: 1px solid #2b332f;
+  background: #161818;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: #4edea3;
+}
+
+.inbox-status[hidden] {
+  display: none;
+}
+
+.inbox-status.is-error {
+  color: #ffb4ab;
+}
+
 .switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 11px 13px;
   border: 1px solid #303935;
   border-radius: 12px;
   background: #1b1c1f;
@@ -378,18 +784,18 @@ body {
 }
 
 .panel-footer {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 10px;
+  padding-top: 9px;
   border-top: 1px solid #2b302e;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .secondary {
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   border: 0;
   border-radius: 9px;
   color: #4edea3;

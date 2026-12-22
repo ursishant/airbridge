@@ -20,7 +20,23 @@
   },
   "permissions": ["clipboardRead", "clipboardWrite", "nativeMessaging", "contextMenus", "activeTab"],
   "host_permissions": ["http://localhost/*"],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+A",
+        "mac": "Alt+Shift+A"
+      },
+      "description": "Open AirBridge popup"
+    },
+    "send-current-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      },
+      "description": "Send active tab URL to AirBridge"
+    }
+  },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' http://localhost:5050 ws://localhost:5050 data: blob:; base-uri 'none'"
+    "extension_pages": "script-src 'self'; object-src 'none'; img-src 'self' http://localhost:5050 data: blob:; connect-src 'self' http://localhost:5050 ws://localhost:5050 data: blob:; base-uri 'none'"
   }
 }

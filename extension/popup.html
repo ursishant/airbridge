@@ -25,7 +25,37 @@
         <div id="status-detail" class="status-detail">Connecting to this computer</div>
       </section>
 
-      <section class="quick-send-card" aria-label="Quick send">
+      <div class="segmented-tabs" role="tablist" aria-label="AirBridge hub views">
+        <button
+          id="tab-send"
+          class="tab-btn is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-send"
+          data-tab="send"
+        >
+          Send
+        </button>
+        <button
+          id="tab-inbox"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-inbox"
+          data-tab="inbox"
+        >
+          Inbox
+        </button>
+      </div>
+
+      <section
+        id="panel-send"
+        class="quick-send-card"
+        role="tabpanel"
+        aria-labelledby="tab-send"
+      >
         <div class="tab-share-group">
           <button id="send-tab-btn" class="primary-btn" type="button" disabled>
             <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -54,12 +84,56 @@
             id="quick-send-input"
             class="composer-input"
             rows="2"
-            placeholder="Type a link or note to share..."
-            aria-label="Link or note to share"
+            placeholder="Type a link, note, or paste an image..."
+            aria-label="Link, note, or pasted image to share"
           ></textarea>
           <div class="composer-actions">
             <button id="send-note-btn" class="send-btn" type="button">Send</button>
           </div>
+        </div>
+
+        <div
+          id="file-dropzone"
+          class="dropzone"
+          tabindex="0"
+          aria-label="Drop files or paste an image to send"
+        >
+          <div class="dropzone-row">
+            <div class="dropzone-copy">
+              <svg class="dropzone-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M6.5 14.5h7.25a3.25 3.25 0 0 0 .56-6.45A4.75 4.75 0 0 0 5.1 6.72 3.5 3.5 0 0 0 6.5 14.5Z"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M10 12.25V8.25m0 0-1.75 1.75M10 8.25l1.75 1.75"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="dropzone-text">Drop files or paste image</span>
+            </div>
+            <button id="choose-files-btn" class="dropzone-btn" type="button">
+              Choose files
+            </button>
+          </div>
+          <div
+            id="upload-progress"
+            class="upload-progress"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            hidden
+          >
+            <div id="upload-progress-bar" class="upload-progress-bar"></div>
+          </div>
+          <input id="file-upload-input" type="file" multiple hidden />
         </div>
 
         <div id="quick-send-status" class="quick-send-status" role="status" aria-live="polite" hidden>
@@ -69,6 +143,32 @@
           </svg>
           <span id="quick-send-status-text"></span>
         </div>
+      </section>
+
+      <section
+        id="panel-inbox"
+        class="inbox-card"
+        role="tabpanel"
+        aria-labelledby="tab-inbox"
+        hidden
+      >
+        <div class="inbox-header">
+          <span class="inbox-header-title">Recent clipboard</span>
+          <button id="inbox-quick-upload-btn" class="inbox-upload-btn" type="button">
+            <svg class="inbox-upload-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 10.5V3.5m0 0L5.5 6M8 3.5 10.5 6M3 12.5h10"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>Quick upload</span>
+          </button>
+        </div>
+        <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
+        <div id="inbox-status" class="inbox-status" role="status" aria-live="polite" hidden></div>
       </section>
 
       <div class="switch-row">
