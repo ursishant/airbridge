@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { CollapsiblePresence } from './CollapsiblePresence';
 import {
   AlertCircle,
   AlertTriangle,
@@ -331,16 +331,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
         </div>
 
         {/* Tray Body */}
-        <AnimatePresence initial={false}>
-          {!isCollapsed && (
-            <motion.div
-              id="transfer-tray-list"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
-              className="overflow-hidden"
-            >
+        <CollapsiblePresence id="transfer-tray-list" isOpen={!isCollapsed} durationMs={160} easing="ease-out">
               <ul
                 className="max-h-[60vh] md:max-h-[30rem] overflow-y-auto divide-y"
                 style={{ borderColor: 'var(--border)' }}
@@ -745,15 +736,12 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                       )}
 
                       {/* Expandable per-file drawer for multi-file upload jobs */}
-                      <AnimatePresence initial={false}>
-                        {hasPerFileDrawer && isJobExpanded && job.files && (
-                          <motion.div
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: 'auto', opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            transition={{ duration: 0.16, ease: 'easeOut' }}
-                            className="overflow-hidden"
-                          >
+                      <CollapsiblePresence
+                        isOpen={Boolean(hasPerFileDrawer && isJobExpanded && job.files)}
+                        durationMs={160}
+                        easing="ease-out"
+                      >
+                        {job.files && (
                             <div
                               id={drawerId}
                               role="region"
@@ -960,16 +948,13 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 })}
                               </ul>
                             </div>
-                          </motion.div>
                         )}
-                      </AnimatePresence>
+                      </CollapsiblePresence>
                     </li>
                   );
                 })}
               </ul>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        </CollapsiblePresence>
       </div>
     </aside>
   );

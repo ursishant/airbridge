@@ -1,5 +1,11 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { motion, useMotionValue, animate, useReducedMotion } from 'framer-motion';
+import { usePrefersReducedMotion } from '../hooks/useAnimatedPresence';
+import {
+  computeIndicatorGeometry,
+  DEFAULT_EASE_OUT,
+  type IndicatorRect,
+  type SlidingIndicatorVariant,
+} from '../utils/motion';
 
 interface SlidingIndicatorProps {
   activeKey: string | number;
@@ -7,81 +13,118 @@ interface SlidingIndicatorProps {
   style?: React.CSSProperties;
   /** Selector matching the active sibling element inside the positioned parent container. */
   activeSelector?: string;
-  stiffness?: number;
-  damping?: number;
+  /** Visual geometry mode: full-height pill (default) or 2px bottom underline. */
+  variant?: SlidingIndicatorVariant;
+  /** Underline height in pixels when `variant="underline"` (default: 2). */
+  underlineHeight?: number;
+  /** Animation duration in milliseconds (default: 220). */
+  durationMs?: number;
+  /** CSS easing curve for Web Animations API transitions. */
+  easing?: string;
   /** Optional key that forces an immediate re-measure/re-snap (for example, language or layout changes). */
   measureKey?: string | number | boolean;
 }
 
+function applyIndicatorGeometry(el: HTMLDivElement, rect: IndicatorRect): void {
+  el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
+  el.style.width = `${rect.width}px`;
+  el.style.height = `${rect.height}px`;
+  el.dataset.ready = 'true';
+}
+
 /**
- * Container-local sliding active pill driven by offset coordinates rather than
- * Framer Motion `layoutId`, keeping animations immune to page scroll clamping
- * (inside `position: fixed` headers/navs) and vertical sibling layout shifts.
+ * Container-local sliding active pill or underline driven by offset coordinates
+ * and the Web Animations API (`element.animate`), keeping animations immune to
+ * page scroll clamping (inside `position: fixed` headers/navs) and vertical
+ * sibling layout shifts without depending on Framer Motion.
  */
 export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
   activeKey,
   className = '',
   style,
   activeSelector = '[data-sliding-active="true"]',
-  stiffness = 520,
-  damping = 38,
+  variant = 'pill',
+  underlineHeight = 2,
+  durationMs = 220,
+  easing = DEFAULT_EASE_OUT,
   measureKey,
 }) => {
   const indicatorRef = useRef<HTMLDivElement>(null);
-  const hasSnappedRef = useRef(false);
+  const currentRectRef = useRef<IndicatorRect | null>(null);
   const prevKeyRef = useRef<string | number>(activeKey);
-  const shouldReduceMotion = useReducedMotion();
-
-  const x = useMotionValue(0);
-  const y = useMotionValue(0);
-  const width = useMotionValue(0);
-  const height = useMotionValue(0);
-  const opacity = useMotionValue(0);
+  const activeAnimationRef = useRef<Animation | null>(null);
+  const shouldReduceMotion = usePrefersReducedMotion();
 
   useLayoutEffect(() => {
     const el = indicatorRef.current;
     const parent = el?.parentElement;
     if (!el || !parent) return;
 
-    const activeStops: Array<{ stop: () => void }> = [];
-
-    const stopAnimations = () => {
-      while (activeStops.length > 0) {
-        activeStops.pop()?.stop();
+    const stopAnimation = () => {
+      if (activeAnimationRef.current) {
+        activeAnimationRef.current.cancel();
+        activeAnimationRef.current = null;
       }
     };
 
-    const measureAndApply = (allowSpring: boolean) => {
+    const measureAndApply = (allowAnimate: boolean) => {
       const target = parent.querySelector<HTMLElement>(activeSelector);
       if (!target || target.offsetWidth === 0 || target.offsetHeight === 0) {
         return;
       }
 
-      const nextX = target.offsetLeft;
-      const nextY = target.offsetTop;
-      const nextW = target.offsetWidth;
-      const nextH = target.offsetHeight;
+      const next = computeIndicatorGeometry(target, variant, underlineHeight);
+      const prev = currentRectRef.current;
 
-      stopAnimations();
+      stopAnimation();
+      applyIndicatorGeometry(el, next);
+      currentRectRef.current = next;
 
-      if (!allowSpring || !hasSnappedRef.current || shouldReduceMotion) {
-        x.jump(nextX);
-        y.jump(nextY);
-        width.jump(nextW);
-        height.jump(nextH);
-        opacity.jump(1);
-        hasSnappedRef.current = true;
+      if (
+        !allowAnimate ||
+        !prev ||
+        shouldReduceMotion ||
+        durationMs <= 0 ||
+        typeof el.animate !== 'function'
+      ) {
         return;
       }
 
-      const spring = { type: 'spring' as const, stiffness, damping };
-      opacity.jump(1);
-      activeStops.push(
-        animate(x, nextX, spring),
-        animate(y, nextY, spring),
-        animate(width, nextW, spring),
-        animate(height, nextH, spring)
+      if (
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.width === next.width &&
+        prev.height === next.height
+      ) {
+        return;
+      }
+
+      const anim = el.animate(
+        [
+          {
+            transform: `translate3d(${prev.x}px, ${prev.y}px, 0)`,
+            width: `${prev.width}px`,
+            height: `${prev.height}px`,
+          },
+          {
+            transform: `translate3d(${next.x}px, ${next.y}px, 0)`,
+            width: `${next.width}px`,
+            height: `${next.height}px`,
+          },
+        ],
+        {
+          duration: durationMs,
+          easing,
+          fill: 'none',
+        }
       );
+
+      activeAnimationRef.current = anim;
+      anim.onfinish = () => {
+        if (activeAnimationRef.current === anim) {
+          activeAnimationRef.current = null;
+        }
+      };
     };
 
     const keyChanged = prevKeyRef.current !== activeKey;
@@ -90,7 +133,7 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
 
     if (typeof ResizeObserver === 'undefined') {
       return () => {
-        stopAnimations();
+        stopAnimation();
       };
     }
 
@@ -110,9 +153,9 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
       const ty = target?.offsetTop ?? 0;
       const tw = target?.offsetWidth ?? 0;
       const th = target?.offsetHeight ?? 0;
-      // Ignore ResizeObserver's initial fire (and no-op notifications) so running springs are not canceled.
+      // Ignore ResizeObserver's initial fire (and no-op notifications) so running animations are not canceled.
       if (
-        hasSnappedRef.current &&
+        currentRectRef.current &&
         pw === lastParentW &&
         ph === lastParentH &&
         tx === lastTargetX &&
@@ -135,23 +178,25 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
 
     return () => {
       observer.disconnect();
-      stopAnimations();
+      stopAnimation();
     };
-  }, [activeKey, activeSelector, damping, height, measureKey, opacity, shouldReduceMotion, stiffness, width, x, y]);
+  }, [
+    activeKey,
+    activeSelector,
+    durationMs,
+    easing,
+    measureKey,
+    shouldReduceMotion,
+    underlineHeight,
+    variant,
+  ]);
 
   return (
-    <motion.div
+    <div
       ref={indicatorRef}
       aria-hidden="true"
-      className={`absolute top-0 left-0 pointer-events-none z-0 ${className}`}
-      style={{
-        ...style,
-        x,
-        y,
-        width,
-        height,
-        opacity,
-      }}
+      className={`ab-sliding-indicator absolute top-0 left-0 pointer-events-none z-0 ${className}`}
+      style={style}
     />
   );
 };

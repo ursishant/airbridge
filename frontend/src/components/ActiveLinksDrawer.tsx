@@ -113,8 +113,8 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
       panelInitial={{ x: '100%' }}
       panelAnimate={{ x: 0 }}
       panelExit={{ x: '100%' }}
-      panelTransition={{ type: 'spring', stiffness: 420, damping: 38 }}
-      backdropTransition={{ duration: 0.18 }}
+      panelTransition={{ durationMs: 240 }}
+      backdropTransition={{ durationMs: 180 }}
     >
       {/* Slide-over Drawer Panel */}
       <div

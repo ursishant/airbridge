@@ -47,8 +47,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       panelInitial={{ opacity: 0, scale: 0.94, y: 12 }}
       panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
       panelExit={{ opacity: 0, scale: 0.94, y: 12 }}
-      panelTransition={{ type: 'spring', stiffness: 420, damping: 30 }}
-      backdropTransition={{ duration: 0.2 }}
+      panelTransition={{ durationMs: 220 }}
+      backdropTransition={{ durationMs: 200 }}
     >
       {/* Top Close Button */}
       <button

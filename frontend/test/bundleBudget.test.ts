@@ -65,4 +65,60 @@ describe('frontend production bundle budget', () => {
       `vendor-qr should not be in root index.html modulepreload links: ${preloadMatches.join(', ')}`
     );
   });
+
+  it('excludes vendor-motion and framer-motion from the static import graph of RoomDashboardApp and ShareDownloadPage', () => {
+    assert.ok(
+      fs.existsSync(INDEX_HTML_PATH),
+      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`
+    );
+
+    const assets = fs.readdirSync(ASSETS_DIR);
+    const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+    const entryMatch = html.match(/<script\s+type="module"[^>]+src="\/assets\/(index-[^"]+\.js)"/);
+    assert.ok(entryMatch, 'Expected built index.html to reference /assets/index-*.js');
+
+    const dashboardChunk = assets.find((file) => /^RoomDashboardApp-.*\.js$/.test(file));
+    assert.ok(dashboardChunk, `Expected RoomDashboardApp-*.js chunk in ${ASSETS_DIR}`);
+
+    const shareDownloadChunk = assets.find((file) => /^ShareDownloadPage-.*\.js$/.test(file));
+    assert.ok(shareDownloadChunk, `Expected ShareDownloadPage-*.js chunk in ${ASSETS_DIR}`);
+
+    const collectStaticImportGraph = (startFiles: string[]): string[] => {
+      const visited = new Set<string>();
+      const queue = [...startFiles];
+      while (queue.length > 0) {
+        const file = queue.shift()!;
+        if (visited.has(file)) continue;
+        visited.add(file);
+        const fullPath = path.join(ASSETS_DIR, file);
+        if (!fs.existsSync(fullPath)) continue;
+        const code = fs.readFileSync(fullPath, 'utf8');
+        for (const match of code.matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)) {
+          const dep = match[1];
+          if (!visited.has(dep)) queue.push(dep);
+        }
+      }
+      return [...visited].sort();
+    };
+
+    const dashboardGraph = collectStaticImportGraph([entryMatch[1], dashboardChunk]);
+    assert.ok(
+      !dashboardGraph.some((file) => /^vendor-motion-.*\.js$/.test(file)),
+      `vendor-motion re-entered the static import graph of RoomDashboardApp: ${dashboardGraph.join(', ')}`
+    );
+
+    for (const file of dashboardGraph) {
+      const code = fs.readFileSync(path.join(ASSETS_DIR, file), 'utf8');
+      assert.ok(
+        !code.includes('framer-motion'),
+        `Chunk ${file} in RoomDashboardApp static import graph references framer-motion`
+      );
+    }
+
+    const shareGraph = collectStaticImportGraph([entryMatch[1], shareDownloadChunk]);
+    assert.ok(
+      !shareGraph.some((file) => /^vendor-motion-.*\.js$/.test(file)),
+      `vendor-motion entered the static import graph of ShareDownloadPage: ${shareGraph.join(', ')}`
+    );
+  });
 });

@@ -130,7 +130,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       panelInitial={{ opacity: 0, scale: 0.95, y: 10 }}
       panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
       panelExit={{ opacity: 0, scale: 0.96, y: 8 }}
-      backdropTransition={{ duration: 0.2 }}
+      backdropTransition={{ durationMs: 200 }}
     >
             {isWaitingApproval ? (
               /* State 2: Waiting for Host Approval */

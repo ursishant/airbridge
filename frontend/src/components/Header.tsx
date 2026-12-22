@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useId, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { CollapsiblePresence } from './CollapsiblePresence';
 import {
   Check,
   Command,
@@ -168,6 +169,10 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
+  const backdropPresence = useAnimatedPresence(isExpanded, {
+    exitDurationMs: 160,
+    animateOnMount: true,
+  });
   const { t, dir, locale } = useTranslation();
   const activeLocaleMeta = getLocaleMetadata(locale);
   const idPrefix = useId();
@@ -382,28 +387,34 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-      <AnimatePresence>
-        {isExpanded && (
-          <motion.div
-            key="island-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={() => {
-              setIsExpanded(false);
-              setIsEditingName(false);
-            }}
-            className="fixed inset-0 z-30 bg-black/20 backdrop-blur-[3px]"
-          />
-        )}
-      </AnimatePresence>
+      {backdropPresence.shouldRender && (
+        <div
+          onTransitionEnd={backdropPresence.onTransitionEnd}
+          onClick={() => {
+            setIsExpanded(false);
+            setIsEditingName(false);
+          }}
+          className={`fixed inset-0 z-30 bg-black/20 backdrop-blur-[3px]${
+            backdropPresence.phase === 'exiting' ? ' pointer-events-none' : ''
+          }`}
+          style={{
+            opacity: backdropPresence.isVisible ? 1 : 0,
+            transition: backdropPresence.reducedMotion ? 'none' : 'opacity 160ms ease',
+          }}
+        />
+      )}
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
       <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
-        <motion.div
-          initial={false}
-          animate={{
+        <div
+          className={`relative pointer-events-auto overflow-hidden select-none border transition-[border-radius,box-shadow] duration-200 ease-out ${islandText} ${
+            isExpanded
+              ? 'w-full max-w-[680px]'
+              : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
+          }`}
+          style={{
+            background: isDark ? 'rgba(22, 22, 27, 0.97)' : 'rgba(255, 255, 255, 0.97)',
+            borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.1)',
             borderRadius: isExpanded ? 26 : 21,
             boxShadow: isExpanded
               ? isDark
@@ -412,16 +423,6 @@ export const Header: React.FC<HeaderProps> = ({
               : isDark
               ? '0 10px 28px -8px rgba(0, 0, 0, 0.4)'
               : '0 10px 28px -8px rgba(15, 23, 42, 0.12)',
-          }}
-          transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.8 }}
-          className={`relative pointer-events-auto overflow-hidden select-none border ${islandText} ${
-            isExpanded
-              ? 'w-full max-w-[680px]'
-              : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
-          }`}
-          style={{
-            background: isDark ? 'rgba(22, 22, 27, 0.97)' : 'rgba(255, 255, 255, 0.97)',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.1)',
             willChange: 'transform, border-radius',
           }}
         >
@@ -482,8 +483,7 @@ export const Header: React.FC<HeaderProps> = ({
                     activeKey={activeTab || ''}
                     measureKey={`${locale}-${dir}`}
                     className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                    stiffness={500}
-                    damping={36}
+                    durationMs={220}
                   />
                   {tabs.map((tab) => {
                     const active = activeTab === tab.id;
@@ -587,24 +587,19 @@ export const Header: React.FC<HeaderProps> = ({
                 aria-label={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
                 title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
               >
-                <motion.div animate={{ rotate: isExpanded ? 180 : 0 }} transition={{ duration: 0.18 }}>
+                <div className={`transition-transform duration-200 ${isExpanded ? 'rotate-180' : 'rotate-0'}`}>
                   <ChevronDown className="w-3.5 h-3.5" />
-                </motion.div>
+                </div>
               </button>
             </div>
           </div>
 
           {/* ─── Live Activity Strip ─── */}
-          <AnimatePresence initial={false}>
-            {hasLiveActivity && (
-              <motion.div
-                key="island-live-activity"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18 }}
-                className={`overflow-hidden border-t ${islandBorder}`}
-              >
+          <CollapsiblePresence
+            isOpen={hasLiveActivity}
+            durationMs={180}
+            className={`border-t ${islandBorder}`}
+          >
                 {isTransferring ? (
                   <div
                     role="progressbar"
@@ -665,25 +660,15 @@ export const Header: React.FC<HeaderProps> = ({
                     <span className="font-medium truncate">{toast.message}</span>
                   </div>
                 ) : null}
-              </motion.div>
-            )}
-          </AnimatePresence>
+          </CollapsiblePresence>
 
           {/* ─── Expanded Dynamic Island Panel ─── */}
-          <AnimatePresence initial={false}>
-            {isExpanded && (
-              <motion.div
-                id={islandPanelId}
-                key="island-expanded-panel"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{
-                  height: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
-                  opacity: { duration: 0.16, ease: 'easeOut' },
-                }}
-                className={`overflow-hidden border-t ${islandBorder}`}
-              >
+          <CollapsiblePresence
+            id={islandPanelId}
+            isOpen={isExpanded}
+            durationMs={220}
+            className={`border-t ${islandBorder}`}
+          >
                 <div className="p-4 space-y-4">
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
@@ -695,8 +680,7 @@ export const Header: React.FC<HeaderProps> = ({
                         activeKey={islandTab}
                         measureKey={`${isExpanded}-${locale}-${dir}`}
                         className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                        stiffness={520}
-                        damping={36}
+                        durationMs={220}
                       />
                       {islandTabs.map((tab) => {
                         const active = islandTab === tab.id;
@@ -756,13 +740,10 @@ export const Header: React.FC<HeaderProps> = ({
 
                   {/* TAB 1: OVERVIEW */}
                   {islandTab === 'overview' && (
-                    <motion.div
+                    <div
                       {...getIslandTabPanelProps('overview')}
                       key="island-tab-overview"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
+                      className="ab-fade-in space-y-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -990,16 +971,12 @@ export const Header: React.FC<HeaderProps> = ({
                           </div>
                         )}
 
-                        <AnimatePresence>
-                          {showIslandQr && (
-                            <motion.div
-                              id={islandQrPanelId}
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: 'auto' }}
-                              exit={{ opacity: 0, height: 0 }}
-                              transition={{ duration: 0.16 }}
-                              className="overflow-hidden"
-                            >
+                        <CollapsiblePresence
+                          id={islandQrPanelId}
+                          isOpen={showIslandQr}
+                          durationMs={160}
+                          animateOnMount
+                        >
                               <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
                                 <PairingQrFrame
                                   variant="island"
@@ -1110,9 +1087,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   </div>
                                 </div>
                               </div>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
+                        </CollapsiblePresence>
                       </div>
 
                       {/* Latest Clipboard */}
@@ -1147,18 +1122,15 @@ export const Header: React.FC<HeaderProps> = ({
                           </button>
                         </div>
                       )}
-                    </motion.div>
+                    </div>
                   )}
 
                   {/* TAB 2: ROOM & LIMIT */}
                   {islandTab === 'room' && (
-                    <motion.div
+                    <div
                       {...getIslandTabPanelProps('room')}
                       key="island-tab-room"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
+                      className="ab-fade-in space-y-3"
                     >
                       <div className={`rounded-2xl border p-3.5 space-y-3 ${islandCard}`}>
                         <div className="flex items-center justify-between gap-2">
@@ -1179,13 +1151,12 @@ export const Header: React.FC<HeaderProps> = ({
                           }`}
                           aria-hidden={maxLimit <= 0}
                         >
-                          <motion.div
-                            className="h-full rounded-full"
-                            animate={{
+                          <div
+                            className="h-full rounded-full transition-[width,background-color] duration-200 ease-out"
+                            style={{
                               width: maxLimit > 0 ? `${Math.min(100, Math.round((totalOnline / maxLimit) * 100))}%` : '0%',
                               backgroundColor: totalOnline >= maxLimit && maxLimit > 0 ? '#F59E0B' : 'var(--accent)',
                             }}
-                            transition={{ type: 'spring', stiffness: 320, damping: 30 }}
                           />
                         </div>
 
@@ -1213,24 +1184,19 @@ export const Header: React.FC<HeaderProps> = ({
                               <div className="flex items-center justify-between gap-3">
                                 <span className={`text-xs font-medium ${islandMuted}`}>{t('header.peopleLimit')}</span>
                                 <div className={`inline-flex items-center p-0.5 rounded-xl border ${islandSoftBg} ${islandBorder}`}>
-                                  <motion.button
+                                  <button
                                     type="button"
-                                    whileTap={{ scale: 0.86 }}
-                                    transition={{ type: 'spring', stiffness: 600, damping: 25 }}
                                     disabled={savingRoom || maxLimit <= 0}
                                     onClick={() => handleApplyRoomLimit(Math.max(0, maxLimit - 1))}
-                                    className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-colors ${islandHoverBg}`}
+                                    className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-[colors,transform] duration-100 active:scale-[0.86] ${islandHoverBg}`}
                                     aria-label={t('header.decreaseLimitAria')}
                                   >
                                     <Minus className="w-3.5 h-3.5" />
-                                  </motion.button>
+                                  </button>
 
-                                  <motion.div
+                                  <div
                                     key={tempMaxLimit}
-                                    initial={{ scale: 0.92, opacity: 0.7 }}
-                                    animate={{ scale: 1, opacity: 1 }}
-                                    transition={{ type: 'spring', stiffness: 500, damping: 28 }}
-                                    className="flex items-center justify-center"
+                                    className="ab-pop-in flex items-center justify-center"
                                   >
                                     <input
                                       type="number"
@@ -1252,19 +1218,17 @@ export const Header: React.FC<HeaderProps> = ({
                                       className="ab-focus-inset w-12 h-7 text-center bg-transparent rounded-md text-xs font-mono font-semibold tabular-nums p-0"
                                       aria-label={t('header.roomPeopleLimitAria')}
                                     />
-                                  </motion.div>
+                                  </div>
 
-                                  <motion.button
+                                  <button
                                     type="button"
-                                    whileTap={{ scale: 0.86 }}
-                                    transition={{ type: 'spring', stiffness: 600, damping: 25 }}
                                     disabled={savingRoom || maxLimit >= 100}
                                     onClick={() => handleApplyRoomLimit(maxLimit + 1)}
-                                    className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-colors ${islandHoverBg}`}
+                                    className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-[colors,transform] duration-100 active:scale-[0.86] ${islandHoverBg}`}
                                     aria-label={t('header.increaseLimitAria')}
                                   >
                                     <Plus className="w-3.5 h-3.5" />
-                                  </motion.button>
+                                  </button>
                                 </div>
                               </div>
 
@@ -1273,8 +1237,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   activeKey={maxLimit}
                                   measureKey={`${isExpanded}-${islandTab}-${locale}-${dir}`}
                                   className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
-                                  stiffness={520}
-                                  damping={36}
+                                  durationMs={220}
                                 />
                                 {[
                                   { label: t('common.unlimited'), val: 0 },
@@ -1348,28 +1311,29 @@ export const Header: React.FC<HeaderProps> = ({
                                 perm.val ? 'bg-emerald-500' : isDark ? 'bg-white/15' : 'bg-black/15'
                               }`}
                             >
-                              <motion.span
-                                initial={false}
-                                animate={{ x: perm.val ? (dir === 'rtl' ? -12 : 12) : 0 }}
-                                transition={{ type: 'spring', stiffness: 550, damping: 32 }}
-                                className="w-3 h-3 rounded-full bg-white shadow-sm block"
+                              <span
+                                className="w-3 h-3 rounded-full bg-white shadow-sm block transition-transform duration-200 ease-out"
+                                style={{
+                                  transform: perm.val
+                                    ? dir === 'rtl'
+                                      ? 'translateX(-12px)'
+                                      : 'translateX(12px)'
+                                    : 'translateX(0px)',
+                                }}
                               />
                             </span>
                           </button>
                         ))}
                       </div>
-                    </motion.div>
+                    </div>
                   )}
 
                   {/* TAB 3: CUSTOMIZE */}
                   {islandTab === 'customize' && (
-                    <motion.div
+                    <div
                       {...getIslandTabPanelProps('customize')}
                       key="island-tab-customize"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
+                      className="ab-fade-in space-y-3"
                     >
                       <div className={`rounded-2xl border p-3.5 space-y-2.5 ${islandCard}`}>
                         <div className="flex items-center justify-between">
@@ -1386,29 +1350,25 @@ export const Header: React.FC<HeaderProps> = ({
                             const active = uiPrefs.accentColor === key;
                             const accentLabel = t(`accent.${key}`);
                             return (
-                              <motion.button
+                              <button
                                 key={key}
                                 type="button"
-                                whileTap={{ scale: 0.9 }}
                                 onClick={() => onUpdateUiPrefs({ accentColor: key })}
-                                className="relative w-8 h-8 rounded-full flex items-center justify-center"
+                                className="relative w-8 h-8 rounded-full flex items-center justify-center transition-transform duration-100 active:scale-90"
                                 style={{ background: preset.hex }}
                                 title={accentLabel}
                                 aria-label={accentLabel}
                                 aria-pressed={active}
                               >
                                 {active && (
-                                  <motion.span
-                                    initial={{ scale: 0.78, opacity: 0 }}
-                                    animate={{ scale: 1, opacity: 1 }}
-                                    className={`absolute -inset-1 rounded-full border-2 pointer-events-none ${
+                                  <span
+                                    className={`ab-pop-in absolute -inset-1 rounded-full border-2 pointer-events-none ${
                                       isDark ? 'border-white' : 'border-[#111827]'
                                     }`}
-                                    transition={{ type: 'spring', stiffness: 520, damping: 34 }}
                                   />
                                 )}
                                 {active && <Check className="w-3.5 h-3.5 text-white relative z-10" />}
-                              </motion.button>
+                              </button>
                             );
                           })}
                         </div>
@@ -1492,17 +1452,16 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        <motion.button
+                        <button
                           type="button"
-                          whileTap={{ scale: 0.97 }}
                           onClick={onToggleTheme}
-                          className={`p-2.5 rounded-xl border text-start transition-colors ${islandCard} ${islandHoverBg}`}
+                          className={`apple-press p-2.5 rounded-xl border text-start transition-colors ${islandCard} ${islandHoverBg}`}
                         >
                           <span className="text-[11px] font-semibold block">{t('header.theme')}</span>
                           <span className={`text-[10px] font-mono ${islandMuted}`}>
                             {isDark ? t('header.themeDark') : t('header.themeLight')}
                           </span>
-                        </motion.button>
+                        </button>
 
                         {(
                           [
@@ -1536,14 +1495,13 @@ export const Header: React.FC<HeaderProps> = ({
                             },
                           ] as const
                         ).map((pref) => (
-                          <motion.button
+                          <button
                             key={pref.key}
                             type="button"
                             role="switch"
                             aria-checked={pref.val}
-                            whileTap={{ scale: 0.97 }}
                             onClick={() => onUpdateUiPrefs({ [pref.key]: !pref.val })}
-                            className={`p-2.5 rounded-xl border text-start transition-colors ${
+                            className={`apple-press p-2.5 rounded-xl border text-start transition-colors ${
                               pref.val
                                 ? isDark
                                   ? 'bg-white/[0.08] border-white/20'
@@ -1555,14 +1513,13 @@ export const Header: React.FC<HeaderProps> = ({
                             <span className={`text-[10px] font-mono ${pref.val ? islandMuted : ''}`}>
                               {pref.val ? pref.onLabel : pref.offLabel}
                             </span>
-                          </motion.button>
+                          </button>
                         ))}
 
-                        <motion.button
+                        <button
                           type="button"
                           role="switch"
                           aria-checked={uiPrefs.desktopNotificationsEnabled}
-                          whileTap={{ scale: 0.97 }}
                           onClick={async () => {
                             if (uiPrefs.desktopNotificationsEnabled) {
                               onUpdateUiPrefs({ desktopNotificationsEnabled: false });
@@ -1582,7 +1539,7 @@ export const Header: React.FC<HeaderProps> = ({
                               onShowToast?.(t('header.desktopAlertsDenied'), 'info');
                             }
                           }}
-                          className={`p-2.5 rounded-xl border text-start transition-colors ${
+                          className={`apple-press p-2.5 rounded-xl border text-start transition-colors ${
                             uiPrefs.desktopNotificationsEnabled
                               ? isDark
                                 ? 'bg-white/[0.08] border-white/20'
@@ -1594,14 +1551,12 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className={`text-[10px] font-mono ${uiPrefs.desktopNotificationsEnabled ? islandMuted : ''}`}>
                             {uiPrefs.desktopNotificationsEnabled ? t('common.on') : t('common.off')}
                           </span>
-                        </motion.button>
+                        </button>
                       </div>
-                    </motion.div>
+                    </div>
                   )}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          </CollapsiblePresence>
 
           {isChunkLoading && (
             <div
@@ -1617,7 +1572,7 @@ export const Header: React.FC<HeaderProps> = ({
               />
             </div>
           )}
-        </motion.div>
+        </div>
       </header>
     </>
   );

@@ -204,8 +204,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       panelInitial={{ opacity: 0 }}
       panelAnimate={{ opacity: 1 }}
       panelExit={{ opacity: 0 }}
-      panelTransition={{ duration: 0.18 }}
-      backdropTransition={{ duration: 0.18 }}
+      panelTransition={{ durationMs: 180 }}
+      backdropTransition={{ durationMs: 180 }}
     >
       {file && (
         <>

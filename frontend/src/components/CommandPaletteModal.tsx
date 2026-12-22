@@ -205,8 +205,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       panelInitial={{ opacity: 0, scale: 0.96, y: -8 }}
       panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
       panelExit={{ opacity: 0, scale: 0.96, y: -6 }}
-      panelTransition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-      backdropTransition={{ duration: 0.14 }}
+      panelTransition={{ durationMs: 160 }}
+      backdropTransition={{ durationMs: 140 }}
     >
             <div className="flex items-center gap-3 px-4 py-3.5 border-b border-black/[0.06] dark:border-white/[0.08]">
               <Search className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" />

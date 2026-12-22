@@ -1,8 +1,14 @@
 import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import type { TargetAndTransition, Transition } from 'framer-motion';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import {
+  buildModalTransition,
+  DEFAULT_EASE_OUT,
+  modalStateToStyle,
+  type ModalAnimationState,
+  type ModalTransitionOptions,
+} from '../utils/motion';
 
 export interface AccessibleModalProps {
   isOpen: boolean;
@@ -17,40 +23,40 @@ export interface AccessibleModalProps {
   barePanel?: boolean;
   backdropClassName?: string;
   wrapperClassName?: string;
-  panelInitial?: TargetAndTransition;
-  panelAnimate?: TargetAndTransition;
-  panelExit?: TargetAndTransition;
-  panelTransition?: Transition;
-  backdropTransition?: Transition;
+  panelInitial?: ModalAnimationState;
+  panelAnimate?: ModalAnimationState;
+  panelExit?: ModalAnimationState;
+  panelTransition?: ModalTransitionOptions;
+  backdropTransition?: ModalTransitionOptions;
   children: React.ReactNode;
 }
 
-const DEFAULT_PANEL_INITIAL: TargetAndTransition = {
+const DEFAULT_PANEL_INITIAL: ModalAnimationState = {
   opacity: 0,
   scale: 0.96,
   y: 8,
 };
 
-const DEFAULT_PANEL_ANIMATE: TargetAndTransition = {
+const DEFAULT_PANEL_ANIMATE: ModalAnimationState = {
   opacity: 1,
   scale: 1,
   y: 0,
 };
 
-const DEFAULT_PANEL_EXIT: TargetAndTransition = {
+const DEFAULT_PANEL_EXIT: ModalAnimationState = {
   opacity: 0,
   scale: 0.96,
   y: 6,
 };
 
-const DEFAULT_PANEL_TRANSITION: Transition = {
-  duration: 0.22,
-  ease: [0.16, 1, 0.3, 1],
+const DEFAULT_PANEL_TRANSITION: ModalTransitionOptions = {
+  durationMs: 220,
+  easing: DEFAULT_EASE_OUT,
 };
 
-const DEFAULT_BACKDROP_TRANSITION: Transition = {
-  duration: 0.18,
-  ease: [0.16, 1, 0.3, 1],
+const DEFAULT_BACKDROP_TRANSITION: ModalTransitionOptions = {
+  durationMs: 180,
+  easing: DEFAULT_EASE_OUT,
 };
 
 export const AccessibleModal: React.FC<AccessibleModalProps> = ({
@@ -76,6 +82,19 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   const portalRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
+  const panelDurationMs = panelTransition.durationMs ?? DEFAULT_PANEL_TRANSITION.durationMs ?? 220;
+  const backdropDurationMs =
+    backdropTransition.durationMs ?? DEFAULT_BACKDROP_TRANSITION.durationMs ?? 180;
+  const exitDurationMs = Math.max(panelDurationMs, backdropDurationMs);
+
+  const { shouldRender, isVisible, phase, reducedMotion, onTransitionEnd } = useAnimatedPresence(
+    isOpen,
+    {
+      exitDurationMs,
+      animateOnMount: true,
+    }
+  );
+
   useModalFocusTrap({
     isOpen,
     containerRef: dialogRef,
@@ -97,49 +116,58 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
     ? `relative z-10 outline-none ${className}`.trim()
     : `ab-modal outline-none ${className}`.trim();
 
+  const activePanelState =
+    phase === 'entering' ? panelInitial : phase === 'exiting' ? panelExit : panelAnimate;
+
+  const panelStyle: React.CSSProperties = {
+    ...modalStateToStyle(activePanelState),
+    transition: buildModalTransition(panelTransition, 220, reducedMotion),
+  };
+
+  const backdropStyle: React.CSSProperties = {
+    opacity: isVisible ? 1 : 0,
+    transition: buildModalTransition(backdropTransition, 180, reducedMotion),
+  };
+
+  const listenOnPanel = panelDurationMs >= backdropDurationMs;
+
   return createPortal(
     <div ref={portalRef} data-accessible-modal-portal="">
-      <AnimatePresence>
-        {isOpen && (
-          <div className={wrapperClassName}>
-            <motion.div
-              key="accessible-modal-backdrop"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={backdropTransition}
-              onClick={dismissible ? onClose : undefined}
-              aria-hidden="true"
-              className={resolvedBackdropClass}
-            />
+      {shouldRender && (
+        <div
+          className={`${wrapperClassName}${phase === 'exiting' ? ' pointer-events-none' : ''}`}
+        >
+          <div
+            onClick={dismissible && isOpen ? onClose : undefined}
+            onTransitionEnd={listenOnPanel ? undefined : onTransitionEnd}
+            aria-hidden="true"
+            className={resolvedBackdropClass}
+            style={backdropStyle}
+          />
 
-            <motion.div
-              key="accessible-modal-panel"
-              ref={dialogRef}
-              role={role}
-              aria-modal="true"
-              aria-label={ariaLabel}
-              aria-labelledby={ariaLabelledBy}
-              aria-describedby={ariaDescribedBy}
-              tabIndex={-1}
-              initial={panelInitial}
-              animate={panelAnimate}
-              exit={panelExit}
-              transition={panelTransition}
-              onClick={(e) => {
-                if (barePanel && e.target === e.currentTarget && dismissible && onClose) {
-                  onClose();
-                } else {
-                  e.stopPropagation();
-                }
-              }}
-              className={resolvedPanelClass}
-            >
-              {children}
-            </motion.div>
+          <div
+            ref={dialogRef}
+            role={role}
+            aria-modal="true"
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabelledBy}
+            aria-describedby={ariaDescribedBy}
+            tabIndex={-1}
+            onTransitionEnd={listenOnPanel ? onTransitionEnd : undefined}
+            onClick={(e) => {
+              if (barePanel && e.target === e.currentTarget && dismissible && onClose) {
+                onClose();
+              } else {
+                e.stopPropagation();
+              }
+            }}
+            className={resolvedPanelClass}
+            style={panelStyle}
+          >
+            {children}
           </div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
     </div>,
     document.body
   );

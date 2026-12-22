@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
-import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
+import { useAnimatedPresence } from './hooks/useAnimatedPresence';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
@@ -992,8 +992,48 @@ const RoomDashboardContent: React.FC = () => {
     transferJobs.find((job) => job.status === 'queued') ||
     null;
 
+  const pendingApprovals = serverInfo?.pendingApprovalRequests || [];
+  const hasHostApprovalBanner = Boolean(serverInfo?.isHost && pendingApprovals.length > 0);
+  const hostApprovalPresence = useAnimatedPresence(hasHostApprovalBanner, {
+    exitDurationMs: 160,
+    animateOnMount: true,
+  });
+  const [cachedHostApproval, setCachedHostApproval] = useState<{
+    firstReq: (typeof pendingApprovals)[number];
+    count: number;
+  } | null>(null);
+  if (hasHostApprovalBanner && pendingApprovals[0]) {
+    const nextFirst = pendingApprovals[0];
+    if (
+      !cachedHostApproval ||
+      cachedHostApproval.firstReq.id !== nextFirst.id ||
+      cachedHostApproval.count !== pendingApprovals.length
+    ) {
+      setCachedHostApproval({ firstReq: nextFirst, count: pendingApprovals.length });
+    }
+  }
+
+  const hasShareApprovalBanner = visiblePendingShareRequests.length > 0;
+  const shareApprovalPresence = useAnimatedPresence(hasShareApprovalBanner, {
+    exitDurationMs: 160,
+    animateOnMount: true,
+  });
+  const [cachedShareApproval, setCachedShareApproval] = useState<{
+    firstEntry: (typeof visiblePendingShareRequests)[number];
+    count: number;
+  } | null>(null);
+  if (hasShareApprovalBanner && visiblePendingShareRequests[0]) {
+    const nextEntry = visiblePendingShareRequests[0];
+    if (
+      !cachedShareApproval ||
+      cachedShareApproval.firstEntry.request.id !== nextEntry.request.id ||
+      cachedShareApproval.count !== visiblePendingShareRequests.length
+    ) {
+      setCachedShareApproval({ firstEntry: nextEntry, count: visiblePendingShareRequests.length });
+    }
+  }
+
   return (
-    <MotionConfig reducedMotion="user">
     <div
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
       style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
@@ -1191,145 +1231,151 @@ const RoomDashboardContent: React.FC = () => {
           </div>
         )}
         {/* Live Host Connection Approval Banner */}
-        <AnimatePresence>
-          {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
-            const firstReq = serverInfo.pendingApprovalRequests![0];
-            return (
-              <motion.div
-                key="host-approval-banner"
-                role="region"
-                aria-label={t('app.hostApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <Users className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      Connection Request ({serverInfo.pendingApprovalRequests!.length})
-                    </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
-                      {' '}({firstReq.ip}) verified the PIN
-                    </p>
-                  </div>
+        {hostApprovalPresence.shouldRender && cachedHostApproval && (() => {
+          const { firstReq, count } = cachedHostApproval;
+          return (
+            <div
+              role="region"
+              aria-label={t('app.hostApprovalRequestAria')}
+              onTransitionEnd={hostApprovalPresence.onTransitionEnd}
+              className={`ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4${
+                hostApprovalPresence.phase === 'exiting' ? ' pointer-events-none' : ''
+              }`}
+              style={{
+                borderColor: 'var(--accent)',
+                opacity: hostApprovalPresence.isVisible ? 1 : 0,
+                transform: hostApprovalPresence.isVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, -8px, 0)',
+                transition: hostApprovalPresence.reducedMotion
+                  ? 'none'
+                  : 'opacity 180ms ease-out, transform 180ms ease-out',
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                  <Users className="w-4 h-4" aria-hidden="true" />
                 </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Connection Request ({count})
+                  </h2>
+                  <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
+                    {' '}({firstReq.ip}) verified the PIN
+                  </p>
+                </div>
+              </div>
 
-                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, true);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
-                  >
-                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
-                    <span>Approve</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, false);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
-                  >
-                    <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Deny</span>
-                  </button>
-                </div>
-              </motion.div>
-            );
-          })()}
-        </AnimatePresence>
+              <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                <button
+                  type="button"
+                  disabled={isApprovingReq}
+                  onClick={async () => {
+                    if (isApprovingReq) return;
+                    setIsApprovingReq(true);
+                    try {
+                      await handleApproveDevice(firstReq.id, true);
+                    } finally {
+                      setIsApprovingReq(false);
+                    }
+                  }}
+                  className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                >
+                  {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
+                  <span>Approve</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isApprovingReq}
+                  onClick={async () => {
+                    if (isApprovingReq) return;
+                    setIsApprovingReq(true);
+                    try {
+                      await handleApproveDevice(firstReq.id, false);
+                    } finally {
+                      setIsApprovingReq(false);
+                    }
+                  }}
+                  className="ab-btn ab-btn-danger text-xs h-8 px-3"
+                >
+                  <UserX className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Deny</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Live Share Link Access Approval Banner */}
-        <AnimatePresence>
-          {visiblePendingShareRequests.length > 0 && (() => {
-            const firstEntry = visiblePendingShareRequests[0];
-            const isDecidingCurrent = decidingShareRequestId === firstEntry.request.id;
-            return (
-              <motion.div
-                key="share-approval-banner"
-                role="region"
-                aria-label={t('app.shareApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                  >
-                    <Link2 className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      Share Request ({visiblePendingShareRequests.length})
-                    </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {firstEntry.request.deviceLabel}
-                      </span>{' '}
-                      {formatShareRequestActionText(firstEntry)}
-                    </p>
-                  </div>
+        {shareApprovalPresence.shouldRender && cachedShareApproval && (() => {
+          const { firstEntry, count } = cachedShareApproval;
+          const isDecidingCurrent = decidingShareRequestId === firstEntry.request.id;
+          return (
+            <div
+              role="region"
+              aria-label={t('app.shareApprovalRequestAria')}
+              onTransitionEnd={shareApprovalPresence.onTransitionEnd}
+              className={`ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4${
+                shareApprovalPresence.phase === 'exiting' ? ' pointer-events-none' : ''
+              }`}
+              style={{
+                borderColor: 'var(--accent)',
+                opacity: shareApprovalPresence.isVisible ? 1 : 0,
+                transform: shareApprovalPresence.isVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, -8px, 0)',
+                transition: shareApprovalPresence.reducedMotion
+                  ? 'none'
+                  : 'opacity 180ms ease-out, transform 180ms ease-out',
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  <Link2 className="w-4 h-4" aria-hidden="true" />
                 </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Share Request ({count})
+                  </h2>
+                  <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {firstEntry.request.deviceLabel}
+                    </span>{' '}
+                    {formatShareRequestActionText(firstEntry)}
+                  </p>
+                </div>
+              </div>
 
-                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
-                  <button
-                    type="button"
-                    disabled={Boolean(decidingShareRequestId)}
-                    onClick={() =>
-                      void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
-                    }
-                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
-                  >
-                    {isDecidingCurrent ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span>Accept</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(decidingShareRequestId)}
-                    onClick={() =>
-                      void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
-                    }
-                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
-                  >
-                    <span>Decline</span>
-                  </button>
-                </div>
-              </motion.div>
-            );
-          })()}
-        </AnimatePresence>
+              <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                <button
+                  type="button"
+                  disabled={Boolean(decidingShareRequestId)}
+                  onClick={() =>
+                    void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
+                  }
+                  className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                >
+                  {isDecidingCurrent ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>Accept</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(decidingShareRequestId)}
+                  onClick={() =>
+                    void handleDecideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
+                  }
+                  className="ab-btn ab-btn-danger text-xs h-8 px-3"
+                >
+                  <span>Decline</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Android PWA Install Banner */}
         {isAndroid && deferredPrompt && (
@@ -1351,13 +1397,7 @@ const RoomDashboardContent: React.FC = () => {
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
-          <motion.div
-            key="files"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className="space-y-8"
-          >
+          <div key="files" className="ab-fade-in space-y-8">
             {showFirstRunPairingStage ? (
               <Suspense
                 fallback={
@@ -1587,16 +1627,11 @@ const RoomDashboardContent: React.FC = () => {
               decidingShareRequestId={decidingShareRequestId}
               onActiveShareModalLinkChange={setOpenShareModalLinkId}
             />
-          </motion.div>
+          </div>
         )}
 
         {activeTab === 'clipboard' && (
-          <motion.div
-            key="clipboard"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
+          <div key="clipboard" className="ab-fade-in">
             <Suspense
               fallback={
                 <TabLoadingShell
@@ -1623,16 +1658,11 @@ const RoomDashboardContent: React.FC = () => {
                 onConsumeDraft={() => setSharedClipboardDraft('')}
               />
             </Suspense>
-          </motion.div>
+          </div>
         )}
 
         {activeTab === 'chat' && (
-          <motion.div
-            key="chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
+          <div key="chat" className="ab-fade-in">
             <Suspense
               fallback={
                 <TabLoadingShell
@@ -1664,16 +1694,11 @@ const RoomDashboardContent: React.FC = () => {
                 unreadByChannel={unreadByChannel}
               />
             </Suspense>
-          </motion.div>
+          </div>
         )}
 
         {activeTab === 'tools' && (
-          <motion.div
-            key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
+          <div key="tools" className="ab-fade-in">
             <Suspense
               fallback={
                 <TabLoadingShell
@@ -1698,7 +1723,7 @@ const RoomDashboardContent: React.FC = () => {
                 showToast={showToast}
               />
             </Suspense>
-          </motion.div>
+          </div>
         )}
       </main>
 
@@ -1719,8 +1744,7 @@ const RoomDashboardContent: React.FC = () => {
             measureKey={languagePreference}
             className="rounded-xl"
             style={{ background: 'var(--text-primary)' }}
-            stiffness={500}
-            damping={36}
+            durationMs={220}
           />
           {(
             [
@@ -1958,7 +1982,6 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
     </div>
-    </MotionConfig>
   );
 };
 
