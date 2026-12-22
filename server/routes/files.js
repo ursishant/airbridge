@@ -67,6 +67,8 @@ const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunk
 const MAX_TOTAL_CHUNKS = 1000000;
 const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
+const DOWNLOAD_LEASE_MAX_TTL_MS = 24 * 60 * 60 * 1000; // 24-hour max lifetime for renewable download lease tokens
+const MAX_ACTIVE_DOWNLOAD_LEASES = 4096;
 const UNSAFE_INLINE_EXTS = new Set([
   '.html',
   '.htm',
@@ -154,6 +156,8 @@ function createFilesRouter(options) {
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
+  // Renewable lease tokens allowing long pauses / reloads to resume quota-limited shares when X-Content-SHA256 matches
+  const activeDownloadLeases = new Map();
   const storedZipPlanCache = new Map();
   const inflightStoredZipPlans = new Map();
   const thumbnailService = createThumbnailService({ isMac, isWindows });
@@ -198,6 +202,9 @@ function createFilesRouter(options) {
     const now = Date.now();
     for (const [k, grant] of activeDownloadGrants.entries()) {
       if (grant.expiresAt <= now) activeDownloadGrants.delete(k);
+    }
+    for (const [token, lease] of activeDownloadLeases.entries()) {
+      if (lease.expiresAt <= now) activeDownloadLeases.delete(token);
     }
     pruneExpiredStoredZipPlans(now);
     pruneExpiredFolderCatalog(now);
@@ -581,11 +588,74 @@ function createFilesRouter(options) {
     });
   }
 
+  function getDownloadGrantClientId(req) {
+    return getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+  }
+
   function getDownloadGrantKey(req, targetKey) {
-    const devId =
-      getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'anon';
+    const devId = getDownloadGrantClientId(req);
     const canonicalKey = normalizeGrantTargetKey(targetKey);
     return `${devId}|${canonicalKey}`;
+  }
+
+  function getRequestDownloadLeaseToken(req) {
+    const raw = req && req.headers && req.headers['x-airbridge-download-lease'];
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 128) return null;
+    return trimmed;
+  }
+
+  function lookupValidDownloadLease(req, targetKey, contentSha256 = null) {
+    const token = getRequestDownloadLeaseToken(req);
+    if (!token) return null;
+    const lease = activeDownloadLeases.get(token);
+    if (!lease) return null;
+    const now = Date.now();
+    if (lease.expiresAt <= now) {
+      activeDownloadLeases.delete(token);
+      return null;
+    }
+    const canonicalKey = normalizeGrantTargetKey(targetKey);
+    if (!canonicalKey || lease.targetKey !== canonicalKey) {
+      return null;
+    }
+    const devId = getDownloadGrantClientId(req);
+    if (lease.devId !== devId) {
+      return null;
+    }
+    if (contentSha256 && lease.sha256 && lease.sha256 !== contentSha256) {
+      return null;
+    }
+    return lease;
+  }
+
+  function issueDownloadLease(req, targetKey, contentSha256 = null) {
+    const canonicalKey = normalizeGrantTargetKey(targetKey);
+    if (!canonicalKey) return null;
+    const now = Date.now();
+    if (activeDownloadLeases.size >= MAX_ACTIVE_DOWNLOAD_LEASES) {
+      for (const [t, entry] of activeDownloadLeases.entries()) {
+        if (entry.expiresAt <= now) {
+          activeDownloadLeases.delete(t);
+        }
+      }
+      if (activeDownloadLeases.size >= MAX_ACTIVE_DOWNLOAD_LEASES) {
+        const oldestKey = activeDownloadLeases.keys().next().value;
+        if (oldestKey) activeDownloadLeases.delete(oldestKey);
+      }
+    }
+    const token = crypto.randomBytes(24).toString('base64url');
+    const lease = {
+      token,
+      targetKey: canonicalKey,
+      devId: getDownloadGrantClientId(req),
+      sha256: contentSha256 || null,
+      createdAt: now,
+      expiresAt: now + DOWNLOAD_LEASE_MAX_TTL_MS,
+    };
+    activeDownloadLeases.set(token, lease);
+    return lease;
   }
 
   function hasActiveDownloadGrant(req, targetKey) {
@@ -593,13 +663,42 @@ function createFilesRouter(options) {
     if (!canonicalKey) return false;
     const key = getDownloadGrantKey(req, canonicalKey);
     const grant = activeDownloadGrants.get(key);
-    return Boolean(grant && grant.expiresAt > Date.now());
+    if (grant && grant.expiresAt > Date.now()) {
+      return true;
+    }
+    return Boolean(lookupValidDownloadLease(req, canonicalKey));
   }
 
-  function consumeTargetedDownload(req, access, range = null) {
-    if (!access || !access.targetInfo || !access.targetKey) return true;
+  function consumeTargetedDownload(
+    req,
+    access,
+    range = null,
+    contentSha256 = null,
+  ) {
+    if (!access || !access.targetInfo || !access.targetKey) {
+      return { allowed: true, leaseToken: null };
+    }
     const targetInfo = access.targetInfo;
-    if (!targetInfo.maxDownloads) return true;
+    if (!targetInfo.maxDownloads) {
+      return { allowed: true, leaseToken: null };
+    }
+
+    const now = Date.now();
+    const existingLease = lookupValidDownloadLease(
+      req,
+      access.targetKey,
+      contentSha256,
+    );
+    if (existingLease && range) {
+      if (!existingLease.sha256 && contentSha256) {
+        existingLease.sha256 = contentSha256;
+      }
+      existingLease.expiresAt = Math.min(
+        existingLease.createdAt + DOWNLOAD_LEASE_MAX_TTL_MS,
+        now + DOWNLOAD_LEASE_MAX_TTL_MS,
+      );
+      return { allowed: true, leaseToken: existingLease.token };
+    }
 
     const grantKey = getDownloadGrantKey(req, access.targetKey);
     const grant = activeDownloadGrants.get(grantKey);
@@ -607,25 +706,44 @@ function createFilesRouter(options) {
     if (
       range &&
       grant &&
-      grant.expiresAt > Date.now() &&
+      grant.expiresAt > now &&
       !grant.ranges.some(
         ([start, end]) => range.start <= end && range.end >= start,
       )
     ) {
       grant.ranges.push([range.start, range.end]);
-      grant.expiresAt = Date.now() + DOWNLOAD_GRANT_TTL_MS;
-      return true;
+      grant.expiresAt = now + DOWNLOAD_GRANT_TTL_MS;
+      if (grant.leaseToken) {
+        const linkedLease = activeDownloadLeases.get(grant.leaseToken);
+        if (linkedLease) {
+          if (!linkedLease.sha256 && contentSha256) {
+            linkedLease.sha256 = contentSha256;
+          }
+          linkedLease.expiresAt = Math.min(
+            linkedLease.createdAt + DOWNLOAD_LEASE_MAX_TTL_MS,
+            now + DOWNLOAD_LEASE_MAX_TTL_MS,
+          );
+        }
+      }
+      return { allowed: true, leaseToken: grant.leaseToken || null };
     }
 
     if (targetInfo.downloadCount >= targetInfo.maxDownloads) {
-      return false;
+      return { allowed: false, leaseToken: null };
     }
 
     targetInfo.downloadCount = (targetInfo.downloadCount || 0) + 1;
+    const issuedLease = issueDownloadLease(
+      req,
+      access.targetKey,
+      contentSha256,
+    );
+    const leaseToken = issuedLease ? issuedLease.token : null;
     if (range)
       activeDownloadGrants.set(grantKey, {
-        expiresAt: Date.now() + DOWNLOAD_GRANT_TTL_MS,
+        expiresAt: now + DOWNLOAD_GRANT_TTL_MS,
         ranges: [[range.start, range.end]],
+        leaseToken,
       });
     if (typeof stateStore.recordTargetedDownload === 'function') {
       stateStore.recordTargetedDownload(
@@ -635,7 +753,7 @@ function createFilesRouter(options) {
     } else {
       stateStore.save();
     }
-    return true;
+    return { allowed: true, leaseToken };
   }
 
   async function getDirectoryStatsAsync(dirPath, rootMtimeMs = null) {
@@ -3943,6 +4061,26 @@ function createFilesRouter(options) {
       const parsedRange = rangeHeader
         ? { start: rangeStart, end: rangeEnd }
         : null;
+      let contentSha256 = inlineSafe
+        ? null
+        : lookupCachedFileSha256(relFromUploads, stat);
+      const wantsOnDemandSha256 =
+        !inlineSafe &&
+        allowOnDemandSha256 &&
+        req.method !== 'HEAD' &&
+        String(
+          (req.headers && req.headers['x-request-content-sha256']) || '',
+        ).trim() === '1';
+      if (!contentSha256 && wantsOnDemandSha256) {
+        contentSha256 = await getCachedFileSha256(
+          filePath,
+          relFromUploads,
+          stat,
+        );
+        if (res.headersSent || res.destroyed) return;
+      }
+
+      let downloadLeaseToken = null;
       if (typeof onConsumeDownload === 'function') {
         const allowed = onConsumeDownload(req, parsedRange);
         if (allowed === false) {
@@ -3952,12 +4090,31 @@ function createFilesRouter(options) {
             status: 'exhausted',
           });
         }
-      } else if (
-        req.method !== 'HEAD' &&
-        !consumeTargetedDownload(req, access, parsedRange)
-      ) {
+      } else if (req.method !== 'HEAD') {
         // Consume 1 logical download credit (grouped by active lease for parallel ranges; HEAD probes don't burn quota)
-        return res.status(403).json({ error: 'File download limit reached' });
+        const consumeResult = consumeTargetedDownload(
+          req,
+          access,
+          parsedRange,
+          contentSha256,
+        );
+        if (!consumeResult.allowed) {
+          return res.status(403).json({ error: 'File download limit reached' });
+        }
+        downloadLeaseToken = consumeResult.leaseToken;
+      } else if (access && access.targetKey) {
+        const headLease = lookupValidDownloadLease(
+          req,
+          access.targetKey,
+          contentSha256,
+        );
+        if (headLease) {
+          downloadLeaseToken = headLease.token;
+        }
+      }
+
+      if (downloadLeaseToken) {
+        res.setHeader('X-AirBridge-Download-Lease', downloadLeaseToken);
       }
 
       res.socket?.setNoDelay?.(true);
@@ -3987,22 +4144,6 @@ function createFilesRouter(options) {
           );
         }
         return res.sendFile(filePath);
-      }
-
-      let contentSha256 = lookupCachedFileSha256(relFromUploads, stat);
-      const wantsOnDemandSha256 =
-        allowOnDemandSha256 &&
-        req.method !== 'HEAD' &&
-        String(
-          (req.headers && req.headers['x-request-content-sha256']) || '',
-        ).trim() === '1';
-      if (!contentSha256 && wantsOnDemandSha256) {
-        contentSha256 = await getCachedFileSha256(
-          filePath,
-          relFromUploads,
-          stat,
-        );
-        if (res.headersSent || res.destroyed) return;
       }
 
       if (contentSha256) {
@@ -4335,7 +4476,11 @@ function createFilesRouter(options) {
         }
       } else if (permitted !== null && req.method !== 'HEAD') {
         permitted = permitted.filter((entry) => {
-          const allowed = consumeTargetedDownload(req, entry.access, rangeInfo);
+          const { allowed } = consumeTargetedDownload(
+            req,
+            entry.access,
+            rangeInfo,
+          );
           if (!allowed) excludedCount++;
           return allowed;
         });

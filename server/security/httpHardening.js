@@ -24,6 +24,7 @@ const DEFAULT_CORS_ALLOWED_HEADERS = [
   'X-AirBridge-Compress',
   'X-AirBridge-Device-Id',
   'X-AirBridge-Device-Token',
+  'X-AirBridge-Download-Lease',
   'X-AirBridge-Host-Token',
   'X-AirBridge-Pin',
   'X-AirBridge-Share-Access',
@@ -65,7 +66,11 @@ function createCorsMiddleware(getActiveOriginPorts) {
       origin: true,
       credentials: true,
       allowedHeaders: buildCorsAllowedHeaders(req),
-      exposedHeaders: ['Content-Range', 'X-Content-SHA256'],
+      exposedHeaders: [
+        'Content-Range',
+        'X-Content-SHA256',
+        'X-AirBridge-Download-Lease',
+      ],
     });
   });
 }

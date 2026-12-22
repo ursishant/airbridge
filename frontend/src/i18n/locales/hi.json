@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "क्लिपबोर्ड खोज साफ़ करें",
   "clipboard.noSearchResults": "आपकी खोज से कोई क्लिपबोर्ड आइटम मेल नहीं खाता",
   "clipboard.deleteItem": "क्लिपबोर्ड आइटम हटाएँ",
-  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया"
+  "clipboard.itemDeleted": "क्लिपबोर्ड आइटम हटा दिया गया",
+  "transferTray.savedLocallyPercent": "स्थानीय रूप से सहेजा गया · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} कैश किया गया · फिर से शुरू करने के लिए तैयार",
+  "transferTray.readyToResume": "फिर से शुरू करने के लिए तैयार",
+  "transferTray.cachedSize": "{size} कैश किया गया",
+  "transferTray.recoverableDownloadsOne": "1 रुका हुआ डाउनलोड स्थानीय रूप से सहेजा गया",
+  "transferTray.recoverableDownloadsMany": "{count} रुके हुए डाउनलोड स्थानीय रूप से सहेजे गए",
+  "transferTray.resumeAll": "सभी फिर से शुरू करें",
+  "transferTray.resumeAllAria": "सभी {count} रुके हुए डाउनलोड फिर से शुरू करें",
+  "transferTray.discard": "हटाएं",
+  "transferTray.discardAria": "सहेजा गया डाउनलोड {label} हटाएं"
 }

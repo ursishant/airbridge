@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "Effacer la recherche du presse-papiers",
   "clipboard.noSearchResults": "Aucun élément du presse-papiers ne correspond à votre recherche",
   "clipboard.deleteItem": "Supprimer l'élément du presse-papiers",
-  "clipboard.itemDeleted": "Élément du presse-papiers supprimé"
+  "clipboard.itemDeleted": "Élément du presse-papiers supprimé",
+  "transferTray.savedLocallyPercent": "Enregistré localement · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} en cache · Prêt à reprendre",
+  "transferTray.readyToResume": "Prêt à reprendre",
+  "transferTray.cachedSize": "{size} en cache",
+  "transferTray.recoverableDownloadsOne": "1 téléchargement interrompu enregistré localement",
+  "transferTray.recoverableDownloadsMany": "{count} téléchargements interrompus enregistrés localement",
+  "transferTray.resumeAll": "Tout reprendre",
+  "transferTray.resumeAllAria": "Reprendre les {count} téléchargements interrompus",
+  "transferTray.discard": "Supprimer",
+  "transferTray.discardAria": "Supprimer le téléchargement enregistré {label}"
 }

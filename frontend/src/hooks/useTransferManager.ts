@@ -16,6 +16,8 @@ export interface TransferManagerContextValue extends TransferManagerSnapshot {
   recordCompletedDownload: (input: TransferCompletedDownloadInput) => string;
   pauseTransfer: (id: string) => void;
   resumeTransfer: (id: string) => void;
+  resumeAllRecoverableDownloads: () => void;
+  discardTransfer: (id: string) => void;
   cancelTransfer: (id: string) => void;
   retryTransfer: (id: string) => void;
   retryTransferFile: (jobId: string, fileKey: string) => void;

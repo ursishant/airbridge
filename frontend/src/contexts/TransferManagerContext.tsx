@@ -52,6 +52,8 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     recordCompletedDownload: manager.recordCompletedDownload,
     pauseTransfer: manager.pauseTransfer,
     resumeTransfer: manager.resumeTransfer,
+    resumeAllRecoverableDownloads: manager.resumeAllRecoverableDownloads,
+    discardTransfer: manager.discardTransfer,
     cancelTransfer: manager.cancelTransfer,
     retryTransfer: manager.retryTransfer,
     retryTransferFile: manager.retryTransferFile,

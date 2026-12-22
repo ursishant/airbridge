@@ -7,9 +7,20 @@ import {
   createStreamingSha256Session,
   type StreamingSha256Session,
 } from './sha256';
+import {
+  computeCompletedBytes,
+  createRangeBitmask,
+  getSharedDownloadStagingStore,
+  isRangeBitSet,
+  sanitizeOpfsFileName,
+  setRangeBit,
+  type DownloadCheckpointRecord,
+  type DownloadStagingStore,
+} from './downloadStagingStore';
 
 export interface DownloadProgressInfo {
   percent: number;
+  loadedBytes?: number;
   speedMBs?: number;
   elapsedSecs?: number;
   etaSecs?: number;
@@ -37,6 +48,16 @@ export interface DownloadResult {
   saveHint?: string;
   error?: string;
   httpStatus?: number;
+  staleCheckpoint?: boolean;
+  checkpointId?: string;
+}
+
+export interface DownloadCheckpointUpdate {
+  checkpointId: string;
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  savedLocally: boolean;
 }
 
 export interface DownloadOptions {
@@ -44,6 +65,12 @@ export interface DownloadOptions {
   signal?: AbortSignal;
   socketSemaphore?: AsyncSemaphore;
   deferBlobRevocation?: boolean;
+  checkpointId?: string;
+  resumeFromCheckpoint?: boolean;
+  stagingStore?: DownloadStagingStore;
+  trackingKey?: string;
+  onCheckpointUpdate?: (update: DownloadCheckpointUpdate) => void;
+  onLeaseToken?: (token: string) => void;
 }
 
 const TERMINAL_DOWNLOAD_HTTP_STATUSES = new Set([401, 403, 404, 410]);
@@ -73,6 +100,18 @@ export class DownloadChecksumError extends Error {
     this.name = 'DownloadChecksumError';
     this.expectedSha256 = expectedSha256;
     this.actualSha256 = actualSha256;
+  }
+}
+
+export class DownloadStaleCheckpointError extends Error {
+  readonly reason: 'changed' | 'missing' | 'size_mismatch' | 'forbidden';
+  constructor(
+    message = 'Remote file changed or is no longer available. Start a fresh download.',
+    reason: 'changed' | 'missing' | 'size_mismatch' | 'forbidden' = 'changed'
+  ) {
+    super(message);
+    this.name = 'DownloadStaleCheckpointError';
+    this.reason = reason;
   }
 }
 
@@ -281,8 +320,14 @@ async function fetchRangePartsStreamed(
   end: number,
   authHeaders: Record<string, string>,
   onBytesLoaded?: (bytesInRange: number) => void,
-  signal?: AbortSignal
-): Promise<{ parts: Uint8Array[]; totalLength: number; contentSha256: string | null }> {
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>
+): Promise<{
+  parts: Uint8Array[];
+  totalLength: number;
+  contentSha256: string | null;
+  downloadLeaseToken: string | null;
+}> {
   let attempts = 0;
   const maxAttempts = 3;
 
@@ -295,6 +340,7 @@ async function fetchRangePartsStreamed(
       const response = await fetch(rangedUrl, {
         headers: {
           ...authHeaders,
+          ...(extraHeaders || {}),
           Range: `bytes=${start}-${end}`,
           'X-Request-Content-SHA256': '1',
         },
@@ -323,6 +369,8 @@ async function fetchRangePartsStreamed(
         throw new Error('Server returned an unexpected byte range');
       }
       const contentSha256 = normalizeSha256Header(response.headers.get('X-Content-SHA256'));
+      const rawLease = response.headers.get('X-AirBridge-Download-Lease');
+      const downloadLeaseToken = rawLease && rawLease.trim() ? rawLease.trim() : null;
 
       // Use native C++ response.arrayBuffer() on mobile or <=32MB slices to avoid JS reader microtask overhead
       const expectedLen = end - start + 1;
@@ -353,14 +401,14 @@ async function fetchRangePartsStreamed(
         }
         if (signal?.aborted) throw createAbortError();
         if (received !== expectedLen) throw new Error('Server returned an incomplete byte range');
-        return { parts: [buffer], totalLength: received, contentSha256 };
+        return { parts: [buffer], totalLength: received, contentSha256, downloadLeaseToken };
       }
 
       const buf = new Uint8Array(await response.arrayBuffer());
       if (signal?.aborted) throw createAbortError();
       if (buf.byteLength !== expectedLen) throw new Error('Server returned an incomplete byte range');
       if (onBytesLoaded) onBytesLoaded(buf.byteLength);
-      return { parts: [buf], totalLength: buf.byteLength, contentSha256 };
+      return { parts: [buf], totalLength: buf.byteLength, contentSha256, downloadLeaseToken };
     } catch (err) {
       if (onBytesLoaded) onBytesLoaded(0);
       if (isAbortError(err) || signal?.aborted) {
@@ -383,11 +431,12 @@ async function fetchRangePartsStreamed(
 function createProgressReporter(
   rangeLoaded: Float64Array,
   fileSize: number,
-  onProgress?: (info: DownloadProgressInfo) => void
+  onProgress?: (info: DownloadProgressInfo) => void,
+  initialLoadedBytes = 0
 ) {
   const startTime = performance.now();
   let lastEmitAt = 0;
-  let totalLoaded = 0;
+  let totalLoaded = initialLoadedBytes;
 
   return (index: number, loaded: number, force = false) => {
     totalLoaded += loaded - rangeLoaded[index];
@@ -399,7 +448,8 @@ function createProgressReporter(
 
     const percent = Math.min(99, Math.round((totalLoaded / fileSize) * 100));
     const elapsedSecs = (now - startTime) / 1000;
-    const bytesPerSec = elapsedSecs > 0.05 ? totalLoaded / elapsedSecs : 0;
+    const sessionBytes = Math.max(0, totalLoaded - initialLoadedBytes);
+    const bytesPerSec = elapsedSecs > 0.05 ? sessionBytes / elapsedSecs : 0;
     const speedMBs =
       bytesPerSec > 0
         ? parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1))
@@ -408,7 +458,7 @@ function createProgressReporter(
       bytesPerSec > 0 && fileSize > totalLoaded
         ? (fileSize - totalLoaded) / bytesPerSec
         : undefined;
-    onProgress({ percent, speedMBs, elapsedSecs, etaSecs });
+    onProgress({ percent, loadedBytes: totalLoaded, speedMBs, elapsedSecs, etaSecs });
   };
 }
 
@@ -418,8 +468,11 @@ interface DownloadRange {
   end: number;
 }
 
-function buildRanges(fileSize: number): DownloadRange[] {
-  const chunkSize = getOptimalDownloadChunkSize(fileSize);
+function buildRanges(fileSize: number, explicitChunkSize?: number): DownloadRange[] {
+  const chunkSize =
+    explicitChunkSize && Number.isFinite(explicitChunkSize) && explicitChunkSize > 0
+      ? explicitChunkSize
+      : getOptimalDownloadChunkSize(fileSize);
   const totalRanges = Math.ceil(fileSize / chunkSize);
   const ranges: DownloadRange[] = [];
   for (let i = 0; i < totalRanges; i++) {
@@ -490,6 +543,14 @@ export function getSharedTransferSocketSemaphore(): AsyncSemaphore {
   return sharedTransferSocketSemaphore;
 }
 
+export interface ParallelRangeResumeOptions {
+  completedRangeBitmask?: string;
+  chunkSize?: number;
+  initialExpectedSha256?: string | null;
+  downloadLeaseToken?: string | null;
+  onLeaseToken?: (token: string) => void;
+}
+
 async function runParallelRangeDownloads(
   url: string,
   fileSize: number,
@@ -502,20 +563,42 @@ async function runParallelRangeDownloads(
   onProgress?: (info: DownloadProgressInfo) => void,
   transferSemaphore?: AsyncSemaphore,
   signal?: AbortSignal,
-  beforeRangeFetch?: (range: DownloadRange) => Promise<void> | void
+  beforeRangeFetch?: (range: DownloadRange) => Promise<void> | void,
+  resumeOptions?: ParallelRangeResumeOptions
 ): Promise<string | null> {
   if (signal?.aborted) throw createAbortError();
 
   const authHeaders: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
   const rangedUrl = toCompressedRangeUrl(url);
-  const ranges = buildRanges(fileSize);
+  const ranges = buildRanges(fileSize, resumeOptions?.chunkSize);
+  const completedBitmask = resumeOptions?.completedRangeBitmask || '';
   const rangeLoaded = new Float64Array(ranges.length);
-  const emitProgress = createProgressReporter(rangeLoaded, fileSize, onProgress);
+  let initialLoadedBytes = 0;
+  const pendingRanges: DownloadRange[] = [];
+
+  for (const range of ranges) {
+    if (completedBitmask && isRangeBitSet(completedBitmask, range.index, ranges.length)) {
+      const len = range.end - range.start + 1;
+      rangeLoaded[range.index] = len;
+      initialLoadedBytes += len;
+    } else {
+      pendingRanges.push(range);
+    }
+  }
+
+  const emitProgress = createProgressReporter(rangeLoaded, fileSize, onProgress, initialLoadedBytes);
+  if (initialLoadedBytes > 0 && onProgress) {
+    onProgress({
+      percent: Math.min(99, Math.round((initialLoadedBytes / fileSize) * 100)),
+      loadedBytes: initialLoadedBytes,
+    });
+  }
 
   let cursor = 0;
   let aborted = false;
-  let sha256Initialized = false;
-  let expectedSha256: string | null = null;
+  let sha256Initialized = Boolean(resumeOptions?.initialExpectedSha256);
+  let expectedSha256: string | null = resumeOptions?.initialExpectedSha256 ?? null;
+  let activeLeaseToken: string | null = resumeOptions?.downloadLeaseToken ?? null;
   const onExternalAbort = () => {
     aborted = true;
   };
@@ -524,8 +607,8 @@ async function runParallelRangeDownloads(
   const worker = async (): Promise<void> => {
     while (!aborted && !signal?.aborted) {
       const idx = cursor++;
-      if (idx >= ranges.length) break;
-      const range = ranges[idx];
+      if (idx >= pendingRanges.length) break;
+      const range = pendingRanges[idx];
       let acquired = false;
       try {
         if (beforeRangeFetch) {
@@ -539,7 +622,10 @@ async function runParallelRangeDownloads(
           if (signal?.aborted) throw createAbortError();
           break;
         }
-        const { parts, totalLength, contentSha256 } = await fetchRangePartsStreamed(
+        const extraHeaders = activeLeaseToken
+          ? { 'X-AirBridge-Download-Lease': activeLeaseToken }
+          : undefined;
+        const { parts, totalLength, contentSha256, downloadLeaseToken } = await fetchRangePartsStreamed(
           rangedUrl,
           range.start,
           range.end,
@@ -547,8 +633,13 @@ async function runParallelRangeDownloads(
           (loaded) => {
             emitProgress(range.index, loaded);
           },
-          signal
+          signal,
+          extraHeaders
         );
+        if (downloadLeaseToken && downloadLeaseToken !== activeLeaseToken) {
+          activeLeaseToken = downloadLeaseToken;
+          resumeOptions?.onLeaseToken?.(downloadLeaseToken);
+        }
         if (aborted || signal?.aborted) {
           if (signal?.aborted) throw createAbortError();
           break;
@@ -556,7 +647,13 @@ async function runParallelRangeDownloads(
         if (!sha256Initialized) {
           sha256Initialized = true;
           expectedSha256 = contentSha256;
-        } else if (contentSha256 !== expectedSha256) {
+        } else if (contentSha256 && expectedSha256 && contentSha256 !== expectedSha256) {
+          throw new DownloadChecksumError(
+            'Download integrity check failed: file changed on server during transfer',
+            expectedSha256 ?? undefined,
+            contentSha256 ?? undefined
+          );
+        } else if (contentSha256 !== expectedSha256 && !resumeOptions?.initialExpectedSha256) {
           throw new DownloadChecksumError(
             'Download integrity check failed: file changed on server during transfer',
             expectedSha256 ?? undefined,
@@ -577,13 +674,379 @@ async function runParallelRangeDownloads(
   };
 
   try {
-    const maxWorkers = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES;
-    const workerCount = Math.min(maxWorkers, ranges.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (pendingRanges.length > 0) {
+      const maxWorkers = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES;
+      const workerCount = Math.min(maxWorkers, pendingRanges.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    }
     if (signal?.aborted) throw createAbortError();
     return expectedSha256;
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+export interface CheckpointProbeResult {
+  valid: boolean;
+  reason?: 'changed' | 'missing' | 'size_mismatch' | 'forbidden';
+  remoteSha256: string | null;
+  remoteSize: number | null;
+  leaseToken: string | null;
+}
+
+export async function probeDownloadCheckpoint(
+  url: string,
+  expectedFileSize: number,
+  expectedSha256: string | null,
+  leaseToken?: string | null,
+  signal?: AbortSignal
+): Promise<CheckpointProbeResult> {
+  if (signal?.aborted) throw createAbortError();
+  const rangedUrl = toCompressedRangeUrl(url);
+  const headers: Record<string, string> = getAuthHeaders({ Accept: '*/*' });
+  if (leaseToken) {
+    headers['X-AirBridge-Download-Lease'] = leaseToken;
+  }
+  const res = await fetch(rangedUrl, {
+    method: 'HEAD',
+    headers,
+    signal,
+  });
+
+  if (res.status === 404 || res.status === 410) {
+    return { valid: false, reason: 'missing', remoteSha256: null, remoteSize: null, leaseToken: null };
+  }
+  if (res.status === 401 || res.status === 403) {
+    return { valid: false, reason: 'forbidden', remoteSha256: null, remoteSize: null, leaseToken: null };
+  }
+  if (!res.ok) {
+    throw new DownloadHttpError(
+      res.status,
+      formatHttpErrorMessage(res.status, `Resume check failed (HTTP ${res.status})`)
+    );
+  }
+
+  const remoteSha256 = normalizeSha256Header(res.headers.get('X-Content-SHA256'));
+  const rawLen = res.headers.get('Content-Length');
+  const remoteSize = rawLen !== null && rawLen !== '' && Number.isFinite(Number(rawLen))
+    ? Number(rawLen)
+    : null;
+  const rawRenewedLease = res.headers.get('X-AirBridge-Download-Lease');
+  const renewedLease = rawRenewedLease && rawRenewedLease.trim() ? rawRenewedLease.trim() : leaseToken ?? null;
+
+  if (expectedSha256 && remoteSha256 && expectedSha256 !== remoteSha256) {
+    return { valid: false, reason: 'changed', remoteSha256, remoteSize, leaseToken: renewedLease };
+  }
+  if (remoteSize !== null && expectedFileSize > 0 && remoteSize !== expectedFileSize) {
+    return { valid: false, reason: 'size_mismatch', remoteSha256, remoteSize, leaseToken: renewedLease };
+  }
+
+  return { valid: true, remoteSha256, remoteSize, leaseToken: renewedLease };
+}
+
+export interface OpfsDownloadResult {
+  mode: 'disk' | 'parallel';
+  blobUrl?: string;
+  mimeType: string;
+  saveHint: string;
+  totalBytes: number;
+}
+
+/**
+ * Stages parallel byte ranges in the browser Origin Private File System (OPFS)
+ * with IndexedDB range-bitmask checkpoints so downloads survive pauses, offline
+ * drops, and full browser reloads.
+ */
+export async function downloadParallelViaOpfs(
+  url: string,
+  filePath: string,
+  filename: string,
+  fileSize: number,
+  options: {
+    checkpointId: string;
+    resumeFromCheckpoint?: boolean;
+    stagingStore?: DownloadStagingStore;
+    trackingKey?: string;
+    targetFileHandle?: any;
+    onProgress?: (info: DownloadProgressInfo) => void;
+    onCheckpointUpdate?: (update: DownloadCheckpointUpdate) => void;
+    onLeaseToken?: (token: string) => void;
+    transferSemaphore?: AsyncSemaphore;
+    signal?: AbortSignal;
+    deferBlobRevocation?: boolean;
+  }
+): Promise<OpfsDownloadResult | null> {
+  const {
+    checkpointId,
+    resumeFromCheckpoint = false,
+    stagingStore = getSharedDownloadStagingStore(),
+    trackingKey,
+    targetFileHandle,
+    onProgress,
+    onCheckpointUpdate,
+    onLeaseToken,
+    transferSemaphore,
+    signal,
+    deferBlobRevocation = false,
+  } = options;
+
+  if (signal?.aborted) throw createAbortError();
+
+  let record = await stagingStore.getCheckpoint(checkpointId);
+  if (resumeFromCheckpoint && !record) {
+    throw new DownloadStaleCheckpointError(
+      'Saved download checkpoint is no longer available locally. Start a fresh download.',
+      'missing'
+    );
+  }
+
+  if (record) {
+    const probe = await probeDownloadCheckpoint(
+      url,
+      record.fileSize,
+      record.expectedSha256,
+      record.downloadLeaseToken,
+      signal
+    );
+    if (!probe.valid) {
+      await stagingStore.deleteCheckpoint(record.id);
+      const msg =
+        probe.reason === 'missing'
+          ? 'Remote file is no longer available on the host. Start a fresh download.'
+          : probe.reason === 'forbidden'
+            ? 'Access to this file expired or was revoked. Start a fresh download.'
+            : 'Remote file changed since this download paused. Start a fresh download.';
+      throw new DownloadStaleCheckpointError(msg, probe.reason || 'changed');
+    }
+    if (probe.leaseToken && probe.leaseToken !== record.downloadLeaseToken) {
+      record = {
+        ...record,
+        downloadLeaseToken: probe.leaseToken,
+        updatedAt: Date.now(),
+      };
+      await stagingStore.saveCheckpoint(record);
+      onLeaseToken?.(probe.leaseToken);
+    }
+  } else {
+    const canStage = await stagingStore.canStage(fileSize);
+    if (!canStage) {
+      return null;
+    }
+    const chunkSize = getOptimalDownloadChunkSize(fileSize);
+    const totalRanges = Math.ceil(fileSize / chunkSize);
+    const now = Date.now();
+    record = {
+      id: checkpointId,
+      filePath,
+      filename,
+      fileSize,
+      chunkSize,
+      totalRanges,
+      expectedSha256: null,
+      completedRangeBitmask: createRangeBitmask(totalRanges),
+      downloadLeaseToken: null,
+      trackingKey,
+      opfsFileName: sanitizeOpfsFileName(checkpointId),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await stagingStore.saveCheckpoint(record);
+  }
+
+  const effectiveFileSize = record.fileSize;
+  const opfsHandle = await stagingStore.openStagingFileHandle(record.opfsFileName, true);
+  if (!opfsHandle) {
+    if (!resumeFromCheckpoint) {
+      await stagingStore.deleteCheckpoint(record.id);
+      return null;
+    }
+    throw new DownloadStaleCheckpointError(
+      'Local OPFS staging file could not be opened. Start a fresh download.',
+      'missing'
+    );
+  }
+
+  let currentRecord: DownloadCheckpointRecord = { ...record };
+  const initialBytes = computeCompletedBytes(
+    currentRecord.completedRangeBitmask,
+    currentRecord.totalRanges,
+    currentRecord.chunkSize,
+    effectiveFileSize
+  );
+  onCheckpointUpdate?.({
+    checkpointId: currentRecord.id,
+    loadedBytes: initialBytes,
+    totalBytes: effectiveFileSize,
+    percent: Math.min(99, Math.round((initialBytes / effectiveFileSize) * 100)),
+    savedLocally: true,
+  });
+
+  const writable = await opfsHandle.createWritable({ keepExistingData: true });
+  let writeChain: Promise<void> = Promise.resolve();
+  let writableClosed = false;
+
+  const closeWritableSafely = async () => {
+    if (writableClosed) return;
+    writableClosed = true;
+    try {
+      await writeChain.catch(() => {});
+      await writable.close();
+    } catch {
+      // Best-effort flush on pause/abort
+    }
+  };
+
+  try {
+    const finalExpectedSha256 = await runParallelRangeDownloads(
+      url,
+      effectiveFileSize,
+      async (range, parts, totalLength, expectedSha256) => {
+        const buf = concatUint8Arrays(parts, totalLength);
+        const view = new Uint8Array(buf);
+        const writePromise = (writeChain = writeChain.then(async () => {
+          await writable.write({ type: 'write', position: range.start, data: view });
+          currentRecord = {
+            ...currentRecord,
+            expectedSha256: expectedSha256 ?? currentRecord.expectedSha256,
+            completedRangeBitmask: setRangeBit(
+              currentRecord.completedRangeBitmask,
+              range.index,
+              currentRecord.totalRanges
+            ),
+            updatedAt: Date.now(),
+          };
+          await stagingStore.saveCheckpoint(currentRecord);
+          const loadedBytes = computeCompletedBytes(
+            currentRecord.completedRangeBitmask,
+            currentRecord.totalRanges,
+            currentRecord.chunkSize,
+            effectiveFileSize
+          );
+          onCheckpointUpdate?.({
+            checkpointId: currentRecord.id,
+            loadedBytes,
+            totalBytes: effectiveFileSize,
+            percent: Math.min(99, Math.round((loadedBytes / effectiveFileSize) * 100)),
+            savedLocally: true,
+          });
+        }));
+        await writePromise;
+      },
+      onProgress,
+      transferSemaphore,
+      signal,
+      undefined,
+      {
+        completedRangeBitmask: currentRecord.completedRangeBitmask,
+        chunkSize: currentRecord.chunkSize,
+        initialExpectedSha256: currentRecord.expectedSha256,
+        downloadLeaseToken: currentRecord.downloadLeaseToken,
+        onLeaseToken: (token) => {
+          currentRecord = {
+            ...currentRecord,
+            downloadLeaseToken: token,
+            updatedAt: Date.now(),
+          };
+          void stagingStore.saveCheckpoint(currentRecord);
+          onLeaseToken?.(token);
+        },
+      }
+    );
+
+    await writeChain;
+    await closeWritableSafely();
+    if (signal?.aborted) throw createAbortError();
+
+    const stagedFile = await opfsHandle.getFile();
+    const expectedSha = finalExpectedSha256 ?? currentRecord.expectedSha256;
+    if (expectedSha) {
+      const actualSha = await computeFileSha256(stagedFile, { signal });
+      if (signal?.aborted) throw createAbortError();
+      if (actualSha !== expectedSha) {
+        await stagingStore.deleteCheckpoint(currentRecord.id);
+        throw new DownloadChecksumError(
+          'Download integrity check failed: staged file checksum mismatch',
+          expectedSha,
+          actualSha
+        );
+      }
+    }
+
+    const mimeType = getMimeTypeForFilename(filename);
+    let saveHandle = targetFileHandle;
+    if (
+      !saveHandle &&
+      !isMobile &&
+      typeof window !== 'undefined' &&
+      'showSaveFilePicker' in window &&
+      effectiveFileSize >= DESKTOP_DISK_MIN_SIZE
+    ) {
+      try {
+        saveHandle = await (window as any).showSaveFilePicker({ suggestedName: filename });
+      } catch (pickerErr: any) {
+        if (isAbortError(pickerErr) || signal?.aborted) {
+          throw createAbortError();
+        }
+        saveHandle = null;
+      }
+    }
+
+    if (saveHandle) {
+      const destWritable = await saveHandle.createWritable();
+      try {
+        if (typeof stagedFile.stream === 'function' && typeof destWritable.getWriter !== 'function') {
+          await destWritable.write(stagedFile);
+        } else {
+          await destWritable.write(stagedFile);
+        }
+        await destWritable.close();
+      } catch (flushErr) {
+        try {
+          await destWritable.abort?.();
+        } catch {}
+        throw flushErr;
+      }
+      await stagingStore.deleteCheckpoint(currentRecord.id);
+      onProgress?.({ percent: 100, loadedBytes: effectiveFileSize });
+      return {
+        mode: 'disk',
+        mimeType,
+        saveHint: 'Selected file location on disk',
+        totalBytes: effectiveFileSize,
+      };
+    }
+
+    // Flush verified OPFS file to Blob download and clean up OPFS staging file
+    const typedBlob = new Blob([await stagedFile.arrayBuffer()], { type: mimeType });
+    const blobUrl = URL.createObjectURL(typedBlob);
+    if (typeof document !== 'undefined') {
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        try {
+          document.body.removeChild(link);
+        } catch {}
+        if (!deferBlobRevocation) {
+          URL.revokeObjectURL(blobUrl);
+        }
+      }, 60000);
+    }
+    await stagingStore.deleteCheckpoint(currentRecord.id);
+    onProgress?.({ percent: 100, loadedBytes: effectiveFileSize });
+    return {
+      mode: 'parallel',
+      blobUrl: deferBlobRevocation ? blobUrl : undefined,
+      mimeType,
+      saveHint: isMobile ? getMobileSaveHint() : 'Downloads folder',
+      totalBytes: effectiveFileSize,
+    };
+  } catch (err) {
+    await closeWritableSafely();
+    throw err;
   }
 }
 
@@ -1479,8 +1942,9 @@ export async function downloadFileSafely(
   const ios = isIosDevice();
   const deferBlobRevocation = Boolean(options?.deferBlobRevocation);
 
-  // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies.
-  if (isLoopbackServer()) {
+  // On Same-Host Loopback: native browser C++ streaming runs directly at >1.3 GB/s without JS copies,
+  // unless resuming an explicit OPFS checkpoint.
+  if (isLoopbackServer() && !options?.resumeFromCheckpoint) {
     const saveHint = mobile ? getMobileSaveHint() : 'Browser Downloads folder';
     triggerNativeDownload(authedUrl, filename);
     const stats = reportDone('native', { saveHint });
@@ -1497,6 +1961,80 @@ export async function downloadFileSafely(
   const isArchiveUrl = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
   let rangedTargetSize = fileSize;
   let archiveRangeReady = false;
+
+  // Durable OPFS-staged parallel range download for single files (survives pause, offline, and reload)
+  if (
+    isSingleFileUrl &&
+    ((options?.resumeFromCheckpoint && options?.checkpointId) ||
+      (rangedTargetSize && rangedTargetSize >= DESKTOP_PARALLEL_MIN_SIZE && options?.checkpointId))
+  ) {
+    try {
+      const opfsRes = await withTransferGuard(() =>
+        downloadParallelViaOpfs(url, path, filename, rangedTargetSize || 0, {
+          checkpointId: options.checkpointId!,
+          resumeFromCheckpoint: Boolean(options.resumeFromCheckpoint),
+          stagingStore: options.stagingStore,
+          trackingKey: options.trackingKey,
+          onProgress,
+          onCheckpointUpdate: options.onCheckpointUpdate,
+          onLeaseToken: options.onLeaseToken,
+          transferSemaphore: socketSemaphore,
+          signal,
+          deferBlobRevocation,
+        })
+      );
+      if (opfsRes) {
+        const stats = reportDone(opfsRes.mode, {
+          blobUrl: opfsRes.blobUrl,
+          mimeType: opfsRes.mimeType,
+          saveHint: opfsRes.saveHint,
+          totalBytes: opfsRes.totalBytes,
+        });
+        return {
+          ok: true,
+          status: 'saved',
+          mode: opfsRes.mode,
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          blobUrl: opfsRes.blobUrl,
+          mimeType: opfsRes.mimeType,
+          saveHint: opfsRes.saveHint,
+          checkpointId: options.checkpointId,
+        };
+      }
+    } catch (opfsErr) {
+      if (isAbortError(opfsErr) || signal?.aborted) {
+        return { ok: false, status: 'cancelled', checkpointId: options.checkpointId };
+      }
+      if (opfsErr instanceof DownloadStaleCheckpointError) {
+        return {
+          ok: false,
+          status: 'failed',
+          staleCheckpoint: true,
+          error: opfsErr.message,
+          checkpointId: options.checkpointId,
+        };
+      }
+      if (opfsErr instanceof DownloadChecksumError) {
+        return {
+          ok: false,
+          status: 'failed',
+          error: opfsErr.message,
+          checkpointId: options.checkpointId,
+        };
+      }
+      if (opfsErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(opfsErr.status)) {
+        return {
+          ok: false,
+          status: 'failed',
+          httpStatus: opfsErr.status,
+          error: opfsErr.message,
+          checkpointId: options.checkpointId,
+        };
+      }
+      console.warn('OPFS staged download failed, falling back:', opfsErr);
+    }
+  }
 
   // Fast synchronous mobile path: when Browser download is selected (and always on iOS), invoke OS download manager
   // immediately inside the user tap gesture so downloads show native progress notifications and save straight to Downloads.

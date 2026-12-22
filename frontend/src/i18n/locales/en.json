@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "Clear clipboard search",
   "clipboard.noSearchResults": "No clipboard items match your search",
   "clipboard.deleteItem": "Delete clipboard item",
-  "clipboard.itemDeleted": "Clipboard item deleted"
+  "clipboard.itemDeleted": "Clipboard item deleted",
+  "transferTray.savedLocallyPercent": "Saved locally · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} cached · Ready to resume",
+  "transferTray.readyToResume": "Ready to resume",
+  "transferTray.cachedSize": "{size} cached",
+  "transferTray.recoverableDownloadsOne": "1 interrupted download saved locally",
+  "transferTray.recoverableDownloadsMany": "{count} interrupted downloads saved locally",
+  "transferTray.resumeAll": "Resume All",
+  "transferTray.resumeAllAria": "Resume all {count} interrupted downloads",
+  "transferTray.discard": "Discard",
+  "transferTray.discardAria": "Discard saved download {label}"
 }

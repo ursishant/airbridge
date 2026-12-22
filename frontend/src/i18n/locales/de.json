@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "Zwischenablage-Suche löschen",
   "clipboard.noSearchResults": "Keine Einträge in der Zwischenablage entsprechen deiner Suche",
   "clipboard.deleteItem": "Zwischenablage-Eintrag löschen",
-  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht"
+  "clipboard.itemDeleted": "Zwischenablage-Eintrag gelöscht",
+  "transferTray.savedLocallyPercent": "Lokal gespeichert · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} zwischengespeichert · Bereit zum Fortsetzen",
+  "transferTray.readyToResume": "Bereit zum Fortsetzen",
+  "transferTray.cachedSize": "{size} zwischengespeichert",
+  "transferTray.recoverableDownloadsOne": "1 unterbrochener Download lokal gespeichert",
+  "transferTray.recoverableDownloadsMany": "{count} unterbrochene Downloads lokal gespeichert",
+  "transferTray.resumeAll": "Alle fortsetzen",
+  "transferTray.resumeAllAria": "Alle {count} unterbrochenen Downloads fortsetzen",
+  "transferTray.discard": "Verwerfen",
+  "transferTray.discardAria": "Gespeicherten Download {label} verwerfen"
 }

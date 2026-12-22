@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "クリップボード検索をクリア",
   "clipboard.noSearchResults": "検索に一致するクリップボード項目がありません",
   "clipboard.deleteItem": "クリップボード項目を削除",
-  "clipboard.itemDeleted": "クリップボード項目を削除しました"
+  "clipboard.itemDeleted": "クリップボード項目を削除しました",
+  "transferTray.savedLocallyPercent": "ローカル保存済み · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} キャッシュ済み · 再開可能",
+  "transferTray.readyToResume": "再開可能",
+  "transferTray.cachedSize": "{size} キャッシュ済み",
+  "transferTray.recoverableDownloadsOne": "中断されたダウンロード 1 件がローカルに保存されています",
+  "transferTray.recoverableDownloadsMany": "中断されたダウンロード {count} 件がローカルに保存されています",
+  "transferTray.resumeAll": "すべて再開",
+  "transferTray.resumeAllAria": "中断された {count} 件のダウンロードをすべて再開",
+  "transferTray.discard": "破棄",
+  "transferTray.discardAria": "保存されたダウンロード {label} を破棄"
 }

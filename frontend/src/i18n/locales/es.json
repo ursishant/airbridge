@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "Borrar búsqueda del portapapeles",
   "clipboard.noSearchResults": "Ningún elemento del portapapeles coincide con tu búsqueda",
   "clipboard.deleteItem": "Eliminar elemento del portapapeles",
-  "clipboard.itemDeleted": "Elemento del portapapeles eliminado"
+  "clipboard.itemDeleted": "Elemento del portapapeles eliminado",
+  "transferTray.savedLocallyPercent": "Guardado localmente · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} en caché · Listo para reanudar",
+  "transferTray.readyToResume": "Listo para reanudar",
+  "transferTray.cachedSize": "{size} en caché",
+  "transferTray.recoverableDownloadsOne": "1 descarga interrumpida guardada localmente",
+  "transferTray.recoverableDownloadsMany": "{count} descargas interrumpidas guardadas localmente",
+  "transferTray.resumeAll": "Reanudar todo",
+  "transferTray.resumeAllAria": "Reanudar las {count} descargas interrumpidas",
+  "transferTray.discard": "Descartar",
+  "transferTray.discardAria": "Descartar descarga guardada {label}"
 }

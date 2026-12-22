@@ -90,7 +90,10 @@ function getStatusBadge(
       };
     case 'paused':
       return {
-        label: t('transferTray.pausedPercent', { percent: Math.round(job.percent) }),
+        label:
+          job.kind === 'download' && job.savedLocally
+            ? t('transferTray.savedLocallyPercent', { percent: Math.round(job.percent) })
+            : t('transferTray.pausedPercent', { percent: Math.round(job.percent) }),
         color: 'var(--status-warning-text)',
         bg: 'rgba(245, 158, 11, 0.14)',
       };
@@ -147,6 +150,8 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
     failedCount,
     pauseTransfer,
     resumeTransfer,
+    resumeAllRecoverableDownloads,
+    discardTransfer,
     cancelTransfer,
     retryTransfer,
     retryTransferFile,
@@ -229,6 +234,9 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
   };
 
   const inFlightCount = activeCount + queuedCount;
+  const recoverableDownloads = jobs.filter(
+    (j) => j.kind === 'download' && j.status === 'paused' && Boolean(j.savedLocally)
+  );
   const hasClearable = jobs.some(
     (j) => j.status === 'completed' || j.status === 'started_native' || j.status === 'cancelled'
   );
@@ -341,6 +349,38 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
               transition={{ duration: 0.16, ease: 'easeOut' }}
               className="overflow-hidden"
             >
+              {recoverableDownloads.length > 0 && (
+                <div
+                  data-testid="transfer-recovery-banner"
+                  className="px-3.5 py-2 flex items-center justify-between gap-2.5"
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.10)',
+                    borderBottom: '1px solid var(--border)',
+                  }}
+                >
+                  <span
+                    className="text-xs font-medium leading-snug"
+                    style={{ color: 'var(--status-warning-text)' }}
+                  >
+                    {recoverableDownloads.length === 1
+                      ? t('transferTray.recoverableDownloadsOne')
+                      : t('transferTray.recoverableDownloadsMany', {
+                          count: recoverableDownloads.length,
+                        })}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="transfer-resume-all"
+                    onClick={resumeAllRecoverableDownloads}
+                    aria-label={t('transferTray.resumeAllAria', {
+                      count: recoverableDownloads.length,
+                    })}
+                    className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px] shrink-0"
+                  >
+                    {t('transferTray.resumeAll')}
+                  </button>
+                </div>
+              )}
               <ul
                 className="max-h-[60vh] md:max-h-[30rem] overflow-y-auto divide-y"
                 style={{ borderColor: 'var(--border)' }}
@@ -358,10 +398,16 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                     hasPerFileDrawer && (expandedOverrides[job.id] ?? hasFileFailures);
                   const drawerId = `transfer-files-${job.id}`;
                   const isResumableInterrupted =
-                    job.kind === 'upload' &&
                     Boolean(job.canPause) &&
                     job.canRetry &&
-                    (job.status === 'failed' || job.status === 'partial');
+                    ((job.kind === 'upload' &&
+                      (job.status === 'failed' || job.status === 'partial')) ||
+                      (job.kind === 'download' &&
+                        Boolean(job.savedLocally) &&
+                        !job.staleCheckpoint &&
+                        job.status === 'failed'));
+                  const isSavedLocalDownloadPaused =
+                    job.kind === 'download' && isPaused && Boolean(job.savedLocally);
                   const isRetryable =
                     !isResumableInterrupted &&
                     job.canRetry &&
@@ -425,7 +471,13 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                           </span>
 
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 min-w-0">
+                            <div
+                              className={
+                                isSavedLocalDownloadPaused
+                                  ? 'flex items-center justify-between gap-2 min-w-0'
+                                  : 'flex items-center gap-1.5 min-w-0'
+                              }
+                            >
                               <span
                                 className="text-xs font-semibold truncate"
                                 style={{ color: 'var(--text-primary)' }}
@@ -493,12 +545,14 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               </div>
                             )}
 
-                            {job.status === 'paused' && (
+                            {job.status === 'paused' && !isSavedLocalDownloadPaused && (
                               <p
                                 className="text-[11px] mt-0.5 font-mono tabular-nums truncate"
                                 style={{ color: 'var(--text-tertiary)' }}
                               >
-                                {job.pausedReason === 'offline' ? t('transferTray.pausedOffline') : t('transferTray.paused')}
+                                {job.pausedReason === 'offline'
+                                  ? t('transferTray.pausedOffline')
+                                  : t('transferTray.paused')}
                                 {savedBytes > 0
                                   ? ` · ${t('transferTray.savedOnHost', { size: formatByteCount(savedBytes) })}`
                                   : ''}
@@ -587,120 +641,122 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                         </div>
 
                         {/* Per-item Action Buttons */}
-                        <div className="flex items-center gap-1 shrink-0">
-                          {job.status === 'active' && job.canPause && (
-                            <button
-                              type="button"
-                              onClick={() => pauseTransfer(job.id)}
-                              aria-label={t('transferTray.pauseAria', { label: job.label })}
-                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px] gap-1"
-                            >
-                              <Pause className="w-3 h-3" aria-hidden="true" />
-                              <span>{t('transferTray.pause')}</span>
-                            </button>
-                          )}
-                          {(isPaused || isResumableInterrupted) && (
-                            <button
-                              type="button"
-                              onClick={() => resumeTransfer(job.id)}
-                              aria-label={t('transferTray.resumeAria', { label: job.label })}
-                              className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
-                            >
-                              <Play className="w-3 h-3" aria-hidden="true" />
-                              <span>{t('transferTray.resume')}</span>
-                            </button>
-                          )}
-                          {(isRunning || isPaused) && (
-                            <button
-                              type="button"
-                              onClick={() => cancelTransfer(job.id)}
-                              aria-label={`${t('transferTray.cancelTransfer')}: ${job.label}`}
-                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px]"
-                            >
-                              {t('common.cancel')}
-                            </button>
-                          )}
-                          {isRetryable && (
-                            <button
-                              type="button"
-                              onClick={() => retryTransfer(job.id)}
-                              aria-label={`${t('transferTray.retryTransfer')}: ${job.label}`}
-                              className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
-                            >
-                              <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                              <span>{t('common.retry')}</span>
-                            </button>
-                          )}
-                          {job.status === 'completed' && job.blobUrl && (
-                            <>
-                              <a
-                                href={job.blobUrl}
-                                download={job.label}
-                                className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
-                                title={t('common.save')}
+                        {!isSavedLocalDownloadPaused && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {job.status === 'active' && job.canPause && (
+                              <button
+                                type="button"
+                                onClick={() => pauseTransfer(job.id)}
+                                aria-label={t('transferTray.pauseAria', { label: job.label })}
+                                className="ab-btn ab-btn-ghost h-6 px-2 text-[11px] gap-1"
                               >
-                                <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span>{t('common.save')}</span>
-                              </a>
-                              {canMobileShare && (
+                                <Pause className="w-3 h-3" aria-hidden="true" />
+                                <span>{t('transferTray.pause')}</span>
+                              </button>
+                            )}
+                            {(isPaused || isResumableInterrupted) && (
+                              <button
+                                type="button"
+                                onClick={() => resumeTransfer(job.id)}
+                                aria-label={t('transferTray.resumeAria', { label: job.label })}
+                                className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
+                              >
+                                <Play className="w-3 h-3" aria-hidden="true" />
+                                <span>{t('transferTray.resume')}</span>
+                              </button>
+                            )}
+                            {(isRunning || isPaused) && (
+                              <button
+                                type="button"
+                                onClick={() => cancelTransfer(job.id)}
+                                aria-label={`${t('transferTray.cancelTransfer')}: ${job.label}`}
+                                className="ab-btn ab-btn-ghost h-6 px-2 text-[11px]"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            )}
+                            {isRetryable && (
+                              <button
+                                type="button"
+                                onClick={() => retryTransfer(job.id)}
+                                aria-label={`${t('transferTray.retryTransfer')}: ${job.label}`}
+                                className="ab-btn ab-btn-primary h-6 px-2 text-[11px] gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                <span>{t('common.retry')}</span>
+                              </button>
+                            )}
+                            {job.status === 'completed' && job.blobUrl && (
+                              <>
+                                <a
+                                  href={job.blobUrl}
+                                  download={job.label}
+                                  className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                  title={t('common.save')}
+                                >
+                                  <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>{t('common.save')}</span>
+                                </a>
+                                {canMobileShare && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleShareJobBlob(job)}
+                                    aria-label={`${t('common.share')} ${job.label}`}
+                                    className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                    title={t('common.share')}
+                                  >
+                                    <Share2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <span>{t('common.share')}</span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {job.status === 'completed' &&
+                              job.kind === 'download' &&
+                              !job.blobUrl &&
+                              job.isEncryptedSource &&
+                              job.encryptedSource &&
+                              onUnlockEncryptedDownload && (
                                 <button
                                   type="button"
-                                  onClick={() => handleShareJobBlob(job)}
-                                  aria-label={`${t('common.share')} ${job.label}`}
+                                  onClick={() => onUnlockEncryptedDownload(job.encryptedSource!)}
+                                  aria-label={t('transferTray.unlockAgainAria', { label: job.label })}
                                   className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
-                                  title={t('common.share')}
+                                  title={t('transferTray.unlockAgainTitle')}
                                 >
-                                  <Share2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                  <span>{t('common.share')}</span>
+                                  <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>{t('transferTray.unlockAgain')}</span>
                                 </button>
                               )}
-                            </>
-                          )}
-                          {job.status === 'completed' &&
-                            job.kind === 'download' &&
-                            !job.blobUrl &&
-                            job.isEncryptedSource &&
-                            job.encryptedSource &&
-                            onUnlockEncryptedDownload && (
+                            {job.status === 'completed' &&
+                              job.kind === 'download' &&
+                              !job.blobUrl &&
+                              !job.isEncryptedSource &&
+                              job.canRedownload && (
+                                <button
+                                  type="button"
+                                  onClick={() => redownloadTransfer(job.id)}
+                                  aria-label={t('transferTray.downloadAgainAria', { label: job.label })}
+                                  className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
+                                  title={t('transferTray.downloadAgainTitle')}
+                                >
+                                  <span>{t('transferTray.downloadAgain')}</span>
+                                </button>
+                              )}
+                            {!isRunning && !isPaused && (
                               <button
                                 type="button"
-                                onClick={() => onUnlockEncryptedDownload(job.encryptedSource!)}
-                                aria-label={t('transferTray.unlockAgainAria', { label: job.label })}
-                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
-                                title={t('transferTray.unlockAgainTitle')}
+                                onClick={() => dismissTransfer(job.id)}
+                                aria-label={`${t('common.dismiss')} ${job.label}`}
+                                className="w-6 h-6 rounded-md flex items-center justify-center transition-colors shrink-0"
+                                style={{ color: 'var(--text-tertiary)' }}
+                                title={t('common.dismiss')}
                               >
-                                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span>{t('transferTray.unlockAgain')}</span>
+                                <X className="w-3.5 h-3.5" />
                               </button>
                             )}
-                          {job.status === 'completed' &&
-                            job.kind === 'download' &&
-                            !job.blobUrl &&
-                            !job.isEncryptedSource &&
-                            job.canRedownload && (
-                              <button
-                                type="button"
-                                onClick={() => redownloadTransfer(job.id)}
-                                aria-label={t('transferTray.downloadAgainAria', { label: job.label })}
-                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] rounded-full whitespace-nowrap"
-                                title={t('transferTray.downloadAgainTitle')}
-                              >
-                                <span>{t('transferTray.downloadAgain')}</span>
-                              </button>
-                            )}
-                          {!isRunning && !isPaused && (
-                            <button
-                              type="button"
-                              onClick={() => dismissTransfer(job.id)}
-                              aria-label={`${t('common.dismiss')} ${job.label}`}
-                              className="w-6 h-6 rounded-md flex items-center justify-center transition-colors shrink-0"
-                              style={{ color: 'var(--text-tertiary)' }}
-                              title={t('common.dismiss')}
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
 
                       {job.status === 'completed' && job.kind === 'download' && (
@@ -741,6 +797,51 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               opacity: job.status === 'paused' ? 0.8 : 1,
                             }}
                           />
+                        </div>
+                      )}
+
+                      {/* Footer metadata & actions for locally saved paused downloads */}
+                      {isSavedLocalDownloadPaused && (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <p
+                            className="text-[11px] font-mono tabular-nums truncate min-w-0"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            {job.pausedReason === 'offline' ? (
+                              <>
+                                {t('transferTray.pausedOffline')}
+                                {savedBytes > 0
+                                  ? ` · ${t('transferTray.cachedSize', { size: formatByteCount(savedBytes) })}`
+                                  : ''}
+                              </>
+                            ) : savedBytes > 0 ? (
+                              t('transferTray.cachedReadyToResume', {
+                                size: formatByteCount(savedBytes),
+                              })
+                            ) : (
+                              t('transferTray.readyToResume')
+                            )}
+                          </p>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => resumeTransfer(job.id)}
+                              aria-label={t('transferTray.resumeAria', { label: job.label })}
+                              className="ab-btn ab-btn-primary h-6 px-2.5 text-[11px] gap-1"
+                            >
+                              <Play className="w-3 h-3" aria-hidden="true" />
+                              <span>{t('transferTray.resume')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="transfer-discard-btn"
+                              onClick={() => discardTransfer(job.id)}
+                              aria-label={t('transferTray.discardAria', { label: job.label })}
+                              className="ab-btn ab-btn-ghost h-6 px-2 text-[11px]"
+                            >
+                              {t('transferTray.discard')}
+                            </button>
+                          </div>
                         </div>
                       )}
 

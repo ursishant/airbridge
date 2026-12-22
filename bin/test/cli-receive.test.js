@@ -1488,3 +1488,176 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
     }
   });
 });
+
+describe('CLI --resume with .airbridge.part and .meta.json sidecar checksum verification', () => {
+  it('parses --resume flag and rejects combining --resume with --stdout', () => {
+    const parsed = parseArgs(['get', '--resume', 'archive.bin'], {});
+    assert.equal(parsed.command, 'get');
+    assert.equal(parsed.resume, true);
+    assert.deepEqual(parsed.paths, ['archive.bin']);
+    assert.match(getHelpText(), /--resume/);
+
+    assert.throws(
+      () => parseArgs(['get', '--resume', '--stdout', 'archive.bin'], {}),
+      /Cannot combine --resume with --stdout/,
+    );
+  });
+
+  it('resumes an interrupted .airbridge.part download via HTTP 206 after verifying X-Content-SHA256 and atomically renames on completion', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-cli-resume-ok-'),
+    );
+    const fullPayload = Buffer.from('0123456789abcdef'.repeat(4096), 'utf8');
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(fullPayload)
+      .digest('hex');
+    const splitAt = 16384;
+    const seenRequests = [];
+
+    let attempt = 0;
+    const mockFetch = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      const headers = init.headers || {};
+      seenRequests.push({ method, url, headers });
+
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(200, {
+          files: [
+            { name: 'movie.bin', isDirectory: false, size: fullPayload.length },
+          ],
+        });
+      }
+
+      if (method === 'HEAD') {
+        return createFakeResponse(200, Buffer.alloc(0), {
+          'content-length': String(fullPayload.length),
+          'x-content-sha256': expectedSha,
+        });
+      }
+
+      attempt += 1;
+      if (attempt === 1) {
+        // Interrupt after writing first splitAt bytes
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get(name) {
+              const lower = String(name).toLowerCase();
+              if (lower === 'content-length') return String(fullPayload.length);
+              if (lower === 'x-content-sha256') return expectedSha;
+              return null;
+            },
+          },
+          body: {
+            async *[Symbol.asyncIterator]() {
+              yield fullPayload.subarray(0, splitAt);
+              throw new Error('Simulated network drop');
+            },
+          },
+        };
+      }
+
+      // Resumed GET with Range: bytes=<splitAt>-
+      assert.equal(headers.Range, `bytes=${splitAt}-`);
+      const remaining = fullPayload.subarray(splitAt);
+      return createFakeResponse(206, remaining, {
+        'content-range': `bytes ${splitAt}-${fullPayload.length - 1}/${fullPayload.length}`,
+        'content-length': String(remaining.length),
+        'x-content-sha256': expectedSha,
+      });
+    };
+
+    try {
+      // First invocation fails mid-stream, leaving .airbridge.part and .meta.json
+      await assert.rejects(
+        () =>
+          downloadTargets({
+            baseUrl: 'http://127.0.0.1:5050',
+            targets: ['movie.bin'],
+            outDir,
+            fetchImpl: mockFetch,
+          }),
+        /Simulated network drop/,
+      );
+
+      const destPath = path.join(outDir, 'movie.bin');
+      const partPath = `${destPath}.airbridge.part`;
+      const metaPath = `${destPath}.airbridge.part.meta.json`;
+      assert.equal(fs.existsSync(destPath), false);
+      assert.equal(fs.statSync(partPath).size, splitAt);
+      const sidecar = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      assert.equal(sidecar.sha256, expectedSha);
+      assert.equal(sidecar.totalBytes, fullPayload.length);
+
+      // Second invocation with resume: true probes HEAD, fetches Range, verifies SHA-256, renames atomically
+      const res = await downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        targets: ['movie.bin'],
+        outDir,
+        resume: true,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.files.length, 1);
+      assert.equal(res.totalBytes, fullPayload.length);
+      assert.equal(fs.existsSync(partPath), false);
+      assert.equal(fs.existsSync(metaPath), false);
+      assert.deepEqual(fs.readFileSync(destPath), fullPayload);
+      assert.ok(
+        seenRequests.some((r) => r.method === 'HEAD'),
+        'Expected HEAD checksum probe before resuming',
+      );
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects --resume when remote X-Content-SHA256 changed since the partial download', async () => {
+    const outDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-cli-resume-stale-'),
+    );
+    const destPath = path.join(outDir, 'changed.bin');
+    const partPath = `${destPath}.airbridge.part`;
+    const metaPath = `${destPath}.airbridge.part.meta.json`;
+    fs.writeFileSync(partPath, Buffer.from('partial-data'));
+    fs.writeFileSync(
+      metaPath,
+      JSON.stringify({ sha256: 'a'.repeat(64), totalBytes: 100 }),
+    );
+
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(200, {
+          files: [{ name: 'changed.bin', isDirectory: false, size: 100 }],
+        });
+      }
+      if ((init.method || 'GET').toUpperCase() === 'HEAD') {
+        return createFakeResponse(200, Buffer.alloc(0), {
+          'content-length': '100',
+          'x-content-sha256': 'b'.repeat(64),
+        });
+      }
+      throw new Error('Should not issue GET when HEAD checksum mismatches');
+    };
+
+    try {
+      await assert.rejects(
+        () =>
+          downloadTargets({
+            baseUrl: 'http://127.0.0.1:5050',
+            targets: ['changed.bin'],
+            outDir,
+            resume: true,
+            fetchImpl: mockFetch,
+          }),
+        /checksum changed/i,
+      );
+      assert.equal(fs.existsSync(destPath), false);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+});

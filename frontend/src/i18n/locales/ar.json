@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "مسح بحث الحافظة",
   "clipboard.noSearchResults": "لا توجد عناصر في الحافظة تطابق بحثك",
   "clipboard.deleteItem": "حذف عنصر الحافظة",
-  "clipboard.itemDeleted": "تم حذف عنصر الحافظة"
+  "clipboard.itemDeleted": "تم حذف عنصر الحافظة",
+  "transferTray.savedLocallyPercent": "محفوظ محلياً · {percent}%",
+  "transferTray.cachedReadyToResume": "{size} مخزّن مؤقتاً · جاهز للاستئناف",
+  "transferTray.readyToResume": "جاهز للاستئناف",
+  "transferTray.cachedSize": "{size} مخزّن مؤقتاً",
+  "transferTray.recoverableDownloadsOne": "تنزيل واحد متوقف محفوظ محلياً",
+  "transferTray.recoverableDownloadsMany": "{count} تنزيلات متوقفة محفوظة محلياً",
+  "transferTray.resumeAll": "استئناف الكل",
+  "transferTray.resumeAllAria": "استئناف جميع التنزيلات المتوقفة ({count})",
+  "transferTray.discard": "تجاهل",
+  "transferTray.discardAria": "تجاهل التنزيل المحفوظ {label}"
 }

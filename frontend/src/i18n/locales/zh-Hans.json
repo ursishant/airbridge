@@ -641,5 +641,15 @@
   "clipboard.clearSearch": "清除剪贴板搜索",
   "clipboard.noSearchResults": "没有与搜索匹配的剪贴板条目",
   "clipboard.deleteItem": "删除剪贴板条目",
-  "clipboard.itemDeleted": "已删除剪贴板条目"
+  "clipboard.itemDeleted": "已删除剪贴板条目",
+  "transferTray.savedLocallyPercent": "已本地保存 · {percent}%",
+  "transferTray.cachedReadyToResume": "已缓存 {size} · 可继续下载",
+  "transferTray.readyToResume": "可继续下载",
+  "transferTray.cachedSize": "已缓存 {size}",
+  "transferTray.recoverableDownloadsOne": "1 个中断的下载已保存在本地",
+  "transferTray.recoverableDownloadsMany": "{count} 个中断的下载已保存在本地",
+  "transferTray.resumeAll": "全部继续",
+  "transferTray.resumeAllAria": "继续全部 {count} 个中断的下载",
+  "transferTray.discard": "丢弃",
+  "transferTray.discardAria": "丢弃已保存的下载 {label}"
 }
