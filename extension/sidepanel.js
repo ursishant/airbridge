@@ -782,23 +782,6 @@ function initSidePanel() {
   async function handleDroppedUri(uri) {
     const trimmed = String(uri || '').trim();
     if (!api.isShareableTabUrl(trimmed)) return;
-    try {
-      const response = await fetch(trimmed);
-      const mime = api.normalizeMimeType(
-        response.headers.get('content-type') || '',
-      );
-      if (response.ok && api.SUPPORTED_IMAGE_MIME_TYPES.has(mime)) {
-        const blob = await response.blob();
-        const filename = api.extractFilenameFromUrl(
-          trimmed,
-          'dropped-image.png',
-        );
-        await handleSendImageBlob(blob, filename);
-        return;
-      }
-    } catch {
-      // Fall back to sending URL as text if cross-origin image fetch fails.
-    }
     await handleSendText(trimmed);
   }
 
