@@ -59,12 +59,13 @@ function waitForWsMessage(ws, predicate, timeoutMs = 4000) {
   });
 }
 
-function createMockChrome({ ensureServerImpl } = {}) {
+function createMockChrome({ ensureServerImpl, sendMessageImpl } = {}) {
   const createdMenus = [];
   let removeAllCalls = 0;
   const badgeTexts = [];
   const badgeColors = [];
   const nativeCalls = [];
+  const runtimeMessages = [];
 
   const chromeApi = {
     runtime: {
@@ -76,6 +77,13 @@ function createMockChrome({ ensureServerImpl } = {}) {
           return ensureServerImpl(host, message);
         }
         return { ok: true };
+      },
+      sendMessage: async (message) => {
+        runtimeMessages.push(message);
+        if (typeof sendMessageImpl === 'function') {
+          return sendMessageImpl(message);
+        }
+        return background.handleRuntimeMessage(message, { chromeApi });
       },
     },
     contextMenus: {
@@ -108,6 +116,7 @@ function createMockChrome({ ensureServerImpl } = {}) {
     badgeTexts,
     badgeColors,
     nativeCalls,
+    runtimeMessages,
   };
 }
 
@@ -218,6 +227,174 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.equal(
       popup.formatSentConfirmation(0),
       'Sent to AirBridge clipboard',
+    );
+  });
+
+  it('keeps POST /api/clipboard and chrome.runtime.sendNativeMessage out of extension/popup.js', () => {
+    const popupSource = fs.readFileSync(
+      path.resolve(__dirname, '../../extension/popup.js'),
+      'utf8',
+    );
+    assert.equal(popupSource.includes('/api/clipboard'), false);
+    assert.equal(
+      popupSource.includes('chrome.runtime.sendNativeMessage'),
+      false,
+    );
+    assert.equal(popupSource.includes('com.airbridge.host'), false);
+  });
+
+  it('handles native-host and clipboard runtime messages in background.js with structured responses', async () => {
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, payload) => {
+        if (payload.action === 'getStatus') {
+          return { ok: true, running: true };
+        }
+        if (payload.action === 'stopServer') {
+          return { ok: true, running: false };
+        }
+        return { ok: true, running: true };
+      },
+    });
+
+    const statusRes = await background.handleRuntimeMessage(
+      { type: background.MESSAGE_TYPES.NATIVE_ACTION, action: 'getStatus' },
+      { chromeApi: mock.chromeApi },
+    );
+    assert.deepEqual(statusRes, {
+      ok: true,
+      data: { ok: true, running: true },
+    });
+
+    const stopRes = await background.handleRuntimeMessage(
+      { type: background.MESSAGE_TYPES.NATIVE_ACTION, action: 'stopServer' },
+      { chromeApi: mock.chromeApi },
+    );
+    assert.deepEqual(stopRes, { ok: true, data: { ok: true, running: false } });
+
+    const invalidActionRes = await background.handleRuntimeMessage(
+      { type: background.MESSAGE_TYPES.NATIVE_ACTION, action: 'deleteAll' },
+      { chromeApi: mock.chromeApi },
+    );
+    assert.equal(invalidActionRes.ok, false);
+    assert.equal(invalidActionRes.errorCode, 'INVALID_ACTION');
+
+    const setupFailureMock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+    });
+    const setupErrorRes = await background.handleRuntimeMessage(
+      { type: background.MESSAGE_TYPES.NATIVE_ACTION, action: 'ensureServer' },
+      { chromeApi: setupFailureMock.chromeApi },
+    );
+    assert.equal(setupErrorRes.ok, false);
+    assert.equal(setupErrorRes.errorCode, 'HOST_SETUP_REQUIRED');
+    assert.match(
+      setupErrorRes.error,
+      /Host setup required\. Run node native-host\/install\.cjs mmcdohjcjbkehiabglfbjoppdlclnndc/,
+    );
+
+    const httpErrorRes = await background.handleRuntimeMessage(
+      { type: background.MESSAGE_TYPES.POST_CLIPBOARD, text: 'hello' },
+      {
+        chromeApi: mock.chromeApi,
+        fetchImpl: async () => ({
+          ok: false,
+          status: 413,
+          json: async () => ({ error: 'Payload too large' }),
+        }),
+      },
+    );
+    assert.deepEqual(httpErrorRes, {
+      ok: false,
+      error: 'Payload too large',
+      errorCode: 'HTTP_ERROR',
+      status: 413,
+    });
+
+    const networkErrorRes = await background.handleRuntimeMessage(
+      { type: background.MESSAGE_TYPES.POST_CLIPBOARD, text: 'hello' },
+      {
+        chromeApi: mock.chromeApi,
+        fetchImpl: async () => {
+          throw new TypeError('fetch failed');
+        },
+      },
+    );
+    assert.equal(networkErrorRes.ok, false);
+    assert.equal(networkErrorRes.errorCode, 'NETWORK_ERROR');
+  });
+
+  it('retries transient MV3 service-worker wake-up errors and handles closed channels cleanly in popup.js', async () => {
+    let wakeAttempts = 0;
+    const wakeMock = createMockChrome({
+      sendMessageImpl: async () => {
+        wakeAttempts += 1;
+        if (wakeAttempts === 1) {
+          throw new Error(
+            'Could not establish connection. Receiving end does not exist.',
+          );
+        }
+        return { ok: true, data: { ok: true, running: true } };
+      },
+    });
+
+    const status = await popup.sendNativeMessage('getStatus', {
+      chromeApi: wakeMock.chromeApi,
+      retryDelayMs: 5,
+    });
+    assert.equal(wakeAttempts, 2);
+    assert.deepEqual(status, { ok: true, running: true });
+
+    const closedChannelMock = createMockChrome({
+      sendMessageImpl: async () => undefined,
+    });
+    let ensureCalled = 0;
+    await assert.rejects(
+      () =>
+        popup.postClipboardWithAutoStart('hello', {
+          chromeApi: closedChannelMock.chromeApi,
+          ensureServer: async () => {
+            ensureCalled += 1;
+          },
+        }),
+      (err) =>
+        err.errorCode === 'CHANNEL_CLOSED' &&
+        /did not respond/.test(err.message),
+    );
+    assert.equal(ensureCalled, 0);
+
+    const httpErrorMock = createMockChrome({
+      sendMessageImpl: async () => ({
+        ok: false,
+        error: 'Clipboard text too large.',
+        errorCode: 'HTTP_ERROR',
+        status: 413,
+      }),
+    });
+    await assert.rejects(
+      () =>
+        popup.postClipboardWithAutoStart('hello', {
+          chromeApi: httpErrorMock.chromeApi,
+          ensureServer: async () => {
+            ensureCalled += 1;
+          },
+        }),
+      (err) =>
+        err.status === 413 && /Clipboard text too large/.test(err.message),
+    );
+    assert.equal(ensureCalled, 0);
+
+    const timeoutMock = createMockChrome({
+      sendMessageImpl: () => new Promise(() => {}),
+    });
+    await assert.rejects(
+      () =>
+        popup.sendNativeMessage('getStatus', {
+          chromeApi: timeoutMock.chromeApi,
+          timeoutMs: 15,
+        }),
+      (err) => err.errorCode === 'RUNTIME_TIMEOUT',
     );
   });
 });
@@ -405,9 +582,9 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       });
       await retryBroadcast;
 
-      // 7. Popup quick-send with offline server -> calls ensureServer and retries once
+      // 7. Popup quick-send with offline server -> delegates through background, shows Starting AirBridge, calls ensureServer, and retries once
       let popupAttempts = 0;
-      let ensureCalled = 0;
+      let startingFeedbackCalled = 0;
       const popupFlakyFetch = async (url, init) => {
         popupAttempts += 1;
         if (popupAttempts === 1) {
@@ -415,6 +592,14 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         }
         return extensionFetch(url, init);
       };
+      const popupMock = createMockChrome({
+        sendMessageImpl: (message) =>
+          background.handleRuntimeMessage(message, {
+            apiBase,
+            fetchImpl: popupFlakyFetch,
+            chromeApi: popupMock.chromeApi,
+          }),
+      });
       const popupBroadcast = waitForWsMessage(
         ws,
         (msg) =>
@@ -424,31 +609,98 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       const popupResult = await popup.postClipboardWithAutoStart(
         'Quick note from popup',
         {
-          apiBase,
-          fetchImpl: popupFlakyFetch,
+          chromeApi: popupMock.chromeApi,
+          onStartingServer: () => {
+            startingFeedbackCalled += 1;
+          },
           ensureServer: async () => {
-            ensureCalled += 1;
+            await popup.sendNativeMessage('ensureServer', {
+              chromeApi: popupMock.chromeApi,
+            });
           },
         },
       );
       assert.equal(popupResult.startedServer, true);
-      assert.equal(ensureCalled, 1);
+      assert.equal(startingFeedbackCalled, 1);
       assert.equal(popupAttempts, 2);
+      assert.equal(popupMock.nativeCalls.length, 1);
+      assert.deepEqual(popupMock.nativeCalls[0], {
+        host: 'com.airbridge.host',
+        message: { action: 'ensureServer' },
+      });
+      assert.deepEqual(
+        popupMock.runtimeMessages.map((msg) => msg.type),
+        [
+          popup.MESSAGE_TYPES.POST_CLIPBOARD,
+          popup.MESSAGE_TYPES.NATIVE_ACTION,
+          popup.MESSAGE_TYPES.POST_CLIPBOARD,
+        ],
+      );
       await popupBroadcast;
 
-      // 8. Popup quick-send when ensureServer fails surfaces actionable setup error
-      await assert.rejects(
-        () =>
-          popup.postClipboardWithAutoStart('Offline note', {
+      // 8. Popup quick-send without hooks delegates full auto-start flow to background SEND_CLIPBOARD
+      let directAttempts = 0;
+      const directFlakyFetch = async (url, init) => {
+        directAttempts += 1;
+        if (directAttempts === 1) {
+          throw new TypeError('fetch failed');
+        }
+        return extensionFetch(url, init);
+      };
+      const directMock = createMockChrome({
+        sendMessageImpl: (message) =>
+          background.handleRuntimeMessage(message, {
+            apiBase,
+            fetchImpl: directFlakyFetch,
+            chromeApi: directMock.chromeApi,
+          }),
+      });
+      const directBroadcast = waitForWsMessage(
+        ws,
+        (msg) =>
+          msg.type === 'clipboard_sync' &&
+          msg.payload?.text === 'Direct delegated note',
+      );
+      const directResult = await popup.postClipboardWithAutoStart(
+        'Direct delegated note',
+        {
+          chromeApi: directMock.chromeApi,
+        },
+      );
+      assert.equal(directResult.startedServer, true);
+      assert.equal(directAttempts, 2);
+      assert.equal(directMock.nativeCalls.length, 1);
+      assert.deepEqual(
+        directMock.runtimeMessages.map((msg) => msg.type),
+        [popup.MESSAGE_TYPES.SEND_CLIPBOARD],
+      );
+      await directBroadcast;
+
+      // 9. Popup quick-send when ensureServer fails surfaces actionable setup error from background
+      const failingPopupMock = createMockChrome({
+        ensureServerImpl: async () => {
+          throw new Error('Specified native messaging host not found.');
+        },
+        sendMessageImpl: (message) =>
+          background.handleRuntimeMessage(message, {
             apiBase,
             fetchImpl: async () => {
               throw new TypeError('fetch failed');
             },
+            chromeApi: failingPopupMock.chromeApi,
+          }),
+      });
+      await assert.rejects(
+        () =>
+          popup.postClipboardWithAutoStart('Offline note', {
+            chromeApi: failingPopupMock.chromeApi,
             ensureServer: async () => {
-              throw new Error('Host setup required.');
+              await popup.sendNativeMessage('ensureServer', {
+                chromeApi: failingPopupMock.chromeApi,
+              });
             },
           }),
-        /Host setup required/,
+        /Host setup required\. Run node native-host\/install\.cjs mmcdohjcjbkehiabglfbjoppdlclnndc/,
       );
     } finally {
       state.officeSecurity = prevSec;

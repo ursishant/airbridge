@@ -9,6 +9,18 @@ const MENU_IDS = {
   PAGE: 'airbridge-send-page',
 };
 
+const MESSAGE_TYPES = {
+  NATIVE_ACTION: 'airbridge:native-action',
+  POST_CLIPBOARD: 'airbridge:post-clipboard',
+  SEND_CLIPBOARD: 'airbridge:send-clipboard',
+};
+
+const ALLOWED_NATIVE_ACTIONS = new Set([
+  'getStatus',
+  'ensureServer',
+  'stopServer',
+]);
+
 const CONTEXT_MENU_ITEMS = [
   {
     id: MENU_IDS.LINK,
@@ -148,7 +160,8 @@ function flashBadge(
   }, durationMs);
 }
 
-async function ensureServerRunning(
+async function sendNativeMessage(
+  action,
   chromeApi = typeof chrome !== 'undefined' ? chrome : null,
 ) {
   if (
@@ -156,15 +169,57 @@ async function ensureServerRunning(
     !chromeApi.runtime ||
     typeof chromeApi.runtime.sendNativeMessage !== 'function'
   ) {
-    throw new Error('Native host unavailable.');
+    const err = new Error('Native host unavailable.');
+    err.errorCode = 'HOST_UNAVAILABLE';
+    throw err;
   }
-  const response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-    action: 'ensureServer',
-  });
+
+  let response;
+  try {
+    response = await chromeApi.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
+      action,
+    });
+  } catch {
+    const extensionId = chromeApi.runtime.id;
+    const err = new Error(
+      extensionId
+        ? `Host setup required. Run node native-host/install.cjs ${extensionId} from the AirBridge folder.`
+        : 'Native host unavailable.',
+    );
+    err.errorCode = 'HOST_SETUP_REQUIRED';
+    throw err;
+  }
+
   if (!response || response.ok !== true) {
-    throw new Error(response?.error || 'Could not start AirBridge server.');
+    const fallbackMessage =
+      action === 'ensureServer'
+        ? 'Could not start AirBridge server.'
+        : 'AirBridge could not complete that action.';
+    const err = new Error(response?.error || fallbackMessage);
+    err.errorCode = 'NATIVE_HOST_ERROR';
+    throw err;
   }
+
   return response;
+}
+
+async function ensureServerRunning(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  return sendNativeMessage('ensureServer', chromeApi);
+}
+
+function validateClipboardPayload(text) {
+  if (typeof text !== 'string' || text.trim().length === 0) {
+    const err = new Error('Clipboard text is required.');
+    err.errorCode = 'VALIDATION_ERROR';
+    throw err;
+  }
+  if (getUtf8ByteLength(text) > MAX_CLIPBOARD_BYTES) {
+    const err = new Error('Clipboard text exceeds the 256 KiB limit.');
+    err.errorCode = 'VALIDATION_ERROR';
+    throw err;
+  }
 }
 
 async function postClipboardText(text, options = {}) {
@@ -188,6 +243,7 @@ async function postClipboardText(text, options = {}) {
     }
     const err = new Error(errorMessage);
     err.status = response.status;
+    err.errorCode = 'HTTP_ERROR';
     throw err;
   }
 
@@ -197,12 +253,7 @@ async function postClipboardText(text, options = {}) {
 async function sendTextToAirBridge(text, options = {}) {
   const chromeApi =
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
-  if (typeof text !== 'string' || text.trim().length === 0) {
-    throw new Error('Clipboard text is required.');
-  }
-  if (getUtf8ByteLength(text) > MAX_CLIPBOARD_BYTES) {
-    throw new Error('Clipboard text exceeds the 256 KiB limit.');
-  }
+  validateClipboardPayload(text);
 
   try {
     return await postClipboardText(text, options);
@@ -211,7 +262,95 @@ async function sendTextToAirBridge(text, options = {}) {
       throw error;
     }
     await ensureServerRunning(chromeApi);
+    if (typeof options.onServerStarted === 'function') {
+      options.onServerStarted();
+    }
     return postClipboardText(text, options);
+  }
+}
+
+function serializeRuntimeError(error, fallbackMessage) {
+  const message =
+    error instanceof Error && error.message ? error.message : fallbackMessage;
+  const status =
+    error && typeof error.status === 'number' ? error.status : undefined;
+  const errorCode =
+    error && typeof error.errorCode === 'string'
+      ? error.errorCode
+      : status !== undefined
+        ? 'HTTP_ERROR'
+        : 'NETWORK_ERROR';
+  const payload = { ok: false, error: message, errorCode };
+  if (status !== undefined) {
+    payload.status = status;
+  }
+  return payload;
+}
+
+function isHandledRuntimeMessage(message) {
+  return (
+    Boolean(message) &&
+    typeof message === 'object' &&
+    (message.type === MESSAGE_TYPES.NATIVE_ACTION ||
+      message.type === MESSAGE_TYPES.POST_CLIPBOARD ||
+      message.type === MESSAGE_TYPES.SEND_CLIPBOARD)
+  );
+}
+
+async function handleRuntimeMessage(message, options = {}) {
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  if (!isHandledRuntimeMessage(message)) {
+    return {
+      ok: false,
+      error: 'Unsupported message type.',
+      errorCode: 'UNSUPPORTED_MESSAGE',
+    };
+  }
+
+  if (message.type === MESSAGE_TYPES.NATIVE_ACTION) {
+    if (
+      typeof message.action !== 'string' ||
+      !ALLOWED_NATIVE_ACTIONS.has(message.action)
+    ) {
+      return {
+        ok: false,
+        error: 'Unsupported native host action.',
+        errorCode: 'INVALID_ACTION',
+      };
+    }
+    try {
+      const data = await sendNativeMessage(message.action, chromeApi);
+      return { ok: true, data };
+    } catch (error) {
+      return serializeRuntimeError(
+        error,
+        'AirBridge could not complete that action.',
+      );
+    }
+  }
+
+  if (message.type === MESSAGE_TYPES.POST_CLIPBOARD) {
+    try {
+      validateClipboardPayload(message.text);
+      const data = await postClipboardText(message.text, options);
+      return { ok: true, data, startedServer: false };
+    } catch (error) {
+      return serializeRuntimeError(error, 'Failed to send to AirBridge.');
+    }
+  }
+
+  try {
+    let startedServer = false;
+    const data = await sendTextToAirBridge(message.text, {
+      ...options,
+      onServerStarted: () => {
+        startedServer = true;
+      },
+    });
+    return { ok: true, data, startedServer };
+  } catch (error) {
+    return serializeRuntimeError(error, 'Failed to send to AirBridge.');
   }
 }
 
@@ -261,6 +400,43 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       void handleContextMenuClick(info, tab);
     });
   }
+
+  if (chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (
+        sender &&
+        sender.id &&
+        chrome.runtime.id &&
+        sender.id !== chrome.runtime.id
+      ) {
+        return false;
+      }
+      if (!isHandledRuntimeMessage(message)) {
+        return false;
+      }
+      handleRuntimeMessage(message)
+        .then((result) => {
+          try {
+            sendResponse(result);
+          } catch {
+            // Popup may close before the async response arrives.
+          }
+        })
+        .catch((error) => {
+          try {
+            sendResponse(
+              serializeRuntimeError(
+                error,
+                'AirBridge could not complete that action.',
+              ),
+            );
+          } catch {
+            // Ignore closed message channel errors.
+          }
+        });
+      return true;
+    });
+  }
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -268,11 +444,15 @@ if (typeof module !== 'undefined' && module.exports) {
     API_BASE,
     MAX_CLIPBOARD_BYTES,
     MENU_IDS,
+    MESSAGE_TYPES,
     CONTEXT_MENU_ITEMS,
     extractContextMenuPayload,
     registerContextMenus,
     flashBadge,
+    sendNativeMessage,
+    postClipboardText,
     sendTextToAirBridge,
+    handleRuntimeMessage,
     handleContextMenuClick,
   };
 }

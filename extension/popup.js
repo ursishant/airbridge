@@ -1,7 +1,14 @@
 const DISABLED_KEY = 'airbridge_server_enabled';
 const API_BASE = 'http://localhost:5050';
-const NATIVE_HOST_NAME = 'com.airbridge.host';
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
+const RUNTIME_MESSAGE_TIMEOUT_MS = 15000;
+const RUNTIME_WAKE_RETRY_DELAY_MS = 100;
+
+const MESSAGE_TYPES = {
+  NATIVE_ACTION: 'airbridge:native-action',
+  POST_CLIPBOARD: 'airbridge:post-clipboard',
+  SEND_CLIPBOARD: 'airbridge:send-clipboard',
+};
 
 function getUtf8ByteLength(text) {
   return new TextEncoder().encode(text).length;
@@ -87,31 +94,149 @@ async function fetchServerInfo(options = {}) {
   return response.json();
 }
 
-async function postClipboardPayload(text, options = {}) {
-  const apiBase = options.apiBase || API_BASE;
-  const fetchImpl = options.fetchImpl || fetch;
-  const response = await fetchImpl(`${apiBase}/api/clipboard`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
+function isTransientRuntimeWakeError(error) {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return /could not establish connection|receiving end does not exist/i.test(
+    msg,
+  );
+}
 
-  if (!response.ok) {
-    let errorMessage = `Could not send (${response.status}).`;
-    try {
-      const data = await response.json();
-      if (data && typeof data.error === 'string' && data.error) {
-        errorMessage = data.error;
+function sendMessageWithTimeout(runtime, message, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer =
+      typeof timeoutMs === 'number' && timeoutMs > 0
+        ? setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            const err = new Error(
+              'AirBridge background service timed out. Please try again.',
+            );
+            err.errorCode = 'RUNTIME_TIMEOUT';
+            reject(err);
+          }, timeoutMs)
+        : null;
+
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
       }
-    } catch {
-      // Ignore non-JSON error responses.
+      fn(value);
+    };
+
+    try {
+      Promise.resolve(runtime.sendMessage(message)).then(
+        (response) => finish(resolve, response),
+        (error) => finish(reject, error),
+      );
+    } catch (error) {
+      finish(reject, error);
     }
-    const err = new Error(errorMessage);
-    err.status = response.status;
+  });
+}
+
+async function sendBackgroundMessage(message, options = {}) {
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  if (
+    !chromeApi ||
+    !chromeApi.runtime ||
+    typeof chromeApi.runtime.sendMessage !== 'function'
+  ) {
+    const err = new Error(
+      'AirBridge background service is unavailable. Please try again.',
+    );
+    err.errorCode = 'RUNTIME_UNAVAILABLE';
     throw err;
   }
 
-  return response.json();
+  const timeoutMs =
+    typeof options.timeoutMs === 'number'
+      ? options.timeoutMs
+      : RUNTIME_MESSAGE_TIMEOUT_MS;
+  const retryDelayMs =
+    typeof options.retryDelayMs === 'number'
+      ? options.retryDelayMs
+      : RUNTIME_WAKE_RETRY_DELAY_MS;
+
+  let response;
+  try {
+    response = await sendMessageWithTimeout(
+      chromeApi.runtime,
+      message,
+      timeoutMs,
+    );
+  } catch (error) {
+    if (error && error.errorCode === 'RUNTIME_TIMEOUT') {
+      throw error;
+    }
+    if (isTransientRuntimeWakeError(error)) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      try {
+        response = await sendMessageWithTimeout(
+          chromeApi.runtime,
+          message,
+          timeoutMs,
+        );
+      } catch (retryError) {
+        if (retryError && retryError.errorCode === 'RUNTIME_TIMEOUT') {
+          throw retryError;
+        }
+        const err = new Error(
+          'AirBridge background service is unavailable. Please try again.',
+        );
+        err.errorCode = 'RUNTIME_UNAVAILABLE';
+        throw err;
+      }
+    } else {
+      const err = new Error(
+        'AirBridge background service did not respond. Please try again.',
+      );
+      err.errorCode = 'CHANNEL_CLOSED';
+      throw err;
+    }
+  }
+
+  if (!response || typeof response !== 'object') {
+    const err = new Error(
+      'AirBridge background service did not respond. Please try again.',
+    );
+    err.errorCode = 'CHANNEL_CLOSED';
+    throw err;
+  }
+
+  if (response.ok !== true) {
+    const err = new Error(
+      response.error || 'AirBridge could not complete that action.',
+    );
+    if (typeof response.status === 'number') {
+      err.status = response.status;
+    }
+    if (typeof response.errorCode === 'string') {
+      err.errorCode = response.errorCode;
+    }
+    throw err;
+  }
+
+  return response;
+}
+
+async function sendNativeMessage(action, options = {}) {
+  const response = await sendBackgroundMessage(
+    { type: MESSAGE_TYPES.NATIVE_ACTION, action },
+    options,
+  );
+  return response.data;
+}
+
+async function postClipboardPayload(text, options = {}) {
+  const response = await sendBackgroundMessage(
+    { type: MESSAGE_TYPES.POST_CLIPBOARD, text },
+    options,
+  );
+  return response.data;
 }
 
 async function postClipboardWithAutoStart(text, options = {}) {
@@ -120,22 +245,40 @@ async function postClipboardWithAutoStart(text, options = {}) {
     throw new Error(validation.error);
   }
 
+  const hasCustomAutoStartHooks =
+    typeof options.onStartingServer === 'function' ||
+    typeof options.ensureServer === 'function';
+
+  if (!hasCustomAutoStartHooks) {
+    const response = await sendBackgroundMessage(
+      { type: MESSAGE_TYPES.SEND_CLIPBOARD, text },
+      options,
+    );
+    return {
+      data: response.data,
+      startedServer: Boolean(response.startedServer),
+    };
+  }
+
   try {
     const data = await postClipboardPayload(text, options);
     return { data, startedServer: false };
   } catch (error) {
-    if (error && typeof error.status === 'number') {
+    if (
+      error &&
+      (typeof error.status === 'number' ||
+        (error.errorCode && error.errorCode !== 'NETWORK_ERROR'))
+    ) {
       throw error;
     }
     if (typeof options.onStartingServer === 'function') {
       options.onStartingServer();
     }
-    if (typeof options.ensureServer !== 'function') {
-      throw new Error(
-        'AirBridge server is offline. Turn on Local network sharing and try again.',
-      );
+    if (typeof options.ensureServer === 'function') {
+      await options.ensureServer();
+    } else {
+      await sendNativeMessage('ensureServer', options);
     }
-    await options.ensureServer();
     const data = await postClipboardPayload(text, options);
     return { data, startedServer: true };
   }
@@ -210,25 +353,6 @@ function initPopup() {
     toggleButton.classList.toggle('is-on', value);
     toggleButton.disabled = busy;
     openButton.hidden = !value;
-  }
-
-  async function sendNativeMessage(action) {
-    let response;
-    try {
-      response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-        action,
-      });
-    } catch {
-      throw new Error(
-        `Host setup required. Run node native-host/install.cjs ${chrome.runtime.id} from the AirBridge folder.`,
-      );
-    }
-    if (!response || response.ok !== true) {
-      throw new Error(
-        response?.error || 'AirBridge could not complete that action.',
-      );
-    }
-    return response;
   }
 
   function setExtensionEnabled(value) {
@@ -378,6 +502,7 @@ function initPopup() {
         await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
       }
     } catch (error) {
+      switchState.textContent = running ? 'ON' : 'OFF';
       message.textContent = error.message;
     } finally {
       busy = false;
@@ -424,6 +549,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     API_BASE,
     MAX_CLIPBOARD_BYTES,
+    MESSAGE_TYPES,
     validateClipboardText,
     formatRoomAddress,
     formatPeerStatus,
@@ -431,6 +557,8 @@ if (typeof module !== 'undefined' && module.exports) {
     isShareableTabUrl,
     formatSentConfirmation,
     fetchServerInfo,
+    sendBackgroundMessage,
+    sendNativeMessage,
     postClipboardPayload,
     postClipboardWithAutoStart,
   };

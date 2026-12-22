@@ -1132,6 +1132,23 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
       runtime: {
         id: 'airbridge-audit-extension-id',
         getURL: (assetPath) => `/extension-popup/${assetPath}`,
+        sendMessage: async (message) => {
+          if (message?.type === 'airbridge:native-action') {
+            if (message.action === 'getStatus') {
+              return { ok: true, data: { ok: true, running } };
+            }
+            if (message.action === 'ensureServer') {
+              running = true;
+              return { ok: true, data: { ok: true, running } };
+            }
+            if (message.action === 'stopServer') {
+              running = false;
+              return { ok: true, data: { ok: true, running } };
+            }
+            return { ok: true, data: { ok: true, running } };
+          }
+          return { ok: true, data: {} };
+        },
         sendNativeMessage: async (_host, payload) => {
           if (payload?.action === 'getStatus') {
             return { ok: true, running };
