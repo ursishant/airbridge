@@ -469,6 +469,466 @@ function computeFileSha256InWorkerPool(
   });
 }
 
+type VerificationWorkerResponseMessage =
+  | { type: 'stream-ready'; id: number; engine?: 'wasm' | 'js' }
+  | { type: 'stream-ack'; id: number; seq?: number }
+  | { type: 'result'; id: number; digest: string }
+  | { type: 'error'; id: number; name: string; message: string };
+
+interface PendingBufferHashTask {
+  id: number;
+  data: ArrayBuffer | Uint8Array;
+  signal?: AbortSignal;
+  resolve: (digest: string) => void;
+  reject: (err: unknown) => void;
+  cleanupAbort?: () => void;
+  settled: boolean;
+}
+
+interface ActiveStreamTask {
+  id: number;
+  onReady: () => void;
+  onAck: (seq?: number) => void;
+  onResult: (digest: string) => void;
+  onError: (err: Error) => void;
+  onWorkerCrash: () => void;
+}
+
+let verificationWorker: Worker | null = null;
+let verificationWorkerDisabled = false;
+let verificationWorkerVerified = false;
+const pendingBufferTasks = new Map<number, PendingBufferHashTask>();
+const activeStreamTasks = new Map<number, ActiveStreamTask>();
+
+function toUint8View(data: ArrayBuffer | Uint8Array): Uint8Array {
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+function getTransferableBuffer(data: ArrayBuffer | Uint8Array, allowTransfer: boolean): ArrayBuffer[] {
+  if (!allowTransfer) return [];
+  if (data instanceof ArrayBuffer) {
+    return [data];
+  }
+  if (
+    data.buffer instanceof ArrayBuffer &&
+    data.byteOffset === 0 &&
+    data.byteLength === data.buffer.byteLength
+  ) {
+    return [data.buffer];
+  }
+  return [];
+}
+
+function getWebCryptoDigestInput(data: ArrayBuffer | Uint8Array): ArrayBuffer {
+  if (data instanceof ArrayBuffer) {
+    return data;
+  }
+  if (
+    data.buffer instanceof ArrayBuffer &&
+    data.byteOffset === 0 &&
+    data.byteLength === data.buffer.byteLength
+  ) {
+    return data.buffer;
+  }
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  return copy.buffer;
+}
+
+function computeBufferSha256OnMainThread(data: ArrayBuffer | Uint8Array): string {
+  return new Sha256Hasher().update(toUint8View(data)).digestHex();
+}
+
+function getVerificationWorker(): Worker | null {
+  if (verificationWorkerDisabled || typeof Worker !== 'function') {
+    return null;
+  }
+  if (verificationWorker) {
+    return verificationWorker;
+  }
+
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./sha256.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+  } catch {
+    verificationWorkerDisabled = true;
+    return null;
+  }
+
+  worker.addEventListener('message', (event: MessageEvent<VerificationWorkerResponseMessage>) => {
+    const data = event.data;
+    if (!data) return;
+    verificationWorkerVerified = true;
+
+    const bufferTask = pendingBufferTasks.get(data.id);
+    if (bufferTask) {
+      pendingBufferTasks.delete(data.id);
+      if (bufferTask.settled) return;
+      bufferTask.settled = true;
+      bufferTask.cleanupAbort?.();
+      if (data.type === 'result') {
+        bufferTask.resolve(data.digest);
+      } else if (data.type === 'error') {
+        if (data.name === 'AbortError') {
+          bufferTask.reject(createAbortError());
+        } else {
+          const error = new Error(data.message || 'SHA-256 verification worker error');
+          error.name = data.name || 'Error';
+          bufferTask.reject(error);
+        }
+      }
+      return;
+    }
+
+    const streamTask = activeStreamTasks.get(data.id);
+    if (!streamTask) return;
+
+    if (data.type === 'stream-ready') {
+      streamTask.onReady();
+    } else if (data.type === 'stream-ack') {
+      streamTask.onAck(data.seq);
+    } else if (data.type === 'result') {
+      activeStreamTasks.delete(data.id);
+      streamTask.onResult(data.digest);
+    } else if (data.type === 'error') {
+      activeStreamTasks.delete(data.id);
+      if (data.name === 'AbortError') {
+        streamTask.onError(createAbortError());
+      } else {
+        const error = new Error(data.message || 'SHA-256 verification worker error');
+        error.name = data.name || 'Error';
+        streamTask.onError(error);
+      }
+    }
+  });
+
+  worker.addEventListener('error', () => {
+    const crashedWorker = verificationWorker;
+    verificationWorker = null;
+    if (crashedWorker) {
+      try {
+        crashedWorker.terminate();
+      } catch {
+        // Ignore worker termination errors
+      }
+    }
+    if (!verificationWorkerVerified) {
+      verificationWorkerDisabled = true;
+    }
+
+    for (const [id, task] of Array.from(pendingBufferTasks.entries())) {
+      pendingBufferTasks.delete(id);
+      if (task.settled) continue;
+      task.settled = true;
+      task.cleanupAbort?.();
+      if (task.signal?.aborted) {
+        task.reject(createAbortError());
+      } else {
+        try {
+          task.resolve(computeBufferSha256OnMainThread(task.data));
+        } catch (err) {
+          task.reject(err);
+        }
+      }
+    }
+
+    for (const [id, streamTask] of Array.from(activeStreamTasks.entries())) {
+      activeStreamTasks.delete(id);
+      streamTask.onWorkerCrash();
+    }
+  });
+
+  verificationWorker = worker;
+  return worker;
+}
+
+export interface ComputeBufferSha256Options {
+  signal?: AbortSignal;
+  transfer?: boolean;
+}
+
+/**
+ * Computes the lowercase hex SHA-256 digest of an in-memory ArrayBuffer or Uint8Array.
+ * - Uses WebCrypto `crypto.subtle.digest` on secure contexts for buffers < 16 MB.
+ * - Delegates plain-HTTP or large buffers to the dedicated WASM verification worker
+ *   (falling back to pure-JS worker hashing or main-thread hashing if Workers are unavailable).
+ */
+export async function computeBufferSha256(
+  data: ArrayBuffer | Uint8Array,
+  options?: ComputeBufferSha256Options
+): Promise<string> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const byteLength = data.byteLength;
+  if (byteLength < WEBCRYPTO_SHA256_MAX_BYTES && isWebCryptoAvailable()) {
+    const digest = await crypto.subtle.digest('SHA-256', getWebCryptoDigestInput(data));
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    return bytesToHex(new Uint8Array(digest));
+  }
+
+  const worker = getVerificationWorker();
+  if (!worker) {
+    return computeBufferSha256OnMainThread(data);
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const id = nextWorkerTaskId++;
+    const task: PendingBufferHashTask = {
+      id,
+      data,
+      signal,
+      resolve,
+      reject,
+      settled: false,
+    };
+
+    if (signal) {
+      const onAbort = () => {
+        if (task.settled) return;
+        task.settled = true;
+        pendingBufferTasks.delete(id);
+        reject(createAbortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      task.cleanupAbort = () => {
+        signal.removeEventListener('abort', onAbort);
+      };
+    }
+
+    pendingBufferTasks.set(id, task);
+    try {
+      const transfer = getTransferableBuffer(data, Boolean(options?.transfer));
+      if (transfer.length > 0) {
+        worker.postMessage({ type: 'hash-buffer', id, data }, transfer);
+      } else {
+        worker.postMessage({ type: 'hash-buffer', id, data });
+      }
+    } catch {
+      pendingBufferTasks.delete(id);
+      if (!task.settled) {
+        task.settled = true;
+        task.cleanupAbort?.();
+        try {
+          resolve(computeBufferSha256OnMainThread(data));
+        } catch (err) {
+          reject(err);
+        }
+      }
+    }
+  });
+}
+
+export interface StreamingSha256Verifier {
+  update(chunk: Uint8Array | ArrayBuffer, options?: { transfer?: boolean }): Promise<void>;
+  digestHex(): Promise<string>;
+  abort(): void;
+}
+
+/**
+ * Creates a streaming SHA-256 verifier backed by the dedicated WASM verification worker
+ * (with automatic pure-JS worker fallback when WASM is blocked, and main-thread fallback
+ * when Web Workers are unavailable).
+ */
+export function createStreamingSha256Verifier(signal?: AbortSignal): StreamingSha256Verifier {
+  let aborted = Boolean(signal?.aborted);
+  let finalized = false;
+  let fallbackHasher: Sha256Hasher | null = null;
+  let worker: Worker | null = aborted ? null : getVerificationWorker();
+  const id = nextWorkerTaskId++;
+  let nextSeq = 1;
+  let readyResolved = false;
+
+  const pendingAcks = new Map<number, { resolve: () => void; reject: (err: unknown) => void }>();
+  let pendingDigest: { resolve: (digest: string) => void; reject: (err: unknown) => void } | null = null;
+  let resolveReady: (() => void) | null = null;
+
+  const markReady = () => {
+    if (readyResolved) return;
+    readyResolved = true;
+    const fn = resolveReady as (() => void) | null;
+    resolveReady = null;
+    fn?.();
+  };
+
+  const failAllPending = (err: unknown) => {
+    for (const entry of pendingAcks.values()) {
+      entry.reject(err);
+    }
+    pendingAcks.clear();
+    if (pendingDigest) {
+      const d = pendingDigest;
+      pendingDigest = null;
+      d.reject(err);
+    }
+  };
+
+  let readyPromise: Promise<void>;
+  if (!worker) {
+    fallbackHasher = new Sha256Hasher();
+    readyResolved = true;
+    readyPromise = Promise.resolve();
+  } else {
+    readyPromise = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    activeStreamTasks.set(id, {
+      id,
+      onReady: () => {
+        markReady();
+      },
+      onAck: (seq?: number) => {
+        if (seq !== undefined) {
+          const entry = pendingAcks.get(seq);
+          if (entry) {
+            pendingAcks.delete(seq);
+            entry.resolve();
+          }
+        }
+      },
+      onResult: (digest: string) => {
+        if (pendingDigest) {
+          const d = pendingDigest;
+          pendingDigest = null;
+          d.resolve(digest);
+        }
+      },
+      onError: (err: Error) => {
+        if (!readyResolved) {
+          // Init failed before any chunks were sent; fall back cleanly to pure-JS
+          fallbackHasher = new Sha256Hasher();
+          worker = null;
+          markReady();
+          return;
+        }
+        failAllPending(err);
+      },
+      onWorkerCrash: () => {
+        if (!readyResolved) {
+          // Worker crashed during init before any chunks were sent; fall back cleanly
+          fallbackHasher = new Sha256Hasher();
+          worker = null;
+          markReady();
+          return;
+        }
+        failAllPending(new Error('SHA-256 verification worker terminated unexpectedly'));
+      },
+    });
+
+    try {
+      worker.postMessage({ type: 'stream-init', id });
+    } catch {
+      activeStreamTasks.delete(id);
+      fallbackHasher = new Sha256Hasher();
+      worker = null;
+      markReady();
+    }
+  }
+
+  const abort = () => {
+    if (aborted) return;
+    aborted = true;
+    signal?.removeEventListener('abort', abort);
+    activeStreamTasks.delete(id);
+    markReady();
+    if (worker) {
+      try {
+        worker.postMessage({ type: 'stream-abort', id });
+      } catch {
+        // Ignore postMessage errors during abort
+      }
+      worker = null;
+    }
+    failAllPending(createAbortError());
+  };
+
+  if (signal && !aborted) {
+    signal.addEventListener('abort', abort, { once: true });
+  }
+
+  return {
+    async update(chunk: Uint8Array | ArrayBuffer, options?: { transfer?: boolean }): Promise<void> {
+      if (aborted || signal?.aborted) {
+        abort();
+        throw createAbortError();
+      }
+      if (finalized) {
+        throw new Error('Cannot update finalized StreamingSha256Verifier');
+      }
+      if (chunk.byteLength === 0) return;
+
+      await readyPromise;
+      if (aborted || signal?.aborted) {
+        abort();
+        throw createAbortError();
+      }
+
+      if (fallbackHasher || !worker) {
+        if (!fallbackHasher) fallbackHasher = new Sha256Hasher();
+        fallbackHasher.update(toUint8View(chunk));
+        return;
+      }
+
+      const seq = nextSeq++;
+      const activeWorker = worker;
+      await new Promise<void>((resolve, reject) => {
+        pendingAcks.set(seq, { resolve, reject });
+        try {
+          const transfer = getTransferableBuffer(chunk, Boolean(options?.transfer));
+          if (transfer.length > 0) {
+            activeWorker.postMessage({ type: 'stream-update', id, seq, chunk }, transfer);
+          } else {
+            activeWorker.postMessage({ type: 'stream-update', id, seq, chunk });
+          }
+        } catch (err) {
+          pendingAcks.delete(seq);
+          reject(err);
+        }
+      });
+    },
+
+    async digestHex(): Promise<string> {
+      if (aborted || signal?.aborted) {
+        abort();
+        throw createAbortError();
+      }
+      await readyPromise;
+      if (aborted || signal?.aborted) {
+        abort();
+        throw createAbortError();
+      }
+      finalized = true;
+      signal?.removeEventListener('abort', abort);
+
+      if (fallbackHasher || !worker) {
+        if (!fallbackHasher) fallbackHasher = new Sha256Hasher();
+        return fallbackHasher.digestHex();
+      }
+
+      const activeWorker = worker;
+      return new Promise<string>((resolve, reject) => {
+        pendingDigest = { resolve, reject };
+        try {
+          activeWorker.postMessage({ type: 'stream-digest', id });
+        } catch (err) {
+          pendingDigest = null;
+          activeStreamTasks.delete(id);
+          reject(err);
+        }
+      });
+    },
+
+    abort,
+  };
+}
+
 /**
  * Terminates all pooled SHA-256 workers and resets pool state.
  * Primarily used by tests and teardown paths.
@@ -493,6 +953,29 @@ export function terminateSha256WorkerPool(): void {
   }
   workerPoolDisabled = false;
   workerPoolVerified = false;
+
+  for (const [id, task] of Array.from(pendingBufferTasks.entries())) {
+    pendingBufferTasks.delete(id);
+    if (!task.settled) {
+      task.settled = true;
+      task.cleanupAbort?.();
+      task.reject(createAbortError());
+    }
+  }
+  for (const [id, streamTask] of Array.from(activeStreamTasks.entries())) {
+    activeStreamTasks.delete(id);
+    streamTask.onError(createAbortError());
+  }
+  if (verificationWorker) {
+    try {
+      verificationWorker.terminate();
+    } catch {
+      // Ignore worker termination errors
+    }
+    verificationWorker = null;
+  }
+  verificationWorkerDisabled = false;
+  verificationWorkerVerified = false;
 }
 
 /**

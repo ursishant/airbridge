@@ -11,7 +11,7 @@ const {
 const { recordSecurityEvent } = require('./auditLog');
 
 const APP_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; " +
   "worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; " +
   "form-action 'self'; frame-ancestors 'self'";

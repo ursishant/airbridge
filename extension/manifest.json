@@ -21,6 +21,6 @@
   "permissions": ["clipboardRead", "clipboardWrite", "nativeMessaging", "contextMenus", "activeTab"],
   "host_permissions": ["http://localhost/*"],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' http://localhost:5050 ws://localhost:5050 data: blob:; base-uri 'none'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self' http://localhost:5050 ws://localhost:5050 data: blob:; base-uri 'none'"
   }
 }

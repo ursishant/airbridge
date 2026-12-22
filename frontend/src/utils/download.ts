@@ -1,7 +1,12 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
 import { appendAuthQueryParams, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
 import { withTransferGuard } from './transferGuard';
-import { computeFileSha256, Sha256Hasher } from './sha256';
+import {
+  computeBufferSha256,
+  computeFileSha256,
+  createStreamingSha256Verifier,
+  type StreamingSha256Verifier,
+} from './sha256';
 
 export interface DownloadProgressInfo {
   percent: number;
@@ -598,16 +603,109 @@ export async function downloadParallelToDisk(
 
   const writable = await handle.createWritable();
   const activeWriteSemaphore = writeSemaphore ?? new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const combinedSignal = internalAbort.signal;
+
   let writeChain: Promise<void> = Promise.resolve();
   let writeError: unknown = null;
-  const queueDiskWrite = async (position: number, data: ArrayBuffer) => {
-    if (signal?.aborted) throw createAbortError();
+  let streamExpectedSha256: string | null = null;
+  let streamVerifier: StreamingSha256Verifier | null = null;
+  let nextHashIdx = 0;
+  let hashChain: Promise<void> = Promise.resolve();
+  let hashError: unknown = null;
+  const pendingHashSlices = new Map<number, ArrayBuffer>();
+  const hashWaiters = new Set<() => void>();
+  const maxReorderWindow = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES + 2;
+
+  const notifyHashWaiters = () => {
+    for (const wake of Array.from(hashWaiters)) {
+      wake();
+    }
+  };
+
+  const waitForHashWindow = (rangeIndex: number): Promise<void> => {
+    if (!streamVerifier || rangeIndex < nextHashIdx + maxReorderWindow) {
+      return Promise.resolve();
+    }
+    if (combinedSignal.aborted) return Promise.reject(createAbortError());
+    if (writeError) return Promise.reject(writeError);
+    if (hashError) return Promise.reject(hashError);
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        combinedSignal.removeEventListener('abort', onAbort);
+        hashWaiters.delete(check);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(writeError ?? hashError ?? createAbortError());
+      };
+      const check = () => {
+        if (settled) return;
+        if (writeError || hashError) {
+          settled = true;
+          cleanup();
+          reject(writeError ?? hashError);
+          return;
+        }
+        if (combinedSignal.aborted) {
+          onAbort();
+          return;
+        }
+        if (!streamVerifier || rangeIndex < nextHashIdx + maxReorderWindow) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      hashWaiters.add(check);
+    });
+  };
+
+  const flushContiguousHashSlices = () => {
+    const verifier = streamVerifier;
+    if (!verifier) return;
+    while (pendingHashSlices.has(nextHashIdx)) {
+      const buf = pendingHashSlices.get(nextHashIdx)!;
+      pendingHashSlices.delete(nextHashIdx);
+      nextHashIdx++;
+      notifyHashWaiters();
+      const p = (hashChain = hashChain.then(
+        async () => {
+          if (combinedSignal.aborted) {
+            throw createAbortError();
+          }
+          await verifier.update(buf, { transfer: true });
+        },
+        (prevErr) => {
+          throw prevErr;
+        }
+      ).catch((err) => {
+        if (!hashError) hashError = err;
+        internalAbort.abort();
+        notifyHashWaiters();
+        throw err;
+      }));
+      p.catch(() => {});
+    }
+  };
+
+  const queueDiskWrite = async (rangeIndex: number, position: number, data: ArrayBuffer, trackHash: boolean) => {
+    if (combinedSignal.aborted) throw createAbortError();
     if (writeError) throw writeError;
+    if (hashError) throw hashError;
     const view = new Uint8Array(data);
-    await activeWriteSemaphore.acquire(signal);
-    if (signal?.aborted) {
+    await activeWriteSemaphore.acquire(combinedSignal);
+    if (combinedSignal.aborted) {
       activeWriteSemaphore.release();
-      throw createAbortError();
+      throw writeError ?? hashError ?? createAbortError();
     }
     if (writeError) {
       activeWriteSemaphore.release();
@@ -616,14 +714,20 @@ export async function downloadParallelToDisk(
     const p = (writeChain = writeChain.then(
       async () => {
         try {
-          if (signal?.aborted) {
-            const abortErr = createAbortError();
+          if (combinedSignal.aborted) {
+            const abortErr = writeError ?? hashError ?? createAbortError();
             writeError = abortErr;
             throw abortErr;
           }
           await writable.write({ type: 'write', position, data: view });
+          if (trackHash && streamVerifier) {
+            pendingHashSlices.set(rangeIndex, data);
+            flushContiguousHashSlices();
+          }
         } catch (err) {
           writeError = err;
+          internalAbort.abort();
+          notifyHashWaiters();
           throw err;
         } finally {
           activeWriteSemaphore.release();
@@ -644,35 +748,57 @@ export async function downloadParallelToDisk(
     const expectedSha256 = await runParallelRangeDownloads(
       url,
       fileSize,
-      (range, parts, totalLength) =>
-        queueDiskWrite(range.start, concatUint8Arrays(parts, totalLength)),
+      (range, parts, totalLength, rangeExpectedSha256) => {
+        if (rangeExpectedSha256 && !streamVerifier) {
+          streamExpectedSha256 = rangeExpectedSha256;
+          streamVerifier = createStreamingSha256Verifier(combinedSignal);
+        }
+        return queueDiskWrite(
+          range.index,
+          range.start,
+          concatUint8Arrays(parts, totalLength),
+          Boolean(rangeExpectedSha256)
+        );
+      },
       onProgress,
       transferSemaphore,
-      signal
+      combinedSignal,
+      (range) => waitForHashWindow(range.index)
     );
     await writeChain;
+    await hashChain;
+    if (hashError) throw hashError;
     if (signal?.aborted) throw createAbortError();
-    await writable.close();
-    closed = true;
-    if (expectedSha256 && typeof handle.getFile === 'function') {
-      const writtenFile = await handle.getFile();
-      const actualSha256 = await computeFileSha256(writtenFile, { signal });
+    const activeVerifier = streamVerifier as StreamingSha256Verifier | null;
+    const finalExpectedSha256 = expectedSha256 ?? streamExpectedSha256;
+    if (finalExpectedSha256 && activeVerifier) {
+      const actualSha256 = await activeVerifier.digestHex();
       if (signal?.aborted) throw createAbortError();
-      if (actualSha256 !== expectedSha256) {
+      if (actualSha256 !== finalExpectedSha256) {
         throw new DownloadChecksumError(
           'Download integrity check failed: written file checksum mismatch',
-          expectedSha256,
+          finalExpectedSha256,
           actualSha256
         );
       }
     }
+    await writable.close();
+    closed = true;
     if (onProgress) onProgress({ percent: 100 });
     return true;
   } catch (err) {
+    (streamVerifier as StreamingSha256Verifier | null)?.abort();
     if (!closed) {
       try { await writable.abort?.(); } catch {}
     }
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    pendingHashSlices.clear();
+    hashWaiters.clear();
   }
 }
 
@@ -829,52 +955,57 @@ async function downloadFolderDirect(
                 const expectedSha256 = normalizeSha256Header(resp.headers?.get?.('X-Content-SHA256'));
                 if (entry.size > 4 * 1024 * 1024 && resp.body && typeof resp.body.pipeTo === 'function') {
                   if (expectedSha256) {
-                    const hasher = new Sha256Hasher();
-                    if (typeof TransformStream !== 'undefined' && typeof resp.body.pipeThrough === 'function') {
-                      const hashTransform = new TransformStream<Uint8Array, Uint8Array>({
-                        transform(chunk, controller) {
-                          hasher.update(chunk);
-                          controller.enqueue(chunk);
-                        },
-                      });
-                      await resp.body
-                        .pipeThrough(hashTransform)
-                        .pipeTo(
-                          writable,
-                          signal ? { signal, preventClose: true } : { preventClose: true }
-                        );
-                    } else if (typeof resp.body.getReader === 'function') {
-                      const reader = resp.body.getReader();
-                      const onAbort = () => {
-                        reader.cancel().catch(() => {});
-                      };
-                      signal?.addEventListener('abort', onAbort, { once: true });
-                      try {
-                        while (true) {
-                          if (signal?.aborted) throw createAbortError();
-                          const { done, value } = await reader.read();
-                          if (done) break;
-                          if (value && value.byteLength > 0) {
-                            hasher.update(value);
-                            await writable.write(value);
+                    const verifier = createStreamingSha256Verifier(signal);
+                    try {
+                      if (typeof TransformStream !== 'undefined' && typeof resp.body.pipeThrough === 'function') {
+                        const hashTransform = new TransformStream<Uint8Array, Uint8Array>({
+                          async transform(chunk, controller) {
+                            await verifier.update(chunk);
+                            controller.enqueue(chunk);
+                          },
+                        });
+                        await resp.body
+                          .pipeThrough(hashTransform)
+                          .pipeTo(
+                            writable,
+                            signal ? { signal, preventClose: true } : { preventClose: true }
+                          );
+                      } else if (typeof resp.body.getReader === 'function') {
+                        const reader = resp.body.getReader();
+                        const onAbort = () => {
+                          reader.cancel().catch(() => {});
+                        };
+                        signal?.addEventListener('abort', onAbort, { once: true });
+                        try {
+                          while (true) {
+                            if (signal?.aborted) throw createAbortError();
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            if (value && value.byteLength > 0) {
+                              await verifier.update(value);
+                              await writable.write(value);
+                            }
                           }
+                        } finally {
+                          signal?.removeEventListener('abort', onAbort);
                         }
-                      } finally {
-                        signal?.removeEventListener('abort', onAbort);
+                      } else {
+                        const buf = await resp.arrayBuffer();
+                        if (signal?.aborted) throw createAbortError();
+                        await verifier.update(buf);
+                        await writable.write(buf);
                       }
-                    } else {
-                      const buf = await resp.arrayBuffer();
-                      if (signal?.aborted) throw createAbortError();
-                      hasher.update(new Uint8Array(buf));
-                      await writable.write(buf);
-                    }
-                    const actualSha256 = hasher.digestHex();
-                    if (actualSha256 !== expectedSha256) {
-                      throw new DownloadChecksumError(
-                        `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
-                        expectedSha256,
-                        actualSha256
-                      );
+                      const actualSha256 = await verifier.digestHex();
+                      if (actualSha256 !== expectedSha256) {
+                        throw new DownloadChecksumError(
+                          `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
+                          expectedSha256,
+                          actualSha256
+                        );
+                      }
+                    } catch (err) {
+                      verifier.abort();
+                      throw err;
                     }
                   } else {
                     // Keep writable open across pipeTo so socket permits release before atomic swap-file close() flush
@@ -889,7 +1020,8 @@ async function downloadFolderDirect(
                   transferSemaphore.release();
                   transferHeld = false;
                   if (expectedSha256) {
-                    const actualSha256 = new Sha256Hasher().update(new Uint8Array(buf)).digestHex();
+                    const actualSha256 = await computeBufferSha256(buf, { signal });
+                    if (signal?.aborted) throw createAbortError();
                     if (actualSha256 !== expectedSha256) {
                       throw new DownloadChecksumError(
                         `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
@@ -1096,12 +1228,15 @@ export async function downloadParallelViaServiceWorker(
   };
 
   let readyReceived = false;
+  let swSupportsSha256 = false;
+  let swExpectedSent = false;
   let swDone = false;
+  let swError: { code?: string; expectedSha256?: string; actualSha256?: string; message?: string } | null = null;
   let activeFlush: Promise<void> | null = null;
   let activeFlushToken = 0;
   let cleanupStreamFrame: (() => void) | null = null;
   let streamExpectedSha256: string | null = null;
-  let streamHasher: Sha256Hasher | null = null;
+  let streamVerifier: StreamingSha256Verifier | null = null;
 
   const flushContiguous = async (): Promise<void> => {
     while (activeFlush) {
@@ -1116,8 +1251,9 @@ export async function downloadParallelViaServiceWorker(
           if (combinedSignal.aborted) break;
           const buf = completedSlices.get(nextFlushIdx)!;
           completedSlices.delete(nextFlushIdx);
-          if (streamHasher) {
-            streamHasher.update(new Uint8Array(buf));
+          if (!swSupportsSha256 && streamVerifier) {
+            await streamVerifier.update(buf);
+            if (combinedSignal.aborted) break;
           }
           swCredits--;
           nextFlushIdx++;
@@ -1136,6 +1272,7 @@ export async function downloadParallelViaServiceWorker(
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'ready') {
       readyReceived = true;
+      swSupportsSha256 = msg.supportsSha256 === true;
       notifyWaiters();
       return;
     }
@@ -1152,6 +1289,16 @@ export async function downloadParallelViaServiceWorker(
     }
     if (msg.type === 'done') {
       swDone = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'error') {
+      swError = {
+        code: typeof msg.code === 'string' ? msg.code : undefined,
+        expectedSha256: typeof msg.expectedSha256 === 'string' ? msg.expectedSha256 : undefined,
+        actualSha256: typeof msg.actualSha256 === 'string' ? msg.actualSha256 : undefined,
+        message: typeof msg.message === 'string' ? msg.message : undefined,
+      };
       notifyWaiters();
       return;
     }
@@ -1187,9 +1334,16 @@ export async function downloadParallelViaServiceWorker(
       url,
       fileSize,
       async (range, parts, totalLength, expectedSha256) => {
-        if (expectedSha256 && !streamHasher) {
+        if (expectedSha256 && !streamExpectedSha256) {
           streamExpectedSha256 = expectedSha256;
-          streamHasher = new Sha256Hasher();
+          if (swSupportsSha256) {
+            if (!swExpectedSent) {
+              swExpectedSent = true;
+              port.postMessage({ type: 'expected-sha256', expectedSha256 });
+            }
+          } else {
+            streamVerifier = createStreamingSha256Verifier(combinedSignal);
+          }
         }
         const buf = concatUint8Arrays(parts, totalLength);
         completedSlices.set(range.index, buf);
@@ -1205,9 +1359,10 @@ export async function downloadParallelViaServiceWorker(
       await flushContiguous();
     }
     if (combinedSignal.aborted) throw createAbortError();
-    const activeHasher = streamHasher as Sha256Hasher | null;
-    if (streamExpectedSha256 && activeHasher) {
-      const actualSha256 = activeHasher.digestHex();
+    const activeVerifier = streamVerifier as StreamingSha256Verifier | null;
+    if (!swSupportsSha256 && streamExpectedSha256 && activeVerifier) {
+      const actualSha256 = await activeVerifier.digestHex();
+      if (combinedSignal.aborted) throw createAbortError();
       if (actualSha256 !== streamExpectedSha256) {
         throw new DownloadChecksumError(
           `Download integrity check failed for ${filename}: checksum mismatch`,
@@ -1217,14 +1372,31 @@ export async function downloadParallelViaServiceWorker(
       }
     }
     port.postMessage({ type: 'end' });
-    await waitUntil(() => swDone, 3000).catch(() => {});
+    await waitUntil(() => swDone || swError !== null, swSupportsSha256 && streamExpectedSha256 ? 15000 : 3000).catch(() => {});
+    const finalSwError = swError as {
+      code?: string;
+      expectedSha256?: string;
+      actualSha256?: string;
+      message?: string;
+    } | null;
+    if (finalSwError) {
+      if (finalSwError.code === 'CHECKSUM_MISMATCH') {
+        throw new DownloadChecksumError(
+          `Download integrity check failed for ${filename}: checksum mismatch`,
+          finalSwError.expectedSha256 ?? streamExpectedSha256 ?? undefined,
+          finalSwError.actualSha256
+        );
+      }
+      throw new Error(finalSwError.message || 'Service worker download stream failed');
+    }
     if (onProgress) onProgress({ percent: 100 });
     return { ok: true, mimeType };
   } catch (err) {
+    (streamVerifier as StreamingSha256Verifier | null)?.abort();
     if (swCancelled || signal?.aborted || isAbortError(err)) {
       throw createAbortError();
     }
-    if (swStarted) {
+    if (swStarted && !swError) {
       try {
         port.postMessage({ type: 'error', message: err instanceof Error ? err.message : 'Download failed' });
       } catch {}

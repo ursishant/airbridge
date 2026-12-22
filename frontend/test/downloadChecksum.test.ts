@@ -479,4 +479,145 @@ describe('Client download SHA-256 verification', () => {
     assert.equal(badRun.aborted, true, 'Uncommitted writable must be aborted on checksum mismatch');
     assert.equal(badRun.clickedLinks.length, 0, 'Must not fall back to native ZIP download on checksum mismatch');
   });
+
+  it('verifies downloadParallelToDisk without calling handle.getFile() and aborts writable before close on mismatch', async () => {
+    const fileBytes = makePatternBytes(8 * 1024 * 1024, 61);
+    setupBrowserStubs();
+
+    const makeTrackedDiskHandle = () => {
+      let closed = false;
+      let aborted = false;
+      let getFileCalls = 0;
+      const writable = {
+        async write() {},
+        async close() {
+          closed = true;
+        },
+        async abort() {
+          aborted = true;
+        },
+      };
+      return {
+        isClosed: () => closed,
+        isAborted: () => aborted,
+        getFileCalls: () => getFileCalls,
+        handle: {
+          async createWritable() {
+            return writable;
+          },
+          async getFile() {
+            getFileCalls++;
+            throw new Error('handle.getFile() must not be called after streaming verification');
+          },
+        },
+      };
+    };
+
+    mockRangedFetch(fileBytes);
+    const good = makeTrackedDiskHandle();
+    const ok = await downloadMod.downloadParallelToDisk(
+      'http://192.168.1.50:5050/api/files/no-reread-good.bin',
+      good.handle,
+      fileBytes.byteLength
+    );
+    assert.equal(ok, true);
+    assert.equal(good.isClosed(), true);
+    assert.equal(good.isAborted(), false);
+    assert.equal(good.getFileCalls(), 0, 'downloadParallelToDisk must not re-read file from disk');
+
+    mockRangedFetch(fileBytes, { corruptByteAt: 4 * 1024 * 1024 + 9 });
+    const bad = makeTrackedDiskHandle();
+    await assert.rejects(
+      () =>
+        downloadMod.downloadParallelToDisk(
+          'http://192.168.1.50:5050/api/files/no-reread-bad.bin',
+          bad.handle,
+          fileBytes.byteLength
+        ),
+      (err: unknown) => err instanceof downloadMod.DownloadChecksumError
+    );
+    assert.equal(bad.isClosed(), false, 'Corrupted disk download must not close/commit writable');
+    assert.equal(bad.isAborted(), true, 'Corrupted disk download must abort uncommitted writable');
+    assert.equal(bad.getFileCalls(), 0);
+  });
+
+  it('delegates hashing to Service Worker when supportsSha256 is advertised and surfaces SW CHECKSUM_MISMATCH', async () => {
+    const fileBytes = makePatternBytes(8 * 1024 * 1024, 83);
+    const runDelegatedSwCase = async (corruptByteAt?: number) => {
+      let receivedExpectedSha256: string | null = null;
+      let swPort = null as MessagePort | null;
+      const swHash = crypto.createHash('sha256');
+
+      const controllerStub = {
+        postMessage(msg: any, transfer?: Transferable[]) {
+          swPort = transfer?.[0] as MessagePort;
+          swPort.onmessage = (ev: MessageEvent) => {
+            const item = ev.data;
+            if (item.type === 'expected-sha256') {
+              receivedExpectedSha256 = item.expectedSha256;
+            } else if (item.type === 'chunk') {
+              swHash.update(new Uint8Array(item.data));
+              swPort?.postMessage({ type: 'pull' });
+            } else if (item.type === 'end') {
+              const actual = swHash.digest('hex');
+              if (receivedExpectedSha256 && actual !== receivedExpectedSha256) {
+                swPort?.postMessage({
+                  type: 'error',
+                  code: 'CHECKSUM_MISMATCH',
+                  expectedSha256: receivedExpectedSha256,
+                  actualSha256: actual,
+                  message: 'Download integrity check failed: checksum mismatch',
+                });
+              } else {
+                swPort?.postMessage({ type: 'done', sha256: actual });
+              }
+              swPort?.close();
+            }
+          };
+          queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id, supportsSha256: true }));
+        },
+      };
+
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+          platform: 'MacIntel',
+          maxTouchPoints: 0,
+          serviceWorker: { controller: controllerStub },
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      setupBrowserStubs();
+      (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+        if (el.src?.startsWith('/sw-download/')) {
+          queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+        }
+      };
+
+      mockRangedFetch(fileBytes, { corruptByteAt });
+
+      try {
+        const res = await downloadMod.downloadParallelViaServiceWorker(
+          'http://192.168.1.50:5050/api/files/sw-delegated.bin',
+          'sw-delegated.bin',
+          fileBytes.byteLength
+        );
+        return { res, receivedExpectedSha256 };
+      } catch (err) {
+        return { err, receivedExpectedSha256 };
+      } finally {
+        try { swPort?.close(); } catch {}
+      }
+    };
+
+    const valid = await runDelegatedSwCase();
+    assert.equal(valid.res?.ok, true);
+    assert.equal(valid.receivedExpectedSha256, sha256Hex(fileBytes));
+
+    const invalid = await runDelegatedSwCase(1024);
+    assert.ok(invalid.err instanceof downloadMod.DownloadChecksumError);
+    assert.equal(invalid.receivedExpectedSha256, sha256Hex(fileBytes));
+  });
 });
