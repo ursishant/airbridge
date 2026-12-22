@@ -1,4 +1,10 @@
 import { isLoopbackServer, serverUrl } from '../utils/serverUrl';
+import {
+  resolveClientBatteryInfo,
+  shouldApplyInfoDeviceIdentity,
+  shouldRefreshInfoOnOpen,
+  type ClientBatteryInfo,
+} from '../utils/wsStartup';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -350,6 +356,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const wsClientIdRef = useRef<string | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
   const lockoutStateRef = useRef<'kicked' | 'room_full' | null>(null);
@@ -397,7 +404,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     myDeviceIdRef.current = myDeviceId;
   }, [myDeviceId]);
-  const connectRef = useRef<() => void>(() => {});
+  const connectRef = useRef<(options?: { hasFreshInfoRequest?: boolean }) => void>(() => {});
 
   // Hydrate persisted chat, clipboard, and cached devices asynchronously from IndexedDB
   useEffect(() => {
@@ -490,13 +497,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       .then((info) => {
         if (!info) return;
         hasLoadedInfoRef.current = true;
-        if (typeof info.deviceId === 'string' && info.deviceId.trim()) {
+        const activeWsClientId =
+          wsRef.current?.readyState === WebSocket.OPEN ? wsClientIdRef.current : null;
+        const canApplyInfoIdentity = shouldApplyInfoDeviceIdentity({
+          infoDeviceId: info.deviceId,
+          activeWsClientId,
+        });
+        if (canApplyInfoIdentity && typeof info.deviceId === 'string' && info.deviceId.trim()) {
           const assignedId = info.deviceId.trim();
           setDeviceId(assignedId);
           myDeviceIdRef.current = assignedId;
           setMyDeviceId(assignedId);
         }
-        if (typeof info.deviceToken === 'string' && info.deviceToken.trim()) {
+        if (
+          typeof info.deviceToken === 'string' &&
+          info.deviceToken.trim() &&
+          (!info.deviceId || canApplyInfoIdentity)
+        ) {
           setDeviceAuthToken(info.deviceToken);
         }
         applyServerInfo(() => info);
@@ -547,7 +564,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return req;
   }, [applyServerInfo]);
 
-  const connect = useCallback(() => {
+  const connect = useCallback((connectOptions?: { hasFreshInfoRequest?: boolean }) => {
+    const hasFreshInfoRequest = Boolean(connectOptions?.hasFreshInfoRequest);
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
@@ -588,9 +606,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     try {
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
+      wsClientIdRef.current = null;
       let attemptedSessionAuthOnSocket = false;
+      let latestBatteryInfo: ClientBatteryInfo | null = null;
+      let lastSentIdentifyId: string | null = null;
 
-      ws.onopen = async () => {
+      const isCurrentOpenSocket = () =>
+        wsRef.current === ws && ws.readyState === WebSocket.OPEN;
+
+      const sendIdentify = (battery: ClientBatteryInfo | null) => {
+        if (!isCurrentOpenSocket()) return;
+        const currentId = myDeviceIdRef.current;
+        lastSentIdentifyId = currentId;
+        ws.send(JSON.stringify({
+          type: 'identify',
+          payload: {
+            id: currentId,
+            name: deviceNameRef.current,
+            os: myOs,
+            battery,
+          },
+        }));
+      };
+
+      ws.onopen = () => {
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
         lockoutStateRef.current = null;
@@ -602,49 +641,47 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setLastCloseEvent(null);
         console.log('[WebSocket] Connected to AirBridge');
 
-        // Fetch battery if available
-        let batteryInfo = null;
-        try {
-          if ('getBattery' in navigator) {
-            const b: any = await (navigator as any).getBattery();
-            batteryInfo = {
-              level: Math.round(b.level * 100),
-              charging: b.charging,
-            };
-          }
-        } catch {}
-
-        // /api/battery reports the HOST machine, so only fetch it when this page
-        // is opened on the host itself, never from a remote LAN browser.
-        if (!batteryInfo && (isMac || isWindows) && isLoopbackServer()) {
-          try {
-            const res = await fetch(serverUrl('/api/battery'), {
-              headers: officePinRef.current ? { 'x-airbridge-pin': officePinRef.current } : {},
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.battery) batteryInfo = data.battery;
-            }
-          } catch {}
-        }
-
         // Refresh /api/info on reconnect (or if initial fetch failed) so hostToken stays valid across server restarts
         const isReconnect = hasConnectedOnceRef.current;
         hasConnectedOnceRef.current = true;
-        if (isReconnect || !hasLoadedInfoRef.current) {
+        if (
+          shouldRefreshInfoOnOpen({
+            isReconnect,
+            hasLoadedInfo: hasLoadedInfoRef.current,
+            hasInFlightInfo: Boolean(infoInFlightRef.current),
+            hasFreshInfoRequest,
+          })
+        ) {
           void refreshInfo();
         }
 
-        // Identify this client with persistent device ID
-        ws.send(JSON.stringify({
-          type: 'identify',
-          payload: {
-            id: myDeviceIdRef.current,
-            name: deviceNameRef.current,
-            os: myOs,
-            battery: batteryInfo,
+        // Identify this client immediately without blocking on battery lookups
+        sendIdentify(null);
+
+        // Resolve battery asynchronously and send a follow-up identify if this socket is still open
+        const navWithBattery =
+          typeof navigator !== 'undefined' && 'getBattery' in navigator
+            ? (navigator as Navigator & { getBattery: () => Promise<{ level?: unknown; charging?: unknown }> })
+            : null;
+        void resolveClientBatteryInfo({
+          getBattery: navWithBattery ? () => navWithBattery.getBattery() : null,
+          // /api/battery reports the HOST machine, so only fetch it when this page
+          // is opened on the host itself, never from a remote LAN browser.
+          shouldFetchHostBattery: (isMac || isWindows) && isLoopbackServer(),
+          fetchHostBattery: async () => {
+            const res = await fetch(serverUrl('/api/battery'), {
+              headers: officePinRef.current ? { 'x-airbridge-pin': officePinRef.current } : {},
+            });
+            if (!res.ok) return null;
+            const data = await res.json();
+            return data?.battery || null;
           },
-        }));
+          isSocketActive: isCurrentOpenSocket,
+        }).then((batteryInfo) => {
+          if (!batteryInfo || !isCurrentOpenSocket()) return;
+          latestBatteryInfo = batteryInfo;
+          sendIdentify(batteryInfo);
+        });
       };
 
       ws.onmessage = (event) => {
@@ -777,9 +814,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               setRoomFullInfo(null);
               if (typeof data.clientId === 'string' && data.clientId.trim()) {
                 const assignedId = data.clientId.trim();
+                const previousId = myDeviceIdRef.current;
+                if (wsRef.current === ws) {
+                  wsClientIdRef.current = assignedId;
+                }
+                if (previousId && previousId !== assignedId) {
+                  setDeviceAuthToken('');
+                }
                 setDeviceId(assignedId);
                 myDeviceIdRef.current = assignedId;
                 setMyDeviceId(assignedId);
+                if (assignedId !== lastSentIdentifyId) {
+                  sendIdentify(latestBatteryInfo);
+                }
               }
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
@@ -840,8 +887,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               }
               if (data.serverInfo) {
                 applyServerInfo((prev) => ({
+                  primaryIp: '',
+                  port: 0,
+                  url: '',
+                  hostname: '',
+                  downloadsDir: '',
                   ...prev,
                   ...data.serverInfo,
+                  allIps: Array.isArray(prev?.allIps) ? prev.allIps : [],
                   isHost: typeof data.isHost === 'boolean' ? data.isHost : prev?.isHost,
                 } as ServerInfo));
               }
@@ -1250,6 +1303,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setIsConnected(false);
         if (wsRef.current === ws) {
           wsRef.current = null;
+          wsClientIdRef.current = null;
         }
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
@@ -1328,9 +1382,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   useEffect(() => {
     const startRealtime = () => {
-      void refreshInfo().finally(() => {
-        connect();
-      });
+      void refreshInfo();
+      connect({ hasFreshInfoRequest: true });
     };
 
     const shouldRedeemTicket = !hasHandledInitialQueryAuthRef.current && Boolean(initialQueryAuth.queryTicket);
@@ -1412,7 +1465,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
         setConnectionState('reconnecting');
-        connect();
+        connect({ hasFreshInfoRequest: true });
       }
     };
     const onOffline = () => {
@@ -2118,9 +2171,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     setConnectionState('reconnecting');
-    void refreshInfo().finally(() => {
-      connect();
-    });
+    void refreshInfo();
+    connect({ hasFreshInfoRequest: true });
   }, [connect, refreshInfo]);
 
   return {

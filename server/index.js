@@ -1408,9 +1408,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const persistentId = current.id || clientId;
           if (requestedId && requestedId !== persistentId) break;
 
-          let clientBattery = sanitizeBattery(payload.battery);
-          if (!clientBattery && ws.isHost) {
-            clientBattery = sanitizeBattery(await getHostBattery());
+          const clientBattery = sanitizeBattery(payload.battery);
+          if (clientBattery) {
+            ws._hasClientBattery = true;
           }
           const safeName = typeof payload.name === 'string' ? payload.name.trim().slice(0, 80) : '';
           const safeOs = typeof payload.os === 'string' ? payload.os.trim().slice(0, 40) : '';
@@ -1431,6 +1431,41 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
           await stateStore.recordDeviceUpdate(updatedDevice);
           broadcastDevicesList();
+
+          if (!clientBattery && ws.isHost && !ws._hostBatteryLookupPending) {
+            ws._hostBatteryLookupPending = true;
+            Promise.resolve()
+              .then(() => getHostBattery())
+              .then(async (rawHostBattery) => {
+                if (ws.readyState !== WebSocket.OPEN || !connectedClients.has(ws)) return;
+                if (ws._hasClientBattery) return;
+                const hostBattery = sanitizeBattery(rawHostBattery);
+                if (!hostBattery) return;
+                const latestDevice = connectedClients.get(ws);
+                if (!latestDevice || latestDevice.id !== persistentId) return;
+                if (
+                  latestDevice.battery &&
+                  latestDevice.battery.level === hostBattery.level &&
+                  latestDevice.battery.charging === hostBattery.charging
+                ) {
+                  return;
+                }
+                const refreshedDevice = {
+                  ...latestDevice,
+                  battery: hostBattery,
+                  lastSeen: Date.now(),
+                };
+                connectedClients.set(ws, refreshedDevice);
+                await stateStore.recordDeviceUpdate(refreshedDevice);
+                if (ws.readyState === WebSocket.OPEN && connectedClients.has(ws)) {
+                  broadcastDevicesList();
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                ws._hostBatteryLookupPending = false;
+              });
+          }
           break;
         }
 
