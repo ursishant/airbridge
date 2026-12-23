@@ -112,123 +112,6 @@ async function resolveInputTarget(rawInput, cwd, runLimited) {
   throw new Error(`Unsupported file type: ${rawInput}`);
 }
 
-async function walkDirectoryConcurrent(
-  dirPath,
-  prefixPosix,
-  walkState,
-  runLimited,
-  excludeMatcher = null,
-  withinRootPrefix = '',
-  signal = null,
-) {
-  if (walkState.aborted || (signal && signal.aborted)) {
-    return { items: [], skippedHidden: [] };
-  }
-
-  const entries = await runLimited(() => {
-    if (walkState.aborted || (signal && signal.aborted)) return null;
-    return fs.promises.readdir(dirPath, { withFileTypes: true });
-  });
-  if (walkState.aborted || (signal && signal.aborted) || !entries) {
-    return { items: [], skippedHidden: [] };
-  }
-
-  entries.sort((a, b) => a.name.localeCompare(b.name));
-
-  const entryResults = await Promise.all(
-    entries.map(async (entry) => {
-      if (walkState.aborted || (signal && signal.aborted)) return null;
-
-      if (entry.name.startsWith('.')) {
-        return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
-      }
-      if (entry.isSymbolicLink()) {
-        return null;
-      }
-
-      const fullPath = path.join(dirPath, entry.name);
-      const relPosix = `${prefixPosix}/${entry.name}`;
-      const relWithinRoot = withinRootPrefix
-        ? `${withinRootPrefix}/${entry.name}`
-        : entry.name;
-
-      if (
-        excludeMatcher &&
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          relPosix,
-          entry.name,
-          entry.isDirectory(),
-          relWithinRoot,
-        )
-      ) {
-        walkState.excludedCount += 1;
-        return null;
-      }
-
-      try {
-        if (entry.isDirectory()) {
-          const sub = await walkDirectoryConcurrent(
-            fullPath,
-            relPosix,
-            walkState,
-            runLimited,
-            excludeMatcher,
-            relWithinRoot,
-            signal,
-          );
-          return { type: 'dir', sub };
-        }
-        if (entry.isFile()) {
-          const stat = await runLimited(() => {
-            if (walkState.aborted || (signal && signal.aborted)) return null;
-            return fs.promises.stat(fullPath);
-          });
-          if (walkState.aborted || (signal && signal.aborted) || !stat) {
-            return null;
-          }
-          return {
-            type: 'file',
-            item: {
-              fullPath,
-              relativePath: relPosix,
-              filename: entry.name,
-              size: stat.size,
-            },
-          };
-        }
-      } catch (err) {
-        if (!walkState.aborted) {
-          walkState.aborted = true;
-          walkState.error = err;
-        }
-        return null;
-      }
-
-      return null;
-    }),
-  );
-
-  if (walkState.aborted || (signal && signal.aborted)) {
-    return { items: [], skippedHidden: [] };
-  }
-
-  const items = [];
-  const skippedHidden = [];
-  for (const res of entryResults) {
-    if (!res) continue;
-    if (res.type === 'hidden') {
-      skippedHidden.push(res.path);
-    } else if (res.type === 'file') {
-      items.push(res.item);
-    } else if (res.type === 'dir') {
-      for (const item of res.sub.items) items.push(item);
-      for (const hidden of res.sub.skippedHidden) skippedHidden.push(hidden);
-    }
-  }
-  return { items, skippedHidden };
-}
-
 /**
  * Bounded-concurrency async generator that yields discovered file records while
  * tracking `skippedHidden` and `excludedCount`.
@@ -650,85 +533,29 @@ async function collectUploadItems(
   cwd = process.cwd(),
   options = {},
 ) {
-  if (!Array.isArray(inputPaths) || inputPaths.length === 0) {
-    throw new Error('At least one file or folder path is required.');
-  }
-
-  const fsLimit = normalizePositiveInt(
-    options && options.fsConcurrency,
-    DEFAULT_FS_CONCURRENCY,
-  );
-  const signal = (options && options.signal) || null;
-  const excludeMatcher = compileExcludeMatcher(options.excludePatterns);
-  const runLimited = createConcurrencyLimiter(fsLimit);
+  const walkState = {
+    skippedHidden: [],
+    excludedCount: 0,
+  };
   const items = [];
-  const skippedHidden = [];
-  const walkState = { aborted: false, error: null, excludedCount: 0 };
 
-  for (const rawInput of inputPaths) {
-    if (signal && signal.aborted) {
-      throw createAbortError('Upload cancelled.');
-    }
-    const target = await resolveInputTarget(rawInput, cwd, runLimited);
-    if (target.type === 'dir') {
-      if (
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          target.baseName,
-          target.baseName,
-          true,
-          target.baseName,
-        )
-      ) {
-        walkState.excludedCount += 1;
-        continue;
-      }
-      const sub = await walkDirectoryConcurrent(
-        target.resolved,
-        target.baseName,
-        walkState,
-        runLimited,
-        excludeMatcher,
-        '',
-        signal,
-      );
-      if (walkState.aborted && walkState.error) {
-        throw walkState.error;
-      }
-      if (signal && signal.aborted) {
-        throw createAbortError('Upload cancelled.');
-      }
-      for (const item of sub.items) items.push(item);
-      for (const hidden of sub.skippedHidden) skippedHidden.push(hidden);
-    } else if (target.type === 'file') {
-      if (
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          target.baseName,
-          target.baseName,
-          false,
-          target.baseName,
-        )
-      ) {
-        walkState.excludedCount += 1;
-        continue;
-      }
-      items.push({
-        fullPath: target.resolved,
-        relativePath: target.baseName,
-        filename: target.baseName,
-        size: target.stat.size,
-      });
-    }
+  for await (const item of walkUploadItems(inputPaths, cwd, {
+    ...options,
+    state: walkState,
+  })) {
+    items.push(item);
   }
+
+  items.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  walkState.skippedHidden.sort((a, b) => a.localeCompare(b));
 
   if (items.length === 0) {
     const details = [];
     if (walkState.excludedCount > 0) {
       details.push(`${walkState.excludedCount} excluded by pattern`);
     }
-    if (skippedHidden.length > 0) {
-      details.push(`${skippedHidden.length} hidden item(s) skipped`);
+    if (walkState.skippedHidden.length > 0) {
+      details.push(`${walkState.skippedHidden.length} hidden item(s) skipped`);
     }
     const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
     throw new Error(
@@ -736,7 +563,11 @@ async function collectUploadItems(
     );
   }
 
-  return { items, skippedHidden, excludedCount: walkState.excludedCount };
+  return {
+    items,
+    skippedHidden: walkState.skippedHidden,
+    excludedCount: walkState.excludedCount,
+  };
 }
 
 async function abortParallelUpload({
