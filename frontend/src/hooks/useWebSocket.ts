@@ -520,7 +520,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const startChatEpoch = chatClearEpochRef.current;
     const startClipboardEpoch = clipboardClearEpochRef.current;
 
-    hydrateHistory()
+    hydrateHistory({ includePeerPreferences: false })
       .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices, outboxMessages: persistedOutbox }) => {
         if (cancelled) return;
 

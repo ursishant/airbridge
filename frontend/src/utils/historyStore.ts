@@ -1,6 +1,7 @@
 import type { ChatMessage, ClipboardItem, ConnectedDevice } from '../hooks/useWebSocket';
 import {
   PEER_PREFERENCES_LIMIT,
+  normalizePeerNickname,
   sanitizePeerPreferences,
   type PeerPreference,
 } from './peerPreferences.ts';
@@ -37,6 +38,10 @@ export interface HydratedHistory {
   devices: ConnectedDevice[];
   peerPreferences: PeerPreference[];
   outboxMessages: PendingOutboxMessage[];
+}
+
+export interface HydrateHistoryOptions {
+  includePeerPreferences?: boolean;
 }
 
 type StoreKey = 'chat' | 'clipboard' | 'devices' | 'peerPreferences' | 'outbox';
@@ -429,7 +434,8 @@ function readAllByIndex<T>(
   });
 }
 
-export async function hydrateHistory(): Promise<HydratedHistory> {
+export async function hydrateHistory(options?: HydrateHistoryOptions): Promise<HydratedHistory> {
+  const includePeerPreferences = options?.includePeerPreferences ?? true;
   const capturedGenerations: Record<StoreKey, number> = {
     chat: storeGenerations.chat,
     clipboard: storeGenerations.clipboard,
@@ -447,7 +453,8 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
 
   try {
     const stores = [STORE_CHAT, STORE_CLIPBOARD, STORE_DEVICES];
-    const hasPeerPrefsStore = db.objectStoreNames.contains(STORE_PEER_PREFERENCES);
+    const hasPeerPrefsStore =
+      includePeerPreferences && db.objectStoreNames.contains(STORE_PEER_PREFERENCES);
     const hasOutboxStore = db.objectStoreNames.contains(STORE_OUTBOX);
     if (hasPeerPrefsStore) {
       stores.push(STORE_PEER_PREFERENCES);
@@ -482,7 +489,7 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
         ? devicesRaw.slice(0, CACHED_DEVICES_LIMIT)
         : [];
     const peerPreferences =
-      storeGenerations.peerPreferences === capturedGenerations.peerPreferences
+      hasPeerPrefsStore && storeGenerations.peerPreferences === capturedGenerations.peerPreferences
         ? sanitizePeerPreferences(peerPrefsRaw)
         : [];
     const outboxMessages =
@@ -778,6 +785,48 @@ export async function putPeerPreference(preference: PeerPreference): Promise<voi
       const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
       const store = tx.objectStore(STORE_PEER_PREFERENCES);
       store.put(sanitized);
+      pruneStoreByIndex(store, INDEX_LAST_SEEN_AT, PEER_PREFERENCES_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function putPeerPreferences(preferences: PeerPreference[]): Promise<void> {
+  if (!Array.isArray(preferences) || preferences.length === 0) return;
+
+  const sanitized = sanitizePeerPreferences(preferences);
+  const sanitizedIds = new Set(sanitized.map((pref) => pref.deviceId));
+  const deleteIds = new Set<string>();
+
+  for (const preference of preferences) {
+    if (!preference || typeof preference.deviceId !== 'string') continue;
+    const deviceId = preference.deviceId.trim();
+    if (!deviceId || sanitizedIds.has(deviceId)) continue;
+    if (!preference.isFavorite && !normalizePeerNickname(preference.nickname)) {
+      deleteIds.add(deviceId);
+    }
+  }
+
+  if (sanitized.length === 0 && deleteIds.size === 0) return;
+
+  storeGenerations.peerPreferences += 1;
+  const db = await openHistoryDB();
+  if (!db || !db.objectStoreNames.contains(STORE_PEER_PREFERENCES)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PEER_PREFERENCES, 'readwrite');
+      const store = tx.objectStore(STORE_PEER_PREFERENCES);
+      for (const pref of sanitized) {
+        store.put(pref);
+      }
+      for (const deviceId of deleteIds) {
+        store.delete(deviceId);
+      }
       pruneStoreByIndex(store, INDEX_LAST_SEEN_AT, PEER_PREFERENCES_LIMIT);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();

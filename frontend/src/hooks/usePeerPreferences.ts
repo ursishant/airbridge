@@ -4,6 +4,7 @@ import {
   deletePeerPreference,
   getAllPeerPreferences,
   putPeerPreference,
+  putPeerPreferences,
 } from '../utils/historyStore';
 import {
   indexPeerPreferences,
@@ -75,7 +76,7 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
 
       if (updates.length === 0 || cancelled) return;
 
-      await Promise.all(updates.map((pref) => putPeerPreference(pref)));
+      await putPeerPreferences(updates);
       if (cancelled) return;
 
       setPeerPreferences((prev) => {
