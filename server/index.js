@@ -307,12 +307,22 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
 const uploadCollisionMeta = new WeakMap();
+const uploadAutoSuffixSnapshots = new WeakMap();
 
 function getUploadMetaMap(req) {
   let map = uploadCollisionMeta.get(req);
   if (!map) {
     map = new Map();
     uploadCollisionMeta.set(req, map);
+  }
+  return map;
+}
+
+function getUploadAutoSuffixSnapshots(req) {
+  let map = uploadAutoSuffixSnapshots.get(req);
+  if (!map) {
+    map = new Map();
+    uploadAutoSuffixSnapshots.set(req, map);
   }
   return map;
 }
@@ -497,6 +507,10 @@ const storage = multer.diskStorage({
           uploadsRoot,
           targetDir,
           finalName,
+          {
+            caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+            dirSnapshotCache: getUploadAutoSuffixSnapshots(req),
+          },
         );
         finalName = available.fileName;
         if (entry) {

@@ -30,6 +30,34 @@ function formatSuffixedFileName(fileName, counter) {
   return `${base} (${counter})${ext}`;
 }
 
+const DEFAULT_CASE_INSENSITIVE =
+  process.platform === 'darwin' || process.platform === 'win32';
+
+function normalizeDirEntryName(name, caseInsensitive) {
+  return caseInsensitive ? name.normalize('NFC').toLowerCase() : name;
+}
+
+async function readDirNameSetAsync(root, resolvedDir, caseInsensitive) {
+  if (resolvedDir !== root && !resolvedDir.startsWith(root + path.sep)) {
+    throw Object.assign(new Error('Access denied: Path traversal detected'), {
+      httpStatus: 403,
+      status: 403,
+    });
+  }
+  const names = new Set();
+  try {
+    const entries = await fs.promises.readdir(resolvedDir);
+    for (const entry of entries) {
+      names.add(normalizeDirEntryName(entry, caseInsensitive));
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  return names;
+}
+
 /**
  * Atomically places a finalized parallel-upload .part file into its destination
  * according to the active collisionPolicy ('auto_suffix' | 'overwrite' | 'skip').
@@ -41,6 +69,7 @@ async function placeParallelFileWithPolicy({
   baseName,
   finalDest,
   policy,
+  caseInsensitive,
 }) {
   const root = path.resolve(uploadsRoot);
   const resolvedPart = path.resolve(partPath);
@@ -48,6 +77,10 @@ async function placeParallelFileWithPolicy({
   const safeBaseName = path.basename(String(baseName || 'file'));
   const resolvedFinal = path.resolve(finalDest);
   const effectivePolicy = normalizeCollisionPolicy(policy);
+  const effectiveCaseInsensitive =
+    typeof caseInsensitive === 'boolean'
+      ? caseInsensitive
+      : DEFAULT_CASE_INSENSITIVE;
 
   if (
     !resolvedPart.startsWith(root + path.sep) ||
@@ -129,6 +162,7 @@ async function placeParallelFileWithPolicy({
           root,
           resolvedDir,
           safeBaseName,
+          { caseInsensitive: effectiveCaseInsensitive },
         );
         await fs.promises.rename(resolvedPart, available.fullPath);
         return {
@@ -141,8 +175,21 @@ async function placeParallelFileWithPolicy({
     }
   }
 
+  const existingNames = await readDirNameSetAsync(
+    root,
+    resolvedDir,
+    effectiveCaseInsensitive,
+  );
+
   for (let counter = 2; counter <= MAX_SUFFIX_ATTEMPTS + 1; counter++) {
     const candidateName = formatSuffixedFileName(safeBaseName, counter);
+    const normalizedCandidate = normalizeDirEntryName(
+      candidateName,
+      effectiveCaseInsensitive,
+    );
+    if (existingNames.has(normalizedCandidate)) {
+      continue;
+    }
     const candidatePath = path.resolve(resolvedDir, candidateName);
     if (!candidatePath.startsWith(root + path.sep)) {
       throw Object.assign(new Error('Access denied: Path traversal detected'), {
@@ -155,6 +202,7 @@ async function placeParallelFileWithPolicy({
       return { finalDest: candidatePath, skipped: false, suffixed: true };
     } catch (candidateErr) {
       if (candidateErr && candidateErr.code === 'EEXIST') {
+        existingNames.add(normalizedCandidate);
         continue;
       }
       throw candidateErr;
@@ -190,27 +238,66 @@ async function pathExistsAsync(targetPath) {
 
 /**
  * Finds an available filename in targetDir under uploadsRoot using numbered suffixes
- * (`report (2).pdf`, `report (3).pdf`, ...) via non-blocking fs.promises.access.
+ * (`report (2).pdf`, `report (3).pdf`, ...) via an initial access check and a single
+ * directory listing snapshot on collision.
  * Returns { fileName, fullPath, suffixed }.
  */
 async function findAvailableSuffixedNameAsync(
   uploadsRoot,
   targetDir,
   fileName,
+  options,
 ) {
   const root = path.resolve(uploadsRoot);
   const resolvedDir = path.resolve(targetDir);
   const safeBaseName = path.basename(String(fileName || 'file'));
   const initialPath = path.resolve(resolvedDir, safeBaseName);
+  const effectiveCaseInsensitive =
+    options && typeof options.caseInsensitive === 'boolean'
+      ? options.caseInsensitive
+      : DEFAULT_CASE_INSENSITIVE;
 
-  if (!initialPath.startsWith(root + path.sep)) {
+  if (
+    (resolvedDir !== root && !resolvedDir.startsWith(root + path.sep)) ||
+    !initialPath.startsWith(root + path.sep)
+  ) {
     throw Object.assign(new Error('Access denied: Path traversal detected'), {
       status: 403,
     });
   }
 
-  if (!(await pathExistsAsync(initialPath))) {
+  const dirSnapshotCache =
+    options && options.dirSnapshotCache instanceof Map
+      ? options.dirSnapshotCache
+      : null;
+  const cacheKey = normalizeDirEntryName(resolvedDir, effectiveCaseInsensitive);
+  const normalizedInitial = normalizeDirEntryName(
+    safeBaseName,
+    effectiveCaseInsensitive,
+  );
+  let existingNames = dirSnapshotCache
+    ? dirSnapshotCache.get(cacheKey) || null
+    : null;
+
+  const initialInSnapshot = Boolean(
+    existingNames && existingNames.has(normalizedInitial),
+  );
+  if (!initialInSnapshot && !(await pathExistsAsync(initialPath))) {
+    if (existingNames) {
+      existingNames.add(normalizedInitial);
+    }
     return { fileName: safeBaseName, fullPath: initialPath, suffixed: false };
+  }
+
+  if (!existingNames) {
+    existingNames = await readDirNameSetAsync(
+      root,
+      resolvedDir,
+      effectiveCaseInsensitive,
+    );
+    if (dirSnapshotCache) {
+      dirSnapshotCache.set(cacheKey, existingNames);
+    }
   }
 
   for (let counter = 2; counter <= MAX_SUFFIX_ATTEMPTS + 1; counter++) {
@@ -221,7 +308,12 @@ async function findAvailableSuffixedNameAsync(
         status: 403,
       });
     }
-    if (!(await pathExistsAsync(candidatePath))) {
+    const normalizedCandidate = normalizeDirEntryName(
+      candidateName,
+      effectiveCaseInsensitive,
+    );
+    if (!existingNames.has(normalizedCandidate)) {
+      existingNames.add(normalizedCandidate);
       return {
         fileName: candidateName,
         fullPath: candidatePath,
@@ -239,6 +331,9 @@ async function findAvailableSuffixedNameAsync(
       status: 403,
     });
   }
+  existingNames.add(
+    normalizeDirEntryName(fallbackName, effectiveCaseInsensitive),
+  );
   return { fileName: fallbackName, fullPath: fallbackPath, suffixed: true };
 }
 

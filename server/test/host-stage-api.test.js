@@ -879,4 +879,137 @@ describe('POST /api/host/stage security & local staging', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('caches a single readdir snapshot per colliding target directory during auto_suffix staging without serial suffix probes', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+    const prevCaseInsensitive = stateStore.caseInsensitive;
+
+    const benchRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'high-collision-stage-'),
+    );
+    const srcFolder = path.join(benchRoot, 'high_coll');
+    const vaultFolder = path.join(uploadsDir, 'high_coll');
+    fs.mkdirSync(srcFolder, { recursive: true });
+    fs.mkdirSync(vaultFolder, { recursive: true });
+
+    const fileCount = 20;
+    const priorCopies = 25;
+    for (let i = 0; i < fileCount; i++) {
+      const name = `item_${String(i).padStart(2, '0')}.txt`;
+      fs.writeFileSync(path.join(srcFolder, name), `new-${i}`);
+      fs.writeFileSync(path.join(vaultFolder, name), `old-${i}-1`);
+      for (let c = 2; c <= priorCopies; c++) {
+        fs.writeFileSync(
+          path.join(
+            vaultFolder,
+            `item_${String(i).padStart(2, '0')} (${c}).txt`,
+          ),
+          `old-${i}-${c}`,
+        );
+      }
+    }
+
+    const resolvedVaultFolder = path.resolve(vaultFolder);
+    const originalReaddir = fs.promises.readdir;
+    const originalLstat = fs.promises.lstat;
+    let vaultFolderReaddirCalls = 0;
+    let occupiedSuffixLstatCalls = 0;
+
+    try {
+      stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
+
+      fs.promises.readdir = async (dirPath, ...rest) => {
+        if (path.resolve(String(dirPath)) === resolvedVaultFolder) {
+          vaultFolderReaddirCalls += 1;
+        }
+        return originalReaddir.call(fs.promises, dirPath, ...rest);
+      };
+      fs.promises.lstat = async (targetPath, ...rest) => {
+        const resolved = path.resolve(String(targetPath));
+        if (
+          resolved.startsWith(resolvedVaultFolder + path.sep) &&
+          / \((?:[2-9]|1\d|2[0-5])\)\.txt$/.test(resolved)
+        ) {
+          occupiedSuffixLstatCalls += 1;
+        }
+        return originalLstat.call(fs.promises, targetPath, ...rest);
+      };
+
+      const stageRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [srcFolder] }),
+      });
+      assert.equal(stageRes.status, 200);
+      const stageData = await stageRes.json();
+      assert.equal(stageData.files.length, fileCount);
+      assert.deepEqual(
+        stageData.files.map((f) => f.name),
+        Array.from(
+          { length: fileCount },
+          (_, i) =>
+            `item_${String(i).padStart(2, '0')} (${priorCopies + 1}).txt`,
+        ),
+      );
+      assert.equal(
+        vaultFolderReaddirCalls,
+        1,
+        'Expected exactly one readdir call for the colliding target directory',
+      );
+      assert.equal(
+        occupiedSuffixLstatCalls,
+        0,
+        'Expected zero lstat probes against occupied suffixes',
+      );
+
+      // Verify case-insensitive symlink detection from Dirent snapshot
+      fs.promises.readdir = originalReaddir;
+      fs.promises.lstat = originalLstat;
+      stateStore.caseInsensitive = true;
+
+      const caseOutsideDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'case-sym-outside-'),
+      );
+      const caseOutsideFile = path.join(caseOutsideDir, 'secret.txt');
+      fs.writeFileSync(caseOutsideFile, 'intact');
+      const caseVaultDir = path.join(uploadsDir, 'case_sym_dir');
+      fs.mkdirSync(caseVaultDir, { recursive: true });
+      fs.writeFileSync(path.join(caseVaultDir, 'case_sym.txt'), 'existing');
+      fs.symlinkSync(
+        caseOutsideFile,
+        path.join(caseVaultDir, 'CASE_SYM (2).TXT'),
+      );
+
+      const caseSrcDir = path.join(benchRoot, 'case_sym_dir');
+      fs.mkdirSync(caseSrcDir, { recursive: true });
+      fs.writeFileSync(path.join(caseSrcDir, 'case_sym.txt'), 'overwrite');
+
+      const caseRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [caseSrcDir] }),
+      });
+      assert.equal(caseRes.status, 403);
+      assert.equal(fs.readFileSync(caseOutsideFile, 'utf8'), 'intact');
+    } finally {
+      fs.promises.readdir = originalReaddir;
+      fs.promises.lstat = originalLstat;
+      stateStore.caseInsensitive = prevCaseInsensitive;
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

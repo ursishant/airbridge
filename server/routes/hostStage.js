@@ -546,6 +546,48 @@ function createHostStageRouter(options) {
       // Phase 2: Deterministic collision planning in input order before concurrent copies
       const claimedPaths = new Set();
       const copyPlans = [];
+      const dirSnapshots = new Map();
+      const normalizeEntryName = (entryName) =>
+        caseInsensitive ? entryName.normalize('NFC').toLowerCase() : entryName;
+
+      async function getDirSnapshot(resolvedTargetDir) {
+        const snapshotKey = normalizeClaimKey(resolvedTargetDir);
+        const cached = dirSnapshots.get(snapshotKey);
+        if (cached) return cached;
+
+        if (
+          resolvedTargetDir !== activeUploadsDir &&
+          !resolvedTargetDir.startsWith(activeUploadsDir + path.sep)
+        ) {
+          throw Object.assign(
+            new Error('Access denied: Path traversal detected'),
+            { httpStatus: 403 },
+          );
+        }
+
+        const existingNames = new Set();
+        const symlinkNames = new Set();
+        try {
+          const entries = await fs.promises.readdir(resolvedTargetDir, {
+            withFileTypes: true,
+          });
+          for (const entry of entries) {
+            const normalized = normalizeEntryName(entry.name);
+            existingNames.add(normalized);
+            if (entry.isSymbolicLink()) {
+              symlinkNames.add(normalized);
+            }
+          }
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') {
+            throw err;
+          }
+        }
+
+        const snapshot = { existingNames, symlinkNames };
+        dirSnapshots.set(snapshotKey, snapshot);
+        return snapshot;
+      }
 
       for (const prepared of preparedItems) {
         const { item, target, initialDestPath, existsOnDisk } = prepared;
@@ -570,6 +612,7 @@ function createHostStageRouter(options) {
         let suffixed = false;
 
         if (policy === 'auto_suffix' && initialCollides) {
+          const snapshot = await getDirSnapshot(resolvedTargetDir);
           let found = false;
           for (let counter = 2; counter <= MAX_SUFFIX_ATTEMPTS + 1; counter++) {
             const candidateName = formatSuffixedFileName(
@@ -586,8 +629,18 @@ function createHostStageRouter(options) {
                 { httpStatus: 403 },
               );
             }
+            const candidateNameKey = normalizeEntryName(candidateName);
+            if (snapshot.symlinkNames.has(candidateNameKey)) {
+              throw Object.assign(
+                new Error('Access denied: symbolic links are not allowed'),
+                { httpStatus: 403 },
+              );
+            }
             const candidateKey = normalizeClaimKey(candidatePath);
-            if (claimedPaths.has(candidateKey)) {
+            if (
+              claimedPaths.has(candidateKey) ||
+              snapshot.existingNames.has(candidateNameKey)
+            ) {
               continue;
             }
             const candidateCanonical = await canonicalizeVaultPathAsync(
@@ -623,6 +676,7 @@ function createHostStageRouter(options) {
               found = true;
               break;
             }
+            snapshot.existingNames.add(candidateNameKey);
           }
 
           if (!found) {

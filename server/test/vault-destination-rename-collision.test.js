@@ -16,7 +16,10 @@ process.env.NODE_ENV = 'test';
 const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
 const { StateStore } = require('../lib/stateStore');
 const { createStorageManager } = require('../lib/storageManager');
-const { placeParallelFileWithPolicy } = require('../lib/collisionPolicy');
+const {
+  findAvailableSuffixedNameAsync,
+  placeParallelFileWithPolicy,
+} = require('../lib/collisionPolicy');
 const { createFilesRouter } = require('../routes/files');
 const serverModule = require('../index');
 
@@ -753,6 +756,126 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       fs.existsSync = originalExistsSync;
       fs.promises.access = originalAccess;
       fs.promises.rename = originalRename;
+    }
+  });
+
+  it('resolves high-collision suffixes with a single readdir in findAvailableSuffixedNameAsync and handles concurrent EEXIST races in placeParallelFileWithPolicy', async () => {
+    const collRoot = path.join(TEST_ROOT_DIR, 'readdir_snapshot_collision');
+    const targetDir = path.join(collRoot, 'bucket');
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const priorCopies = 30;
+    fs.writeFileSync(path.join(targetDir, 'doc.txt'), 'v1');
+    fs.writeFileSync(path.join(targetDir, 'clip.bin'), 'c1');
+    for (let c = 2; c <= priorCopies; c++) {
+      fs.writeFileSync(path.join(targetDir, `doc (${c}).txt`), `v${c}`);
+      fs.writeFileSync(path.join(targetDir, `clip (${c}).bin`), `c${c}`);
+    }
+
+    const originalReaddir = fs.promises.readdir;
+    const originalAccess = fs.promises.access;
+    const originalLink = fs.promises.link;
+
+    try {
+      // 1. findAvailableSuffixedNameAsync uses 1 access + 1 readdir (zero serial suffix probes)
+      let readdirCalls = 0;
+      let accessCalls = 0;
+      fs.promises.readdir = async (...args) => {
+        readdirCalls += 1;
+        return originalReaddir.apply(fs.promises, args);
+      };
+      fs.promises.access = async (...args) => {
+        accessCalls += 1;
+        return originalAccess.apply(fs.promises, args);
+      };
+
+      const found = await findAvailableSuffixedNameAsync(
+        collRoot,
+        targetDir,
+        'doc.txt',
+      );
+      assert.equal(found.fileName, `doc (${priorCopies + 1}).txt`);
+      assert.equal(
+        found.fullPath,
+        path.resolve(targetDir, `doc (${priorCopies + 1}).txt`),
+      );
+      assert.equal(found.suffixed, true);
+      assert.equal(readdirCalls, 1);
+      assert.equal(accessCalls, 1);
+
+      // Case-insensitive option skips uppercase variant
+      fs.writeFileSync(
+        path.join(targetDir, `DOC (${priorCopies + 1}).TXT`),
+        'upper',
+      );
+      const foundCi = await findAvailableSuffixedNameAsync(
+        collRoot,
+        targetDir,
+        'doc.txt',
+        { caseInsensitive: true },
+      );
+      assert.equal(foundCi.fileName, `doc (${priorCopies + 2}).txt`);
+
+      // 2. placeParallelFileWithPolicy jumps past occupied suffixes with 1 readdir and advances on concurrent EEXIST
+      const partPath = path.join(collRoot, 'clip.part');
+      fs.writeFileSync(partPath, 'parallel-payload');
+
+      let parallelReaddirCalls = 0;
+      const attemptedLinkTargets = [];
+      let injectedRace = false;
+      const racedPath = path.resolve(
+        targetDir,
+        `clip (${priorCopies + 1}).bin`,
+      );
+
+      fs.promises.readdir = async (...args) => {
+        parallelReaddirCalls += 1;
+        return originalReaddir.apply(fs.promises, args);
+      };
+      fs.promises.link = async (src, dest) => {
+        const resolvedDest = path.resolve(String(dest));
+        attemptedLinkTargets.push(path.basename(resolvedDest));
+        if (!injectedRace && resolvedDest === racedPath) {
+          injectedRace = true;
+          fs.writeFileSync(racedPath, 'concurrent-winner');
+          const err = new Error('file already exists');
+          err.code = 'EEXIST';
+          throw err;
+        }
+        return originalLink.call(fs.promises, src, dest);
+      };
+
+      const placement = await placeParallelFileWithPolicy({
+        uploadsRoot: collRoot,
+        partPath,
+        targetDir,
+        baseName: 'clip.bin',
+        finalDest: path.join(targetDir, 'clip.bin'),
+        policy: 'auto_suffix',
+      });
+
+      const expectedFinal = path.resolve(
+        targetDir,
+        `clip (${priorCopies + 2}).bin`,
+      );
+      assert.deepEqual(placement, {
+        finalDest: expectedFinal,
+        skipped: false,
+        suffixed: true,
+      });
+      assert.equal(parallelReaddirCalls, 1);
+      assert.deepEqual(attemptedLinkTargets, [
+        'clip.bin',
+        `clip (${priorCopies + 1}).bin`,
+        `clip (${priorCopies + 2}).bin`,
+      ]);
+      assert.equal(fs.readFileSync(racedPath, 'utf8'), 'concurrent-winner');
+      assert.equal(fs.readFileSync(expectedFinal, 'utf8'), 'parallel-payload');
+      assert.equal(fs.existsSync(partPath), false);
+    } finally {
+      fs.promises.readdir = originalReaddir;
+      fs.promises.access = originalAccess;
+      fs.promises.link = originalLink;
     }
   });
 });
