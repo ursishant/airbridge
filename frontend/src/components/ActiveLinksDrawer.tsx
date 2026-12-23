@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
-import { X, Copy, Check, Info, Link2, Inbox } from 'lucide-react';
+import { X, Copy, Check, Info, Link2, Inbox, FileText } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
@@ -208,13 +208,15 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     const isCopied = copiedId === item.id;
                     const isRevoking = revokingId === item.id;
                     const isReceive = item.mode === 'receive';
+                    const isText = item.mode === 'text';
                     const countdown = formatShareCountdown(item.expiresAt, nowMs);
                     const countValue = isReceive ? item.uploadCount : item.downloadCount;
+                    const hasNumericCap = typeof item.maxDownloads === 'number' && item.maxDownloads > 1;
                     const countLabel = isReceive
-                      ? countValue === 1
+                      ? countValue === 1 && !hasNumericCap
                         ? 'upload'
                         : 'uploads'
-                      : countValue === 1
+                      : countValue === 1 && !hasNumericCap
                         ? 'download'
                         : 'downloads';
                     const pendingRequests = filterPendingShareRequests(item.pendingRequests, nowMs);
@@ -246,6 +248,12 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                           >
                             {isReceive ? (
                               <Inbox className="w-4 h-4" aria-hidden="true" />
+                            ) : isText ? (
+                              <FileText
+                                className="w-4 h-4 shrink-0"
+                                style={{ color: 'var(--accent)' }}
+                                aria-hidden="true"
+                              />
                             ) : item.isDirectory ? (
                               <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
                             ) : (
@@ -260,7 +268,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                               <h3
                                 className="text-sm font-semibold truncate"
                                 style={{ color: 'var(--text-primary)' }}
-                                title={isReceive ? item.name : item.path}
+                                title={isReceive || isText ? item.name : item.path}
                               >
                                 {item.name}
                               </h3>
@@ -274,6 +282,18 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                                   }}
                                 >
                                   Receive
+                                </span>
+                              )}
+                              {isText && (
+                                <span
+                                  className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+                                  style={{
+                                    background: 'var(--accent-soft)',
+                                    border: '1px solid var(--border)',
+                                    color: 'var(--accent)',
+                                  }}
+                                >
+                                  {t('shareDownload.textBadge')}
                                 </span>
                               )}
                             </div>
@@ -296,7 +316,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                                 className="font-mono tabular-nums font-medium"
                                 style={{ color: 'var(--text-primary)' }}
                               >
-                                {countValue}
+                                {hasNumericCap ? `${countValue} / ${item.maxDownloads}` : countValue}
                               </span>{' '}
                               {countLabel}
                             </p>

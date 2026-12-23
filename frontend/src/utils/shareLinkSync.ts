@@ -17,7 +17,7 @@ export interface ExtractedSharePinUrl {
 }
 
 export interface ShareItemPreviewEligibility {
-  mode: 'send' | 'receive';
+  mode: 'send' | 'receive' | 'text';
   verified: boolean;
   autoAccept: boolean;
   singleUse: boolean;
@@ -300,4 +300,25 @@ export function createShareLinkSyncController(
   };
 
   return { refresh, dispose };
+}
+
+export function formatShareCountdown(expiresAt: number, nowMs: number): string {
+  const diffMs = expiresAt - nowMs;
+  if (diffMs <= 0) return 'Expired';
+  const totalSeconds = Math.ceil(diffMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const totalMinutes = Math.ceil(diffMs / 60000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours >= 24) {
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+  }
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${totalHours}h ${mins}m` : `${totalHours}h`;
 }

@@ -13,7 +13,7 @@ export interface ShareLinkRecord {
   id: string;
   token: string;
   sharePath: string;
-  mode: 'send' | 'receive';
+  mode: 'send' | 'receive' | 'text';
   path: string;
   items: Array<{
     index: number;
@@ -26,6 +26,8 @@ export interface ShareLinkRecord {
   isBundle: boolean;
   dropFolder: string | null;
   name: string;
+  text?: string;
+  textLength?: number | null;
   isDirectory: boolean;
   size: number;
   fileCount: number | null;
@@ -35,6 +37,8 @@ export interface ShareLinkRecord {
   requirePin: boolean;
   pin: string | null;
   singleUse: boolean;
+  maxDownloads?: number | null;
+  remainingDownloads?: number | null;
   autoAccept: boolean;
   downloadCount: number;
   uploadCount: number;

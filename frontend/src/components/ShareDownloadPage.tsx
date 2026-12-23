@@ -27,7 +27,10 @@ import {
   Info,
   RefreshCw,
   XCircle,
+  Copy,
+  Check,
 } from 'lucide-react';
+import { copyToClipboard } from '../utils/clipboard';
 import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
@@ -76,16 +79,19 @@ interface ShareMetaItem {
 }
 
 interface ShareMeta {
-  mode: 'send' | 'receive';
+  mode: 'send' | 'receive' | 'text';
   name: string;
   isDirectory: boolean;
   isBundle: boolean;
   size: number;
+  textLength?: number | null;
   fileCount: number | null;
   items: ShareMetaItem[];
   expiresAt: number;
   requirePin: boolean;
   singleUse: boolean;
+  maxDownloads?: number | null;
+  remainingDownloads?: number | null;
   autoAccept: boolean;
   downloadCount: number;
   uploadCount: number;
@@ -245,18 +251,26 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const selectedFilesRef = useRef<TraversedFile[]>([]);
   const activeUploadAbortRef = useRef<(() => void) | null>(null);
 
+  // Text share snippet state
+  const [sharedTextContent, setSharedTextContent] = useState<string | null>(null);
+  const [loadingSharedText, setLoadingSharedText] = useState(false);
+  const [sharedTextError, setSharedTextError] = useState('');
+  const [copiedText, setCopiedText] = useState(false);
+  const [sharedTextRetryNonce, setSharedTextRetryNonce] = useState(0);
+  const textFetchKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     selectedFilesRef.current = selectedFiles;
   }, [selectedFiles]);
 
   const isEncrypted = Boolean(
-    meta && meta.mode !== 'receive' && !meta.isBundle && !meta.isDirectory && isEncryptedPayloadFilename(meta.name)
+    meta && meta.mode === 'send' && !meta.isBundle && !meta.isDirectory && isEncryptedPayloadFilename(meta.name)
   );
 
   const downloadStartedRef = useRef(false);
   useEffect(() => {
-    downloadStartedRef.current = Boolean(downloadStarted);
-  }, [downloadStarted]);
+    downloadStartedRef.current = Boolean(downloadStarted) || sharedTextContent !== null;
+  }, [downloadStarted, sharedTextContent]);
 
   const [prevToken, setPrevToken] = useState(token);
   if (token !== prevToken) {
@@ -278,6 +292,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setPreviewCodeRetryNonce(0);
     setPreviewCodeLoading(false);
     setInlineImageError(false);
+    setSharedTextContent(null);
+    setLoadingSharedText(false);
+    setSharedTextError('');
+    setCopiedText(false);
+    setSharedTextRetryNonce(0);
     setUploadDoneCount(null);
     setSelectedFiles([]);
     setIsUploading(false);
@@ -431,6 +450,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           requirePin?: boolean;
           expiresAt?: number;
           singleUse?: boolean;
+          maxDownloads?: number | null;
+          remainingDownloads?: number | null;
+          downloadCount?: number;
+          uploadCount?: number;
           autoAccept?: boolean;
         };
         const status = payload.status;
@@ -454,12 +477,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setPreviewTarget(null);
           if (downloadStartedRef.current) {
             setDownloadStarted((prev) => prev || 'completed');
-            setMeta((prev) => (prev ? { ...prev, singleUse: true, downloadCount: Math.max(1, prev.downloadCount) } : prev));
+            setMeta((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    remainingDownloads: 0,
+                    downloadCount:
+                      typeof payload.downloadCount === 'number'
+                        ? payload.downloadCount
+                        : Math.max(1, prev.downloadCount),
+                  }
+                : prev
+            );
           } else {
             setMeta(null);
             setErrorState({
               status: 'exhausted',
-              message: 'This single-use share link has already been downloaded',
+              message: 'This share link has reached its download limit',
             });
           }
         } else if (status === 'pin_updated') {
@@ -471,6 +505,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   requirePin: nextRequirePin,
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
+                  maxDownloads:
+                    payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
+                  remainingDownloads:
+                    payload.remainingDownloads !== undefined
+                      ? payload.remainingDownloads
+                      : prev.remainingDownloads,
                   autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
               : prev
@@ -492,6 +532,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   ...prev,
                   expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : prev.expiresAt,
                   singleUse: typeof payload.singleUse === 'boolean' ? payload.singleUse : prev.singleUse,
+                  maxDownloads:
+                    payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
+                  remainingDownloads:
+                    payload.remainingDownloads !== undefined
+                      ? payload.remainingDownloads
+                      : prev.remainingDownloads,
+                  downloadCount:
+                    typeof payload.downloadCount === 'number'
+                      ? payload.downloadCount
+                      : prev.downloadCount,
+                  uploadCount:
+                    typeof payload.uploadCount === 'number'
+                      ? payload.uploadCount
+                      : prev.uploadCount,
                   requirePin: typeof payload.requirePin === 'boolean' ? payload.requirePin : prev.requirePin,
                   autoAccept: typeof payload.autoAccept === 'boolean' ? payload.autoAccept : prev.autoAccept,
                 }
@@ -835,6 +889,134 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     [accessToken, meta, t, token]
   );
 
+  const fetchSharedText = useCallback(
+    async (approvalToken?: string) => {
+      setLoadingSharedText(true);
+      setSharedTextError('');
+      try {
+        const params = new URLSearchParams();
+        params.set('format', 'json');
+        if (accessToken) params.set('access', accessToken);
+        if (approvalToken) params.set('approval', approvalToken);
+        const url = serverUrl(`/api/share/${encodeURIComponent(token)}/download?${params.toString()}`);
+
+        const res = await fetch(url, {
+          headers: { Accept: 'application/json' },
+        });
+
+        if (res.status === 401) {
+          setVerified(false);
+          setAccessToken('');
+          setPinError('PIN verification required. Enter the 4-digit PIN to view this snippet.');
+          return;
+        }
+
+        if (res.status === 403) {
+          setApprovalFeedback('Host approval is required before viewing this snippet.');
+          return;
+        }
+
+        if (res.status === 410 || res.status === 404) {
+          const errBody = await res.json().catch(() => ({}));
+          setMeta(null);
+          setErrorState({
+            status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
+            message: errBody.error || 'This share link is no longer active',
+          });
+          return;
+        }
+
+        if (!res.ok) {
+          setSharedTextError('Could not load text snippet. Please try again.');
+          return;
+        }
+
+        const data = (await res.json()) as {
+          text?: string;
+          maxDownloads?: number | null;
+          remainingDownloads?: number | null;
+          downloadCount?: number;
+        };
+        downloadStartedRef.current = true;
+        setSharedTextContent(typeof data.text === 'string' ? data.text : '');
+        setMeta((prev) =>
+          prev
+            ? {
+                ...prev,
+                maxDownloads: data.maxDownloads !== undefined ? data.maxDownloads : prev.maxDownloads,
+                remainingDownloads:
+                  data.remainingDownloads !== undefined
+                    ? data.remainingDownloads
+                    : prev.remainingDownloads,
+                downloadCount:
+                  typeof data.downloadCount === 'number' ? data.downloadCount : prev.downloadCount,
+              }
+            : prev
+        );
+      } catch {
+        setSharedTextError('Could not reach the AirBridge host. Check your connection and try again.');
+      } finally {
+        setLoadingSharedText(false);
+      }
+    },
+    [accessToken, token]
+  );
+
+  const metaMode = meta?.mode ?? null;
+  const metaAutoAccept = Boolean(meta?.autoAccept);
+  useEffect(() => {
+    if (
+      metaMode !== 'text' ||
+      !verified ||
+      !metaAutoAccept ||
+      sharedTextContent !== null ||
+      errorState ||
+      pendingApproval
+    ) {
+      return;
+    }
+    const fetchKey = `${token}:${accessToken}:${sharedTextRetryNonce}`;
+    if (textFetchKeyRef.current === fetchKey) return;
+    textFetchKeyRef.current = fetchKey;
+    void fetchSharedText();
+  }, [
+    metaMode,
+    metaAutoAccept,
+    verified,
+    sharedTextContent,
+    errorState,
+    pendingApproval,
+    token,
+    accessToken,
+    sharedTextRetryNonce,
+    fetchSharedText,
+  ]);
+
+  const handleCopySharedText = async () => {
+    if (sharedTextContent === null) return;
+    const ok = await copyToClipboard(sharedTextContent);
+    if (ok) {
+      setCopiedText(true);
+      setTimeout(() => setCopiedText(false), 2000);
+    }
+  };
+
+  const handleSaveSharedTextAsTxt = () => {
+    if (sharedTextContent === null) return;
+    const rawName = (meta?.name || 'Shared Text').trim();
+    const safeBase = rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'shared-text';
+    const filename = safeBase.toLowerCase().endsWith('.txt') ? safeBase : `${safeBase}.txt`;
+    const blob = new Blob([sharedTextContent], { type: 'text/plain;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const linkEl = document.createElement('a');
+    linkEl.href = blobUrl;
+    linkEl.download = filename;
+    document.body.appendChild(linkEl);
+    linkEl.click();
+    linkEl.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  };
+
   const handleCancelUpload = () => {
     activeUploadAbortRef.current?.();
   };
@@ -878,6 +1060,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setApprovalFeedback('');
           if (action === 'upload') {
             void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+          } else if (metaMode === 'text') {
+            void fetchSharedText(data.approvalToken);
           } else if (pendingDecryptPassphraseRef.current) {
             const activePass = pendingDecryptPassphraseRef.current;
             pendingDecryptPassphraseRef.current = '';
@@ -907,7 +1091,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       clearInterval(timer);
     };
-  }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
+  }, [pendingApproval, accessToken, token, metaMode, fetchSharedText, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
 
   const handleVerifyPin = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -1005,6 +1189,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         if (opts.action === 'upload') {
           await executeGuestUpload(selectedFiles, data.approvalToken);
+        } else if (meta?.mode === 'text') {
+          await fetchSharedText(data.approvalToken);
         } else if (pendingDecryptPassphraseRef.current) {
           const activePass = pendingDecryptPassphraseRef.current;
           pendingDecryptPassphraseRef.current = '';
@@ -1169,10 +1355,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const isSingleUseCompleted = Boolean(meta?.singleUse && downloadStarted);
   const isReceiveMode = meta?.mode === 'receive';
+  const isTextMode = meta?.mode === 'text';
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
+  const remainingCount =
+    meta && typeof meta.maxDownloads === 'number' && meta.maxDownloads > 1
+      ? typeof meta.remainingDownloads === 'number'
+        ? meta.remainingDownloads
+        : Math.max(0, meta.maxDownloads - (isReceiveMode ? meta.uploadCount : meta.downloadCount))
+      : null;
   const canPreviewSingleFile = Boolean(
     meta &&
       !isReceiveMode &&
+      !isTextMode &&
       !isBundle &&
       canPreviewSharedItem({
         mode: meta.mode,
@@ -1192,15 +1386,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   }
   const selectionSummary = summarizeGuestUploadSelection(selectedFiles);
   const totalSelectedUploadSize = selectionSummary.totalBytes;
-  const badgeLabel = isReceiveMode
-    ? t('shareDownload.receiveTitle')
-    : isBundle
-      ? t('shareDownload.bundleBadge')
-      : meta
-        ? meta.isDirectory
-          ? t('shareDownload.folderZip')
-          : t('shareDownload.fileBadge')
-        : t('shareDownload.directLan');
+  const badgeLabel = isTextMode
+    ? t('shareDownload.textBadge')
+    : isReceiveMode
+      ? t('shareDownload.receiveTitle')
+      : isBundle
+        ? t('shareDownload.bundleBadge')
+        : meta
+          ? meta.isDirectory
+            ? t('shareDownload.folderZip')
+            : t('shareDownload.fileBadge')
+          : t('shareDownload.directLan');
 
   return (
     <div
@@ -1227,7 +1423,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       {/* Main Centered Card */}
       <main
-        className={`w-full ${isBundle || isReceiveMode ? 'max-w-[500px]' : 'max-w-[440px]'} rounded-2xl overflow-hidden shadow-xl`}
+        className={`w-full ${isBundle || isReceiveMode || isTextMode ? 'max-w-[520px]' : 'max-w-[440px]'} rounded-2xl overflow-hidden shadow-xl`}
         style={{
           background: 'var(--surface)',
           border: '1px solid var(--border)',
@@ -1321,6 +1517,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               >
                 {isReceiveMode ? (
                   'Isolated upload dropbox · Vault contents remain private'
+                ) : isTextMode ? (
+                  `TEXT · ${formatByteCount(meta.size)}`
                 ) : isBundle ? (
                   `BUNDLE · ${meta.items.length} items · ${formatByteCount(meta.size)}`
                 ) : (
@@ -1350,6 +1548,29 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ab-badge-warning">
                     <Sparkles className="w-3 h-3" />
                     <span>{t('shareDownload.singleUse')}</span>
+                  </span>
+                )}
+
+                {!meta.singleUse && remainingCount !== null && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium font-mono tabular-nums"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-secondary)',
+                    }}
+                    data-testid="share-remaining-downloads-pill"
+                  >
+                    <Download className="w-3 h-3" aria-hidden="true" />
+                    <span>
+                      {isReceiveMode
+                        ? remainingCount === 1
+                          ? t('shareDownload.uploadsLeftOne')
+                          : t('shareDownload.uploadsLeftMany', { count: remainingCount })
+                        : remainingCount === 1
+                          ? t('shareDownload.downloadsLeftOne')
+                          : t('shareDownload.downloadsLeftMany', { count: remainingCount })}
+                    </span>
                   </span>
                 )}
 
@@ -1459,6 +1680,122 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   >
                     {t('common.cancel')}
                   </button>
+                </div>
+              ) : isTextMode ? (
+                <div className="flex flex-col gap-3.5" data-testid="share-text-guest-panel">
+                  {sharedTextContent !== null ? (
+                    <>
+                      <div
+                        className="rounded-xl p-4 max-h-72 overflow-auto text-start"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <pre
+                          className="text-xs font-mono leading-relaxed whitespace-pre-wrap break-words m-0"
+                          style={{ color: 'var(--text-primary)' }}
+                          data-testid="share-text-content"
+                        >
+                          {sharedTextContent}
+                        </pre>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopySharedText()}
+                          data-testid="share-copy-text-btn"
+                          className="ab-btn ab-btn-primary flex-1 h-11 text-sm"
+                        >
+                          {copiedText ? (
+                            <>
+                              <Check className="w-4 h-4" aria-hidden="true" />
+                              <span>{t('common.copied')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-4 h-4" aria-hidden="true" />
+                              <span>{t('shareDownload.copyText')}</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveSharedTextAsTxt}
+                          data-testid="share-save-txt-btn"
+                          className="ab-btn ab-btn-ghost h-11 px-4 text-sm shrink-0"
+                        >
+                          <Download className="w-4 h-4" aria-hidden="true" />
+                          <span>{t('shareDownload.saveAsTxt')}</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : loadingSharedText ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="py-8 flex flex-col items-center justify-center gap-2.5 text-center"
+                    >
+                      <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+                      <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        {t('shareDownload.loadingSnippet')}
+                      </p>
+                    </div>
+                  ) : !meta.autoAccept ? (
+                    <div className="flex flex-col gap-3">
+                      <button
+                        type="button"
+                        disabled={isRequestingAccess}
+                        onClick={() =>
+                          void requestHostApproval({
+                            action: 'download',
+                            itemIndex: null,
+                            label: meta.name,
+                          })
+                        }
+                        data-testid="share-request-text-btn"
+                        className="ab-btn ab-btn-primary w-full h-11 text-sm"
+                      >
+                        {isRequestingAccess ? (
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                        )}
+                        <span>{t('shareDownload.requestTextAccess')}</span>
+                      </button>
+
+                      <LiveStatusRegion
+                        politeness="assertive"
+                        active={Boolean(approvalFeedback || sharedTextError)}
+                        data-testid="share-text-approval-error"
+                        className="text-xs font-medium text-center"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {approvalFeedback || sharedTextError}
+                      </LiveStatusRegion>
+                    </div>
+                  ) : (
+                    <div className="py-4 flex flex-col items-center text-center gap-3">
+                      <LiveStatusRegion
+                        politeness="assertive"
+                        active={Boolean(sharedTextError)}
+                        data-testid="share-text-error"
+                        className="text-xs font-medium text-center"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {sharedTextError}
+                      </LiveStatusRegion>
+                      <button
+                        type="button"
+                        onClick={() => setSharedTextRetryNonce((n) => n + 1)}
+                        className="ab-btn ab-btn-primary h-9 px-4 text-xs"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('shareDownload.tryAgain')}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : isReceiveMode ? (
                 <div className="flex flex-col gap-3.5">
@@ -2317,7 +2654,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       </main>
 
       <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-        Direct LAN transfer · {isReceiveMode ? 'Uploads only · Vault contents stay private' : 'Access scoped strictly to shared items'}
+        Direct LAN transfer ·{' '}
+        {isReceiveMode
+          ? 'Uploads only · Vault contents stay private'
+          : isTextMode
+            ? 'In-memory text snippet · Vault files stay private'
+            : 'Access scoped strictly to shared items'}
       </p>
 
       <LazyMotion features={loadMotionFeatures} strict>

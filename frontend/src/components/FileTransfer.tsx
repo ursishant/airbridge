@@ -879,6 +879,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
           <button
             type="button"
+            onClick={() => setShareModalConfig({ mode: 'text' })}
+            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            title={t('shareLink.textTitle')}
+            data-testid="share-text-link-btn"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('fileTransfer.shareTextLink')}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleAutoReceiveDrops}
             aria-pressed={autoReceiveDrops}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
@@ -1607,6 +1619,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 setIsActiveLinksOpen(false);
                 if (item.mode === 'receive') {
                   setShareModalConfig({ mode: 'receive', linkId: item.id });
+                } else if (item.mode === 'text') {
+                  setShareModalConfig({ mode: 'text', linkId: item.id });
                 } else {
                   const items = Array.isArray(item.items) && item.items.length > 0
                     ? item.items.map((entry) => ({
@@ -1640,6 +1654,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   setIsActiveLinksOpen(false);
                   if (item.mode === 'receive') {
                     setShareModalConfig({ mode: 'receive', linkId: item.id });
+                  } else if (item.mode === 'text') {
+                    setShareModalConfig({ mode: 'text', linkId: item.id });
                   } else {
                     const items = Array.isArray(item.items) && item.items.length > 0
                       ? item.items.map((entry) => ({

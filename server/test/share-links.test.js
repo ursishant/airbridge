@@ -5594,4 +5594,316 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(receivePreview.status, 400);
     });
   });
+
+  it('creates in-memory text share links with 256 KB limit, PIN/approval gating, and zero Vault files', async () => {
+    await withServer(async (url) => {
+      const hostJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = { 'x-airbridge-simulated-peer': 'true' };
+      const beforeFiles = fs.readdirSync(UPLOADS_DIR);
+
+      // Empty or whitespace-only text is rejected
+      const emptyRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({ mode: 'text', text: '   ' }),
+      });
+      assert.equal(emptyRes.status, 400);
+
+      // Payload > 256 KB is rejected
+      const oversizedRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          mode: 'text',
+          text: 'a'.repeat(256 * 1024 + 1),
+        }),
+      });
+      assert.equal(oversizedRes.status, 400);
+
+      // Valid text share link with PIN and host approval disabled
+      const snippet = 'ssh -L 8080:localhost:3000 dev@192.168.1.42';
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          mode: 'text',
+          name: 'SSH Tunnel',
+          text: snippet,
+          expiresIn: '1h',
+          requirePin: true,
+          pin: '4321',
+          maxDownloads: 2,
+          autoAccept: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.mode, 'text');
+      assert.equal(created.name, 'SSH Tunnel');
+      assert.equal(created.text, snippet);
+      assert.equal(created.size, Buffer.byteLength(snippet, 'utf8'));
+      assert.equal(created.maxDownloads, 2);
+      assert.equal(created.remainingDownloads, 2);
+      assert.equal(created.singleUse, false);
+
+      // No Vault files were created
+      assert.deepEqual(fs.readdirSync(UPLOADS_DIR), beforeFiles);
+
+      // Unverified /meta omits text body
+      const unverifiedMetaRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/meta`,
+        { headers: peerHeaders },
+      );
+      assert.equal(unverifiedMetaRes.status, 200);
+      const unverifiedMeta = await unverifiedMetaRes.json();
+      assert.equal(unverifiedMeta.mode, 'text');
+      assert.equal(unverifiedMeta.verified, false);
+      assert.equal(unverifiedMeta.text, undefined);
+      assert.equal(unverifiedMeta.maxDownloads, 2);
+      assert.equal(unverifiedMeta.remainingDownloads, 2);
+
+      // Download before PIN returns 401
+      const noPinDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?format=json`,
+        { headers: peerHeaders },
+      );
+      assert.equal(noPinDl.status, 401);
+
+      // Verify PIN
+      const verifyRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/verify`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...peerHeaders,
+          },
+          body: JSON.stringify({ pin: '4321' }),
+        },
+      );
+      assert.equal(verifyRes.status, 200);
+      const { accessToken } = await verifyRes.json();
+
+      // Without host approval, download returns 403
+      const unapprovedDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?format=json`,
+        {
+          headers: {
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+          },
+        },
+      );
+      assert.equal(unapprovedDl.status, 403);
+
+      // Request host approval and approve it
+      const reqAccessRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-access`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+          },
+          body: JSON.stringify({}),
+        },
+      );
+      assert.equal(reqAccessRes.status, 202);
+      const { requestId } = await reqAccessRes.json();
+
+      const approveRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(created.id)}/requests/${encodeURIComponent(requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({ decision: 'accept' }),
+        },
+      );
+      assert.equal(approveRes.status, 200);
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(requestId)}`,
+        {
+          headers: {
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+          },
+        },
+      );
+      assert.equal(statusRes.status, 200);
+      const { approvalToken } = await statusRes.json();
+
+      // HEAD preflight does not consume quota
+      const headRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+        {
+          method: 'HEAD',
+          headers: {
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+            'x-airbridge-share-approval': approvalToken,
+          },
+        },
+      );
+      assert.equal(headRes.status, 200);
+
+      // First JSON fetch consumes 1 of 2
+      const firstFetch = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?format=json`,
+        {
+          headers: {
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+            'x-airbridge-share-approval': approvalToken,
+          },
+        },
+      );
+      assert.equal(firstFetch.status, 200);
+      const firstBody = await firstFetch.json();
+      assert.equal(firstBody.text, snippet);
+      assert.equal(firstBody.downloadCount, 1);
+      assert.equal(firstBody.remainingDownloads, 1);
+
+      // Second plain-text fetch consumes 2 of 2
+      const secondFetch = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+        {
+          headers: {
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+            'x-airbridge-share-approval': approvalToken,
+          },
+        },
+      );
+      assert.equal(secondFetch.status, 200);
+      assert.equal(await secondFetch.text(), snippet);
+
+      // Third attempt returns 410 exhausted
+      const thirdFetch = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?format=json`,
+        {
+          headers: {
+            ...peerHeaders,
+            'x-airbridge-share-access': accessToken,
+            'x-airbridge-share-approval': approvalToken,
+          },
+        },
+      );
+      assert.equal(thirdFetch.status, 410);
+      const thirdBody = await thirdFetch.json();
+      assert.equal(thirdBody.status, 'exhausted');
+    });
+  });
+
+  it('enforces numeric maxDownloads, supports 3d/7d expirations, and updates in place via PATCH', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'bundle-doc.txt'),
+        'Multi-day sprint artifact',
+      );
+      const hostJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = { 'x-airbridge-simulated-peer': 'true' };
+
+      // Reject invalid maxDownloads
+      for (const bad of [0, -2, 1001, 2.5, 'abc']) {
+        const badRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({
+            path: 'bundle-doc.txt',
+            maxDownloads: bad,
+          }),
+        });
+        assert.equal(badRes.status, 400);
+      }
+
+      // Create link with 3d expiry and maxDownloads: 3
+      const beforeCreate = Date.now();
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'bundle-doc.txt',
+          expiresIn: '3d',
+          maxDownloads: 3,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const link = await createRes.json();
+      assert.equal(link.expiresIn, '3d');
+      assert.equal(link.maxDownloads, 3);
+      assert.equal(link.remainingDownloads, 3);
+      assert.equal(link.singleUse, false);
+      const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
+      assert.ok(
+        link.expiresAt >= beforeCreate + threeDaysMs - 5000 &&
+          link.expiresAt <= beforeCreate + threeDaysMs + 10000,
+      );
+
+      // Update in place to 7d and maxDownloads: 4 without rotating token
+      const beforePatch = Date.now();
+      const patchRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(link.id)}`,
+        {
+          method: 'PATCH',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({
+            expiresIn: '7d',
+            maxDownloads: 4,
+          }),
+        },
+      );
+      assert.equal(patchRes.status, 200);
+      const patched = await patchRes.json();
+      assert.equal(patched.token, link.token);
+      assert.equal(patched.expiresIn, '7d');
+      assert.equal(patched.maxDownloads, 4);
+      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+      assert.ok(
+        patched.expiresAt >= beforePatch + sevenDaysMs - 5000 &&
+          patched.expiresAt <= beforePatch + sevenDaysMs + 10000,
+      );
+
+      // Custom numeric duration > 7d clamps to 7d
+      const clampRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostJsonHeaders,
+        body: JSON.stringify({
+          path: 'bundle-doc.txt',
+          expiresIn: 30 * 24 * 60 * 60 * 1000,
+          singleUse: true,
+        }),
+      });
+      assert.equal(clampRes.status, 201);
+      const clamped = await clampRes.json();
+      assert.equal(clamped.expiresIn, '7d');
+      assert.equal(clamped.maxDownloads, 1);
+      assert.equal(clamped.singleUse, true);
+
+      // Download patched link 4 times; 5th returns 410 exhausted
+      for (let i = 1; i <= 4; i++) {
+        const dl = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+          { headers: peerHeaders },
+        );
+        assert.equal(dl.status, 200);
+        assert.equal(await dl.text(), 'Multi-day sprint artifact');
+      }
+      const fifthDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+        { headers: peerHeaders },
+      );
+      assert.equal(fifthDl.status, 410);
+      const fifthBody = await fifthDl.json();
+      assert.equal(fifthBody.status, 'exhausted');
+    });
+  });
 });

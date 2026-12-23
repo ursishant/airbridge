@@ -26,21 +26,7 @@ export function normalizeShareRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
 }
 
-export function formatShareCountdown(expiresAt: number, nowMs: number): string {
-  const diffMs = expiresAt - nowMs;
-  if (diffMs <= 0) return 'Expired';
-  const totalSeconds = Math.ceil(diffMs / 1000);
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
-  }
-  const totalMinutes = Math.ceil(diffMs / 60000);
-  if (totalMinutes < 60) {
-    return `${totalMinutes}m`;
-  }
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-}
+export { formatShareCountdown } from '../utils/shareLinkSync';
 
 async function fetchShareLinksList(signal?: AbortSignal): Promise<ShareLinkRecord[] | null> {
   try {
@@ -210,7 +196,7 @@ export function useShareLinks(enabled = true) {
       }
     };
     for (const item of links) {
-      if (item.mode === 'receive') continue;
+      if (item.mode === 'receive' || item.mode === 'text') continue;
       if (Array.isArray(item.items) && item.items.length > 0) {
         for (const entry of item.items) {
           appendKey(entry.relPath, item);

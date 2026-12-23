@@ -11,11 +11,15 @@ const EXPIRY_PRESETS_MS = Object.freeze({
   '15m': 15 * 60 * 1000,
   '1h': 60 * 60 * 1000,
   '24h': 24 * 60 * 60 * 1000,
+  '3d': 3 * 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
 });
 
 const DEFAULT_EXPIRY_KEY = '1h';
 const MIN_EXPIRY_MS = 60 * 1000;
-const MAX_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_TEXT_BYTES = 256 * 1024;
+const MAX_DOWNLOADS_CAP = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
@@ -417,11 +421,67 @@ function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
   return false;
 }
 
+function normalizeMaxDownloads(maxDownloads, singleUse) {
+  if (maxDownloads !== undefined) {
+    if (maxDownloads === null || maxDownloads === '') {
+      return { ok: true, value: null };
+    }
+    const parsed =
+      typeof maxDownloads === 'number'
+        ? maxDownloads
+        : typeof maxDownloads === 'string' && maxDownloads.trim() !== ''
+          ? Number(maxDownloads.trim())
+          : NaN;
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_DOWNLOADS_CAP) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Download limit must be an integer between 1 and ${MAX_DOWNLOADS_CAP}, or null for unlimited`,
+      };
+    }
+    return { ok: true, value: parsed };
+  }
+  if (singleUse !== undefined) {
+    return { ok: true, value: singleUse ? 1 : null };
+  }
+  return { ok: true, value: null };
+}
+
+function getEffectiveLimit(rec) {
+  if (!rec) return null;
+  if (rec.mode === 'receive') {
+    if (typeof rec.maxUploads === 'number') return rec.maxUploads;
+    if (typeof rec.maxDownloads === 'number') return rec.maxDownloads;
+    return rec.singleUse ? 1 : null;
+  }
+  if (typeof rec.maxDownloads === 'number') return rec.maxDownloads;
+  return rec.singleUse ? 1 : null;
+}
+
+function getRemainingDownloads(rec) {
+  const limit = getEffectiveLimit(rec);
+  if (limit === null) return null;
+  const used =
+    rec && rec.mode === 'receive'
+      ? rec.uploadCount || 0
+      : (rec && rec.downloadCount) || 0;
+  return Math.max(0, limit - used);
+}
+
+function isLinkExhausted(rec) {
+  if (!rec) return true;
+  const limit = getEffectiveLimit(rec);
+  if (limit === null) return false;
+  const used =
+    rec.mode === 'receive' ? rec.uploadCount || 0 : rec.downloadCount || 0;
+  return used >= limit;
+}
+
 function isLinkActiveForQuota(rec, now = Date.now()) {
   if (!rec) return false;
   if (rec.revoked) return false;
   if (rec.expiresAt <= now) return false;
-  if (rec.singleUse && rec.downloadCount >= 1) return false;
+  if (isLinkExhausted(rec)) return false;
   return true;
 }
 
@@ -429,12 +489,9 @@ function isLinkStaleForPruning(rec, now = Date.now()) {
   if (!rec) return true;
   if (rec.revoked) return true;
   if (rec.expiresAt <= now) return true;
-  if (
-    rec.singleUse &&
-    rec.downloadCount >= 1 &&
-    !hasAnyActiveDownloadLeaseForLink(rec.id, now)
-  ) {
-    return true;
+  if (isLinkExhausted(rec)) {
+    if (rec.mode === 'receive') return true;
+    if (!hasAnyActiveDownloadLeaseForLink(rec.id, now)) return true;
   }
   return false;
 }
@@ -477,17 +534,41 @@ function createShareLink({
   name,
   size = 0,
   fileCount = null,
+  text = null,
   expiresIn = DEFAULT_EXPIRY_KEY,
   requirePin = false,
   pin = null,
   singleUse = false,
+  maxDownloads,
+  maxUploads,
   autoAccept = true,
   createdBy = null,
 }) {
-  const normalizedMode = mode === 'receive' ? 'receive' : 'send';
+  const normalizedMode =
+    mode === 'receive' ? 'receive' : mode === 'text' ? 'text' : 'send';
   let normalizedItems = [];
+  let normalizedText = null;
+  let normalizedTextBytes = 0;
 
-  if (normalizedMode === 'send') {
+  if (normalizedMode === 'text') {
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      throw createShareLinkError(
+        'SHARE_TEXT_REQUIRED',
+        400,
+        'Text content is required',
+      );
+    }
+    normalizedTextBytes = Buffer.byteLength(text, 'utf8');
+    if (normalizedTextBytes > MAX_TEXT_BYTES) {
+      throw createShareLinkError(
+        'SHARE_TEXT_TOO_LARGE',
+        400,
+        `Text snippet cannot exceed ${Math.floor(MAX_TEXT_BYTES / 1024)} KB`,
+        MAX_TEXT_BYTES,
+      );
+    }
+    normalizedText = text;
+  } else if (normalizedMode === 'send') {
     if (Array.isArray(items) && items.length > 0) {
       const seen = new Set();
       for (const rawItem of items) {
@@ -533,6 +614,21 @@ function createShareLink({
       ];
     }
   }
+
+  const rawLimitInput =
+    normalizedMode === 'receive' && maxUploads !== undefined
+      ? maxUploads
+      : maxDownloads;
+  const limitResult = normalizeMaxDownloads(rawLimitInput, singleUse);
+  if (!limitResult.ok) {
+    throw createShareLinkError(
+      'INVALID_MAX_DOWNLOADS',
+      limitResult.status || 400,
+      limitResult.error,
+      MAX_DOWNLOADS_CAP,
+    );
+  }
+  const resolvedLimit = limitResult.value;
 
   const now = Date.now();
   pruneStaleLinks(now);
@@ -605,11 +701,16 @@ function createShareLink({
   const isBundle = normalizedMode === 'send' && normalizedItems.length > 1;
   const primaryItem = normalizedItems[0] || null;
   const totalSize =
-    normalizedMode === 'send'
-      ? normalizedItems.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
-      : 0;
+    normalizedMode === 'text'
+      ? normalizedTextBytes
+      : normalizedMode === 'send'
+        ? normalizedItems.reduce(
+            (sum, item) => sum + (Number(item.size) || 0),
+            0,
+          )
+        : 0;
   const resolvedFileCount =
-    normalizedMode === 'receive'
+    normalizedMode === 'receive' || normalizedMode === 'text'
       ? null
       : isBundle
         ? normalizedItems.reduce(
@@ -626,10 +727,14 @@ function createShareLink({
   const resolvedName =
     normalizedMode === 'receive'
       ? name || 'Guest Dropbox'
-      : name ||
-        (isBundle
-          ? `${normalizedItems.length} selected files`
-          : primaryItem.name);
+      : normalizedMode === 'text'
+        ? typeof name === 'string' && name.trim()
+          ? name.trim().slice(0, 80)
+          : 'Text Snippet'
+        : name ||
+          (isBundle
+            ? `${normalizedItems.length} selected files`
+            : primaryItem.name);
 
   const record = {
     id,
@@ -640,6 +745,8 @@ function createShareLink({
     isBundle,
     dropFolder: normalizedMode === 'receive' ? `Guest_Drop_${id}` : null,
     name: resolvedName,
+    text: normalizedText,
+    textLength: normalizedText !== null ? normalizedText.length : null,
     isDirectory:
       normalizedMode === 'send' &&
       !isBundle &&
@@ -652,7 +759,9 @@ function createShareLink({
     requirePin: Boolean(resolvedPin),
     pin: resolvedPin,
     pinVersion: 0,
-    singleUse: Boolean(singleUse),
+    maxDownloads: resolvedLimit,
+    maxUploads: normalizedMode === 'receive' ? resolvedLimit : null,
+    singleUse: resolvedLimit === 1,
     autoAccept: autoAccept === undefined ? true : Boolean(autoAccept),
     downloadCount: 0,
     uploadCount: 0,
@@ -675,6 +784,8 @@ function updateShareLink(
     pin,
     regeneratePin = false,
     singleUse,
+    maxDownloads,
+    maxUploads,
     autoAccept,
   } = {},
   { isHost = false, deviceId = null } = {},
@@ -693,11 +804,7 @@ function updateShareLink(
     }
   }
   const now = Date.now();
-  const isExhausted =
-    link.mode === 'receive'
-      ? link.singleUse && link.uploadCount >= 1
-      : link.singleUse && link.downloadCount >= 1;
-  if (link.revoked || now > link.expiresAt || isExhausted) {
+  if (link.revoked || now > link.expiresAt || isLinkExhausted(link)) {
     return {
       ok: false,
       status: 410,
@@ -708,6 +815,7 @@ function updateShareLink(
   let expiryChanged = false;
   let pinChanged = false;
   let singleUseChanged = false;
+  let limitChanged = false;
   let autoAcceptChanged = false;
 
   if (requirePin !== undefined) {
@@ -766,12 +874,33 @@ function updateShareLink(
     expiryChanged = true;
   }
 
-  if (singleUse !== undefined) {
-    const nextSingleUse = Boolean(singleUse);
-    if (link.singleUse !== nextSingleUse) {
-      link.singleUse = nextSingleUse;
+  const rawLimitUpdate =
+    link.mode === 'receive' && maxUploads !== undefined
+      ? maxUploads
+      : maxDownloads;
+  if (rawLimitUpdate !== undefined || singleUse !== undefined) {
+    const limitResult = normalizeMaxDownloads(rawLimitUpdate, singleUse);
+    if (!limitResult.ok) {
+      return {
+        ok: false,
+        status: limitResult.status || 400,
+        error: limitResult.error,
+      };
+    }
+    const prevLimit = getEffectiveLimit(link);
+    const nextLimit = limitResult.value;
+    const nextSingleUse = nextLimit === 1;
+    if (prevLimit !== nextLimit) {
+      limitChanged = true;
+    }
+    if (Boolean(link.singleUse) !== nextSingleUse) {
       singleUseChanged = true;
     }
+    link.maxDownloads = nextLimit;
+    if (link.mode === 'receive') {
+      link.maxUploads = nextLimit;
+    }
+    link.singleUse = nextSingleUse;
   }
 
   if (autoAccept !== undefined) {
@@ -803,6 +932,7 @@ function updateShareLink(
     expiryChanged,
     pinChanged,
     singleUseChanged,
+    limitChanged,
     autoAcceptChanged,
   };
 }
@@ -878,16 +1008,19 @@ function resolveShareToken(
     };
   }
 
-  if (link.mode === 'receive') {
-    if (link.singleUse && link.uploadCount >= 1) {
+  if (isLinkExhausted(link)) {
+    const limit = getEffectiveLimit(link);
+    if (link.mode === 'receive') {
       return {
         ok: false,
         status: 'exhausted',
         httpStatus: 410,
-        error: 'This single-use receive link has already been used',
+        error:
+          limit === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit',
       };
     }
-  } else if (link.singleUse && link.downloadCount >= 1) {
     if (
       allowExhaustedWithLease &&
       req &&
@@ -899,7 +1032,10 @@ function resolveShareToken(
       ok: false,
       status: 'exhausted',
       httpStatus: 410,
-      error: 'This single-use share link has already been downloaded',
+      error:
+        limit === 1
+          ? 'This single-use share link has already been downloaded'
+          : 'This share link has reached its download limit',
     };
   }
 
@@ -1009,7 +1145,8 @@ function hasActiveShareDownloadLease(req, linkId) {
 function consumeShareDownload(req, link, range = null) {
   if (!link) return false;
   if (req && req.method === 'HEAD') return true;
-  if (!link.singleUse) {
+  const limit = getEffectiveLimit(link);
+  if (limit === null) {
     link.downloadCount = (link.downloadCount || 0) + 1;
     return true;
   }
@@ -1030,7 +1167,7 @@ function consumeShareDownload(req, link, range = null) {
     return true;
   }
 
-  if (link.downloadCount >= 1) {
+  if ((link.downloadCount || 0) >= limit) {
     return false;
   }
 
@@ -1046,7 +1183,8 @@ function consumeShareDownload(req, link, range = null) {
 
 function consumeShareUpload(link) {
   if (!link) return false;
-  if (link.singleUse && link.uploadCount >= 1) {
+  const limit = getEffectiveLimit(link);
+  if (limit !== null && (link.uploadCount || 0) >= limit) {
     return false;
   }
   link.uploadCount = (link.uploadCount || 0) + 1;
@@ -1628,7 +1766,8 @@ function invalidateShareLinksForPaths(relPaths, options = {}) {
 
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
-    if (link.revoked || link.mode === 'receive') continue;
+    if (link.revoked || link.mode === 'receive' || link.mode === 'text')
+      continue;
     const matchesItem =
       Array.isArray(link.items) && link.items.length > 0
         ? link.items.some((item) =>
@@ -1675,21 +1814,21 @@ function listShareLinks({
 } = {}) {
   const now = Date.now();
   const filterPath = relPath ? normalizeCanonicalRelPath(relPath) : null;
-  const filterMode = mode === 'send' || mode === 'receive' ? mode : null;
+  const filterMode =
+    mode === 'send' || mode === 'receive' || mode === 'text' ? mode : null;
   const results = [];
 
   for (const link of shareLinksById.values()) {
     if (link.revoked) continue;
     if (link.expiresAt <= now) continue;
-    if (link.mode === 'receive') {
-      if (link.singleUse && link.uploadCount >= 1) continue;
-    } else if (link.singleUse && link.downloadCount >= 1) {
-      continue;
-    }
+    if (isLinkExhausted(link)) continue;
     if (filterMode && link.mode !== filterMode) continue;
     if (
       filterPath &&
-      (link.isBundle || link.mode === 'receive' || link.relPath !== filterPath)
+      (link.isBundle ||
+        link.mode === 'receive' ||
+        link.mode === 'text' ||
+        link.relPath !== filterPath)
     )
       continue;
     if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId))
@@ -1713,6 +1852,8 @@ function serializeShareLinkForOwner(link) {
     }
   }
   activePending.sort((a, b) => a.createdAt - b.createdAt);
+  const maxDownloads = getEffectiveLimit(link);
+  const remainingDownloads = getRemainingDownloads(link);
 
   return {
     id: link.id,
@@ -1733,6 +1874,9 @@ function serializeShareLinkForOwner(link) {
     isBundle: Boolean(link.isBundle),
     dropFolder: link.dropFolder || null,
     name: link.name,
+    ...(link.mode === 'text'
+      ? { text: link.text, textLength: link.textLength }
+      : {}),
     isDirectory: link.isDirectory,
     size: link.size,
     fileCount: link.fileCount,
@@ -1742,6 +1886,8 @@ function serializeShareLinkForOwner(link) {
     requirePin: link.requirePin,
     pin: link.pin,
     singleUse: link.singleUse,
+    maxDownloads,
+    remainingDownloads,
     autoAccept: Boolean(link.autoAccept),
     downloadCount: link.downloadCount,
     uploadCount: link.uploadCount || 0,

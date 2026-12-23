@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ShareLinkRecord } from '../src/hooks/useShareLinks.ts';
+import { formatDurationLocalized } from '../src/i18n/locale.ts';
 import {
   SHARE_LINK_FALLBACK_POLL_MS,
   SHARE_LINK_UPDATED_EVENT,
@@ -9,6 +10,7 @@ import {
   canPreviewSharedItem,
   createShareLinkSyncController,
   extractAndStripSharePinFromUrl,
+  formatShareCountdown,
   mergeShareLinkRecord,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
@@ -473,10 +475,35 @@ describe('shareLinkSync', () => {
       assert.equal(canPreviewSharedItem({ ...baseEligible, autoAccept: false }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, singleUse: true }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, mode: 'receive' }), false);
+      assert.equal(canPreviewSharedItem({ ...baseEligible, mode: 'text' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, isDirectory: true }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'photo.png.abenc' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'archive.zip' }), false);
       assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'page.html' }), false);
+    });
+  });
+
+  describe('multi-day countdown and duration formatting', () => {
+    it('formats multi-day share countdowns with days and remaining hours', () => {
+      const now = 1_700_000_000_000;
+      const HOUR = 60 * 60 * 1000;
+      const DAY = 24 * HOUR;
+      assert.equal(formatShareCountdown(now + 7 * DAY, now), '7d');
+      assert.equal(formatShareCountdown(now + 3 * DAY + 4 * HOUR, now), '3d 4h');
+      assert.equal(formatShareCountdown(now + 2 * DAY + 23 * HOUR, now), '2d 23h');
+      assert.equal(formatShareCountdown(now + 1 * DAY, now), '1d');
+      assert.equal(formatShareCountdown(now + 5 * HOUR + 12 * 60 * 1000, now), '5h 12m');
+      assert.equal(formatShareCountdown(now - 1000, now), 'Expired');
+    });
+
+    it('formats multi-day localized durations with days and hours', () => {
+      const HOUR = 3600;
+      const DAY = 24 * HOUR;
+      assert.equal(formatDurationLocalized('en', 7 * DAY), '7d');
+      assert.equal(formatDurationLocalized('en', 3 * DAY + 4 * HOUR), '3d 4h');
+      assert.equal(formatDurationLocalized('en', 2 * DAY + 23 * HOUR), '2d 23h');
+      assert.equal(formatDurationLocalized('en', 1 * DAY), '1d');
+      assert.equal(formatDurationLocalized('en', 2 * HOUR + 15 * 60), '2h 15m');
     });
   });
 });

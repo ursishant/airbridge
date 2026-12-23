@@ -57,6 +57,46 @@ const SHARE_BUNDLE_FS_CONCURRENCY = 16;
 const shareUploadContextMap = new WeakMap();
 const shareUploadFileTargetMap = new WeakMap();
 
+function getEffectiveLimit(rec) {
+  if (!rec) return null;
+  if (rec.mode === 'receive') {
+    if (typeof rec.maxUploads === 'number') return rec.maxUploads;
+    if (typeof rec.maxDownloads === 'number') return rec.maxDownloads;
+    return rec.singleUse ? 1 : null;
+  }
+  if (typeof rec.maxDownloads === 'number') return rec.maxDownloads;
+  return rec.singleUse ? 1 : null;
+}
+
+function getRemainingDownloads(rec) {
+  const limit = getEffectiveLimit(rec);
+  if (limit === null) return null;
+  const used =
+    rec && rec.mode === 'receive'
+      ? rec.uploadCount || 0
+      : (rec && rec.downloadCount) || 0;
+  return Math.max(0, limit - used);
+}
+
+function isLinkExhausted(rec) {
+  if (!rec) return true;
+  const limit = getEffectiveLimit(rec);
+  if (limit === null) return false;
+  const used =
+    rec.mode === 'receive' ? rec.uploadCount || 0 : rec.downloadCount || 0;
+  return used >= limit;
+}
+
+function buildSafeTextFilename(name) {
+  const base = String(name || 'airbridge-snippet')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  const safeBase = base || 'airbridge-snippet';
+  return safeBase.toLowerCase().endsWith('.txt') ? safeBase : `${safeBase}.txt`;
+}
+
 function formatBytesCompact(bytes) {
   const num = Number(bytes) || 0;
   if (num < 1024) return `${num} B`;
@@ -509,10 +549,15 @@ function createShareLinksManagementRouter({
     },
   });
 
-  // Create a new scoped share link (send single, send bundle, or receive dropbox; requires office auth)
+  // Create a new scoped share link (send single, send bundle, receive dropbox, or in-memory text snippet; requires office auth)
   router.post('/', createShareLinkLimiter, async (req, res) => {
     const body = req.body || {};
-    const mode = body.mode === 'receive' ? 'receive' : 'send';
+    const mode =
+      body.mode === 'receive'
+        ? 'receive'
+        : body.mode === 'text'
+          ? 'text'
+          : 'send';
 
     const requirePin = Boolean(body.requirePin);
     const customPin = typeof body.pin === 'string' ? body.pin.trim() : null;
@@ -528,6 +573,9 @@ function createShareLinksManagementRouter({
       body.autoAccept === undefined ? true : Boolean(body.autoAccept);
 
     const handleShareCreateError = (err, label) => {
+      if (err && err.status === 400) {
+        return res.status(400).json({ error: err.message, code: err.code });
+      }
       if (err && err.code === 'SHARE_LINK_QUOTA_EXCEEDED') {
         recordSecurityEvent('share_link_quota_exceeded', {
           ip: getNormalizedRemoteAddress(req),
@@ -573,7 +621,9 @@ function createShareLinksManagementRouter({
           expiresIn: body.expiresIn,
           requirePin,
           pin: customPin,
-          singleUse: Boolean(body.singleUse),
+          singleUse: body.singleUse,
+          maxDownloads: body.maxDownloads,
+          maxUploads: body.maxUploads,
           autoAccept: effectiveAutoAccept,
           createdBy: {
             isHost,
@@ -588,6 +638,47 @@ function createShareLinksManagementRouter({
       recordSecurityEvent('share_link_created', {
         ip: getNormalizedRemoteAddress(req),
         detail: `Created Receive-via-Link dropbox (${link.dropFolder})`,
+      });
+
+      emitShareLinksChanged({
+        type: 'share_links_updated',
+        action: 'created',
+        id: link.id,
+        path: link.relPath,
+      });
+
+      return res.status(201).json(serializeShareLinkForOwner(link));
+    }
+
+    if (mode === 'text') {
+      let link;
+      try {
+        link = createShareLink({
+          mode: 'text',
+          text: body.text,
+          name:
+            typeof body.name === 'string' && body.name.trim()
+              ? body.name.trim().slice(0, 80)
+              : 'Text Snippet',
+          expiresIn: body.expiresIn,
+          requirePin,
+          pin: customPin,
+          singleUse: body.singleUse,
+          maxDownloads: body.maxDownloads,
+          autoAccept,
+          createdBy: {
+            isHost,
+            deviceId: getClientDeviceId(req),
+            ip: getNormalizedRemoteAddress(req),
+          },
+        });
+      } catch (err) {
+        return handleShareCreateError(err, 'text-snippet');
+      }
+
+      recordSecurityEvent('share_link_created', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Created text share link (${formatBytesCompact(link.size)})`,
       });
 
       emitShareLinksChanged({
@@ -777,7 +868,8 @@ function createShareLinksManagementRouter({
         expiresIn: body.expiresIn,
         requirePin,
         pin: customPin,
-        singleUse: Boolean(body.singleUse),
+        singleUse: body.singleUse,
+        maxDownloads: body.maxDownloads,
         autoAccept,
         createdBy: {
           isHost,
@@ -845,11 +937,7 @@ function createShareLinksManagementRouter({
         error: 'Only the host or link creator can inspect this share link',
       });
     }
-    const isExhausted =
-      link.mode === 'receive'
-        ? link.singleUse && link.uploadCount >= 1
-        : link.singleUse && link.downloadCount >= 1;
-    if (link.revoked || Date.now() > link.expiresAt || isExhausted) {
+    if (link.revoked || Date.now() > link.expiresAt || isLinkExhausted(link)) {
       return res
         .status(410)
         .json({ error: 'This share link is no longer active' });
@@ -894,6 +982,8 @@ function createShareLinksManagementRouter({
         pin: body.pin,
         regeneratePin: Boolean(body.regeneratePin),
         singleUse: body.singleUse,
+        maxDownloads: body.maxDownloads,
+        maxUploads: body.maxUploads,
         autoAccept: body.autoAccept,
       },
       { isHost, deviceId },
@@ -908,6 +998,7 @@ function createShareLinksManagementRouter({
       pinChanged,
       expiryChanged,
       singleUseChanged,
+      limitChanged,
       autoAcceptChanged,
     } = result;
 
@@ -923,7 +1014,16 @@ function createShareLinksManagementRouter({
       path: link.relPath,
     });
 
-    if (pinChanged) {
+    const maxDownloads = getEffectiveLimit(link);
+    const remainingDownloads = getRemainingDownloads(link);
+
+    if (isLinkExhausted(link)) {
+      notifyShareLinkSubscribers(
+        link.id,
+        { status: 'exhausted' },
+        { close: true },
+      );
+    } else if (pinChanged) {
       notifyShareLinkSubscribers(
         link.id,
         {
@@ -931,11 +1031,18 @@ function createShareLinksManagementRouter({
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
           singleUse: Boolean(link.singleUse),
+          maxDownloads,
+          remainingDownloads,
           autoAccept: Boolean(link.autoAccept),
         },
         { nextExpiresAt: expiryChanged ? link.expiresAt : null },
       );
-    } else if (expiryChanged || singleUseChanged || autoAcceptChanged) {
+    } else if (
+      expiryChanged ||
+      singleUseChanged ||
+      limitChanged ||
+      autoAcceptChanged
+    ) {
       notifyShareLinkSubscribers(
         link.id,
         {
@@ -943,6 +1050,8 @@ function createShareLinksManagementRouter({
           requirePin: Boolean(link.requirePin),
           expiresAt: link.expiresAt,
           singleUse: Boolean(link.singleUse),
+          maxDownloads,
+          remainingDownloads,
           autoAccept: Boolean(link.autoAccept),
         },
         { nextExpiresAt: expiryChanged ? link.expiresAt : null },
@@ -1283,7 +1392,7 @@ function createShareLinksPublicRouter({
   });
 
   async function validateLiveTarget(link, req) {
-    if (link.mode === 'receive') {
+    if (link.mode === 'receive' || link.mode === 'text') {
       return { ok: true, items: [], verifiedDirs: new Set() };
     }
 
@@ -1495,6 +1604,9 @@ function createShareLinksPublicRouter({
         ? rawHttpsPort
         : null;
 
+    const maxDownloads = getEffectiveLimit(link);
+    const remainingDownloads = getRemainingDownloads(link);
+
     if (link.mode === 'receive') {
       const { requireReceiveReview } = getRoomUploadControls(stateStore);
       return res.json({
@@ -1508,9 +1620,34 @@ function createShareLinksPublicRouter({
         expiresAt: link.expiresAt,
         requirePin: link.requirePin,
         singleUse: link.singleUse,
+        maxDownloads,
+        remainingDownloads,
         autoAccept: Boolean(link.autoAccept) && !requireReceiveReview,
         downloadCount: 0,
         uploadCount: link.uploadCount || 0,
+        verified,
+        ...(httpsPort ? { httpsPort } : {}),
+      });
+    }
+
+    if (link.mode === 'text') {
+      return res.json({
+        mode: 'text',
+        name: link.name,
+        isDirectory: false,
+        isBundle: false,
+        size: link.size,
+        textLength: link.textLength,
+        fileCount: null,
+        items: [],
+        expiresAt: link.expiresAt,
+        requirePin: link.requirePin,
+        singleUse: link.singleUse,
+        maxDownloads,
+        remainingDownloads,
+        autoAccept: Boolean(link.autoAccept),
+        downloadCount: link.downloadCount,
+        uploadCount: 0,
         verified,
         ...(httpsPort ? { httpsPort } : {}),
       });
@@ -1580,6 +1717,8 @@ function createShareLinksPublicRouter({
       expiresAt: link.expiresAt,
       requirePin: link.requirePin,
       singleUse: link.singleUse,
+      maxDownloads,
+      remainingDownloads,
       autoAccept: Boolean(link.autoAccept),
       downloadCount: link.downloadCount,
       uploadCount: 0,
@@ -1732,7 +1871,9 @@ function createShareLinksPublicRouter({
       let uploadManifest = null;
 
       if (action === 'download') {
-        if (
+        if (link.mode === 'text') {
+          summary = `${link.name} (${formatBytesCompact(link.size)})`;
+        } else if (
           body.itemIndex !== undefined &&
           body.itemIndex !== null &&
           body.itemIndex !== ''
@@ -1913,11 +2054,16 @@ function createShareLinksPublicRouter({
     const onConsumeDownload = (request, rangeInfo) => {
       const allowed = consumeShareDownload(request, link, rangeInfo);
       if (!allowed) {
+        const limit = getEffectiveLimit(link);
+        const exhaustedMsg =
+          limit === 1
+            ? 'This single-use share link has already been downloaded'
+            : 'This share link has reached its download limit';
         if (wantsHtmlResponse(request)) {
           sendDownloadError(request, res, {
             httpStatus: 410,
             status: 'exhausted',
-            error: 'This single-use share link has already been downloaded',
+            error: exhaustedMsg,
           });
         }
         return false;
@@ -1930,16 +2076,68 @@ function createShareLinksPublicRouter({
           path: link.relPath,
           downloadCount: link.downloadCount,
         });
-        if (link.singleUse && link.downloadCount >= 1) {
+        if (isLinkExhausted(link)) {
           notifyShareLinkSubscribers(
             link.id,
             { status: 'exhausted' },
             { close: true },
           );
+        } else if (getEffectiveLimit(link) !== null) {
+          notifyShareLinkSubscribers(link.id, {
+            status: 'updated',
+            downloadCount: link.downloadCount,
+            maxDownloads: getEffectiveLimit(link),
+            remainingDownloads: getRemainingDownloads(link),
+          });
         }
       }
       return true;
     };
+
+    if (link.mode === 'text') {
+      const safeFilename = buildSafeTextFilename(link.name);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Content-Length', String(link.size));
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${safeFilename}"`,
+        );
+        return res.status(200).end();
+      }
+      if (!onConsumeDownload(req, null)) {
+        if (res.headersSent) return;
+        const limit = getEffectiveLimit(link);
+        return sendDownloadError(req, res, {
+          httpStatus: 410,
+          status: 'exhausted',
+          error:
+            limit === 1
+              ? 'This single-use share link has already been downloaded'
+              : 'This share link has reached its download limit',
+        });
+      }
+      const maxDownloads = getEffectiveLimit(link);
+      const remainingDownloads = getRemainingDownloads(link);
+      if (req.query && req.query.format === 'json') {
+        return res.json({
+          text: link.text,
+          name: link.name,
+          size: link.size,
+          textLength: link.textLength,
+          downloadCount: link.downloadCount,
+          maxDownloads,
+          remainingDownloads,
+        });
+      }
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeFilename}"`,
+      );
+      return res.status(200).send(link.text);
+    }
 
     if (requestedItemIndex !== null) {
       const selected = live.items[requestedItemIndex];
@@ -2082,6 +2280,13 @@ function createShareLinksPublicRouter({
         .json({ error: 'This link is configured for receiving uploads only' });
     }
 
+    if (link.mode === 'text') {
+      setNoStoreHeaders(res);
+      return res
+        .status(400)
+        .json({ error: 'Use /download to fetch text snippet content' });
+    }
+
     const live = await validateLiveTargetOrRespond(req, res, link, {
       onError: onPreviewGuardError,
     });
@@ -2096,11 +2301,11 @@ function createShareLinksPublicRouter({
       return;
     }
 
-    if (link.singleUse) {
+    if (getEffectiveLimit(link) !== null) {
       setNoStoreHeaders(res);
       return res.status(403).json({
         status: 'preview_disabled',
-        error: 'Inline preview is disabled for single-use share links',
+        error: 'Inline preview is disabled for download-limited share links',
       });
     }
 
@@ -2538,12 +2743,19 @@ function createShareLinksPublicRouter({
         path: link.relPath,
         uploadCount: link.uploadCount,
       });
-      if (link.singleUse && link.uploadCount >= 1) {
+      if (isLinkExhausted(link)) {
         notifyShareLinkSubscribers(
           link.id,
           { status: 'exhausted' },
           { close: true },
         );
+      } else if (getEffectiveLimit(link) !== null) {
+        notifyShareLinkSubscribers(link.id, {
+          status: 'updated',
+          uploadCount: link.uploadCount,
+          maxDownloads: getEffectiveLimit(link),
+          remainingDownloads: getRemainingDownloads(link),
+        });
       }
 
       return res.status(201).json({
