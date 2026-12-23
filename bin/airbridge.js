@@ -7,11 +7,24 @@ const { parseArgs, getHelpText } = require('./lib/args');
 const {
   ensureServerRunning,
   isLoopbackHost,
+  probeAirBridge,
+  resolveConnectionTarget,
   getServerStatus,
   startServer,
   stopServer,
   restartServer,
 } = require('./lib/serverControl');
+const {
+  deriveAliasFromBaseUrl,
+  getDefaultHostProfile,
+  getHostProfile,
+  listHostProfiles,
+  normalizeBaseUrl,
+  redactHostProfile,
+  removeHostProfile,
+  setDefaultHostProfile,
+  upsertHostProfile,
+} = require('./lib/hostProfiles');
 const {
   enableAutostart,
   disableAutostart,
@@ -70,7 +83,265 @@ async function runCli(argv, io = {}) {
     return 0;
   }
 
+  const hostProfileOptions = {
+    env,
+    platform: parsed.platform || io.platform || undefined,
+    homeDir: io.homeDir || undefined,
+    appDataDir: io.appDataDir || undefined,
+    xdgConfigHome: io.xdgConfigHome || undefined,
+    configPath: io.hostsConfigPath || undefined,
+  };
+
+  const resolveActiveTarget = () =>
+    resolveConnectionTarget({
+      ...parsed,
+      ...hostProfileOptions,
+    });
+
+  const rememberActiveTarget = (target) => {
+    if (!parsed.remember) return null;
+    const alias =
+      parsed.rememberAlias ||
+      target.alias ||
+      deriveAliasFromBaseUrl(target.baseUrl);
+    return upsertHostProfile(
+      {
+        alias,
+        baseUrl: target.baseUrl,
+        pin: target.pin,
+      },
+      hostProfileOptions,
+    );
+  };
+
+  const lifecycleTargetOptions = {
+    baseUrl: parsed.baseUrl,
+    host: parsed.host,
+    port: parsed.port,
+    portExplicit: parsed.portExplicit,
+    hostExplicit: parsed.hostExplicit,
+    urlExplicit: parsed.urlExplicit,
+    hostAliasExplicit: parsed.hostAliasExplicit,
+    hostAlias: parsed.hostAlias,
+    cliUrl: parsed.cliUrl,
+    cliHost: parsed.cliHost,
+    cliPort: parsed.cliPort,
+    cliPin: parsed.cliPin,
+    cliHostAlias: parsed.cliHostAlias,
+    envUrl: parsed.envUrl,
+    envHost: parsed.envHost,
+    envPort: parsed.envPort,
+    envPin: parsed.envPin,
+    envHostAlias: parsed.envHostAlias,
+    url: parsed.url,
+    env,
+    platform: parsed.platform || io.platform || undefined,
+    appDataDir: io.appDataDir || undefined,
+    homeDir: io.homeDir || undefined,
+    xdgConfigHome: io.xdgConfigHome || undefined,
+    configPath: io.hostsConfigPath || undefined,
+  };
+
   try {
+    if (parsed.command === 'hosts') {
+      const action = parsed.hostsAction || 'list';
+
+      if (action === 'list') {
+        const result = listHostProfiles(hostProfileOptions);
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else if (result.hosts.length === 0) {
+          stdout.write(
+            'No saved hosts. Add one with "airbridge hosts add <alias> --url <url>".\n',
+          );
+        } else {
+          for (const entry of result.hosts) {
+            const marker = entry.isDefault ? '*' : ' ';
+            const pinBadge = entry.hasPin ? '\t[PIN saved]' : '';
+            stdout.write(
+              `${marker} ${entry.alias}\t${entry.baseUrl}${pinBadge}\n`,
+            );
+          }
+        }
+        return 0;
+      }
+
+      if (action === 'add') {
+        const alias = parsed.paths[0];
+        if (!alias) {
+          throw new Error(
+            'Usage: airbridge hosts add <alias> --url <url> [--pin <pin>] [--default]',
+          );
+        }
+        let targetUrl = null;
+        if (parsed.cliUrl) {
+          targetUrl = parsed.cliUrl;
+        } else if (parsed.paths[1]) {
+          targetUrl = parsed.paths[1];
+        } else if (parsed.cliHost) {
+          const port = parsed.cliPort || parsed.envPort || 5050;
+          const formattedHost =
+            parsed.cliHost.includes(':') && !parsed.cliHost.startsWith('[')
+              ? `[${parsed.cliHost}]`
+              : parsed.cliHost;
+          targetUrl = `http://${formattedHost}:${port}`;
+        } else {
+          throw new Error(
+            'A target URL or host is required. Pass --url <url> or --host <host>.',
+          );
+        }
+        normalizeBaseUrl(targetUrl);
+        const pin = parsed.cliPin !== null ? parsed.cliPin : parsed.envPin;
+        const saved = upsertHostProfile(
+          {
+            alias,
+            baseUrl: targetUrl,
+            pin,
+            setDefault: parsed.setDefault,
+          },
+          hostProfileOptions,
+        );
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(saved, null, 2)}\n`);
+        } else {
+          const extras = [];
+          if (saved.profile.hasPin) extras.push('PIN saved');
+          if (saved.profile.isDefault) extras.push('default');
+          const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+          stdout.write(
+            `Saved host "${saved.profile.alias}" -> ${saved.profile.baseUrl}${suffix}\n`,
+          );
+        }
+        return 0;
+      }
+
+      if (action === 'remove') {
+        const alias = parsed.paths[0];
+        if (!alias) {
+          throw new Error('Usage: airbridge hosts remove <alias>');
+        }
+        const removed = removeHostProfile(alias, hostProfileOptions);
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(removed, null, 2)}\n`);
+        } else {
+          stdout.write(
+            `Removed host "${removed.removed.alias}" (${removed.removed.baseUrl}).\n`,
+          );
+        }
+        return 0;
+      }
+
+      if (action === 'default') {
+        if (parsed.clearDefault) {
+          const cleared = setDefaultHostProfile(null, hostProfileOptions);
+          if (parsed.json) {
+            stdout.write(`${JSON.stringify(cleared, null, 2)}\n`);
+          } else {
+            stdout.write('Cleared default saved host.\n');
+          }
+          return 0;
+        }
+        const alias = parsed.paths[0];
+        if (alias) {
+          const updated = setDefaultHostProfile(alias, hostProfileOptions);
+          if (parsed.json) {
+            stdout.write(`${JSON.stringify(updated, null, 2)}\n`);
+          } else {
+            stdout.write(
+              `Default host set to "${updated.defaultAlias}" (${updated.profile.baseUrl}).\n`,
+            );
+          }
+          return 0;
+        }
+        const current = getDefaultHostProfile(hostProfileOptions);
+        const redacted = current
+          ? redactHostProfile(current, current.alias)
+          : null;
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                defaultAlias: redacted ? redacted.alias : null,
+                profile: redacted,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else if (redacted) {
+          stdout.write(
+            `Default host: ${redacted.alias}\t${redacted.baseUrl}${redacted.hasPin ? '\t[PIN saved]' : ''}\n`,
+          );
+        } else {
+          stdout.write(
+            'No default host configured (falling back to local 127.0.0.1:5050).\n',
+          );
+        }
+        return 0;
+      }
+
+      if (action === 'test') {
+        const requestedAlias = parsed.paths[0] || null;
+        const profile = requestedAlias
+          ? getHostProfile(requestedAlias, hostProfileOptions)
+          : getDefaultHostProfile(hostProfileOptions);
+        if (!profile) {
+          if (requestedAlias) {
+            throw new Error(
+              `Unknown host profile "${requestedAlias}". Run "airbridge hosts list" to view saved hosts.`,
+            );
+          }
+          throw new Error(
+            'Usage: airbridge hosts test <alias> (or configure a default host first).',
+          );
+        }
+
+        const probeFn = io.probeAirBridgeImpl || probeAirBridge;
+        const probe = await probeFn(profile.baseUrl, io.probeTimeoutMs || 2000);
+        const reachable = probe.status === 'ready';
+        const payload = {
+          alias: profile.alias,
+          baseUrl: profile.baseUrl,
+          hasPin: Boolean(profile.pin),
+          reachable,
+          status: probe.status,
+          ...(reachable && probe.info
+            ? {
+                info: {
+                  hostname: probe.info.hostname,
+                  primaryIp: probe.info.primaryIp,
+                  platform: probe.info.platform,
+                  roomName:
+                    (probe.info.roomSettings &&
+                      probe.info.roomSettings.roomName) ||
+                    null,
+                  officeSecurityEnabled: Boolean(
+                    probe.info.officeSecurity &&
+                    probe.info.officeSecurity.enabled,
+                  ),
+                },
+              }
+            : {}),
+        };
+
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+        } else if (reachable) {
+          const pinNote = payload.info.officeSecurityEnabled
+            ? 'PIN required'
+            : 'no PIN required';
+          stdout.write(
+            `Host "${profile.alias}" (${profile.baseUrl}) is reachable (${payload.info.hostname}, ${pinNote}).\n`,
+          );
+        } else {
+          stderr.write(
+            `Host "${profile.alias}" (${profile.baseUrl}) is not reachable (status: ${probe.status}).\n`,
+          );
+        }
+        return reachable ? 0 : 1;
+      }
+    }
+
     if (parsed.command === 'autostart') {
       const action = parsed.autostartAction || 'status';
       const autostartOptions = {
@@ -115,16 +386,7 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'status') {
-      const status = await getServerStatus({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-      });
+      const status = await getServerStatus(lifecycleTargetOptions);
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
@@ -151,15 +413,8 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'start') {
       const result = await startServer({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
+        ...lifecycleTargetOptions,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -181,14 +436,7 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'stop') {
       const result = await stopServer({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
+        ...lifecycleTargetOptions,
         fetchImpl: io.fetchImpl || undefined,
       });
       if (parsed.json) {
@@ -207,15 +455,8 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'restart') {
       const result = await restartServer({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
-        portExplicit: parsed.portExplicit,
-        url: parsed.url,
+        ...lifecycleTargetOptions,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
         fetchImpl: io.fetchImpl || undefined,
       });
       if (parsed.json) {
@@ -308,31 +549,43 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'ls') {
+      const target = resolveActiveTarget();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
         autoStart: parsed.autoStart,
+        isRemoteTarget: target.isRemoteTarget,
         projectRoot,
         env,
       });
 
       const { files } = await listRemoteFiles({
-        baseUrl: parsed.baseUrl,
-        pin: parsed.pin,
+        baseUrl: target.baseUrl,
+        pin: target.pin,
         fetchImpl: io.fetchImpl || undefined,
       });
 
+      const remembered = rememberActiveTarget(target);
+
       if (parsed.json) {
         stdout.write(
-          `${JSON.stringify({ files, serverStarted: serverState.started }, null, 2)}\n`,
+          `${JSON.stringify(
+            {
+              files,
+              serverStarted: serverState.started,
+              ...(remembered ? { rememberedHost: remembered.profile } : {}),
+            },
+            null,
+            2,
+          )}\n`,
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (files.length === 0) {
-          stdout.write(`No shared files found at ${parsed.baseUrl}.\n`);
+          stdout.write(`No shared files found at ${target.baseUrl}.\n`);
         } else {
           for (const item of files) {
             if (item.isDirectory) {
@@ -347,16 +600,23 @@ async function runCli(argv, io = {}) {
             }
           }
         }
+        if (remembered) {
+          stdout.write(
+            `Saved host profile "${remembered.profile.alias}" (${remembered.profile.baseUrl}).\n`,
+          );
+        }
       }
       return 0;
     }
 
     if (parsed.command === 'get') {
+      const target = resolveActiveTarget();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
         autoStart: parsed.autoStart,
+        isRemoteTarget: target.isRemoteTarget,
         projectRoot,
         env,
       });
@@ -368,7 +628,7 @@ async function runCli(argv, io = {}) {
         ...io.progressOptions,
       });
       const result = await downloadTargets({
-        baseUrl: parsed.baseUrl,
+        baseUrl: target.baseUrl,
         targets: parsed.paths,
         outDir,
         toStdout: parsed.stdout,
@@ -378,11 +638,13 @@ async function runCli(argv, io = {}) {
         resume: parsed.resume,
         concurrency: parsed.concurrency,
         archiveStream: parsed.archiveStream,
-        pin: parsed.pin,
+        pin: target.pin,
         stdout,
         fetchImpl: io.fetchImpl || undefined,
         progress,
       });
+
+      const remembered = rememberActiveTarget(target);
 
       if (parsed.stdout) {
         return 0;
@@ -390,14 +652,22 @@ async function runCli(argv, io = {}) {
 
       if (parsed.json) {
         stdout.write(
-          `${JSON.stringify({ ...result, serverStarted: serverState.started }, null, 2)}\n`,
+          `${JSON.stringify(
+            {
+              ...result,
+              serverStarted: serverState.started,
+              ...(remembered ? { rememberedHost: remembered.profile } : {}),
+            },
+            null,
+            2,
+          )}\n`,
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (result.files.length === 0) {
-          stdout.write(`No shared files to download from ${parsed.baseUrl}.\n`);
+          stdout.write(`No shared files to download from ${target.baseUrl}.\n`);
         } else {
           stdout.write(
             `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
@@ -407,6 +677,11 @@ async function runCli(argv, io = {}) {
               `  - ${file.remotePath} (${formatBytes(file.size)})\n`,
             );
           }
+        }
+        if (remembered) {
+          stdout.write(
+            `Saved host profile "${remembered.profile.alias}" (${remembered.profile.baseUrl}).\n`,
+          );
         }
       }
 
@@ -421,21 +696,25 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'peers') {
+      const target = resolveActiveTarget();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
         autoStart: parsed.autoStart,
+        isRemoteTarget: target.isRemoteTarget,
         projectRoot,
         env,
       });
 
       const result = await fetchPeers({
-        baseUrl: parsed.baseUrl,
-        pin: parsed.pin,
+        baseUrl: target.baseUrl,
+        pin: target.pin,
         timeoutMs: io.wsTimeoutMs || undefined,
         WebSocketImpl: io.WebSocketImpl || undefined,
       });
+
+      const remembered = rememberActiveTarget(target);
 
       if (parsed.json) {
         stdout.write(
@@ -444,6 +723,7 @@ async function runCli(argv, io = {}) {
               peers: result.peers,
               clientId: result.clientId,
               serverStarted: serverState.started,
+              ...(remembered ? { rememberedHost: remembered.profile } : {}),
             },
             null,
             2,
@@ -451,11 +731,11 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (result.peers.length === 0) {
           stdout.write(
-            `No other peers currently connected to ${parsed.baseUrl}.\n`,
+            `No other peers currently connected to ${target.baseUrl}.\n`,
           );
         } else {
           for (const peer of result.peers) {
@@ -470,34 +750,43 @@ async function runCli(argv, io = {}) {
             stdout.write(`${parts.join('\t')}\n`);
           }
         }
+        if (remembered) {
+          stdout.write(
+            `Saved host profile "${remembered.profile.alias}" (${remembered.profile.baseUrl}).\n`,
+          );
+        }
       }
       return 0;
     }
 
     if (parsed.command === 'clipboard') {
       if (parsed.get) {
+        const target = resolveActiveTarget();
         const serverState = await ensureServerRunning({
-          baseUrl: parsed.baseUrl,
-          host: parsed.host,
-          port: parsed.port,
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
           autoStart: parsed.autoStart,
+          isRemoteTarget: target.isRemoteTarget,
           projectRoot,
           env,
         });
 
         const { items, latest } = await fetchClipboardHistory({
-          baseUrl: parsed.baseUrl,
-          pin: parsed.pin,
+          baseUrl: target.baseUrl,
+          pin: target.pin,
           fetchImpl: io.fetchImpl || undefined,
         });
 
         if (parsed.json) {
+          const remembered = rememberActiveTarget(target);
           stdout.write(
             `${JSON.stringify(
               {
                 items,
                 latest,
                 serverStarted: serverState.started,
+                ...(remembered ? { rememberedHost: remembered.profile } : {}),
               },
               null,
               2,
@@ -510,6 +799,7 @@ async function runCli(argv, io = {}) {
           throw new Error('No clipboard text available.');
         }
 
+        rememberActiveTarget(target);
         stdout.write(latest.text);
         return 0;
       }
@@ -524,35 +814,52 @@ async function runCli(argv, io = {}) {
         );
       }
 
+      const target = resolveActiveTarget();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
         autoStart: parsed.autoStart,
+        isRemoteTarget: target.isRemoteTarget,
         projectRoot,
         env,
       });
 
       const response = await pushClipboardText({
-        baseUrl: parsed.baseUrl,
+        baseUrl: target.baseUrl,
         text,
         sender: parsed.sender || undefined,
-        pin: parsed.pin,
+        pin: target.pin,
         fetchImpl: io.fetchImpl || undefined,
       });
 
+      const remembered = rememberActiveTarget(target);
+
       if (parsed.json) {
         stdout.write(
-          `${JSON.stringify({ ...response, serverStarted: serverState.started }, null, 2)}\n`,
+          `${JSON.stringify(
+            {
+              ...response,
+              serverStarted: serverState.started,
+              ...(remembered ? { rememberedHost: remembered.profile } : {}),
+            },
+            null,
+            2,
+          )}\n`,
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         const preview = text.length > 80 ? `${text.slice(0, 77)}...` : text;
         stdout.write(
           `Clipboard synced (${Buffer.byteLength(text, 'utf8')} B): ${preview.replace(/\r?\n/g, ' ')}\n`,
         );
+        if (remembered) {
+          stdout.write(
+            `Saved host profile "${remembered.profile.alias}" (${remembered.profile.baseUrl}).\n`,
+          );
+        }
       }
 
       if (parsed.notify) {
@@ -601,11 +908,13 @@ async function runCli(argv, io = {}) {
       }
       const excludePatterns = excludeValidation.patterns;
 
+      const target = resolveActiveTarget();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
         autoStart: parsed.autoStart,
+        isRemoteTarget: target.isRemoteTarget,
         projectRoot,
         env,
       });
@@ -638,12 +947,12 @@ async function runCli(argv, io = {}) {
       try {
         if (isStdinMode) {
           response = await uploadStdin({
-            baseUrl: parsed.baseUrl,
+            baseUrl: target.baseUrl,
             stdin,
             filename: parsed.name,
             recipients: parsed.recipients,
             sender: parsed.sender || undefined,
-            pin: parsed.pin,
+            pin: target.pin,
             fetchImpl: io.fetchImpl || undefined,
             signal: abortController.signal,
             progress,
@@ -656,14 +965,16 @@ async function runCli(argv, io = {}) {
             path.resolve(cwd, rawPath),
           );
           const hostToken =
-            !io.disableLocalStage && isLoopbackHost(parsed.host)
-              ? readHostRuntimeToken(parsed.port, env)
+            !io.disableLocalStage &&
+            !target.isRemoteTarget &&
+            isLoopbackHost(target.host)
+              ? readHostRuntimeToken(target.port, env)
               : null;
 
           if (hostToken) {
             try {
               response = await stageLocalPaths({
-                baseUrl: parsed.baseUrl,
+                baseUrl: target.baseUrl,
                 paths: resolvedPaths,
                 hostToken,
                 recipients: parsed.recipients,
@@ -696,11 +1007,11 @@ async function runCli(argv, io = {}) {
             });
             skippedHidden = collected.skippedHidden;
             response = await uploadItems({
-              baseUrl: parsed.baseUrl,
+              baseUrl: target.baseUrl,
               items: collected.items,
               recipients: parsed.recipients,
               sender: parsed.sender || undefined,
-              pin: parsed.pin,
+              pin: target.pin,
               fetchImpl: io.fetchImpl || undefined,
               signal: abortController.signal,
               progress,
@@ -729,9 +1040,9 @@ async function runCli(argv, io = {}) {
       let shareLink = null;
       if (parsed.qr && uploaded.length > 0) {
         const qrOptions = {
-          baseUrl: parsed.baseUrl,
+          baseUrl: target.baseUrl,
           uploadedFiles: uploaded,
-          pin: parsed.pin,
+          pin: target.pin,
           qrPin: parsed.qrPin,
           qrExpire: parsed.qrExpire,
           fetchImpl: io.fetchImpl || undefined,
@@ -742,6 +1053,8 @@ async function runCli(argv, io = {}) {
         shareLink = await createShareLinkForUpload(qrOptions);
       }
 
+      const remembered = rememberActiveTarget(target);
+
       if (parsed.json) {
         stdout.write(
           `${JSON.stringify(
@@ -749,6 +1062,7 @@ async function runCli(argv, io = {}) {
               ...response,
               skippedHidden,
               serverStarted: serverState.started,
+              ...(remembered ? { rememberedHost: remembered.profile } : {}),
               ...(shareLink
                 ? {
                     shareLink: {
@@ -770,11 +1084,11 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         const verb = response && response.staged ? 'Staged' : 'Uploaded';
         stdout.write(
-          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${parsed.baseUrl}:\n`,
+          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
         );
         for (const file of uploaded) {
           stdout.write(
@@ -794,6 +1108,11 @@ async function runCli(argv, io = {}) {
           if (shareLink.qrText) {
             stdout.write(`\n${shareLink.qrText}\n`);
           }
+        }
+        if (remembered) {
+          stdout.write(
+            `Saved host profile "${remembered.profile.alias}" (${remembered.profile.baseUrl}).\n`,
+          );
         }
       }
 

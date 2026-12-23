@@ -241,15 +241,23 @@ The folder includes the compiled dashboard. After editing the frontend, run `npm
 AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
 
 ```bash
-# Send files or folders (optionally targeting specific peer IDs)
-airbridge send ./report.pdf ./slides --url http://192.168.1.20:5050 --pin 1234
+# Save a remote host profile once (prefer AIRBRIDGE_PIN over --pin so PINs stay out of process lists)
+export AIRBRIDGE_PIN=1234
+airbridge hosts add office --url http://192.168.1.20:5050 --default
+airbridge hosts test office
+airbridge hosts list
+
+# Or remember a remote host automatically after a successful command
+airbridge ls --url http://192.168.1.20:5050 --remember office
+
+# Target a saved profile by alias (or omit --host-alias when a default host is set)
+airbridge send ./report.pdf ./slides --host-alias office
 airbridge send ./report.pdf --device dev_abc123
+airbridge ls --host-alias office
 
-# List shared files and folders
-airbridge ls --url http://192.168.1.20:5050 --pin 1234
-
-# Download a file, folder, or all shared items (with optional --zip or --overwrite)
-airbridge get report.csv --out ./downloads --url http://192.168.1.20:5050
+# Or configure remote targets via environment variables (AIRBRIDGE_URL / AIRBRIDGE_HOST / AIRBRIDGE_PORT / AIRBRIDGE_PIN)
+export AIRBRIDGE_URL=http://192.168.1.20:5050
+airbridge get report.csv --out ./downloads
 airbridge get project --zip --out ./downloads
 airbridge get --all --out ./downloads
 
@@ -261,7 +269,7 @@ airbridge clipboard "https://example.com"
 airbridge clipboard --get   # or: airbridge paste
 
 # List connected peer IDs for targeted transfers
-airbridge peers --url http://192.168.1.20:5050 --pin 1234
+airbridge peers --host-alias office
 ```
 
 > **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
