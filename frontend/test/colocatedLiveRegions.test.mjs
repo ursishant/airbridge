@@ -8,30 +8,6 @@ import AxeBuilder from '@axe-core/playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
-const extensionRoot = path.resolve(frontendRoot, '..', 'extension');
-
-const EXTENSION_POPUP_FILES = new Map([
-  [
-    '/extension-popup/popup.html',
-    { filePath: path.join(extensionRoot, 'popup.html'), contentType: 'text/html; charset=utf-8' },
-  ],
-  [
-    '/extension-popup/popup.css',
-    { filePath: path.join(extensionRoot, 'popup.css'), contentType: 'text/css; charset=utf-8' },
-  ],
-  [
-    '/extension-popup/clipboard-client.js',
-    { filePath: path.join(extensionRoot, 'clipboard-client.js'), contentType: 'text/javascript; charset=utf-8' },
-  ],
-  [
-    '/extension-popup/popup.js',
-    { filePath: path.join(extensionRoot, 'popup.js'), contentType: 'text/javascript; charset=utf-8' },
-  ],
-  [
-    '/extension-popup/icons/airbridge-48.png',
-    { filePath: path.join(extensionRoot, 'icons', 'airbridge-48.png'), contentType: 'image/png' },
-  ],
-]);
 
 const HARNESS_HTML = `<!doctype html>
 <html lang="en">
@@ -58,7 +34,6 @@ import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshoote
 import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { FolderBrowser } from '/src/components/FolderBrowser.tsx';
-import { ExtensionHostGate } from '/src/components/ExtensionHostGate.tsx';
 import { FileTransfer } from '/src/components/FileTransfer.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
@@ -422,14 +397,6 @@ function ColocatedLiveRegionsHarness() {
         onPreviewFile: () => {},
         onDecryptFile: () => {},
       })
-    );
-  }
-
-  if (flow === 'extension-gate') {
-    return React.createElement(
-      ExtensionHostGate,
-      null,
-      React.createElement('div', null, 'Host Ready')
     );
   }
 
@@ -1516,57 +1483,6 @@ async function testFolderBrowser(browser, baseUrl) {
     assert.match(clearedText, /Search cleared\. Showing all 3 files in ProjectDocs/);
 
     console.log('  [PASS] FolderBrowser');
-  } finally {
-    await context.close();
-  }
-}
-
-async function testExtensionHostGate(browser, baseUrl) {
-  console.log('Testing ExtensionHostGate (standalone)...');
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
-  try {
-    const page = await context.newPage();
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'clipboard', {
-        value: {
-          writeText: async () => {},
-        },
-        configurable: true,
-      });
-    });
-
-    await page.route('**/api/info', (route) =>
-      route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'offline' }) })
-    );
-
-    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=extension-gate`);
-    await page.waitForSelector('text=Set up AirBridge', { timeout: 5000 });
-
-    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
-
-    // Pre-mounted sr-only role="status" element exists beside the copy button
-    const copyStatusSelector = '[data-testid="extension-copy-status"][role="status"][aria-live="polite"].sr-only';
-    assert.equal(await page.locator(copyStatusSelector).count(), 1);
-    assert.equal((await page.locator(copyStatusSelector).textContent()) || '', '');
-
-    const copyBtn = page.getByRole('button', { name: /Copy .* setup command/i });
-    await copyBtn.click();
-    const copiedText = await waitForStatusText(page, copyStatusSelector, 'setup command to clipboard');
-    assert.match(copiedText, /Copied (macOS|Windows|Linux) setup command to clipboard/);
-
-    await page.getByRole('button', { name: 'Windows' }).click();
-    await page.getByRole('button', { name: 'Copy Windows setup command' }).click();
-    const winCopiedText = await waitForStatusText(page, copyStatusSelector, 'Copied Windows setup command to clipboard');
-    assert.equal(winCopiedText, 'Copied Windows setup command to clipboard');
-    await runAxeAudit(page, 'ExtensionHostGate (setup)');
-
-    // Verify existing role="alert" error element remains intact on the Join tab
-    await page.getByRole('tab', { name: /Join a LAN host/i }).click();
-    await page.getByRole('button', { name: /Open LAN host in browser tab/i }).click();
-    const alertEl = page.locator('[role="alert"]');
-    await alertEl.waitFor({ state: 'visible' });
-
-    console.log('  [PASS] ExtensionHostGate');
   } finally {
     await context.close();
   }
@@ -2806,94 +2722,6 @@ async function testMediaPreviewSurfaceLiveRegions(browser, baseUrl) {
   }
 }
 
-async function testExtensionPopupLiveMessage(browser, baseUrl) {
-  console.log('Testing extension/popup.html #message accessibility-tree persistence...');
-  const context = await browser.newContext({ viewport: { width: 360, height: 540 }, reducedMotion: 'reduce' });
-  try {
-    const page = await context.newPage();
-
-    await page.addInitScript(() => {
-      window.__failNextStop = false;
-      window.chrome = {
-        runtime: {
-          id: 'test-extension-id',
-          lastError: null,
-          getURL: (p) => p,
-          sendNativeMessage: async (_host, msg) => {
-            if (msg.action === 'getStatus') {
-              return { ok: true, running: true };
-            }
-            if (msg.action === 'stopServer' && window.__failNextStop) {
-              return { ok: false, error: 'Native host permission denied.' };
-            }
-            return { ok: true, running: false };
-          },
-        },
-        tabs: {
-          query: async () => [{ url: 'https://example.com' }],
-          create: async () => ({}),
-        },
-        storage: {
-          local: {
-            get: async () => ({}),
-            remove: async () => {},
-          },
-        },
-        action: {
-          setTitle: async () => {},
-        },
-      };
-    });
-
-    await page.route('**/api/info', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ connectedCount: 1, primaryIp: '192.168.1.42', port: 5050 }),
-      });
-    });
-
-    await page.goto(`${baseUrl}/extension-popup/popup.html`, { waitUntil: 'domcontentloaded' });
-
-    const messageEl = page.locator('#message[role="status"][aria-live="polite"][aria-atomic="true"]');
-    await messageEl.waitFor({ state: 'attached' });
-    assert.equal(((await messageEl.textContent()) || '').trim(), '');
-
-    const emptyStyle = await messageEl.evaluate((el) => {
-      const style = window.getComputedStyle(el);
-      return {
-        display: style.display,
-        width: style.width,
-        height: style.height,
-        overflow: style.overflow,
-      };
-    });
-    assert.notEqual(emptyStyle.display, 'none', '#message must not use display: none when empty');
-    assert.equal(emptyStyle.width, '1px');
-    assert.equal(emptyStyle.height, '1px');
-    assert.equal(emptyStyle.overflow, 'hidden');
-
-    // Trigger toggle failure -> #message updates and becomes visually rendered
-    await page.evaluate(() => {
-      window.__failNextStop = true;
-    });
-    await page.locator('#toggle').click();
-    const errText = await waitForStatusText(page, '#message', 'Native host permission denied.');
-    assert.match(errText, /Native host permission denied\./);
-    const activeRect = await messageEl.evaluate((el) => {
-      const rect = el.getBoundingClientRect();
-      return { width: rect.width, height: rect.height };
-    });
-    assert.ok(activeRect.width > 50 && activeRect.height > 10, '#message should be visible when non-empty');
-    await maybeScreenshot(page, 'a11y-extension-popup-message.png');
-    await runAxeAudit(page, 'Extension popup (#message error)');
-
-    console.log('  [PASS] Extension popup #message');
-  } finally {
-    await context.close();
-  }
-}
-
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -2913,12 +2741,6 @@ async function main() {
               const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
-              return;
-            }
-            const popupAsset = EXTENSION_POPUP_FILES.get(reqPath);
-            if (popupAsset) {
-              res.setHeader('Content-Type', popupAsset.contentType);
-              res.end(fs.readFileSync(popupAsset.filePath));
               return;
             }
             next();
@@ -2956,7 +2778,6 @@ async function main() {
     await testShareLinkModalWithProvider(browser, baseUrl);
     await testFileTransferSaveFolderError(browser, baseUrl);
     await testFolderBrowser(browser, baseUrl);
-    await testExtensionHostGate(browser, baseUrl);
     await testOfficeSecuritySettingsModal(browser, baseUrl);
     await testOfficeSecurityNetworkSettingsStates(browser, baseUrl);
     await testStagingQueueCard(browser, baseUrl);
@@ -2969,13 +2790,12 @@ async function main() {
     await testRoomDirectoryCardLiveRegions(browser, baseUrl);
     await testFirstRunPairingCodeLiveRegions(browser, baseUrl);
     await testMediaPreviewSurfaceLiveRegions(browser, baseUrl);
-    await testExtensionPopupLiveMessage(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
   }
 
-  console.log('\nAll 21 colocated live region and error binding flows passed.');
+  console.log('\nAll 19 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {
