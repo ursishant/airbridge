@@ -20,6 +20,7 @@ import type { OnTheGoTab } from './OnTheGoModal';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
 import {
@@ -279,12 +280,23 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 borderColor: 'var(--border)',
               }}
             >
-              {codeError ? (
-                <div className="flex flex-col items-center gap-2.5 py-4" role="alert">
-                  <AlertCircle className="w-6 h-6 text-ab-statusDanger" aria-hidden="true" />
-                  <p className="text-xs font-medium text-ab-statusDanger">
-                    {t('pairing.codeError')}
-                  </p>
+              <div className={codeError ? 'flex flex-col items-center gap-2.5 py-4' : undefined}>
+                <LiveStatusRegion
+                  politeness="assertive"
+                  active={Boolean(codeError)}
+                  data-testid="first-run-code-error"
+                  className="flex flex-col items-center gap-2.5"
+                >
+                  {codeError && (
+                    <>
+                      <AlertCircle className="w-6 h-6 text-ab-statusDanger" aria-hidden="true" />
+                      <p className="text-xs font-medium text-ab-statusDanger">
+                        {t('pairing.codeError')}
+                      </p>
+                    </>
+                  )}
+                </LiveStatusRegion>
+                {codeError && (
                   <button
                     type="button"
                     onClick={() => void refreshPairingCode()}
@@ -293,15 +305,24 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t('pairing.ticketRetry')}</span>
                   </button>
-                </div>
-              ) : !hasValidCode ? (
-                <div className="flex flex-col items-center gap-2.5 py-6" role="status">
-                  <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
-                  <p className="text-xs text-ab-textSecondary">
-                    {t('pairing.codeLoading')}
-                  </p>
-                </div>
-              ) : (
+                )}
+              </div>
+              <LiveStatusRegion
+                politeness="polite"
+                active={!codeError && !hasValidCode}
+                data-testid="first-run-code-loading"
+                className="flex flex-col items-center gap-2.5 py-6"
+              >
+                {!codeError && !hasValidCode && (
+                  <>
+                    <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
+                    <p className="text-xs text-ab-textSecondary">
+                      {t('pairing.codeLoading')}
+                    </p>
+                  </>
+                )}
+              </LiveStatusRegion>
+              {!codeError && hasValidCode && (
                 <>
                   <div
                     dir="ltr"

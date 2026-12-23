@@ -1775,13 +1775,20 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   )}
                 </LiveStatusRegion>
 
+                <LiveStatusRegion
+                  politeness="polite"
+                  visuallyHidden
+                  active={auditViewState === 'loading'}
+                  data-testid="audit-log-loading-status"
+                >
+                  {auditViewState === 'loading' ? t('officeSecurity.auditLoading') : null}
+                </LiveStatusRegion>
+
                 {auditViewState === 'loading' ? (
                   <div
-                    role="status"
-                    aria-label={t('officeSecurity.auditLoading')}
+                    aria-hidden="true"
                     className="space-y-1.5"
                   >
-                    <span className="sr-only">{t('officeSecurity.auditLoading')}</span>
                     {[0, 1, 2].map((skeletonIdx) => (
                       <div
                         key={skeletonIdx}

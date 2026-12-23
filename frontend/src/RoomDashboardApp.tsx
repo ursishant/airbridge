@@ -6,6 +6,7 @@ import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
+import { LiveStatusRegion } from './components/LiveStatusRegion';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
@@ -1083,7 +1084,7 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
           <div
-            role="alert"
+            role="region"
             aria-label={t('app.removedByHostAria')}
             className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
           >
@@ -1176,7 +1177,7 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Offline / Reconnecting Recovery Banner */}
         {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
           <div
-            role="status"
+            role="region"
             aria-label={t('common.disconnected')}
             className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
           >
@@ -1746,6 +1747,26 @@ const RoomDashboardContent: React.FC = () => {
             </Suspense>
           </m.div>
         )}
+        <LiveStatusRegion
+          politeness="assertive"
+          visuallyHidden
+          active={!isConnected && connectionState === 'kicked'}
+          data-testid="dashboard-kicked-status"
+        >
+          {!isConnected && connectionState === 'kicked'
+            ? `${t('app.kickedTitle')}. ${kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')} (Code 4004)`
+            : null}
+        </LiveStatusRegion>
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden
+          active={!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo}
+          data-testid="dashboard-offline-status"
+        >
+          {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo
+            ? `${connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}. ${lastCloseEvent?.reason || t('app.offlineBanner')}${lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}${connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}`
+            : null}
+        </LiveStatusRegion>
       </main>
 
       {/* Mobile Bottom Navigation */}

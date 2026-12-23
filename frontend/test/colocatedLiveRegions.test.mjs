@@ -44,6 +44,9 @@ import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { LazyBoundary } from '/src/components/LazyBoundary.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { RoomDashboardApp } from '/src/RoomDashboardApp.tsx';
+import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
+import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_TRANSFER_MANAGER = {
@@ -588,6 +591,102 @@ function ColocatedLiveRegionsHarness() {
     );
   }
 
+  if (flow === 'room-dashboard') {
+    return React.createElement(RoomDashboardApp);
+  }
+
+  if (flow === 'room-directory') {
+    const [isConnected, setIsConnected] = React.useState(true);
+    const entries = React.useMemo(
+      () => [
+        {
+          deviceId: 'dev-peer-1',
+          lastKnownName: 'Pixel 9 Pro',
+          roomAlias: null,
+          isPinned: false,
+          os: 'android',
+          online: isConnected,
+          lastSeen: Date.now(),
+        },
+      ],
+      [isConnected]
+    );
+
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 max-w-3xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement('h1', { className: 'sr-only' }, 'Room Directory Harness'),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: () => setIsConnected((prev) => !prev),
+          className: 'ab-btn ab-btn-ghost text-xs h-8 px-3',
+        },
+        isConnected ? 'Go Offline' : 'Go Online'
+      ),
+      React.createElement(RoomDirectoryCard, {
+        entries,
+        isHost: true,
+        isConnected,
+        onUpdateEntry: async () => false,
+        onOpenDiagnostics: () => {},
+      })
+    );
+  }
+
+  if (flow === 'media-preview') {
+    const mode = params.get('mode') || 'code';
+    const [codeLoading, setCodeLoading] = React.useState(false);
+
+    if (mode === 'code') {
+      return React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-3xl mx-auto space-y-3', style: { background: '#0B0E14', color: '#E2E8F0' } },
+        React.createElement('h1', { className: 'sr-only' }, 'Media Preview Code Harness'),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: () => setCodeLoading((prev) => !prev),
+            className: 'px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-white',
+          },
+          codeLoading ? 'Finish Code Load' : 'Start Code Load'
+        ),
+        React.createElement(MediaPreviewSurface, {
+          kind: 'code',
+          fileName: 'server.ts',
+          mediaUrl: '/mock-code.ts',
+          zoomed: false,
+          onToggleZoom: () => {},
+          onDownload: () => {},
+          codeLoading,
+          codeError: null,
+          codeContent: 'export const ready = true;',
+          onRetryCode: () => setCodeLoading(true),
+        })
+      );
+    }
+
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 max-w-3xl mx-auto', style: { background: '#0B0E14', color: '#E2E8F0' } },
+      React.createElement('h1', { className: 'sr-only' }, 'Media Preview Image Harness'),
+      React.createElement(
+        'div',
+        { className: 'h-[420px] w-full' },
+        React.createElement(MediaPreviewSurface, {
+          kind: 'image',
+          fileName: 'diagram.png',
+          mediaUrl: '/mock-preview-image.png',
+          zoomed: false,
+          onToggleZoom: () => {},
+          onDownload: () => {},
+        })
+      )
+    );
+  }
+
   return null;
 }
 
@@ -942,32 +1041,63 @@ async function testShareDownloadPendingAndReceive(browser, baseUrl) {
 
     assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
 
-    // Pre-mounted receive-mode upload status region exists empty and visually hidden before upload
+    // Pre-mounted receive-mode upload status, pending-approval, and hidden-files regions exist empty and visually hidden before activity
     const uploadStatusSelector = '[data-testid="share-upload-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
-    await page.waitForSelector(uploadStatusSelector, { state: 'attached' });
-    assert.equal(await page.locator(uploadStatusSelector).count(), 1);
-    assert.equal(((await page.locator(uploadStatusSelector).textContent()) || '').trim(), '');
-    const initialUploadClass = (await page.locator(uploadStatusSelector).getAttribute('class')) || '';
-    assert.ok(initialUploadClass.includes('sr-only'), 'Pre-mounted upload status should be sr-only while idle');
+    const pendingStatusSelector = '[data-testid="share-pending-approval-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const hiddenFilesSelector = '[data-testid="share-hidden-files-notice"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    for (const sel of [uploadStatusSelector, pendingStatusSelector, hiddenFilesSelector]) {
+      await page.waitForSelector(sel, { state: 'attached' });
+      assert.equal(await page.locator(sel).count(), 1, `Expected 1 persistent node for ${sel}`);
+      assert.equal(((await page.locator(sel).textContent()) || '').trim(), '', `Expected empty initial text for ${sel}`);
+      assert.ok(((await page.locator(sel).getAttribute('class')) || '').includes('sr-only'), `Expected sr-only while idle for ${sel}`);
+    }
+    await page.evaluate(
+      ([pendingSel, hiddenSel]) => {
+        window.__sharePendingNode = document.querySelector(pendingSel);
+        window.__shareHiddenNode = document.querySelector(hiddenSel);
+      },
+      [pendingStatusSelector, hiddenFilesSelector]
+    );
 
-    // Select a file and request host approval
-    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles({
-      name: 'notes.txt',
-      mimeType: 'text/plain',
-      buffer: Buffer.from('hello airbridge'),
-    });
+    // Select a hidden file alongside a visible file -> persistent hidden-files notice updates without remounting
+    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles([
+      {
+        name: '.DS_Store',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from('hidden'),
+      },
+      {
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('hello airbridge'),
+      },
+    ]);
+    const hiddenNoticeText = await waitForStatusText(page, hiddenFilesSelector, 'hidden system file');
+    assert.match(hiddenNoticeText, /1 hidden system file skipped/i);
+    assert.ok(!((await page.locator(hiddenFilesSelector).getAttribute('class')) || '').includes('sr-only'));
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__shareHiddenNode, hiddenFilesSelector),
+      true,
+      'Hidden-files LiveStatusRegion must not unmount/remount'
+    );
+
     const sendBtn = page.getByRole('button', { name: /Send 1 file/i });
     await sendBtn.waitFor({ state: 'visible' });
     await sendBtn.click();
 
-    // Pending approval view exposes role="status" aria-live="polite" aria-atomic="true" and hides Loader2
-    const pendingStatusSelector = '[data-testid="share-pending-approval-status"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    // Pending approval view updates the same pre-mounted LiveStatusRegion and keeps Cancel button outside it
     const pendingStatus = page.locator(pendingStatusSelector);
     await pendingStatus.waitFor({ state: 'visible' });
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__sharePendingNode, pendingStatusSelector),
+      true,
+      'Pending-approval LiveStatusRegion must not unmount/remount'
+    );
     const pendingText = (await pendingStatus.textContent()) || '';
     assert.match(pendingText, /Waiting for host approval/);
     assert.match(pendingText, /Uploading: notes\.txt/);
     assert.equal(await pendingStatus.locator('svg').getAttribute('aria-hidden'), 'true');
+    assert.equal(await pendingStatus.getByRole('button').count(), 0, 'Cancel button must sit outside pending-approval live region');
     await maybeScreenshot(page, 'a11y-share-download-pending-approval.png');
     await runAxeAudit(page, 'ShareDownloadPage (pendingApproval)');
 
@@ -1425,7 +1555,16 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
     const page = await context.newPage();
 
     const auditDetail = 'Blocked cross-site request from https://untrusted.example on corporate Wi-Fi';
+    let releaseInitialAudit;
+    let auditCallCount = 0;
+    const initialAuditGate = new Promise((resolve) => {
+      releaseInitialAudit = resolve;
+    });
     await page.route('**/api/office/security-audit**', async (route) => {
+      auditCallCount += 1;
+      if (auditCallCount === 1) {
+        await initialAuditGate;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -1487,9 +1626,25 @@ async function testOfficeSecuritySettingsModal(browser, baseUrl) {
     // Verify LiveAnnouncerProvider is NOT mounted
     assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
 
+    // Persistent audit loading LiveStatusRegion announces loading while skeleton rows are aria-hidden
+    const auditLoadingSelector = '[data-testid="audit-log-loading-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    await page.waitForSelector(auditLoadingSelector, { state: 'attached' });
+    const auditLoadingText = await waitForStatusText(page, auditLoadingSelector, 'Loading security events');
+    assert.match(auditLoadingText, /Loading security events/i);
+    await page.evaluate((sel) => {
+      window.__auditLoadingNode = document.querySelector(sel);
+    }, auditLoadingSelector);
+    releaseInitialAudit();
+
     // Audit event detail toggle button derives its accessible name from visible detail text (WCAG 2.2 SC 2.5.3)
     const auditDetailBtn = page.getByRole('button', { name: auditDetail, exact: true });
     await auditDetailBtn.waitFor({ state: 'visible' });
+    assert.equal(((await page.locator(auditLoadingSelector).textContent()) || '').trim(), '');
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__auditLoadingNode, auditLoadingSelector),
+      true,
+      'Audit loading LiveStatusRegion must stay persistently mounted after loading completes'
+    );
     assert.equal(await auditDetailBtn.getAttribute('aria-label'), null);
     assert.equal(await auditDetailBtn.getAttribute('aria-expanded'), 'false');
     await auditDetailBtn.click();
@@ -2214,6 +2369,507 @@ async function testLazyBoundary(browser, baseUrl) {
   }
 }
 
+async function testRoomDashboardBanners(browser, baseUrl) {
+  console.log('Testing RoomDashboardApp persistent kicked & offline LiveStatusRegions (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    await page.addInitScript(() => {
+      class MockWebSocket extends EventTarget {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        constructor(url) {
+          super();
+          this.url = url;
+          this.readyState = MockWebSocket.CONNECTING;
+          this.onopen = null;
+          this.onmessage = null;
+          this.onclose = null;
+          this.onerror = null;
+          window.__mockWs = this;
+          setTimeout(() => {
+            if (this.readyState !== MockWebSocket.CONNECTING) return;
+            this.readyState = MockWebSocket.OPEN;
+            const openEvt = new Event('open');
+            this.onopen?.(openEvt);
+            this.dispatchEvent(openEvt);
+            const initMsg = new MessageEvent('message', {
+              data: JSON.stringify({
+                type: 'init',
+                clientId: 'dev-peer-1',
+                devices: [{ id: 'dev-peer-1', name: 'Test Peer', os: 'macos', isHost: false }],
+                clipboardHistory: [],
+                chatMessages: [],
+                roomDirectory: [],
+              }),
+            });
+            this.onmessage?.(initMsg);
+            this.dispatchEvent(initMsg);
+          }, 25);
+        }
+        send() {}
+        close(code = 1000, reason = '') {
+          if (this.readyState === MockWebSocket.CLOSED) return;
+          this.readyState = MockWebSocket.CLOSED;
+          const evt = { code, reason, wasClean: code === 1000 };
+          this.onclose?.(evt);
+        }
+      }
+      window.WebSocket = MockWebSocket;
+      window.__triggerWsClose = (code, reason) => {
+        window.__mockWs?.close(code, reason);
+      };
+    });
+
+    await page.route('**/api/info', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          hostname: 'Host-Mac',
+          primaryIp: '192.168.1.42',
+          port: 5050,
+          httpsPort: null,
+          isHost: false,
+          isMac: true,
+          isWindows: false,
+          isLinux: false,
+          allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+          officeSecurity: { enabled: false, requireApproval: false },
+          roomSettings: { maxParticipants: 0, requireReceiveReview: false },
+        }),
+      });
+    });
+
+    await page.route('**/api/files', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    });
+
+    await page.route('**/api/preferences**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
+    });
+
+    await page.route('**/api/share-links**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ links: [] }) });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=room-dashboard`, { waitUntil: 'domcontentloaded' });
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    const kickedSelector = '[data-testid="dashboard-kicked-status"][role="alert"][aria-live="assertive"][aria-atomic="true"].sr-only';
+    const offlineSelector = '[data-testid="dashboard-offline-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+
+    // Wait for initial WS connection so both live regions are mounted and idle
+    await page.waitForFunction(
+      ([kSel, oSel]) => {
+        const k = document.querySelector(kSel);
+        const o = document.querySelector(oSel);
+        return Boolean(k && o && (k.textContent || '').trim() === '' && (o.textContent || '').trim() === '');
+      },
+      [kickedSelector, offlineSelector]
+    );
+    await page.evaluate(
+      ([kSel, oSel]) => {
+        window.__dashboardKickedNode = document.querySelector(kSel);
+        window.__dashboardOfflineNode = document.querySelector(oSel);
+      },
+      [kickedSelector, offlineSelector]
+    );
+
+    // Trigger offline / reconnecting state (1006)
+    await page.evaluate(() => window.__triggerWsClose(1006, 'Network dropped'));
+    const offlineText = await waitForStatusText(page, offlineSelector, 'Code 1006');
+    assert.match(offlineText, /Network dropped/);
+    assert.ok(!/\bReconnect\b/.test(offlineText) && !offlineText.includes('Diagnostics'), 'Offline live region must not announce button labels');
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__dashboardOfflineNode, offlineSelector),
+      true,
+      'Offline LiveStatusRegion must not unmount/remount'
+    );
+    const offlineBanner = page.locator('[role="region"][aria-label="Disconnected"]');
+    await offlineBanner.waitFor({ state: 'visible' });
+    const reconnectBtn = offlineBanner.getByRole('button', { name: 'Reconnect' });
+    await reconnectBtn.focus();
+    assert.equal(
+      await reconnectBtn.evaluate((el) => Boolean(el.closest('[aria-atomic="true"], .sr-only'))),
+      false,
+      'Reconnect button must sit outside aria-atomic and sr-only containers'
+    );
+    await maybeScreenshot(page, 'a11y-room-dashboard-offline.png');
+    await runAxeAudit(page, 'RoomDashboardApp (offline banner)');
+
+    // Reconnect so a fresh socket opens, then trigger kicked state (4004)
+    await reconnectBtn.click();
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(window.__mockWs && window.__mockWs.readyState === 1 && el && (el.textContent || '').trim() === '');
+      },
+      offlineSelector
+    );
+    await page.evaluate(() => window.__triggerWsClose(4004, 'Removed by room host'));
+    const kickedText = await waitForStatusText(page, kickedSelector, 'Code 4004');
+    assert.match(kickedText, /Removed by room host/);
+    assert.ok(!kickedText.includes('Rejoin'), 'Kicked live region must not announce button labels');
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__dashboardKickedNode, kickedSelector),
+      true,
+      'Kicked LiveStatusRegion must not unmount/remount'
+    );
+    const kickedBanner = page.locator('[role="region"][aria-label="Removed by host"]');
+    await kickedBanner.waitFor({ state: 'visible' });
+    const rejoinBtn = kickedBanner.getByRole('button', { name: 'Rejoin' });
+    await rejoinBtn.focus();
+    assert.equal(
+      await rejoinBtn.evaluate((el) => Boolean(el.closest('[aria-atomic="true"], .sr-only'))),
+      false,
+      'Rejoin button must sit outside aria-atomic and sr-only containers'
+    );
+    await maybeScreenshot(page, 'a11y-room-dashboard-kicked.png');
+    await runAxeAudit(page, 'RoomDashboardApp (kicked banner)');
+
+    console.log('  [PASS] RoomDashboardApp (kicked & offline banners)');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testRoomDirectoryCardLiveRegions(browser, baseUrl) {
+  console.log('Testing RoomDirectoryCard persistent alias error & offline LiveStatusRegions (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=room-directory`, { waitUntil: 'domcontentloaded' });
+
+    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
+
+    const aliasErrSelector = '[data-testid="room-directory-alias-error"][role="alert"][aria-live="assertive"][aria-atomic="true"].sr-only';
+    const offlineSelector = '[data-testid="room-directory-offline-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+
+    for (const sel of [aliasErrSelector, offlineSelector]) {
+      await page.waitForSelector(sel, { state: 'attached' });
+      assert.equal(await page.locator(sel).count(), 1);
+      assert.equal(((await page.locator(sel).textContent()) || '').trim(), '');
+    }
+    await page.evaluate(
+      ([aSel, oSel]) => {
+        window.__dirAliasNode = document.querySelector(aSel);
+        window.__dirOfflineNode = document.querySelector(oSel);
+      },
+      [aliasErrSelector, offlineSelector]
+    );
+
+    // Open alias edit and trigger save failure
+    await page.getByRole('button', { name: /Edit alias for Pixel 9 Pro/i }).click();
+    const aliasInput = page.getByRole('textbox', { name: /Pixel 9 Pro/i });
+    await aliasInput.fill('Studio Phone');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const aliasErrText = await waitForStatusText(page, aliasErrSelector, 'Could not');
+    assert.ok(aliasErrText.trim().length > 0);
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__dirAliasNode, aliasErrSelector),
+      true,
+      'Alias error LiveStatusRegion must not unmount/remount'
+    );
+    await runAxeAudit(page, 'RoomDirectoryCard (alias error)');
+
+    // Toggle offline banner and verify Diagnostics button stays outside live region
+    await page.getByRole('button', { name: 'Go Offline' }).click();
+    const offlineText = await waitForStatusText(page, offlineSelector, 'offline');
+    assert.ok(offlineText.trim().length > 0);
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__dirOfflineNode, offlineSelector),
+      true,
+      'Offline LiveStatusRegion must not unmount/remount'
+    );
+    const diagBtn = page.getByRole('button', { name: 'Diagnostics' });
+    await diagBtn.waitFor({ state: 'visible' });
+    await diagBtn.focus();
+    assert.equal(
+      await diagBtn.evaluate((el) => Boolean(el.closest('[aria-atomic="true"], .sr-only'))),
+      false,
+      'Diagnostics button must sit outside aria-atomic and sr-only containers'
+    );
+    await maybeScreenshot(page, 'a11y-room-directory-offline.png');
+    await runAxeAudit(page, 'RoomDirectoryCard (offline banner)');
+
+    console.log('  [PASS] RoomDirectoryCard');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testFirstRunPairingCodeLiveRegions(browser, baseUrl) {
+  console.log('Testing FirstRunPairingStage 6-digit code persistent LiveStatusRegions (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    let codeCallCount = 0;
+    let releaseFirstCode;
+    const firstCodeGate = new Promise((resolve) => {
+      releaseFirstCode = resolve;
+    });
+
+    await page.route('**/api/office/join-ticket', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ticket: 'tkt-code-test', expiresInMs: 300000 }),
+      });
+    });
+
+    await page.route('**/api/office/pairing-code**', async (route) => {
+      codeCallCount += 1;
+      if (codeCallCount === 1) {
+        await firstCodeGate;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Pairing code unavailable' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: '739204',
+          expiresInMs: 300000,
+          expiresAt: Date.now() + 300000,
+          joinUrl: 'http://192.168.1.42:5050/join',
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=first-run`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('tab', { name: /6-Digit Code/i }).click();
+
+    const codeErrorSelector = '[data-testid="first-run-code-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
+    const codeLoadingSelector = '[data-testid="first-run-code-loading"][role="status"][aria-live="polite"][aria-atomic="true"]';
+
+    await page.locator(codeLoadingSelector).waitFor({ state: 'visible' });
+    await page.waitForSelector(codeErrorSelector, { state: 'attached' });
+    assert.equal(await page.locator(codeErrorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(((await page.locator(codeErrorSelector).textContent()) || '').trim(), '');
+
+    await page.evaluate(
+      ([eSel, lSel]) => {
+        window.__codeErrNode = document.querySelector(eSel);
+        window.__codeLoadNode = document.querySelector(lSel);
+      },
+      [codeErrorSelector, codeLoadingSelector]
+    );
+
+    // Fail first fetch -> assertive error activates without remounting; Retry button sits outside alert
+    releaseFirstCode();
+    await page.locator(codeErrorSelector).waitFor({ state: 'visible' });
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__codeErrNode, codeErrorSelector),
+      true,
+      'Code error LiveStatusRegion must not unmount/remount'
+    );
+    assert.equal(
+      await page.evaluate((sel) => document.querySelector(sel) === window.__codeLoadNode, codeLoadingSelector),
+      true,
+      'Code loading LiveStatusRegion must not unmount/remount'
+    );
+    assert.equal(await page.locator(codeLoadingSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await page.locator(codeErrorSelector).getByRole('button').count(), 0, 'Retry button must sit outside code-error alert');
+
+    const retryBtn = page.locator('[data-testid="first-run-code-panel"]').getByRole('button', { name: 'Retry' });
+    await retryBtn.waitFor({ state: 'visible' });
+    await retryBtn.focus();
+    assert.equal(
+      await retryBtn.evaluate((el) => Boolean(el.closest('[aria-atomic="true"], .sr-only'))),
+      false,
+      'Retry button must sit outside aria-atomic and sr-only containers'
+    );
+    await maybeScreenshot(page, 'a11y-first-run-code-error.png');
+    await runAxeAudit(page, 'FirstRunPairingStage (6-digit code error)');
+
+    // Click Retry -> succeeds and both live regions return to sr-only empty while remaining mounted
+    await retryBtn.click();
+    await page.locator('[data-testid="first-run-pairing-code"]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator(codeErrorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await page.locator(codeLoadingSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    await runAxeAudit(page, 'FirstRunPairingStage (6-digit code ready)');
+
+    console.log('  [PASS] FirstRunPairingStage (6-digit code live regions)');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testMediaPreviewSurfaceLiveRegions(browser, baseUrl) {
+  console.log('Testing MediaPreviewSurface persistent loading LiveStatusRegions (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // 1. Code preview mode
+    const codePage = await context.newPage();
+    await codePage.goto(`${baseUrl}/colocated-live-regions.html?flow=media-preview&mode=code`, { waitUntil: 'domcontentloaded' });
+    const overlaySelector = '[data-testid="preview-loading-overlay"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    await codePage.waitForSelector(overlaySelector, { state: 'attached' });
+    assert.equal(await codePage.locator(overlaySelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(((await codePage.locator(overlaySelector).textContent()) || '').trim(), '');
+    await codePage.evaluate((sel) => {
+      window.__codeOverlayNode = document.querySelector(sel);
+    }, overlaySelector);
+
+    await codePage.getByRole('button', { name: 'Start Code Load' }).click();
+    await codePage.locator(overlaySelector).waitFor({ state: 'visible' });
+    assert.equal(
+      await codePage.evaluate((sel) => document.querySelector(sel) === window.__codeOverlayNode, overlaySelector),
+      true,
+      'Code loading LiveStatusRegion must not unmount/remount'
+    );
+    await runAxeAudit(codePage, 'MediaPreviewSurface (code loading)');
+
+    // 2. Image preview mode: loading -> error -> retry -> ready without unmounting LiveStatusRegion
+    const imgPage = await context.newPage();
+    let imgAttempt = 0;
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    await imgPage.route('**/mock-preview-image.png**', async (route) => {
+      imgAttempt += 1;
+      if (imgAttempt === 1) {
+        await route.fulfill({ status: 404, body: 'missing' });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+    });
+
+    await imgPage.goto(`${baseUrl}/colocated-live-regions.html?flow=media-preview&mode=image`, { waitUntil: 'domcontentloaded' });
+    await imgPage.waitForSelector(overlaySelector, { state: 'attached' });
+    await imgPage.evaluate((sel) => {
+      window.__imgOverlayNode = document.querySelector(sel);
+    }, overlaySelector);
+
+    // Wait for error fallback after 404
+    const retryBtn = imgPage.locator('[data-testid="preview-error-fallback"]').getByRole('button', { name: /Retry/i });
+    await retryBtn.waitFor({ state: 'visible' });
+    assert.equal(
+      await imgPage.evaluate((sel) => document.querySelector(sel) === window.__imgOverlayNode, overlaySelector),
+      true,
+      'Media loading LiveStatusRegion must remain mounted in error state'
+    );
+
+    // Click Retry -> loads valid PNG and returns overlay to sr-only empty
+    await retryBtn.click();
+    await imgPage.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && el.classList.contains('sr-only') && (el.textContent || '').trim() === '' && document.querySelector('img')?.complete);
+      },
+      overlaySelector
+    );
+    assert.equal(
+      await imgPage.evaluate((sel) => document.querySelector(sel) === window.__imgOverlayNode, overlaySelector),
+      true,
+      'Media loading LiveStatusRegion must stay the same DOM node across retry'
+    );
+    await runAxeAudit(imgPage, 'MediaPreviewSurface (image ready)');
+
+    console.log('  [PASS] MediaPreviewSurface');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testExtensionPopupLiveMessage(browser, baseUrl) {
+  console.log('Testing extension/popup.html #message accessibility-tree persistence...');
+  const context = await browser.newContext({ viewport: { width: 360, height: 540 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    await page.addInitScript(() => {
+      window.__failNextStop = false;
+      window.chrome = {
+        runtime: {
+          id: 'test-extension-id',
+          lastError: null,
+          getURL: (p) => p,
+          sendNativeMessage: async (_host, msg) => {
+            if (msg.action === 'getStatus') {
+              return { ok: true, running: true };
+            }
+            if (msg.action === 'stopServer' && window.__failNextStop) {
+              return { ok: false, error: 'Native host permission denied.' };
+            }
+            return { ok: true, running: false };
+          },
+        },
+        tabs: {
+          query: async () => [{ url: 'https://example.com' }],
+          create: async () => ({}),
+        },
+        storage: {
+          local: {
+            get: async () => ({}),
+            remove: async () => {},
+          },
+        },
+        action: {
+          setTitle: async () => {},
+        },
+      };
+    });
+
+    await page.route('**/api/info', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ connectedCount: 1, primaryIp: '192.168.1.42', port: 5050 }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/extension-popup/popup.html`, { waitUntil: 'domcontentloaded' });
+
+    const messageEl = page.locator('#message[role="status"][aria-live="polite"][aria-atomic="true"]');
+    await messageEl.waitFor({ state: 'attached' });
+    assert.equal(((await messageEl.textContent()) || '').trim(), '');
+
+    const emptyStyle = await messageEl.evaluate((el) => {
+      const style = window.getComputedStyle(el);
+      return {
+        display: style.display,
+        width: style.width,
+        height: style.height,
+        overflow: style.overflow,
+      };
+    });
+    assert.notEqual(emptyStyle.display, 'none', '#message must not use display: none when empty');
+    assert.equal(emptyStyle.width, '1px');
+    assert.equal(emptyStyle.height, '1px');
+    assert.equal(emptyStyle.overflow, 'hidden');
+
+    // Trigger toggle failure -> #message updates and becomes visually rendered
+    await page.evaluate(() => {
+      window.__failNextStop = true;
+    });
+    await page.locator('#toggle').click();
+    const errText = await waitForStatusText(page, '#message', 'Native host permission denied.');
+    assert.match(errText, /Native host permission denied\./);
+    const activeRect = await messageEl.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    });
+    assert.ok(activeRect.width > 50 && activeRect.height > 10, '#message should be visible when non-empty');
+    await maybeScreenshot(page, 'a11y-extension-popup-message.png');
+    await runAxeAudit(page, 'Extension popup (#message error)');
+
+    console.log('  [PASS] Extension popup #message');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -2228,11 +2884,33 @@ async function main() {
         name: 'airbridge-colocated-live-regions-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/colocated-live-regions.html') {
+            const reqPath = req.url ? req.url.split('?')[0] : '';
+            if (reqPath === '/colocated-live-regions.html') {
               const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
+            }
+            if (reqPath.startsWith('/extension-popup/')) {
+              const rel = reqPath.slice('/extension-popup/'.length);
+              const extensionRoot = path.resolve(frontendRoot, '..', 'extension');
+              const resolved = path.resolve(extensionRoot, rel);
+              if (resolved.startsWith(extensionRoot + path.sep) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+                const ext = path.extname(resolved);
+                const contentType =
+                  ext === '.html'
+                    ? 'text/html'
+                    : ext === '.css'
+                      ? 'text/css'
+                      : ext === '.js'
+                        ? 'application/javascript'
+                        : ext === '.png'
+                          ? 'image/png'
+                          : 'application/octet-stream';
+                res.setHeader('Content-Type', contentType);
+                res.end(fs.readFileSync(resolved));
+                return;
+              }
             }
             next();
           });
@@ -2278,12 +2956,17 @@ async function main() {
     await testIncomingTransferModalError(browser, baseUrl);
     await testDecryptionProgressBar(browser, baseUrl);
     await testLazyBoundary(browser, baseUrl);
+    await testRoomDashboardBanners(browser, baseUrl);
+    await testRoomDirectoryCardLiveRegions(browser, baseUrl);
+    await testFirstRunPairingCodeLiveRegions(browser, baseUrl);
+    await testMediaPreviewSurfaceLiveRegions(browser, baseUrl);
+    await testExtensionPopupLiveMessage(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
   }
 
-  console.log('\nAll 16 colocated live region and error binding flows passed.');
+  console.log('\nAll 21 colocated live region and error binding flows passed.');
 }
 
 main().catch((err) => {

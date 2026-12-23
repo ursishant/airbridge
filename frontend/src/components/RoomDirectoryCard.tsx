@@ -18,6 +18,7 @@ import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { PeerRenamePopover } from './PeerRenamePopover';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
 
 export interface RoomDirectoryCardProps {
@@ -524,7 +525,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </form>
             {aliasError && (
               <p
-                role="alert"
                 className="text-[11px] font-medium"
                 style={{ color: 'var(--status-danger-text)' }}
               >
@@ -588,10 +588,29 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         </div>
       </div>
 
+      <LiveStatusRegion
+        politeness="assertive"
+        visuallyHidden
+        active={Boolean(aliasError)}
+        data-testid="room-directory-alias-error"
+      >
+        {aliasError}
+      </LiveStatusRegion>
+
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        active={!isConnected}
+        data-testid="room-directory-offline-status"
+      >
+        {!isConnected
+          ? `${t('roomDirectory.offlineBannerTitle')}. ${t('roomDirectory.offlineBannerDesc')}`
+          : null}
+      </LiveStatusRegion>
+
       {/* Inline Offline Status Banner */}
       {!isConnected && (
         <div
-          role="status"
           className="mb-4 px-3.5 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
           style={{
             background: 'var(--surface-alt)',

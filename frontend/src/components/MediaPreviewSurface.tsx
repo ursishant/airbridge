@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 import { AsyncStateNotice } from './AsyncStateNotice';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
@@ -98,18 +99,20 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
         aria-label={t('filePreview.regionAriaLabel', { name: fileName })}
         className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
       >
-        {codeLoading ? (
-          <div
-            role="status"
-            aria-live="polite"
-            aria-busy="true"
-            data-testid="preview-loading-overlay"
-            className="h-full flex items-center justify-center gap-2 text-slate-300"
-          >
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>{t('filePreview.loadingMedia')}</span>
-          </div>
-        ) : codeError ? (
+        <LiveStatusRegion
+          politeness="polite"
+          active={codeLoading}
+          data-testid="preview-loading-overlay"
+          className="h-full flex items-center justify-center gap-2 text-slate-300"
+        >
+          {codeLoading && (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              <span>{t('filePreview.loadingMedia')}</span>
+            </>
+          )}
+        </LiveStatusRegion>
+        {!codeLoading && (codeError ? (
           <div className="h-full flex items-center justify-center">
             <AsyncStateNotice
               variant="error"
@@ -125,26 +128,8 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           </div>
         ) : (
           <pre className="whitespace-pre-wrap break-words">{codeContent}</pre>
-        )}
+        ))}
       </ScrollableRegion>
-    );
-  }
-
-  if (mediaStatus === 'error') {
-    return (
-      <div className="w-full h-full min-h-[280px] p-6 flex items-center justify-center">
-        <AsyncStateNotice
-          variant="error"
-          tone="dark"
-          title={t('filePreview.loadError')}
-          description={t('filePreview.mediaUnavailableHint')}
-          detail={mediaError}
-          onRetry={handleRetryMedia}
-          secondaryAction={downloadAction}
-          className="w-full max-w-md"
-          testId="preview-error-fallback"
-        />
-      </div>
     );
   }
 
@@ -152,18 +137,36 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
 
   return (
     <div className="relative w-full h-full flex items-center justify-center">
-      {showLoadingOverlay && (
-        <div
-          role="status"
-          aria-live="polite"
-          aria-busy="true"
-          data-testid="preview-loading-overlay"
-          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0B0E14]/80 backdrop-blur-sm text-slate-200"
-        >
-          <Loader2 className="w-6 h-6 animate-spin text-[#60A5FA]" />
-          <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
+      <LiveStatusRegion
+        politeness="polite"
+        active={showLoadingOverlay}
+        data-testid="preview-loading-overlay"
+        className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0B0E14]/80 backdrop-blur-sm text-slate-200"
+      >
+        {showLoadingOverlay && (
+          <>
+            <Loader2 className="w-6 h-6 animate-spin text-[#60A5FA]" aria-hidden="true" />
+            <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
+          </>
+        )}
+      </LiveStatusRegion>
+
+      {mediaStatus === 'error' ? (
+        <div className="w-full h-full min-h-[280px] p-6 flex items-center justify-center">
+          <AsyncStateNotice
+            variant="error"
+            tone="dark"
+            title={t('filePreview.loadError')}
+            description={t('filePreview.mediaUnavailableHint')}
+            detail={mediaError}
+            onRetry={handleRetryMedia}
+            secondaryAction={downloadAction}
+            className="w-full max-w-md"
+            testId="preview-error-fallback"
+          />
         </div>
-      )}
+      ) : (
+        <>
 
       {kind === 'image' && (
         <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
@@ -270,6 +273,8 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           }}
           className="w-full h-[76vh] bg-white border-0"
         />
+      )}
+        </>
       )}
     </div>
   );
