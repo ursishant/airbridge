@@ -95,6 +95,9 @@ function resolveAutostartTarget(options = {}) {
     );
     const logDir = path.join(homeDir, 'Library', 'Logs', 'AirBridge');
     const logPath = path.join(logDir, 'airbridge.log');
+    const macAppExecutablePath =
+      options.macAppExecutablePath ||
+      path.join(projectRoot, 'AirBridge.app', 'Contents', 'MacOS', 'AirBridge');
     return {
       platform,
       method: 'launchd',
@@ -104,6 +107,7 @@ function resolveAutostartTarget(options = {}) {
       logPath,
       nodePath,
       serverPath,
+      macAppExecutablePath,
       projectRoot,
     };
   }
@@ -159,6 +163,35 @@ function resolveAutostartTarget(options = {}) {
 }
 
 function buildMacLaunchAgentPlist(target) {
+  const macAppPath =
+    target.macAppExecutablePath ||
+    (target.projectRoot
+      ? path.join(
+          target.projectRoot,
+          'AirBridge.app',
+          'Contents',
+          'MacOS',
+          'AirBridge',
+        )
+      : null);
+  const useMacApp =
+    typeof target.useMacApp === 'boolean'
+      ? target.useMacApp
+      : Boolean(macAppPath && fs.existsSync(macAppPath));
+  const programArguments =
+    useMacApp && macAppPath
+      ? [macAppPath, '--hidden']
+      : [target.nodePath, target.serverPath];
+  const keepAliveLines = useMacApp
+    ? [
+        '  <key>KeepAlive</key>',
+        '  <dict>',
+        '    <key>SuccessfulExit</key>',
+        '    <false/>',
+        '  </dict>',
+      ]
+    : ['  <key>KeepAlive</key>', '  <true/>'];
+
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -168,8 +201,7 @@ function buildMacLaunchAgentPlist(target) {
     `  <string>${escapeXml(MAC_LAUNCH_AGENT_LABEL)}</string>`,
     '  <key>ProgramArguments</key>',
     '  <array>',
-    `    <string>${escapeXml(target.nodePath)}</string>`,
-    `    <string>${escapeXml(target.serverPath)}</string>`,
+    ...programArguments.map((arg) => `    <string>${escapeXml(arg)}</string>`),
     '  </array>',
     '  <key>WorkingDirectory</key>',
     `  <string>${escapeXml(target.projectRoot)}</string>`,
@@ -182,8 +214,7 @@ function buildMacLaunchAgentPlist(target) {
     '  </dict>',
     '  <key>RunAtLoad</key>',
     '  <true/>',
-    '  <key>KeepAlive</key>',
-    '  <true/>',
+    ...keepAliveLines,
     '  <key>StandardOutPath</key>',
     `  <string>${escapeXml(target.logPath)}</string>`,
     '  <key>StandardErrorPath</key>',

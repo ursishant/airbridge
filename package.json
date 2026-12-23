@@ -17,6 +17,7 @@
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
     "build:extension": "npm --prefix frontend run build:extension",
+    "build:macos-app": "bash scripts/build-macos-app.sh",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:server": "npm --prefix server run check",
     "check:extension": "node scripts/check-syntax.mjs bin extension native-host scripts",

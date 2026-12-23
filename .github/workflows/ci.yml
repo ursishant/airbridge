@@ -157,8 +157,10 @@ jobs:
       - name: Lint shell scripts
         run: |
           for script in \
+            AirBridge.app/Contents/MacOS/AirBridge \
             extension/install-host-macos.command \
             install-service.sh \
+            scripts/build-macos-app.sh \
             start.sh \
             uninstall-service.sh; do
             bash -n "$script"
@@ -166,8 +168,10 @@ jobs:
           sh -n .githooks/pre-commit
           shellcheck \
             .githooks/pre-commit \
+            AirBridge.app/Contents/MacOS/AirBridge \
             extension/install-host-macos.command \
             install-service.sh \
+            scripts/build-macos-app.sh \
             start.sh \
             uninstall-service.sh
 
@@ -246,3 +250,30 @@ jobs:
         env:
           AUDIT_SCRIPT: test:${{ matrix.audit }}
         run: npm run "$AUDIT_SCRIPT"
+
+  macos-helper:
+    name: macOS Menu Bar Helper Build & Tests
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build native Swift menu bar helper and run Swift tests
+        run: bash scripts/build-macos-app.sh --test
+
+      - name: Verify compiled binary and zero third-party frameworks
+        run: |
+          set -euo pipefail
+          BIN="AirBridge.app/Contents/MacOS/AirBridge"
+          file "$BIN" | grep -q "Mach-O"
+          "$BIN" --version | grep -q "AirBridge"
+          "$BIN" --help | grep -q -- "--hidden"
+          LINKED="$(otool -L "$BIN" | tail -n +2 | awk '{print $1}')"
+          echo "$LINKED"
+          if echo "$LINKED" | grep -vqE '^(/System/Library/|/usr/lib/)'; then
+            echo "::error::Unexpected non-system framework linked into AirBridge binary"
+            exit 1
+          fi

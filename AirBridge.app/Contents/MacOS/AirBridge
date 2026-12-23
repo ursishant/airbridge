@@ -1,7 +1,65 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Resolve project location dynamically
 APP_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/../../.." >/dev/null 2>&1 && pwd )"
+SWIFT_DIR="${APP_DIR}/macos/AirBridgeMenuBar"
+
+# When running from an unbuilt source checkout on macOS, compile and exec the
+# native Swift AppKit menu bar helper automatically (cached by source hash).
+# Running `npm run build:macos-app` compiles the native Mach-O binary directly
+# in place of this bootstrapper at AirBridge.app/Contents/MacOS/AirBridge.
+if [ "$(uname -s)" = "Darwin" ] && [ -d "$SWIFT_DIR" ] && command -v swiftc >/dev/null 2>&1; then
+    CACHE_DIR="${HOME}/Library/Caches/AirBridge"
+    mkdir -p "$CACHE_DIR"
+    chmod 700 "$CACHE_DIR" 2>/dev/null || true
+
+    SRC_HASH="$(cat \
+        "${SWIFT_DIR}/Models.swift" \
+        "${SWIFT_DIR}/HostRuntimeClient.swift" \
+        "${SWIFT_DIR}/ServerSupervisor.swift" \
+        "${SWIFT_DIR}/StatusIcon.swift" \
+        "${SWIFT_DIR}/StatusBarDropView.swift" \
+        "${SWIFT_DIR}/AppDelegate.swift" \
+        "${SWIFT_DIR}/main.swift" | shasum -a 256 | awk '{print $1}')"
+    CACHED_BIN="${CACHE_DIR}/AirBridgeMenuBar-${SRC_HASH:0:16}"
+
+    if [ ! -x "$CACHED_BIN" ]; then
+        HOST_ARCH="$(uname -m)"
+        TARGET_TRIPLE="x86_64-apple-macos11.0"
+        if [ "$HOST_ARCH" = "arm64" ]; then
+            TARGET_TRIPLE="arm64-apple-macos11.0"
+        fi
+        TMP_BIN="${CACHED_BIN}.tmp.$$"
+        if swiftc -O -target "$TARGET_TRIPLE" \
+            -framework AppKit -framework Foundation \
+            "${SWIFT_DIR}/Models.swift" \
+            "${SWIFT_DIR}/HostRuntimeClient.swift" \
+            "${SWIFT_DIR}/ServerSupervisor.swift" \
+            "${SWIFT_DIR}/StatusIcon.swift" \
+            "${SWIFT_DIR}/StatusBarDropView.swift" \
+            "${SWIFT_DIR}/AppDelegate.swift" \
+            "${SWIFT_DIR}/main.swift" \
+            -o "$TMP_BIN" 2>/dev/null; then
+            chmod 755 "$TMP_BIN"
+            mv "$TMP_BIN" "$CACHED_BIN"
+        else
+            rm -f "$TMP_BIN"
+        fi
+    fi
+
+    if [ -x "$CACHED_BIN" ]; then
+        AIRBRIDGE_PROJECT_ROOT="$APP_DIR" exec "$CACHED_BIN" "$@"
+    fi
+fi
+
+# Fallback launcher when Swift compiler is unavailable on the host Mac
+HIDDEN=0
+for arg in "$@"; do
+    if [ "$arg" = "--hidden" ]; then
+        HIDDEN=1
+    fi
+done
 
 if [ -f "$APP_DIR/server/index.js" ]; then
     cd "$APP_DIR"
@@ -10,9 +68,21 @@ elif [ -f "./server/index.js" ]; then
 fi
 
 # Ensure node is in PATH for GUI launch
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:$PATH"
+NVM_NODE_DIR=""
+if [ -d "$HOME/.nvm/versions/node" ]; then
+    LATEST_NVM=""
+    for nvm_ver in "$HOME/.nvm/versions/node"/*; do
+        if [ -d "$nvm_ver/bin" ]; then
+            LATEST_NVM="$nvm_ver/bin"
+        fi
+    done
+    if [ -n "$LATEST_NVM" ]; then
+        NVM_NODE_DIR="${LATEST_NVM}:"
+    fi
+fi
+export PATH="/opt/homebrew/bin:/usr/local/bin:${NVM_NODE_DIR}${PATH}"
 
-NODE_BIN=$(command -v node || echo "/opt/homebrew/bin/node")
+NODE_BIN="$(command -v node || echo "/opt/homebrew/bin/node")"
 
 if [ ! -x "$NODE_BIN" ]; then
     osascript -e 'display alert "Node.js Not Found" message "Please install Node.js from https://nodejs.org to run AirBridge."'
@@ -22,7 +92,7 @@ fi
 # Resolve persisted HTTP port (or respect explicit PORT env override)
 TARGET_PORT="${PORT:-}"
 if [ -z "$TARGET_PORT" ]; then
-    TARGET_PORT=$("$NODE_BIN" -e '
+    TARGET_PORT="$("$NODE_BIN" -e '
         const fs = require("fs");
         const path = require("path");
         const { getAppDataDir } = require("./server/lib/stateStore");
@@ -34,18 +104,17 @@ if [ -z "$TARGET_PORT" ]; then
             persisted = raw && raw.networkSettings;
         } catch {}
         console.log(resolveStartupNetworkConfig(process.env, persisted).httpPort);
-    ' 2>/dev/null || echo "5050")
+    ' 2>/dev/null || echo "5050")"
 fi
-TARGET_PORT=${TARGET_PORT:-5050}
+TARGET_PORT="${TARGET_PORT:-5050}"
 
 # Check if server is already running
 if ! curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
-    # Start server in background
     LOG_DIR="$HOME/Library/Logs/AirBridge"
     mkdir -p "$LOG_DIR"
     chmod 700 "$LOG_DIR"
     AUTO_OPEN=false "$NODE_BIN" server/index.js > "$LOG_DIR/airbridge.log" 2>&1 &
-    
+
     # Wait up to 5s for server to start
     for _ in {1..20}; do
         if curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
@@ -53,6 +122,10 @@ if ! curl -s "http://localhost:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
         fi
         sleep 0.25
     done
+fi
+
+if [ "$HIDDEN" -eq 1 ]; then
+    exit 0
 fi
 
 URL="http://localhost:${TARGET_PORT}"
@@ -65,6 +138,5 @@ elif [ -d "/Applications/Brave Browser.app" ]; then
 elif [ -d "/Applications/Microsoft Edge.app" ]; then
     open -na "/Applications/Microsoft Edge.app" --args --app="$URL" --window-size=1150,820
 else
-    # Default browser
     open "$URL"
 fi

@@ -46,6 +46,11 @@ describe('cross-platform autostart module', () => {
 
     const plist = fs.readFileSync(enabled.path, 'utf8');
     assert.match(plist, /com\.airbridge\.server/);
+    assert.match(plist, /<string>\/opt\/homebrew\/bin\/node<\/string>/);
+    assert.match(
+      plist,
+      /<string>\/Users\/dev\/airbridge\/server\/index\.js<\/string>/,
+    );
     assert.match(plist, /<key>AUTO_OPEN<\/key>/);
     assert.doesNotMatch(plist, /<key>PORT<\/key>/);
     assert.doesNotMatch(plist, /5050/);
@@ -62,6 +67,48 @@ describe('cross-platform autostart module', () => {
     assert.equal(disabled.removed, true);
     assert.equal(fs.existsSync(enabled.path), false);
     assert.ok(calls.some((c) => c[0] === 'launchctl' && c[1] === 'load'));
+  });
+
+  it('launches AirBridge.app with --hidden in macOS LaunchAgent when AirBridge.app is present', async () => {
+    const homeDir = path.join(TMP_ROOT, 'macos-app-home');
+    const projectRoot = path.join(TMP_ROOT, 'macos-app-project');
+    const appExecutable = path.join(
+      projectRoot,
+      'AirBridge.app',
+      'Contents',
+      'MacOS',
+      'AirBridge',
+    );
+    fs.mkdirSync(path.dirname(appExecutable), { recursive: true });
+    fs.writeFileSync(appExecutable, '#!/usr/bin/env bash\n', { mode: 0o755 });
+
+    const execFileImpl = (_cmd, _args, _opts, cb) => {
+      cb(null, '', '');
+    };
+
+    const enabled = await enableAutostart({
+      platform: 'darwin',
+      homeDir,
+      projectRoot,
+      nodePath: '/opt/homebrew/bin/node',
+      execFileImpl,
+    });
+
+    const plist = fs.readFileSync(enabled.path, 'utf8');
+    assert.match(plist, /AirBridge\.app\/Contents\/MacOS\/AirBridge/);
+    assert.match(plist, /<string>--hidden<\/string>/);
+    assert.match(plist, /<key>SuccessfulExit<\/key>/);
+    assert.doesNotMatch(plist, /<string>\/opt\/homebrew\/bin\/node<\/string>/);
+    assert.doesNotMatch(plist, /<key>PORT<\/key>/);
+
+    const disabled = await disableAutostart({
+      platform: 'darwin',
+      homeDir,
+      projectRoot,
+      execFileImpl,
+    });
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.removed, true);
   });
 
   it('installs, reports, and removes Windows Startup VBS without hardcoding PORT=5050', async () => {
