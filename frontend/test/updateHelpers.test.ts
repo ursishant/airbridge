@@ -31,6 +31,13 @@ describe('updateHelpers', () => {
     assert.equal(stripHtmlTagsLinear('<b>bold</b><script>bad</script>'), 'boldbad');
   });
 
+  it('decodes basic HTML entities in a single pass without double-unescaping', () => {
+    const lines = sanitizeReleaseNotesToLines(
+      '- Literal &amp;lt;script&amp;gt; &amp;amp; &quot;quoted&quot; &#39;single&#39;&nbsp;text &lt;ok&gt;'
+    );
+    assert.deepEqual(lines, ['Literal &lt;script&gt; &amp; "quoted" \'single\' text <ok>']);
+  });
+
   it('validates release URLs strictly to HTTPS github.com', () => {
     assert.equal(
       isSafeReleaseUrl('https://github.com/ursishant/airbridge/releases/tag/v1.2.0'),

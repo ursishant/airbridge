@@ -62,17 +62,24 @@ export function stripHtmlTagsLinear(input: string): string {
   return out;
 }
 
+const BASIC_HTML_ENTITIES = new Map<string, string>([
+  ['&amp;', '&'],
+  ['&lt;', '<'],
+  ['&gt;', '>'],
+  ['&quot;', '"'],
+  ['&#39;', "'"],
+  ['&nbsp;', ' '],
+]);
+
 /**
- * Decode a safe subset of common HTML entities into plain text.
+ * Decode a safe subset of common HTML entities into plain text in a single pass
+ * so entities like `&amp;lt;` are never double-unescaped.
  */
 function decodeBasicEntities(input: string): string {
-  return input
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&nbsp;', ' ');
+  return input.replace(
+    /&(?:amp|lt|gt|quot|#39|nbsp);/g,
+    (entity) => BASIC_HTML_ENTITIES.get(entity) ?? entity
+  );
 }
 
 /**
