@@ -3,7 +3,7 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const {
   getNormalizedRemoteAddress,
-  isAuthorizedExtensionRequest,
+  isAllowedExtensionRequest,
   isAllowedBrowserOrigin,
   isHostRequest,
 } = require('./networkOrigin');
@@ -85,7 +85,7 @@ function enforceSameSiteFetch(req, res, next) {
       ? req.headers['sec-fetch-site'].trim().toLowerCase()
       : '';
   if (secFetchSite === 'cross-site') {
-    if (!isAuthorizedExtensionRequest(req)) {
+    if (!isAllowedExtensionRequest(req)) {
       recordSecurityEvent('sec_fetch_blocked', {
         ip: getNormalizedRemoteAddress(req),
         detail: `Blocked cross-site ${req.method || 'GET'} ${String(req.originalUrl || req.url || '').slice(0, 100)}`,

@@ -157,7 +157,14 @@ const VALID_MOZ_EXTENSION_ORIGIN_RE =
 
 function normalizeExtensionOrigin(raw) {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().replace(/\/+$/, '');
+  let trimmed = raw.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  if (end < trimmed.length) {
+    trimmed = trimmed.slice(0, end);
+  }
   if (!trimmed) return null;
   if (VALID_CHROME_EXTENSION_ORIGIN_RE.test(trimmed)) {
     return trimmed;
@@ -168,7 +175,7 @@ function normalizeExtensionOrigin(raw) {
   return null;
 }
 
-function getAuthorizedExtensionOrigins(env = process.env) {
+function getAllowedExtensionOrigins(env = process.env) {
   const origins = new Set([AIRBRIDGE_EXTENSION_ORIGIN]);
   const rawSources = [
     env?.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN,
@@ -186,15 +193,15 @@ function getAuthorizedExtensionOrigins(env = process.env) {
   return origins;
 }
 
-function isAuthorizedExtensionOrigin(origin, env = process.env) {
+function isAllowedExtensionOrigin(origin, env = process.env) {
   const normalized = normalizeExtensionOrigin(origin);
   if (!normalized) return false;
-  return getAuthorizedExtensionOrigins(env).has(normalized);
+  return getAllowedExtensionOrigins(env).has(normalized);
 }
 
-function isAuthorizedExtensionRequest(req, env = process.env) {
+function isAllowedExtensionRequest(req, env = process.env) {
   const origin = req && req.headers ? req.headers.origin : null;
-  if (!isAuthorizedExtensionOrigin(origin, env)) return false;
+  if (!isAllowedExtensionOrigin(origin, env)) return false;
   const remoteIp = getNormalizedRemoteAddress(req);
   return isLoopbackAddress(remoteIp) || isPrivateLanAddress(remoteIp);
 }
@@ -237,7 +244,7 @@ function isAllowedBrowserOrigin(req, ports = null) {
     origin.startsWith('chrome-extension://') ||
     origin.startsWith('moz-extension://')
   ) {
-    return isAuthorizedExtensionRequest(req);
+    return isAllowedExtensionRequest(req);
   }
 
   try {
@@ -286,9 +293,9 @@ module.exports = {
   isHostRequest,
   getHostAddresses,
   AIRBRIDGE_EXTENSION_ORIGIN,
-  getAuthorizedExtensionOrigins,
-  isAuthorizedExtensionOrigin,
-  isAuthorizedExtensionRequest,
+  getAllowedExtensionOrigins,
+  isAllowedExtensionOrigin,
+  isAllowedExtensionRequest,
   setAllowedOriginPorts,
   getAllowedOriginPorts,
   isAllowedBrowserOrigin,
