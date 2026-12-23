@@ -1925,7 +1925,6 @@ const RoomDashboardContent: React.FC = () => {
           }
         >
           <OnTheGoModal
-            key={onTheGoTab}
             isOpen={isOnTheGoOpen}
             onClose={() => setIsOnTheGoOpen(false)}
             deferredPrompt={deferredPrompt}

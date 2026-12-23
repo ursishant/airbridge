@@ -1,4 +1,4 @@
-import React, { useState, useId, useCallback } from 'react';
+import React, { useState, useId, useCallback, useEffect } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   X,
@@ -14,12 +14,75 @@ import {
 import { AccessibleModal } from './AccessibleModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { useTabList } from '../hooks/useTabList';
-import { useTranslation } from '../i18n';
+import { useTranslation, type TranslationKey } from '../i18n';
+import {
+  DESKTOP_OS_OPTIONS,
+  MOBILE_OS_OPTIONS,
+  countCompletedSteps,
+  getDesktopStepKeys,
+  getHotspotStepKeys,
+  getMobilePwaStepKeys,
+  getUsbStepKeys,
+  isStandaloneDisplayMode,
+  loadOnTheGoState,
+  resetStepKeys,
+  saveOnTheGoState,
+  type DesktopOs,
+  type MobileOs,
+  type OnTheGoPersistedState,
+} from '../utils/onTheGoState';
 
 export type OnTheGoTab = 'install' | 'hotspot' | 'usb';
 const ON_THE_GO_TABS: readonly OnTheGoTab[] = ['install', 'hotspot', 'usb'];
 const RELEASES_LATEST_URL = 'https://github.com/ursishant/airbridge/releases/latest';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+const DESKTOP_LABELS: Record<DesktopOs, string> = {
+  macos: 'macOS',
+  windows: 'Windows',
+  linux: 'Linux',
+};
+
+const DESKTOP_DEVICE_LABELS: Record<DesktopOs, string> = {
+  macos: 'Mac',
+  windows: 'Windows PC',
+  linux: 'Linux PC',
+};
+
+const MOBILE_LABELS: Record<MobileOs, string> = {
+  android: 'Android',
+  ios: 'iOS',
+};
+
+const DESKTOP_HEADING_KEYS: Record<DesktopOs, TranslationKey> = {
+  macos: 'onTheGo.desktopHeadingMacos',
+  windows: 'onTheGo.desktopHeadingWindows',
+  linux: 'onTheGo.desktopHeadingLinux',
+};
+
+const DESKTOP_STEP1_KEYS: Record<DesktopOs, TranslationKey> = {
+  macos: 'onTheGo.desktopMacosStep1',
+  windows: 'onTheGo.desktopWindowsStep1',
+  linux: 'onTheGo.desktopLinuxStep1',
+};
+
+const DESKTOP_STEP2_KEYS: Record<DesktopOs, TranslationKey> = {
+  macos: 'onTheGo.desktopMacosStep2',
+  windows: 'onTheGo.desktopWindowsStep2',
+  linux: 'onTheGo.desktopLinuxStep2',
+};
+
+const USB_ANDROID_STEP3_KEYS: Record<DesktopOs, TranslationKey> = {
+  macos: 'onTheGo.usbAndroidStep3Macos',
+  windows: 'onTheGo.usbAndroidStep3Windows',
+  linux: 'onTheGo.usbAndroidStep3Linux',
+};
+
+const USB_IOS_STEP3_KEYS: Record<DesktopOs, TranslationKey> = {
+  macos: 'onTheGo.usbIosStep3Macos',
+  windows: 'onTheGo.usbIosStep3Windows',
+  linux: 'onTheGo.usbIosStep3Linux',
+};
 
 interface OnTheGoModalProps {
   isOpen: boolean;
@@ -96,6 +159,83 @@ const CheckableStep: React.FC<CheckableStepProps> = ({
   </button>
 );
 
+interface PlatformSelectorProps<T extends string> {
+  options: readonly T[];
+  labels: Record<T, string>;
+  value: T;
+  onChange: (next: T) => void;
+  ariaLabel: string;
+}
+
+function PlatformSelector<T extends string>({
+  options,
+  labels,
+  value,
+  onChange,
+  ariaLabel,
+}: PlatformSelectorProps<T>) {
+  return (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className="inline-flex items-center p-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.1]"
+    >
+      {options.map((option) => {
+        const active = value === option;
+        return (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(option)}
+            className={`min-h-[26px] px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+              active
+                ? 'bg-white dark:bg-[#272B36] text-[#0F1115] dark:text-[#F3F4F6] shadow-sm'
+                : 'text-[#374151] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white'
+            }`}
+          >
+            {labels[option]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+interface CardProgressRowProps {
+  completed: number;
+  total: number;
+  progressLabel: string;
+  resetLabel: string;
+  resetAriaLabel: string;
+  onReset: () => void;
+}
+
+const CardProgressRow: React.FC<CardProgressRowProps> = ({
+  completed,
+  total,
+  progressLabel,
+  resetLabel,
+  resetAriaLabel,
+  onReset,
+}) => {
+  if (completed <= 0 || total <= 0) return null;
+  return (
+    <div className="inline-flex items-center gap-1 text-[11px] text-ab-textSecondary">
+      <span>{progressLabel}</span>
+      <span aria-hidden="true">·</span>
+      <button
+        type="button"
+        onClick={onReset}
+        aria-label={resetAriaLabel}
+        className="inline-flex items-center min-h-[24px] px-1 rounded underline underline-offset-2 text-ab-textSecondary hover:text-[#0F1115] dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+      >
+        {resetLabel}
+      </button>
+    </div>
+  );
+};
+
 const TAB_ICON_META: Record<
   OnTheGoTab,
   {
@@ -127,18 +267,14 @@ const TAB_ICON_META: Record<
 
 const panelVariants = {
   initial: ({ dir, reduced }: { dir: number; reduced: boolean }) =>
-    reduced
-      ? { opacity: 0 }
-      : { opacity: 0, x: dir * 18, scale: 0.99 },
+    reduced ? { opacity: 0 } : { opacity: 0, x: dir * 18, scale: 0.99 },
   animate: {
     opacity: 1,
     x: 0,
     scale: 1,
   },
   exit: ({ dir, reduced }: { dir: number; reduced: boolean }) =>
-    reduced
-      ? { opacity: 0 }
-      : { opacity: 0, x: dir * -14, scale: 0.99 },
+    reduced ? { opacity: 0 } : { opacity: 0, x: dir * -14, scale: 0.99 },
 };
 
 export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
@@ -156,8 +292,52 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     tab: initialTab,
     dir: 1,
   });
-  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
+  const [prevSync, setPrevSync] = useState<{ isOpen: boolean; initialTab: OnTheGoTab }>({
+    isOpen,
+    initialTab,
+  });
 
+  if (prevSync.isOpen !== isOpen || (isOpen && prevSync.initialTab !== initialTab)) {
+    setPrevSync({ isOpen, initialTab });
+    if (isOpen) {
+      setTabState((prev) => {
+        if (prev.tab === initialTab) return prev;
+        const prevIdx = ON_THE_GO_TABS.indexOf(prev.tab);
+        const nextIdx = ON_THE_GO_TABS.indexOf(initialTab);
+        return {
+          tab: initialTab,
+          dir: nextIdx >= prevIdx ? 1 : -1,
+        };
+      });
+    }
+  }
+
+  const [persistedState, setPersistedState] = useState<OnTheGoPersistedState>(() =>
+    loadOnTheGoState()
+  );
+  const [isAppInstalled, setIsAppInstalled] = useState<boolean>(() => isStandaloneDisplayMode());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleAppInstalled = () => {
+      setIsAppInstalled(true);
+    };
+    window.addEventListener('appinstalled', handleAppInstalled);
+    return () => window.removeEventListener('appinstalled', handleAppInstalled);
+  }, []);
+
+  const updatePersistedState = useCallback(
+    (updater: (prev: OnTheGoPersistedState) => OnTheGoPersistedState) => {
+      setPersistedState((prev) => {
+        const next = updater(prev);
+        saveOnTheGoState(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const { desktopOs, mobileOs, checkedSteps } = persistedState;
   const activeSubTab = tabState.tab;
   const direction = tabState.dir;
 
@@ -173,12 +353,46 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     });
   }, []);
 
-  const toggleStep = useCallback((key: string) => {
-    setCheckedSteps((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
-  }, []);
+  const setDesktopOs = useCallback(
+    (nextOs: DesktopOs) => {
+      updatePersistedState((prev) =>
+        prev.desktopOs === nextOs ? prev : { ...prev, desktopOs: nextOs }
+      );
+    },
+    [updatePersistedState]
+  );
+
+  const setMobileOs = useCallback(
+    (nextOs: MobileOs) => {
+      updatePersistedState((prev) =>
+        prev.mobileOs === nextOs ? prev : { ...prev, mobileOs: nextOs }
+      );
+    },
+    [updatePersistedState]
+  );
+
+  const toggleStep = useCallback(
+    (key: string) => {
+      updatePersistedState((prev) => ({
+        ...prev,
+        checkedSteps: {
+          ...prev.checkedSteps,
+          [key]: !prev.checkedSteps[key],
+        },
+      }));
+    },
+    [updatePersistedState]
+  );
+
+  const resetSection = useCallback(
+    (stepKeys: readonly string[]) => {
+      updatePersistedState((prev) => ({
+        ...prev,
+        checkedSteps: resetStepKeys(prev.checkedSteps, stepKeys),
+      }));
+    },
+    [updatePersistedState]
+  );
 
   const {
     getTabListProps: getSubTabListProps,
@@ -188,13 +402,29 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     tabs: ON_THE_GO_TABS,
     activeTab: activeSubTab,
     onChange: handleTabChange,
-    label: 'On The Go connection modes',
+    label: t('onTheGo.connectionModesAria'),
     panelMode: 'per-tab',
   });
 
   const headerMeta = TAB_ICON_META[activeSubTab];
   const cardHover = shouldReduceMotion ? undefined : { y: -2 };
   const cardTransition = { duration: 0.22, ease: EASE_OUT_EXPO };
+
+  const mobilePwaKeys = getMobilePwaStepKeys(mobileOs);
+  const mobilePwaDone = countCompletedSteps(checkedSteps, mobilePwaKeys);
+
+  const desktopStepKeys = getDesktopStepKeys(desktopOs);
+  const desktopDone = countCompletedSteps(checkedSteps, desktopStepKeys);
+  const isDesktopComplete = desktopDone === desktopStepKeys.length;
+
+  const hotspotStepKeys = getHotspotStepKeys(mobileOs, desktopOs);
+  const hotspotDone = countCompletedSteps(checkedSteps, hotspotStepKeys);
+
+  const usbStepKeys = getUsbStepKeys(mobileOs, desktopOs);
+  const usbDone = countCompletedSteps(checkedSteps, usbStepKeys);
+
+  const desktopDeviceLabel = DESKTOP_DEVICE_LABELS[desktopOs];
+  const mobileDeviceLabel = MOBILE_LABELS[mobileOs];
 
   return (
     <AccessibleModal
@@ -315,8 +545,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 {tabId === 'install'
                   ? t('onTheGo.installTab')
                   : tabId === 'hotspot'
-                    ? 'Hotspot Mode'
-                    : 'USB Cable'}
+                    ? t('onTheGo.hotspotTab')
+                    : t('onTheGo.usbTab')}
               </span>
             </button>
           );
@@ -338,7 +568,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
               className="space-y-4"
             >
-              {/* Android Card */}
+              {/* Mobile Web App (PWA) Card */}
               <m.div
                 initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -346,81 +576,110 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 transition={{ ...cardTransition, delay: shouldReduceMotion ? 0 : 0.02 }}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#10B981]/30 dark:hover:border-[#10B981]/35 transition-colors space-y-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-[#10B981]/15 text-ab-statusSuccess">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-[#10B981]/15 text-ab-statusSuccess shrink-0">
                       <Smartphone className="w-5 h-5" aria-hidden="true" />
                     </div>
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                        Android App (PWA)
-                      </h4>
-                      <p className="text-xs text-ab-textSecondary">
-                        Add to home screen &amp; Share Sheet
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
+                          {t('onTheGo.mobileCardTitle')}
+                        </h4>
+                        <PlatformSelector
+                          options={MOBILE_OS_OPTIONS}
+                          labels={MOBILE_LABELS}
+                          value={mobileOs}
+                          onChange={setMobileOs}
+                          ariaLabel={t('onTheGo.mobileOsSelectorAria')}
+                        />
+                      </div>
+                      <p className="text-xs text-ab-textSecondary mt-0.5">
+                        {t('onTheGo.mobileCardSubtitle')}
                       </p>
                     </div>
                   </div>
 
-                  {deferredPrompt ? (
-                    <button
-                      type="button"
-                      onClick={onInstallPwa}
-                      className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold ab-btn-success shadow-sm transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{t('onTheGo.installButton')}</span>
-                    </button>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full ab-badge-success">
-                      <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
-                        {!shouldReduceMotion && (
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-70" />
-                        )}
-                        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#10B981]" />
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    {isAppInstalled ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ab-badge-success">
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                        {t('onTheGo.statusInstalled')}
                       </span>
-                      Ready
-                    </span>
-                  )}
+                    ) : deferredPrompt ? (
+                      <button
+                        type="button"
+                        onClick={onInstallPwa}
+                        className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold ab-btn-success shadow-sm transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('onTheGo.installButton')}</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.1] text-[#374151] dark:text-[#E5E7EB] border border-black/[0.08] dark:border-white/[0.12]">
+                        {t('onTheGo.statusManualSetup')}
+                      </span>
+                    )}
+                    <CardProgressRow
+                      completed={mobilePwaDone}
+                      total={mobilePwaKeys.length}
+                      progressLabel={t('onTheGo.progressCount', {
+                        completed: mobilePwaDone,
+                        total: mobilePwaKeys.length,
+                      })}
+                      resetLabel={t('onTheGo.reset')}
+                      resetAriaLabel={t('onTheGo.resetProgressAria')}
+                      onReset={() => resetSection(mobilePwaKeys)}
+                    />
+                  </div>
                 </div>
 
                 <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-0.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-statusSuccess mb-1">
-                    How to install on Android:
+                    {mobileOs === 'android'
+                      ? t('onTheGo.androidInstallHeading')
+                      : t('onTheGo.iosInstallHeading')}
                   </p>
                   <CheckableStep
-                    stepKey="android-1"
+                    stepKey={mobilePwaKeys[0]}
                     number={1}
-                    checked={Boolean(checkedSteps['android-1'])}
+                    checked={Boolean(checkedSteps[mobilePwaKeys[0]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Open Chrome or Samsung Internet on Android.
+                    {mobileOs === 'android'
+                      ? t('onTheGo.androidStep1')
+                      : t('onTheGo.iosStep1')}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="android-2"
+                    stepKey={mobilePwaKeys[1]}
                     number={2}
-                    checked={Boolean(checkedSteps['android-2'])}
+                    checked={Boolean(checkedSteps[mobilePwaKeys[1]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Tap the <strong>⋮ (three dots menu)</strong>.
+                    {mobileOs === 'android'
+                      ? t('onTheGo.androidStep2')
+                      : t('onTheGo.iosStep2')}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="android-3"
+                    stepKey={mobilePwaKeys[2]}
                     number={3}
-                    checked={Boolean(checkedSteps['android-3'])}
+                    checked={Boolean(checkedSteps[mobilePwaKeys[2]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Tap <strong>&quot;Install app&quot;</strong> or{' '}
-                    <strong>&quot;Add to Home screen&quot;</strong>.
+                    {mobileOs === 'android'
+                      ? t('onTheGo.androidStep3')
+                      : t('onTheGo.iosStep3')}
                   </CheckableStep>
                   <p className="text-ab-textSecondary text-[11px] pt-1.5">
-                    Automatically appears in your Android <strong>Share Sheet</strong>! Beam photos
-                    directly from Gallery.
+                    {mobileOs === 'android'
+                      ? t('onTheGo.androidNote')
+                      : t('onTheGo.iosNote')}
                   </p>
                 </div>
               </m.div>
@@ -433,55 +692,78 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 transition={{ ...cardTransition, delay: shouldReduceMotion ? 0 : 0.08 }}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#0071E3]/30 dark:hover:border-[#38BDF8]/35 transition-colors space-y-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-[#0071E3]/15 dark:bg-[#38BDF8]/15 text-ab-accent">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-[#0071E3]/15 dark:bg-[#38BDF8]/15 text-ab-accent shrink-0">
                       <Laptop className="w-5 h-5" aria-hidden="true" />
                     </div>
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
-                        macOS Desktop App
-                      </h4>
-                      <p className="text-xs text-ab-textSecondary">
-                        Standalone binary (no Node.js) or AirBridge.app
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-[#F3F4F6]">
+                          {t('onTheGo.desktopCardTitle')}
+                        </h4>
+                        <PlatformSelector
+                          options={DESKTOP_OS_OPTIONS}
+                          labels={DESKTOP_LABELS}
+                          value={desktopOs}
+                          onChange={setDesktopOs}
+                          ariaLabel={t('onTheGo.desktopOsSelectorAria')}
+                        />
+                      </div>
+                      <p className="text-xs text-ab-textSecondary mt-0.5">
+                        {t('onTheGo.desktopCardSubtitle')}
                       </p>
                     </div>
                   </div>
 
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#0071E3]/10 dark:bg-[#38BDF8]/10 text-ab-accent">
-                    <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
-                      {!shouldReduceMotion && (
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#0071E3] dark:bg-[#38BDF8] opacity-70" />
-                      )}
-                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#0071E3] dark:bg-[#38BDF8]" />
-                    </span>
-                    Ready
-                  </span>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    {isDesktopComplete ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ab-badge-success">
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                        {t('onTheGo.statusSetupComplete')}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#0071E3]/10 dark:bg-[#38BDF8]/15 text-[#005BB5] dark:text-[#7DD3FC] border border-[#0071E3]/20 dark:border-[#38BDF8]/25">
+                        {t('onTheGo.statusStandaloneBinary')}
+                      </span>
+                    )}
+                    <CardProgressRow
+                      completed={desktopDone}
+                      total={desktopStepKeys.length}
+                      progressLabel={t('onTheGo.progressCount', {
+                        completed: desktopDone,
+                        total: desktopStepKeys.length,
+                      })}
+                      resetLabel={t('onTheGo.reset')}
+                      resetAriaLabel={t('onTheGo.resetProgressAria')}
+                      onReset={() => resetSection(desktopStepKeys)}
+                    />
+                  </div>
                 </div>
 
                 <div className="text-xs text-[#0F1115] dark:text-[#F3F4F6] space-y-0.5 bg-white dark:bg-[#181A22] p-3.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-accent mb-1">
-                    How to run on Desktop (macOS, Windows, Linux):
+                    {t(DESKTOP_HEADING_KEYS[desktopOs])}
                   </p>
                   <CheckableStep
-                    stepKey="desktop-1"
+                    stepKey={desktopStepKeys[0]}
                     number={1}
-                    checked={Boolean(checkedSteps['desktop-1'])}
+                    checked={Boolean(checkedSteps[desktopStepKeys[0]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Download the standalone binary for your OS (under 30 MB, auto-updates enabled).
+                    {t(DESKTOP_STEP1_KEYS[desktopOs])}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="desktop-2"
+                    stepKey={desktopStepKeys[1]}
                     number={2}
-                    checked={Boolean(checkedSteps['desktop-2'])}
+                    checked={Boolean(checkedSteps[desktopStepKeys[1]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Or double-click <strong>AirBridge.app</strong> in your project directory.
+                    {t(DESKTOP_STEP2_KEYS[desktopOs])}
                   </CheckableStep>
                   <div className="pt-2">
                     <a
@@ -491,7 +773,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       className="group apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-[#0071E3]/10 dark:bg-[#38BDF8]/15 text-ab-accent hover:bg-[#0071E3]/20 dark:hover:bg-[#38BDF8]/25 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     >
                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Download Latest Standalone Release</span>
+                      <span>{t('onTheGo.downloadLatestRelease')}</span>
                       <ExternalLink
                         className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
                         aria-hidden="true"
@@ -522,50 +804,94 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 transition={cardTransition}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#10B981]/30 dark:hover:border-[#10B981]/35 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
               >
-                <div className="flex items-center gap-2 font-bold text-sm text-[#0F1115] dark:text-[#F3F4F6]">
-                  <Radio
-                    className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]"
-                    aria-hidden="true"
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-sm text-[#0F1115] dark:text-[#F3F4F6]">
+                    <Radio
+                      className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{t('onTheGo.hotspotTitle')}</span>
+                  </div>
+                  <CardProgressRow
+                    completed={hotspotDone}
+                    total={hotspotStepKeys.length}
+                    progressLabel={t('onTheGo.progressCount', {
+                      completed: hotspotDone,
+                      total: hotspotStepKeys.length,
+                    })}
+                    resetLabel={t('onTheGo.reset')}
+                    resetAriaLabel={t('onTheGo.resetProgressAria')}
+                    onReset={() => resetSection(hotspotStepKeys)}
                   />
-                  <span>Connect Anywhere (Trains, Flights, Parks, Cafes)</span>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <PlatformSelector
+                    options={MOBILE_OS_OPTIONS}
+                    labels={MOBILE_LABELS}
+                    value={mobileOs}
+                    onChange={setMobileOs}
+                    ariaLabel={t('onTheGo.mobileOsSelectorAria')}
+                  />
+                  <PlatformSelector
+                    options={DESKTOP_OS_OPTIONS}
+                    labels={DESKTOP_LABELS}
+                    value={desktopOs}
+                    onChange={setDesktopOs}
+                    ariaLabel={t('onTheGo.desktopOsSelectorAria')}
+                  />
+                </div>
+
                 <p className="text-ab-textSecondary">
-                  You don&apos;t need a Wi-Fi router or home internet to connect Mac &amp; Android.
+                  {t('onTheGo.hotspotDesc', {
+                    desktop: desktopDeviceLabel,
+                    mobile: mobileDeviceLabel,
+                  })}
                 </p>
 
                 <div className="space-y-0.5 mt-2 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-statusSuccess mb-1">
-                    Android Personal Hotspot (Recommended)
+                    {mobileOs === 'android'
+                      ? t('onTheGo.hotspotHeadingAndroid')
+                      : t('onTheGo.hotspotHeadingIos')}
                   </p>
                   <CheckableStep
-                    stepKey="hotspot-1"
+                    stepKey={hotspotStepKeys[0]}
                     number={1}
-                    checked={Boolean(checkedSteps['hotspot-1'])}
+                    checked={Boolean(checkedSteps[hotspotStepKeys[0]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    On your Android phone, turn on <strong>Personal Hotspot</strong>.
+                    {mobileOs === 'android'
+                      ? t('onTheGo.hotspotAndroidStep1')
+                      : t('onTheGo.hotspotIosStep1')}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="hotspot-2"
+                    stepKey={hotspotStepKeys[1]}
                     number={2}
-                    checked={Boolean(checkedSteps['hotspot-2'])}
+                    checked={Boolean(checkedSteps[hotspotStepKeys[1]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Connect your Mac to your phone&apos;s Wi-Fi network.
+                    {t('onTheGo.hotspotStep2', {
+                      desktop: desktopDeviceLabel,
+                      mobile: mobileDeviceLabel,
+                    })}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="hotspot-3"
+                    stepKey={hotspotStepKeys[2]}
                     number={3}
-                    checked={Boolean(checkedSteps['hotspot-3'])}
+                    checked={Boolean(checkedSteps[hotspotStepKeys[2]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Open AirBridge: everything works at full speed, even with zero cellular data!
+                    {t('onTheGo.hotspotStep3', {
+                      desktop: desktopDeviceLabel,
+                      mobile: mobileDeviceLabel,
+                    })}
                   </CheckableStep>
                 </div>
               </m.div>
@@ -591,50 +917,90 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 transition={cardTransition}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#8B5CF6]/30 dark:hover:border-[#8B5CF6]/40 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
               >
-                <div className="flex items-center gap-2 font-bold text-sm text-ab-accentPurple">
-                  <Cable className="w-4 h-4 text-ab-accentPurple" aria-hidden="true" />
-                  <span>Zero Wi-Fi USB-C Cable Mode</span>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-sm text-ab-accentPurple">
+                    <Cable className="w-4 h-4 text-ab-accentPurple shrink-0" aria-hidden="true" />
+                    <span>{t('onTheGo.usbTitle')}</span>
+                  </div>
+                  <CardProgressRow
+                    completed={usbDone}
+                    total={usbStepKeys.length}
+                    progressLabel={t('onTheGo.progressCount', {
+                      completed: usbDone,
+                      total: usbStepKeys.length,
+                    })}
+                    resetLabel={t('onTheGo.reset')}
+                    resetAriaLabel={t('onTheGo.resetProgressAria')}
+                    onReset={() => resetSection(usbStepKeys)}
+                  />
                 </div>
-                <p className="text-ab-textSecondary">
-                  When Wi-Fi is disabled (e.g., inside an airplane cabin):
-                </p>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <PlatformSelector
+                    options={MOBILE_OS_OPTIONS}
+                    labels={MOBILE_LABELS}
+                    value={mobileOs}
+                    onChange={setMobileOs}
+                    ariaLabel={t('onTheGo.mobileOsSelectorAria')}
+                  />
+                  <PlatformSelector
+                    options={DESKTOP_OS_OPTIONS}
+                    labels={DESKTOP_LABELS}
+                    value={desktopOs}
+                    onChange={setDesktopOs}
+                    ariaLabel={t('onTheGo.desktopOsSelectorAria')}
+                  />
+                </div>
+
+                <p className="text-ab-textSecondary">{t('onTheGo.usbDesc')}</p>
 
                 <div className="space-y-0.5 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
                   <p className="font-semibold text-ab-accentPurple mb-1">
-                    1-Toggle USB Tethering:
+                    {mobileOs === 'android'
+                      ? t('onTheGo.usbHeadingAndroid', {
+                          mobile: mobileDeviceLabel,
+                          desktop: desktopDeviceLabel,
+                        })
+                      : t('onTheGo.usbHeadingIos', {
+                          mobile: mobileDeviceLabel,
+                          desktop: desktopDeviceLabel,
+                        })}
                   </p>
                   <CheckableStep
-                    stepKey="usb-1"
+                    stepKey={usbStepKeys[0]}
                     number={1}
-                    checked={Boolean(checkedSteps['usb-1'])}
+                    checked={Boolean(checkedSteps[usbStepKeys[0]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Connect your Android phone to your Mac with a USB-C cable.
+                    {mobileOs === 'android'
+                      ? t('onTheGo.usbAndroidStep1', { desktop: desktopDeviceLabel })
+                      : t('onTheGo.usbIosStep1', { desktop: desktopDeviceLabel })}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="usb-2"
+                    stepKey={usbStepKeys[1]}
                     number={2}
-                    checked={Boolean(checkedSteps['usb-2'])}
+                    checked={Boolean(checkedSteps[usbStepKeys[1]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    On Android, go to{' '}
-                    <strong>Settings &rarr; Network &rarr; Hotspot &amp; tethering &rarr; USB tethering</strong>{' '}
-                    (toggle ON).
+                    {mobileOs === 'android'
+                      ? t('onTheGo.usbAndroidStep2')
+                      : t('onTheGo.usbIosStep2')}
                   </CheckableStep>
                   <CheckableStep
-                    stepKey="usb-3"
+                    stepKey={usbStepKeys[2]}
                     number={3}
-                    checked={Boolean(checkedSteps['usb-3'])}
+                    checked={Boolean(checkedSteps[usbStepKeys[2]])}
                     onToggle={toggleStep}
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    macOS instantly establishes a direct hardware network link at up to 10 Gbps
-                    speeds!
+                    {mobileOs === 'android'
+                      ? t(USB_ANDROID_STEP3_KEYS[desktopOs])
+                      : t(USB_IOS_STEP3_KEYS[desktopOs])}
                   </CheckableStep>
                 </div>
               </m.div>
