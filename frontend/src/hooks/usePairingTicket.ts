@@ -12,6 +12,7 @@ export interface UsePairingTicketOptions {
   enabled: boolean;
   resetKey?: string;
   consumedVersion?: number;
+  onConsumedRotated?: () => void;
 }
 
 export interface UsePairingTicketResult {
@@ -33,6 +34,7 @@ export function usePairingTicket({
   enabled,
   resetKey = '',
   consumedVersion = 0,
+  onConsumedRotated,
 }: UsePairingTicketOptions): UsePairingTicketResult {
   const syncKey = enabled ? resetKey : null;
   const [joinTicket, setJoinTicket] = useState('');
@@ -48,6 +50,7 @@ export function usePairingTicket({
   const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const ticketRef = useRef<string>('');
   const lastConsumedVersionRef = useRef<number>(consumedVersion);
+  const onConsumedRotatedRef = useRef<(() => void) | undefined>(onConsumedRotated);
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
   const errorRef = useRef<string | null>(null);
@@ -74,7 +77,8 @@ export function usePairingTicket({
     ttlMsRef.current = ttlMs;
     errorRef.current = error;
     loadingRef.current = loadingTicket;
-  }, [joinTicket, expiresAt, ttlMs, error, loadingTicket]);
+    onConsumedRotatedRef.current = onConsumedRotated;
+  }, [joinTicket, expiresAt, ttlMs, error, loadingTicket, onConsumedRotated]);
 
   const clearRefreshTimer = useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -83,7 +87,10 @@ export function usePairingTicket({
     }
   }, []);
 
-  const startTicketMint = useCallback((source: 'manual' | 'auto' = 'manual'): {
+  const startTicketMint = useCallback((
+    source: 'manual' | 'auto' = 'manual',
+    onSuccess?: () => void
+  ): {
     controller: AbortController;
     promise: Promise<void>;
   } => {
@@ -115,6 +122,7 @@ export function usePairingTicket({
         if (source === 'auto' && hadActiveTicket) {
           setAutoRefreshCount((count) => count + 1);
         }
+        onSuccess?.();
       } else {
         ticketRef.current = '';
         expiresAtRef.current = null;
@@ -179,7 +187,9 @@ export function usePairingTicket({
     if (!enabled || consumedVersion <= 0) {
       return;
     }
-    startTicketMint('auto');
+    startTicketMint('auto', () => {
+      onConsumedRotatedRef.current?.();
+    });
   }, [consumedVersion, enabled, startTicketMint]);
 
   // Live 1-second countdown ticker while a valid expiry timestamp is active

@@ -87,6 +87,28 @@ export function usePairingState({
   const ticketNoticeTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const codeNoticeTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
 
+  const showTicketRotatedNotice = useCallback(() => {
+    setTicketRotatedNotice(true);
+    if (ticketNoticeTimerRef.current !== null) {
+      globalThis.clearTimeout(ticketNoticeTimerRef.current);
+    }
+    ticketNoticeTimerRef.current = globalThis.setTimeout(() => {
+      ticketNoticeTimerRef.current = null;
+      setTicketRotatedNotice(false);
+    }, 4000);
+  }, []);
+
+  const showCodeRotatedNotice = useCallback(() => {
+    setCodeRotatedNotice(true);
+    if (codeNoticeTimerRef.current !== null) {
+      globalThis.clearTimeout(codeNoticeTimerRef.current);
+    }
+    codeNoticeTimerRef.current = globalThis.setTimeout(() => {
+      codeNoticeTimerRef.current = null;
+      setCodeRotatedNotice(false);
+    }, 4000);
+  }, []);
+
   useEffect(() => {
     if ((!enabled && !codeEnabled) || typeof window === 'undefined') {
       return;
@@ -97,24 +119,8 @@ export function usePairingState({
       if (!detail) return;
       if (detail.kind === 'ticket' && enabled) {
         setTicketConsumedVersion((v) => v + 1);
-        setTicketRotatedNotice(true);
-        if (ticketNoticeTimerRef.current !== null) {
-          globalThis.clearTimeout(ticketNoticeTimerRef.current);
-        }
-        ticketNoticeTimerRef.current = globalThis.setTimeout(() => {
-          ticketNoticeTimerRef.current = null;
-          setTicketRotatedNotice(false);
-        }, 4000);
       } else if (detail.kind === 'code' && codeEnabled) {
         setCodeConsumedVersion((v) => v + 1);
-        setCodeRotatedNotice(true);
-        if (codeNoticeTimerRef.current !== null) {
-          globalThis.clearTimeout(codeNoticeTimerRef.current);
-        }
-        codeNoticeTimerRef.current = globalThis.setTimeout(() => {
-          codeNoticeTimerRef.current = null;
-          setCodeRotatedNotice(false);
-        }, 4000);
       }
     };
 
@@ -145,6 +151,7 @@ export function usePairingState({
     enabled,
     resetKey,
     consumedVersion: ticketConsumedVersion,
+    onConsumedRotated: showTicketRotatedNotice,
   });
 
   const {
@@ -160,6 +167,7 @@ export function usePairingState({
     enabled: codeEnabled,
     resetKey,
     consumedVersion: codeConsumedVersion,
+    onConsumedRotated: showCodeRotatedNotice,
   });
 
   const setAddressMode = useCallback((mode: PairingAddressMode) => {

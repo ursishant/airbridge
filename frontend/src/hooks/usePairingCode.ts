@@ -12,6 +12,7 @@ export interface UsePairingCodeOptions {
   enabled: boolean;
   resetKey?: string;
   consumedVersion?: number;
+  onConsumedRotated?: () => void;
 }
 
 export interface UsePairingCodeResult {
@@ -33,6 +34,7 @@ export function usePairingCode({
   enabled,
   resetKey = '',
   consumedVersion = 0,
+  onConsumedRotated,
 }: UsePairingCodeOptions): UsePairingCodeResult {
   const syncKey = enabled ? resetKey : null;
   const [pairingCode, setPairingCode] = useState('');
@@ -48,6 +50,7 @@ export function usePairingCode({
   const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const codeRef = useRef<string>('');
   const lastConsumedVersionRef = useRef<number>(consumedVersion);
+  const onConsumedRotatedRef = useRef<(() => void) | undefined>(onConsumedRotated);
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
   const errorRef = useRef<string | null>(null);
@@ -74,7 +77,8 @@ export function usePairingCode({
     ttlMsRef.current = ttlMs;
     errorRef.current = error;
     loadingRef.current = loadingCode;
-  }, [pairingCode, expiresAt, ttlMs, error, loadingCode]);
+    onConsumedRotatedRef.current = onConsumedRotated;
+  }, [pairingCode, expiresAt, ttlMs, error, loadingCode, onConsumedRotated]);
 
   const clearRefreshTimer = useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -83,7 +87,11 @@ export function usePairingCode({
     }
   }, []);
 
-  const startCodeMint = useCallback((force: boolean = false, source: 'manual' | 'auto' = 'manual'): {
+  const startCodeMint = useCallback((
+    force: boolean = false,
+    source: 'manual' | 'auto' = 'manual',
+    onSuccess?: () => void
+  ): {
     controller: AbortController;
     promise: Promise<void>;
   } => {
@@ -115,6 +123,7 @@ export function usePairingCode({
         if (source === 'auto' && hadActiveCode) {
           setAutoRefreshCount((count) => count + 1);
         }
+        onSuccess?.();
       } else {
         codeRef.current = '';
         expiresAtRef.current = null;
@@ -176,7 +185,9 @@ export function usePairingCode({
     if (!enabled || consumedVersion <= 0) {
       return;
     }
-    startCodeMint(true, 'auto');
+    startCodeMint(true, 'auto', () => {
+      onConsumedRotatedRef.current?.();
+    });
   }, [consumedVersion, enabled, startCodeMint]);
 
   useEffect(() => {
