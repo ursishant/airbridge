@@ -11,14 +11,20 @@
   <body>
     <main class="panel">
       <header class="brand-row">
-        <img src="icons/airbridge-48.png" alt="" />
-        <div>
-          <h1 class="brand">AirBridge</h1>
-          <div class="caption">LOCAL FILE TRANSFER</div>
+        <div class="brand-identity">
+          <img src="icons/airbridge-48.png" alt="" />
+          <div>
+            <h1 class="brand">AirBridge</h1>
+            <div class="caption">LOCAL FILE TRANSFER</div>
+          </div>
+        </div>
+        <div id="setup-badge" class="setup-badge" hidden>
+          <span class="setup-badge-dot" aria-hidden="true"></span>
+          <span>Setup needed</span>
         </div>
       </header>
 
-      <section class="status-card" aria-live="polite">
+      <section id="status-card" class="status-card" aria-live="polite">
         <div class="status-heading">
           <span id="status-dot" class="dot" aria-hidden="true"></span>
           <div id="status-title" class="status-title">Checking server</div>
@@ -26,7 +32,7 @@
         <div id="status-detail" class="status-detail">Connecting to this computer</div>
       </section>
 
-      <section class="quick-send-card" aria-label="Quick send">
+      <section id="quick-send-card" class="quick-send-card" aria-label="Quick send">
         <div class="tab-share-group">
           <button id="send-tab-btn" class="primary-btn" type="button" disabled>
             <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -80,7 +86,7 @@
         </div>
       </section>
 
-      <div class="switch-row">
+      <div id="switch-row" class="switch-row">
         <div class="switch-copy">
           <span class="switch-title">Local network sharing</span>
           <span id="switch-state" class="switch-state">CHECKING</span>
@@ -98,6 +104,95 @@
           <span class="switch-thumb" aria-hidden="true"></span>
         </button>
       </div>
+
+      <section id="external-banner" class="external-banner" aria-label="External AirBridge connection" hidden>
+        <div class="external-banner-copy">
+          <span class="dot online" aria-hidden="true"></span>
+          <span class="external-banner-text">Connected to AirBridge app</span>
+        </div>
+        <button id="open-setup-btn" class="external-setup-btn" type="button">
+          Set up controls
+        </button>
+      </section>
+
+      <section id="setup-view" class="setup-card" aria-label="AirBridge setup" hidden>
+        <div class="setup-header">
+          <div class="setup-header-main">
+            <div class="setup-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path
+                  d="M7.5 12.5 5.833 14.167a2.946 2.946 0 0 1-4.166-4.167L3.333 8.333m9.167-1.666 1.667-1.667a2.946 2.946 0 1 1 4.166 4.167L16.667 10.833M3.333 3.333l13.334 13.334"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </div>
+            <div class="setup-heading-copy">
+              <h2 class="setup-title">Connect AirBridge to Chrome</h2>
+              <p class="setup-subtitle">Finish either option below to start sharing from this browser.</p>
+            </div>
+          </div>
+          <button id="close-setup-btn" class="setup-close-btn" type="button" hidden>
+            Back
+          </button>
+        </div>
+
+        <ol class="setup-steps">
+          <li class="setup-step">
+            <div class="setup-step-body">
+              <span class="setup-step-num" aria-hidden="true">1</span>
+              <div class="setup-step-copy">
+                <h3 class="setup-step-title">Open the AirBridge app</h3>
+                <p class="setup-step-text">Start AirBridge on this computer to send links and notes right away.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="setup-step">
+            <div class="setup-step-body">
+              <span class="setup-step-num" aria-hidden="true">2</span>
+              <div class="setup-step-copy">
+                <h3 class="setup-step-title">Install the one-time helper</h3>
+                <p id="setup-helper-copy" class="setup-step-text">
+                  Run install-host-macos.command from your AirBridge folder to turn sharing on and off here.
+                </p>
+              </div>
+            </div>
+            <div class="setup-id-row">
+              <span class="setup-id-label">Extension ID</span>
+              <button id="copy-extension-id-btn" class="setup-copy-btn" type="button">
+                <svg class="setup-copy-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.35" />
+                  <path
+                    d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"
+                    stroke="currentColor"
+                    stroke-width="1.35"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                <span id="copy-extension-id-text">Copy extension ID</span>
+              </button>
+            </div>
+          </li>
+        </ol>
+
+        <p id="setup-feedback" class="setup-feedback" role="status" aria-live="polite"></p>
+
+        <button id="check-connection-btn" class="primary-btn" type="button">
+          <svg id="check-connection-icon" class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path
+              d="M16.25 10a6.25 6.25 0 1 1-1.608-4.183M16.25 3.75v3.333h-3.333"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span id="check-connection-text">Check connection</span>
+        </button>
+      </section>
 
       <p id="message" class="message" role="status"></p>
 

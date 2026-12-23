@@ -9,6 +9,25 @@
   const API_BASE = 'http://localhost:5050';
   const NATIVE_HOST_NAME = 'com.airbridge.host';
   const MAX_CLIPBOARD_BYTES = 256 * 1024;
+  const DEFAULT_NATIVE_HOST_ERROR_MESSAGE =
+    'Open the AirBridge extension to finish setup.';
+  const POPUP_NATIVE_HOST_ERROR_MESSAGE =
+    'Host setup required. Open the AirBridge app or install the one-time helper.';
+
+  function formatNativeHostError(error, options = {}) {
+    if (
+      options &&
+      typeof options.fallbackMessage === 'string' &&
+      options.fallbackMessage.trim()
+    ) {
+      return options.fallbackMessage.trim();
+    }
+    if (options && options.context === 'popup') {
+      return POPUP_NATIVE_HOST_ERROR_MESSAGE;
+    }
+    void error;
+    return DEFAULT_NATIVE_HOST_ERROR_MESSAGE;
+  }
 
   function getUtf8ByteLength(text) {
     return new TextEncoder().encode(text).length;
@@ -140,6 +159,9 @@
     API_BASE,
     NATIVE_HOST_NAME,
     MAX_CLIPBOARD_BYTES,
+    DEFAULT_NATIVE_HOST_ERROR_MESSAGE,
+    POPUP_NATIVE_HOST_ERROR_MESSAGE,
+    formatNativeHostError,
     getUtf8ByteLength,
     validateClipboardText,
     postClipboardText,

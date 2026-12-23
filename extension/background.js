@@ -169,7 +169,13 @@ async function sendTextToAirBridge(text, options = {}) {
         : () =>
             clipboardClient.sendNativeHostMessage('ensureServer', {
               chromeApi,
-              unavailableMessage: 'Native host unavailable.',
+              unavailableMessage: clipboardClient.formatNativeHostError(null, {
+                context: 'background',
+              }),
+              formatTransportError: (error) =>
+                clipboardClient.formatNativeHostError(error, {
+                  context: 'background',
+                }),
               fallbackErrorMessage: 'Could not start AirBridge server.',
             }),
   });

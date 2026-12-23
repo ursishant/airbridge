@@ -38,6 +38,38 @@ describe('extension/clipboard-client.js', () => {
       typeof sandbox.AirBridgeClipboardClient.sendClipboardWithAutoStart,
       'function',
     );
+    assert.equal(
+      typeof sandbox.AirBridgeClipboardClient.formatNativeHostError,
+      'function',
+    );
+  });
+
+  it('formats native host transport errors into plain-language recovery copy', () => {
+    const rawHostError = new Error(
+      'Specified native messaging host not found.',
+    );
+
+    const bgMessage = clipboardClient.formatNativeHostError(rawHostError, {
+      context: 'background',
+    });
+    assert.equal(bgMessage, 'Open the AirBridge extension to finish setup.');
+    assert.doesNotMatch(bgMessage, /Specified native messaging host/i);
+    assert.doesNotMatch(bgMessage, /install\.cjs/i);
+
+    const defaultMessage = clipboardClient.formatNativeHostError(rawHostError);
+    assert.equal(defaultMessage, bgMessage);
+
+    const popupMessage = clipboardClient.formatNativeHostError(rawHostError, {
+      context: 'popup',
+    });
+    assert.match(popupMessage, /Host setup required/);
+    assert.doesNotMatch(popupMessage, /Specified native messaging host/i);
+    assert.doesNotMatch(popupMessage, /install\.cjs/i);
+
+    const customMessage = clipboardClient.formatNativeHostError(rawHostError, {
+      fallbackMessage: 'Custom setup copy.',
+    });
+    assert.equal(customMessage, 'Custom setup copy.');
   });
 
   it('loads clipboard-client.js before popup.js with defer in popup.html', () => {

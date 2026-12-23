@@ -228,9 +228,12 @@ function createMockPopupDocument() {
   const elements = {
     toggle: createMockElement('toggle', { disabled: true }),
     'open-dashboard': createMockElement('open-dashboard', { hidden: true }),
+    'status-card': createMockElement('status-card'),
     'status-title': createMockElement('status-title'),
     'status-detail': createMockElement('status-detail'),
     'status-dot': createMockElement('status-dot'),
+    'quick-send-card': createMockElement('quick-send-card'),
+    'switch-row': createMockElement('switch-row'),
     'switch-state': createMockElement('switch-state', {
       textContent: 'CHECKING',
     }),
@@ -243,6 +246,22 @@ function createMockPopupDocument() {
       className: 'quick-send-status is-empty',
     }),
     'quick-send-status-text': createMockElement('quick-send-status-text'),
+    'setup-badge': createMockElement('setup-badge', { hidden: true }),
+    'external-banner': createMockElement('external-banner', { hidden: true }),
+    'open-setup-btn': createMockElement('open-setup-btn'),
+    'setup-view': createMockElement('setup-view', { hidden: true }),
+    'close-setup-btn': createMockElement('close-setup-btn', { hidden: true }),
+    'setup-helper-copy': createMockElement('setup-helper-copy'),
+    'copy-extension-id-btn': createMockElement('copy-extension-id-btn'),
+    'copy-extension-id-text': createMockElement('copy-extension-id-text', {
+      textContent: 'Copy extension ID',
+    }),
+    'setup-feedback': createMockElement('setup-feedback'),
+    'check-connection-btn': createMockElement('check-connection-btn'),
+    'check-connection-text': createMockElement('check-connection-text', {
+      textContent: 'Check connection',
+    }),
+    'check-connection-icon': createMockElement('check-connection-icon'),
   };
 
   return {
@@ -911,5 +930,199 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+
+  it('replaces blocked controls with the guided setup view and recovers on Check connection', async () => {
+    const { doc, elements } = createMockPopupDocument();
+    let nativeHostReady = false;
+    const copiedValues = [];
+
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (!nativeHostReady) {
+          throw new Error('Specified native messaging host not found.');
+        }
+        if (msg.action === 'getStatus') return { ok: true, running: true };
+        return { ok: true };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      platform: 'MacIntel',
+      clipboard: {
+        writeText: async (value) => {
+          copiedValues.push(value);
+        },
+      },
+      fetchImpl: async () => {
+        if (!nativeHostReady) {
+          throw new TypeError('fetch failed');
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            connectedCount: 2,
+            url: 'http://192.168.1.24:5050',
+          }),
+        };
+      },
+    });
+    await flushMicrotasks();
+
+    // Both getStatus and refreshLiveInfo failed -> guided setup view replaces blocked controls
+    assert.equal(elements['setup-view'].hidden, false);
+    assert.equal(elements['setup-badge'].hidden, false);
+    assert.equal(elements['close-setup-btn'].hidden, true);
+    assert.equal(elements['status-card'].hidden, true);
+    assert.equal(elements['quick-send-card'].hidden, true);
+    assert.equal(elements['switch-row'].hidden, true);
+    assert.equal(elements['external-banner'].hidden, true);
+    assert.equal(elements['open-dashboard'].hidden, true);
+    assert.equal(elements.message.textContent, '');
+    assert.match(
+      elements['setup-helper-copy'].textContent,
+      /install-host-macos\.command/,
+    );
+
+    // Copy extension ID copies runtime.id and updates button copy
+    await elements['copy-extension-id-btn'].dispatch('click');
+    assert.deepEqual(copiedValues, ['mmcdohjcjbkehiabglfbjoppdlclnndc']);
+    assert.equal(elements['copy-extension-id-text'].textContent, 'Copied');
+
+    // Retry while still offline keeps setup view open with plain-language feedback
+    await elements['check-connection-btn'].dispatch('click');
+    assert.equal(elements['setup-view'].hidden, false);
+    assert.match(elements['setup-feedback'].textContent, /not reachable yet/i);
+    assert.doesNotMatch(
+      elements['setup-feedback'].textContent,
+      /install\.cjs|Specified native messaging host/i,
+    );
+
+    // Once AirBridge responds, Check connection restores the main controls view
+    nativeHostReady = true;
+    await elements['check-connection-btn'].dispatch('click');
+    assert.equal(elements['setup-view'].hidden, true);
+    assert.equal(elements['setup-badge'].hidden, true);
+    assert.equal(elements['status-card'].hidden, false);
+    assert.equal(elements['quick-send-card'].hidden, false);
+    assert.equal(elements['switch-row'].hidden, false);
+    assert.equal(elements['open-dashboard'].hidden, false);
+    assert.equal(elements['switch-state'].textContent, 'ON');
+    assert.equal(elements['setup-feedback'].textContent, '');
+  });
+
+  it('shows Quick Send with external banner and on-demand setup toggle when server runs externally', async () => {
+    const { doc, elements } = createMockPopupDocument();
+    let nativeHostReady = false;
+
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (!nativeHostReady) {
+          throw new Error('Specified native messaging host not found.');
+        }
+        if (msg.action === 'getStatus') return { ok: true, running: true };
+        return { ok: true };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      platform: 'Win32',
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          connectedCount: 1,
+          url: 'http://192.168.1.15:5050',
+        }),
+      }),
+    });
+    await flushMicrotasks();
+
+    // Main Quick Send + Open dashboard visible; broken switch hidden; external banner shown
+    assert.equal(elements['status-card'].hidden, false);
+    assert.equal(elements['quick-send-card'].hidden, false);
+    assert.equal(elements['open-dashboard'].hidden, false);
+    assert.equal(elements['switch-row'].hidden, true);
+    assert.equal(elements['external-banner'].hidden, false);
+    assert.equal(elements['setup-view'].hidden, true);
+    assert.equal(elements['setup-badge'].hidden, true);
+    assert.equal(elements.message.textContent, '');
+    assert.match(
+      elements['setup-helper-copy'].textContent,
+      /standalone AirBridge app/i,
+    );
+
+    // User opens guided setup on demand and can close it again
+    await elements['open-setup-btn'].dispatch('click');
+    assert.equal(elements['setup-view'].hidden, false);
+    assert.equal(elements['close-setup-btn'].hidden, false);
+    assert.equal(elements['quick-send-card'].hidden, true);
+    assert.equal(elements['external-banner'].hidden, true);
+
+    await elements['close-setup-btn'].dispatch('click');
+    assert.equal(elements['setup-view'].hidden, true);
+    assert.equal(elements['quick-send-card'].hidden, false);
+    assert.equal(elements['external-banner'].hidden, false);
+    assert.equal(elements['switch-row'].hidden, true);
+
+    // Re-opening setup and installing the native host restores full controls on Check connection
+    await elements['open-setup-btn'].dispatch('click');
+    nativeHostReady = true;
+    await elements['check-connection-btn'].dispatch('click');
+    assert.equal(elements['setup-view'].hidden, true);
+    assert.equal(elements['external-banner'].hidden, true);
+    assert.equal(elements['switch-row'].hidden, false);
+    assert.equal(elements['switch-state'].textContent, 'ON');
+  });
+
+  it('writes plain-language recovery copy instead of raw Chrome host errors on context-menu failure', async () => {
+    const mock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+    });
+
+    const result = await background.handleContextMenuClick(
+      {
+        menuItemId: background.MENU_IDS.LINK,
+        linkUrl: 'https://example.com/setup-needed',
+      },
+      {},
+      {
+        chromeApi: mock.chromeApi,
+        badgeDurationMs: 25,
+        fetchImpl: async () => {
+          throw new TypeError('fetch failed');
+        },
+      },
+    );
+
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'Open the AirBridge extension to finish setup.');
+    assert.equal(mock.badgeTexts[0], '!');
+    assert.equal(mock.badgeColors[0], '#ef4444');
+
+    const persisted = mock.storageData[background.LAST_CONTEXT_MENU_ERROR_KEY];
+    assert.equal(
+      persisted.message,
+      'Open the AirBridge extension to finish setup.',
+    );
+    assert.doesNotMatch(
+      persisted.message,
+      /Specified native messaging host not found\.|node native-host\/install\.cjs/,
+    );
+
+    const tooltip = mock.actionTitles[mock.actionTitles.length - 1];
+    assert.equal(
+      tooltip,
+      'AirBridge: Open the AirBridge extension to finish setup.',
+    );
+    assert.doesNotMatch(
+      tooltip,
+      /Specified native messaging host not found\.|node native-host\/install\.cjs/,
+    );
   });
 });
