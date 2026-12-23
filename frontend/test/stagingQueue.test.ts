@@ -8,6 +8,9 @@ import {
   normalizeStagedPath,
   evaluateStagingCapacity,
   evaluateStagingEncryptionState,
+  sanitizeTextSnippetFilename,
+  createStagedTextFile,
+  isEditableStagedTextItem,
   LARGE_BATCH_GROUP_THRESHOLD,
   NEAR_CAPACITY_THRESHOLD,
 } from '../src/utils/stagingQueue.ts';
@@ -239,5 +242,34 @@ describe('stagingQueue utilities', () => {
       }).canSend,
       false,
     );
+  });
+
+  it('sanitizes text snippet filenames and creates staged text/plain files', async () => {
+    const fixedDate = new Date(2026, 11, 23, 9, 5, 7);
+    assert.equal(sanitizeTextSnippetFilename('', fixedDate), 'text-snippet-20261223-090507.txt');
+    assert.equal(sanitizeTextSnippetFilename('wifi credentials', fixedDate), 'wifi-credentials.txt');
+    assert.equal(sanitizeTextSnippetFilename('notes/secret:key.txt', fixedDate), 'notes-secret-key.txt');
+
+    const existing = new Set(['wifi-credentials.txt']);
+    assert.equal(
+      sanitizeTextSnippetFilename('wifi-credentials', fixedDate, existing),
+      'wifi-credentials-2.txt',
+    );
+
+    const staged = createStagedTextFile('SSID: Office-5G\nPass: bridge-2026', 'wifi-credentials', fixedDate);
+    assert.equal(staged.relativePath, 'wifi-credentials.txt');
+    assert.equal(staged.file.name, 'wifi-credentials.txt');
+    assert.ok(staged.file.type.startsWith('text/plain'));
+    assert.equal(await staged.file.text(), 'SSID: Office-5G\nPass: bridge-2026');
+
+    const merged = mergeStagedItems([], [staged]);
+    assert.equal(merged.addedCount, 1);
+    assert.equal(merged.items[0].kind, 'code');
+    assert.equal(isEditableStagedTextItem(merged.items[0]), true);
+
+    const binaryItem = mergeStagedItems([], [
+      { file: makeFile('photo.png', 1024, 'image/png'), relativePath: 'photo.png' },
+    ]).items[0];
+    assert.equal(isEditableStagedTextItem(binaryItem), false);
   });
 });

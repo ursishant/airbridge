@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ChevronDown,
   AlertTriangle,
+  ClipboardPaste,
 } from 'lucide-react';
 import { formatByteCount } from '../utils/formatDuration';
 import { isWebCryptoAvailable } from '../utils/e2ee';
@@ -21,6 +22,7 @@ import {
   evaluateStagingCapacity,
   evaluateStagingEncryptionState,
   groupStagedItems,
+  isEditableStagedTextItem,
   summarizeStagedItems,
   type StagedItem,
 } from '../utils/stagingQueue';
@@ -47,6 +49,9 @@ export interface StagingQueueCardProps {
   onPickFiles: () => void;
   onPickFolder: () => void;
   onPickPhotos: () => void;
+  onPickText?: () => void;
+  onPickClipboard?: () => void;
+  onEditTextItem?: (item: StagedItem) => void;
   onRemoveItem: (id: string) => void;
   onRemoveItems: (ids: Set<string>) => void;
   onClearAll: () => void;
@@ -140,6 +145,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   onPickFiles,
   onPickFolder,
   onPickPhotos,
+  onPickText,
+  onPickClipboard,
+  onEditTextItem,
   onRemoveItem,
   onRemoveItems,
   onClearAll,
@@ -264,6 +272,30 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
             <span>{t('stagingQueue.photos')}</span>
           </button>
+          {onPickText && (
+            <button
+              type="button"
+              onClick={onPickText}
+              disabled={uploadsDisabled}
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+              data-testid="staging-pick-text-btn"
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              <span>{t('stagingQueue.text')}</span>
+            </button>
+          )}
+          {onPickClipboard && (
+            <button
+              type="button"
+              onClick={onPickClipboard}
+              disabled={uploadsDisabled}
+              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+              data-testid="staging-pick-clipboard-btn"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('stagingQueue.clipboard')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onClearAll}
@@ -446,48 +478,72 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           aria-label={t('stagingQueue.stagedFiles')}
           data-testid="staged-files-list"
         >
-          {items.map((item) => (
-            <li
-              key={item.id}
-              className="flex items-center justify-between gap-3 py-2.5 px-1"
-              style={{ borderColor: 'var(--border)' }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <StagedItemIcon item={item} />
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="text-sm font-medium truncate"
-                    style={{ color: 'var(--text-primary)' }}
-                    title={item.relativePath}
-                  >
-                    {item.folderPath ? (
-                      <>
-                        <span style={{ color: 'var(--text-secondary)' }}>{item.folderPath}/</span>
-                        <span>{item.name}</span>
-                      </>
-                    ) : (
-                      item.name
-                    )}
-                  </span>
-                  <span
-                    className="text-xs tabular-nums shrink-0"
-                    style={{ color: 'var(--text-tertiary)' }}
-                  >
-                    · {formatByteCount(item.size)}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onRemoveItem(item.id)}
-                aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
-                className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
-                style={{ color: 'var(--text-tertiary)' }}
+          {items.map((item) => {
+            const canEditText = Boolean(onEditTextItem && isEditableStagedTextItem(item));
+            return (
+              <li
+                key={item.id}
+                className="flex items-center justify-between gap-3 py-2.5 px-1"
+                style={{ borderColor: 'var(--border)' }}
               >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </li>
-          ))}
+                <div className="flex items-center gap-3 min-w-0">
+                  <StagedItemIcon item={item} />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="text-sm font-medium truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                        title={item.relativePath}
+                      >
+                        {item.folderPath ? (
+                          <>
+                            <span style={{ color: 'var(--text-secondary)' }}>{item.folderPath}/</span>
+                            <span>{item.name}</span>
+                          </>
+                        ) : (
+                          item.name
+                        )}
+                      </span>
+                      {!canEditText && (
+                        <span
+                          className="text-xs tabular-nums shrink-0"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
+                          · {formatByteCount(item.size)}
+                        </span>
+                      )}
+                    </div>
+                    {canEditText && (
+                      <div className="flex items-center gap-1.5 text-xs mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
+                        <span>{t('stagingQueue.textSnippetMeta')}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{formatByteCount(item.size)}</span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => onEditTextItem?.(item)}
+                          className="inline-flex items-center min-h-[24px] px-1.5 rounded font-medium hover:underline"
+                          style={{ color: 'var(--accent)' }}
+                          data-testid={`staging-edit-text-${item.id}`}
+                        >
+                          {t('stagingQueue.editText')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRemoveItem(item.id)}
+                  aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
+                  className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 

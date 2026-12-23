@@ -1,11 +1,29 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, forwardRef, useImperativeHandle } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { ExternalLink, Clock, Trash2, ImagePlus, Download, X, ClipboardPaste, Search } from 'lucide-react';
+import {
+  ExternalLink,
+  Clock,
+  Trash2,
+  ImagePlus,
+  Download,
+  X,
+  ClipboardPaste,
+  Search,
+  QrCode,
+  Pin,
+  PinOff,
+  Pencil,
+  Bookmark,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
+import { usePinnedClipboard } from '../hooks/usePinnedClipboard';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
+import { ClipboardQrModal } from './ClipboardQrModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
@@ -32,14 +50,18 @@ interface ClipboardComposerProps {
   onConsumeDraft?: () => void;
 }
 
-const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
+interface ClipboardComposerHandle {
+  loadDraft: (text: string) => void;
+}
+
+const ClipboardComposer = forwardRef<ClipboardComposerHandle, ClipboardComposerProps>(({
   onSendClipboard,
   onSendClipboardImage,
   onPasteFiles,
   showToast,
   initialDraft,
   onConsumeDraft,
-}) => {
+}, ref) => {
   const { t } = useTranslation();
   const [inputText, setInputText] = useState(initialDraft || '');
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
@@ -47,6 +69,23 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   const [isReadingClipboard, setIsReadingClipboard] = useState(false);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    loadDraft: (draftText: string) => {
+      setInputText(draftText);
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const end = draftText.length;
+        try {
+          el.setSelectionRange(end, end);
+        } catch {
+          // ignore selection errors
+        }
+      }
+    },
+  }), []);
 
   if (initialDraft !== prevInitialDraft) {
     setPrevInitialDraft(initialDraft);
@@ -211,16 +250,23 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
       </form>
     </div>
   );
-};
+});
+
+ClipboardComposer.displayName = 'ClipboardComposer';
 
 interface ClipboardHistoryCardProps {
   item: ClipboardItem;
   isCopied: boolean;
+  isPinned: boolean;
+  isLocalPinCard?: boolean;
   isHost: boolean;
   canDelete: boolean;
   isDeleting: boolean;
   resolvedHostLabel: string;
   onCopyItem: (item: ClipboardItem) => void;
+  onShowQr: (item: ClipboardItem) => void;
+  onTogglePin: (item: ClipboardItem) => void;
+  onEditAndResend?: (item: ClipboardItem) => void;
   onDeleteItem?: (id: string) => void;
   onPreviewImage: (item: ClipboardItem) => void;
   onOpenRemoteMacUrl: (url: string) => void;
@@ -229,11 +275,16 @@ interface ClipboardHistoryCardProps {
 const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   item,
   isCopied,
+  isPinned,
+  isLocalPinCard = false,
   isHost,
   canDelete,
   isDeleting,
   resolvedHostLabel,
   onCopyItem,
+  onShowQr,
+  onTogglePin,
+  onEditAndResend,
   onDeleteItem,
   onPreviewImage,
   onOpenRemoteMacUrl,
@@ -269,8 +320,16 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
           </span>
         </div>
 
-        <span className="flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-          <Clock className="w-3 h-3" />
+        <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+          {isLocalPinCard && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-sans font-medium"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              {t('clipboard.pinnedBadge')}
+            </span>
+          )}
+          <Clock className="w-3 h-3" aria-hidden="true" />
           {formattedTime}
         </span>
       </div>
@@ -334,6 +393,49 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
               <>
                 <M3CopyIcon className="w-3.5 h-3.5" />
                 <span>{item.kind === 'image' ? 'Copy Image' : t('common.copy')}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onShowQr(item)}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            data-testid={`clipboard-qr-btn-${item.id}`}
+          >
+            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('clipboard.qrButton')}</span>
+          </button>
+
+          {item.kind !== 'image' && onEditAndResend && (
+            <button
+              type="button"
+              onClick={() => onEditAndResend(item)}
+              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+              data-testid={`clipboard-edit-btn-${item.id}`}
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('clipboard.editAndResend')}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onTogglePin(item)}
+            aria-pressed={isPinned}
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+            style={isPinned ? { color: 'var(--accent)' } : undefined}
+            data-testid={`clipboard-pin-btn-${item.id}`}
+          >
+            {isPinned ? (
+              <>
+                <PinOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('clipboard.unpin')}</span>
+              </>
+            ) : (
+              <>
+                <Pin className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('clipboard.pin')}</span>
               </>
             )}
           </button>
@@ -431,9 +533,18 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
+  const [qrItem, setQrItem] = useState<ClipboardItem | null>(null);
+  const [isPinsExpanded, setIsPinsExpanded] = useState(true);
+  const composerRef = useRef<ClipboardComposerHandle | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const { pinnedItems, pinnedIds, togglePinItem } = usePinnedClipboard();
+
   const canClearClipboard = Boolean(isHost);
+  const filteredPinnedItems = useMemo(
+    () => filterClipboardItems(pinnedItems, searchQuery),
+    [pinnedItems, searchQuery],
+  );
   const filteredItems = useMemo(
     () => filterClipboardItems(items, searchQuery),
     [items, searchQuery],
@@ -534,10 +645,25 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     }
   }, [onDeleteClipboardItem, showToast, t]);
 
+  const handleTogglePin = useCallback(async (item: ClipboardItem) => {
+    const result = await togglePinItem(item);
+    showToast(
+      result.pinned ? t('clipboard.pinnedToast') : t('clipboard.unpinnedToast'),
+      result.pinned ? 'success' : 'info',
+    );
+  }, [showToast, t, togglePinItem]);
+
+  const handleEditAndResend = useCallback((item: ClipboardItem) => {
+    if (item.kind === 'image') return;
+    composerRef.current?.loadDraft(item.text);
+    showToast(t('clipboard.loadedIntoComposer'), 'info');
+  }, [showToast, t]);
+
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Composer */}
       <ClipboardComposer
+        ref={composerRef}
         onSendClipboard={onSendClipboard}
         onSendClipboardImage={onSendClipboardImage}
         onPasteFiles={onPasteFiles}
@@ -546,12 +672,89 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         onConsumeDraft={onConsumeDraft}
       />
 
+      {/* Local Pins Section (Saved on this device in IndexedDB) */}
+      {pinnedItems.length > 0 && (
+        <section
+          aria-label={t('clipboard.localPinsTitle')}
+          className="ab-card p-4 space-y-3"
+          data-testid="local-pins-section"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  <Bookmark className="w-3 h-3" aria-hidden="true" />
+                  <span>{t('clipboard.localPinsTitle')}</span>
+                  <span className="font-mono tabular-nums">
+                    {isSearching ? `${filteredPinnedItems.length}/${pinnedItems.length}` : pinnedItems.length}
+                  </span>
+                </span>
+                <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                  {t('clipboard.localPinsSavedLocally')}
+                </span>
+              </div>
+              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                {t('clipboard.localPinsSubtitle')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsPinsExpanded((prev) => !prev)}
+              aria-expanded={isPinsExpanded}
+              aria-label={t('clipboard.localPinsTitle')}
+              className="apple-press inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted shrink-0"
+            >
+              {isPinsExpanded ? (
+                <ChevronUp className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          {isPinsExpanded && (
+            filteredPinnedItems.length === 0 ? (
+              <p className="text-xs py-2 text-center" style={{ color: 'var(--text-tertiary)' }}>
+                {t('clipboard.noSearchResults')}
+              </p>
+            ) : (
+              <div className="space-y-2.5" data-testid="local-pins-list">
+                <AnimatePresence>
+                  {filteredPinnedItems.map((item) => (
+                    <ClipboardHistoryCard
+                      key={`pin-${item.id}`}
+                      item={item}
+                      isCopied={copiedId === item.id}
+                      isPinned={true}
+                      isLocalPinCard={true}
+                      isHost={isHost}
+                      canDelete={false}
+                      isDeleting={false}
+                      resolvedHostLabel={resolvedHostLabel}
+                      onCopyItem={handleCopyItem}
+                      onShowQr={setQrItem}
+                      onTogglePin={(target) => void handleTogglePin(target)}
+                      onEditAndResend={handleEditAndResend}
+                      onPreviewImage={setPreviewItem}
+                      onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
+                    />
+                  ))}
+                </AnimatePresence>
+              </div>
+            )
+          )}
+        </section>
+      )}
+
       {/* History Feed */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
           <div className="flex items-center gap-2">
             <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-              {t('nav.clipboard')}
+              {pinnedItems.length > 0 ? t('clipboard.roomHistoryTitle') : t('nav.clipboard')}
             </h2>
             <span
               className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-mono tabular-nums"
@@ -564,7 +767,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             </span>
           </div>
 
-          {items.length > 0 && (
+          {(items.length > 0 || pinnedItems.length > 0) && (
             <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end min-w-[200px]">
               <div className="relative flex-1 sm:flex-initial sm:w-56 md:w-64">
                 <Search
@@ -593,7 +796,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 )}
               </div>
 
-              {canClearClipboard && onClearClipboard && (
+              {canClearClipboard && onClearClipboard && items.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setIsConfirmOpen(true)}
@@ -640,6 +843,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   key={item.id}
                   item={item}
                   isCopied={copiedId === item.id}
+                  isPinned={pinnedIds.has(item.id)}
                   isHost={isHost}
                   canDelete={Boolean(
                     onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
@@ -647,6 +851,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   isDeleting={deletingIds.has(item.id)}
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
+                  onShowQr={setQrItem}
+                  onTogglePin={(target) => void handleTogglePin(target)}
+                  onEditAndResend={handleEditAndResend}
                   onDeleteItem={handleDeleteItem}
                   onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
@@ -656,6 +863,12 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           </div>
         )}
       </div>
+
+      <ClipboardQrModal
+        item={qrItem}
+        onClose={() => setQrItem(null)}
+        showToast={showToast}
+      />
 
       <ConfirmModal
         isOpen={canClearClipboard && isConfirmOpen}

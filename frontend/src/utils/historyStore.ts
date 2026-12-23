@@ -9,15 +9,17 @@ import type { PendingOutboxMessage } from './chatChannels';
 export type { PeerPreference };
 
 const DB_NAME = 'airbridge_history';
-export const HISTORY_DB_VERSION = 3;
+export const HISTORY_DB_VERSION = 4;
 
 const STORE_CHAT = 'chat';
 const STORE_CLIPBOARD = 'clipboard';
+const STORE_PINNED_CLIPBOARD = 'pinned_clipboard';
 const STORE_DEVICES = 'devices';
 const STORE_PEER_PREFERENCES = 'peerPreferences';
 const STORE_OUTBOX = 'dm_outbox';
 
 const INDEX_TIMESTAMP = 'timestamp';
+const INDEX_PINNED_AT = 'pinnedAt';
 const INDEX_CONNECTED_AT = 'connectedAt';
 const INDEX_LAST_SEEN_AT = 'lastSeenAt';
 const INDEX_TARGET_ID = 'targetId';
@@ -28,22 +30,29 @@ const LEGACY_DEVICES_KEY = 'airbridge_cached_devices';
 
 export const CHAT_HISTORY_LIMIT = 500;
 export const CLIPBOARD_HISTORY_LIMIT = 50;
+export const PINNED_CLIPBOARD_LIMIT = 50;
 export const OUTBOX_LIMIT_PER_PEER = 50;
 const CACHED_DEVICES_LIMIT = 50;
+
+export interface PinnedClipboardItem extends ClipboardItem {
+  pinnedAt: number;
+}
 
 export interface HydratedHistory {
   chatMessages: ChatMessage[];
   clipboardItems: ClipboardItem[];
+  pinnedClipboardItems: PinnedClipboardItem[];
   devices: ConnectedDevice[];
   peerPreferences: PeerPreference[];
   outboxMessages: PendingOutboxMessage[];
 }
 
-type StoreKey = 'chat' | 'clipboard' | 'devices' | 'peerPreferences' | 'outbox';
+type StoreKey = 'chat' | 'clipboard' | 'pinnedClipboard' | 'devices' | 'peerPreferences' | 'outbox';
 
 const storeGenerations: Record<StoreKey, number> = {
   chat: 0,
   clipboard: 0,
+  pinnedClipboard: 0,
   devices: 0,
   peerPreferences: 0,
   outbox: 0,
@@ -75,6 +84,10 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
           if (!db.objectStoreNames.contains(STORE_CLIPBOARD)) {
             const clipboardStore = db.createObjectStore(STORE_CLIPBOARD, { keyPath: 'id' });
             clipboardStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_PINNED_CLIPBOARD)) {
+            const pinnedClipboardStore = db.createObjectStore(STORE_PINNED_CLIPBOARD, { keyPath: 'id' });
+            pinnedClipboardStore.createIndex(INDEX_PINNED_AT, 'pinnedAt', { unique: false });
           }
           if (!db.objectStoreNames.contains(STORE_DEVICES)) {
             const devicesStore = db.createObjectStore(STORE_DEVICES, { keyPath: 'id' });
@@ -274,6 +287,57 @@ export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
   return sorted.slice(0, CLIPBOARD_HISTORY_LIMIT);
 }
 
+export function sanitizePinnedClipboardItems(items: unknown[]): PinnedClipboardItem[] {
+  const map = new Map<string, PinnedClipboardItem>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<PinnedClipboardItem>;
+    if (typeof candidate.id !== 'string' || !candidate.id) continue;
+    const timestamp =
+      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+        ? candidate.timestamp
+        : 0;
+    const pinnedAt =
+      typeof candidate.pinnedAt === 'number' && Number.isFinite(candidate.pinnedAt)
+        ? candidate.pinnedAt
+        : timestamp;
+    const fromId =
+      typeof candidate.fromId === 'string' && candidate.fromId.trim().length > 0
+        ? candidate.fromId.trim()
+        : undefined;
+    const isImage =
+      candidate.kind === 'image' &&
+      typeof candidate.imageUrl === 'string' &&
+      candidate.imageUrl.length > 0;
+    map.set(candidate.id, {
+      id: candidate.id,
+      kind: isImage ? 'image' : 'text',
+      text: typeof candidate.text === 'string' ? candidate.text : '',
+      ...(isImage
+        ? {
+            imageId: typeof candidate.imageId === 'string' ? candidate.imageId : undefined,
+            imageUrl: candidate.imageUrl,
+            mimeType: typeof candidate.mimeType === 'string' ? candidate.mimeType : undefined,
+            size:
+              typeof candidate.size === 'number' && Number.isFinite(candidate.size)
+                ? candidate.size
+                : undefined,
+            filename: typeof candidate.filename === 'string' ? candidate.filename : undefined,
+            sha256: typeof candidate.sha256 === 'string' ? candidate.sha256 : undefined,
+          }
+        : {}),
+      from: typeof candidate.from === 'string' ? candidate.from : '',
+      ...(fromId ? { fromId } : {}),
+      timestamp,
+      pinnedAt,
+      isUrl: Boolean(candidate.isUrl),
+      isPhone: Boolean(candidate.isPhone),
+    });
+  }
+  const sorted = Array.from(map.values()).sort((a, b) => b.pinnedAt - a.pinnedAt);
+  return sorted.slice(0, PINNED_CLIPBOARD_LIMIT);
+}
+
 function sanitizeDevices(items: unknown[]): ConnectedDevice[] {
   const map = new Map<string, ConnectedDevice>();
   for (const item of items) {
@@ -339,6 +403,7 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
     const capturedGenerations: Record<StoreKey, number> = {
       chat: storeGenerations.chat,
       clipboard: storeGenerations.clipboard,
+      pinnedClipboard: storeGenerations.pinnedClipboard,
       devices: storeGenerations.devices,
       peerPreferences: storeGenerations.peerPreferences,
       outbox: storeGenerations.outbox,
@@ -433,6 +498,7 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
   const capturedGenerations: Record<StoreKey, number> = {
     chat: storeGenerations.chat,
     clipboard: storeGenerations.clipboard,
+    pinnedClipboard: storeGenerations.pinnedClipboard,
     devices: storeGenerations.devices,
     peerPreferences: storeGenerations.peerPreferences,
     outbox: storeGenerations.outbox,
@@ -442,13 +508,24 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
 
   const db = await openHistoryDB();
   if (!db) {
-    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [], outboxMessages: [] };
+    return {
+      chatMessages: [],
+      clipboardItems: [],
+      pinnedClipboardItems: [],
+      devices: [],
+      peerPreferences: [],
+      outboxMessages: [],
+    };
   }
 
   try {
     const stores = [STORE_CHAT, STORE_CLIPBOARD, STORE_DEVICES];
+    const hasPinnedClipboardStore = db.objectStoreNames.contains(STORE_PINNED_CLIPBOARD);
     const hasPeerPrefsStore = db.objectStoreNames.contains(STORE_PEER_PREFERENCES);
     const hasOutboxStore = db.objectStoreNames.contains(STORE_OUTBOX);
+    if (hasPinnedClipboardStore) {
+      stores.push(STORE_PINNED_CLIPBOARD);
+    }
     if (hasPeerPrefsStore) {
       stores.push(STORE_PEER_PREFERENCES);
     }
@@ -457,9 +534,12 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
     }
 
     const tx = db.transaction(stores, 'readonly');
-    const [chatRaw, clipboardRaw, devicesRaw, peerPrefsRaw, outboxRaw] = await Promise.all([
+    const [chatRaw, clipboardRaw, pinnedClipboardRaw, devicesRaw, peerPrefsRaw, outboxRaw] = await Promise.all([
       readAllByIndex<ChatMessage>(tx, STORE_CHAT, INDEX_TIMESTAMP),
       readAllByIndex<ClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
+      hasPinnedClipboardStore
+        ? readAllByIndex<PinnedClipboardItem>(tx, STORE_PINNED_CLIPBOARD, INDEX_PINNED_AT)
+        : Promise.resolve<PinnedClipboardItem[]>([]),
       readAllByIndex<ConnectedDevice>(tx, STORE_DEVICES, INDEX_CONNECTED_AT),
       hasPeerPrefsStore
         ? readAllByIndex<PeerPreference>(tx, STORE_PEER_PREFERENCES, INDEX_LAST_SEEN_AT)
@@ -477,6 +557,10 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
       storeGenerations.clipboard === capturedGenerations.clipboard
         ? clipboardRaw.reverse().slice(0, CLIPBOARD_HISTORY_LIMIT)
         : [];
+    const pinnedClipboardItems =
+      storeGenerations.pinnedClipboard === capturedGenerations.pinnedClipboard
+        ? sanitizePinnedClipboardItems(pinnedClipboardRaw)
+        : [];
     const devices =
       storeGenerations.devices === capturedGenerations.devices
         ? devicesRaw.slice(0, CACHED_DEVICES_LIMIT)
@@ -490,9 +574,23 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
         ? sanitizeOutboxMessages(outboxRaw)
         : [];
 
-    return { chatMessages, clipboardItems, devices, peerPreferences, outboxMessages };
+    return {
+      chatMessages,
+      clipboardItems,
+      pinnedClipboardItems,
+      devices,
+      peerPreferences,
+      outboxMessages,
+    };
   } catch {
-    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [], outboxMessages: [] };
+    return {
+      chatMessages: [],
+      clipboardItems: [],
+      pinnedClipboardItems: [],
+      devices: [],
+      peerPreferences: [],
+      outboxMessages: [],
+    };
   }
 }
 
@@ -737,6 +835,66 @@ export async function clearClipboardHistory(): Promise<void> {
     try {
       const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
       tx.objectStore(STORE_CLIPBOARD).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function getAllPinnedClipboardItems(): Promise<PinnedClipboardItem[]> {
+  const db = await openHistoryDB();
+  if (!db || !db.objectStoreNames.contains(STORE_PINNED_CLIPBOARD)) {
+    return [];
+  }
+
+  try {
+    const tx = db.transaction(STORE_PINNED_CLIPBOARD, 'readonly');
+    const raw = await readAllByIndex<PinnedClipboardItem>(tx, STORE_PINNED_CLIPBOARD, INDEX_PINNED_AT);
+    return sanitizePinnedClipboardItems(raw);
+  } catch {
+    return [];
+  }
+}
+
+export async function putPinnedClipboardItem(item: PinnedClipboardItem): Promise<void> {
+  if (!item || typeof item.id !== 'string' || !item.id.trim()) return;
+  const sanitized = sanitizePinnedClipboardItems([item])[0];
+  if (!sanitized) return;
+
+  storeGenerations.pinnedClipboard += 1;
+  const db = await openHistoryDB();
+  if (!db || !db.objectStoreNames.contains(STORE_PINNED_CLIPBOARD)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PINNED_CLIPBOARD, 'readwrite');
+      const store = tx.objectStore(STORE_PINNED_CLIPBOARD);
+      store.put(sanitized);
+      pruneStoreByIndex(store, INDEX_PINNED_AT, PINNED_CLIPBOARD_LIMIT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deletePinnedClipboardItem(id: string): Promise<void> {
+  const cleanId = typeof id === 'string' ? id.trim() : '';
+  if (!cleanId) return;
+
+  storeGenerations.pinnedClipboard += 1;
+  const db = await openHistoryDB();
+  if (!db || !db.objectStoreNames.contains(STORE_PINNED_CLIPBOARD)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_PINNED_CLIPBOARD, 'readwrite');
+      tx.objectStore(STORE_PINNED_CLIPBOARD).delete(cleanId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

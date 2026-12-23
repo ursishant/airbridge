@@ -325,3 +325,83 @@ export function formatRecipientSummary(
   }
   return `${matchedNames[0]}, ${matchedNames[1]} +${matchedNames.length - 2} more`;
 }
+
+function formatSnippetTimestamp(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function stripControlChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    out += code < 32 || code === 127 ? '-' : input[i];
+  }
+  return out;
+}
+
+/**
+ * Sanitizes an optional user-supplied snippet name into a safe `.txt` filename.
+ * Falls back to a deterministic timestamped name when blank or invalid.
+ */
+export function sanitizeTextSnippetFilename(
+  rawName?: string,
+  now: Date = new Date(),
+  existingNames?: ReadonlySet<string>,
+): string {
+  const cleaned = stripControlChars((rawName || '').trim())
+    .replace(/[/\\<>:"|?*]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  const baseName = cleaned
+    ? cleaned.toLowerCase().endsWith('.txt')
+      ? cleaned.slice(0, -4).replace(/\.+$/, '') || `text-snippet-${formatSnippetTimestamp(now)}`
+      : cleaned.replace(/\.+$/, '') || `text-snippet-${formatSnippetTimestamp(now)}`
+    : `text-snippet-${formatSnippetTimestamp(now)}`;
+
+  const trimmedBase = baseName.slice(0, 80);
+  const candidate = `${trimmedBase}.txt`;
+  if (!existingNames || !existingNames.has(candidate)) {
+    return candidate;
+  }
+
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const disambiguated = `${trimmedBase}-${suffix}.txt`;
+    if (!existingNames.has(disambiguated)) {
+      return disambiguated;
+    }
+  }
+  return `${trimmedBase}-${Date.now()}.txt`;
+}
+
+/**
+ * Converts composed or pasted text into a `text/plain` `File` wrapped as a `TraversedFile`
+ * so existing targeted peer transfer pipelines deliver it unchanged.
+ */
+export function createStagedTextFile(
+  text: string,
+  rawFilename?: string,
+  now: Date = new Date(),
+  existingNames?: ReadonlySet<string>,
+): TraversedFile {
+  const filename = sanitizeTextSnippetFilename(rawFilename, now, existingNames);
+  const file = new File([text], filename, {
+    type: 'text/plain;charset=utf-8',
+    lastModified: now.getTime(),
+  });
+  return {
+    file,
+    relativePath: filename,
+  };
+}
+
+/**
+ * Returns true if a staged item is a flat `text/plain` `.txt` snippet that can be edited in-place.
+ */
+export function isEditableStagedTextItem(item: Pick<StagedItem, 'folderPath' | 'mimeType' | 'name' | 'size'>): boolean {
+  if (item.folderPath) return false;
+  if (item.size > 512 * 1024) return false;
+  const lowerMime = (item.mimeType || '').toLowerCase();
+  return lowerMime.startsWith('text/plain') && item.name.toLowerCase().endsWith('.txt');
+}

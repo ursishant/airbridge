@@ -393,6 +393,7 @@ const RoomDashboardContent: React.FC = () => {
   const {
     stagedItems,
     stageFiles,
+    replaceStagedItem,
     removeStagedItem,
     removeStagedItems,
     clearStagedItems,
@@ -1434,7 +1435,7 @@ const RoomDashboardContent: React.FC = () => {
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
-                showToast={(message) => showToast(message, 'error')}
+                showToast={showToast}
                 onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
                 compactStage={uiPrefs.compactStage}
                 uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
@@ -1443,6 +1444,7 @@ const RoomDashboardContent: React.FC = () => {
                 onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
                 onChangeEncryptPassphrase={setEncryptPassphrase}
                 stagedItems={stagedItems}
+                onReplaceStagedItem={replaceStagedItem}
                 onRemoveStagedItem={removeStagedItem}
                 onRemoveStagedItems={removeStagedItems}
                 onClearStagedItems={clearStagedItems}

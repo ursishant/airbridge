@@ -210,4 +210,47 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
       assert.equal('fromId' in sanitized[1], false);
     });
   });
+
+  describe('QR handoff eligibility & UTF-8 byte counting', () => {
+    it('computes accurate UTF-8 byte lengths for ASCII and multibyte text', () => {
+      assert.equal(clipboardMod.getUtf8ByteLength(''), 0);
+      assert.equal(clipboardMod.getUtf8ByteLength('https://airbridge.local'), 23);
+      // 4-byte emoji + 3-byte CJK character = 7 bytes
+      assert.equal(clipboardMod.getUtf8ByteLength('🚀中'), 7);
+    });
+
+    it('allows UTF-8 text clips up to 2048 bytes and rejects longer clips, empty text, and images', () => {
+      const exactLimit = 'a'.repeat(clipboardMod.QR_CLIPBOARD_MAX_BYTES);
+      const okRes = clipboardMod.evaluateClipboardQrEligibility({ kind: 'text', text: exactLimit });
+      assert.equal(okRes.eligible, true);
+      assert.equal(okRes.byteLength, 2048);
+
+      const overLimit = 'a'.repeat(clipboardMod.QR_CLIPBOARD_MAX_BYTES + 1);
+      const tooLarge = clipboardMod.evaluateClipboardQrEligibility({ kind: 'text', text: overLimit });
+      assert.equal(tooLarge.eligible, false);
+      if (!tooLarge.eligible) {
+        assert.equal(tooLarge.reason, 'too-large');
+        assert.equal(tooLarge.byteLength, 2049);
+      }
+
+      const multibyteOver = '🚀'.repeat(513); // 2052 bytes
+      const mbRes = clipboardMod.evaluateClipboardQrEligibility({ kind: 'text', text: multibyteOver });
+      assert.equal(mbRes.eligible, false);
+      if (!mbRes.eligible) {
+        assert.equal(mbRes.reason, 'too-large');
+      }
+
+      const imgRes = clipboardMod.evaluateClipboardQrEligibility({ kind: 'image', text: '' });
+      assert.equal(imgRes.eligible, false);
+      if (!imgRes.eligible) {
+        assert.equal(imgRes.reason, 'image');
+      }
+
+      const emptyRes = clipboardMod.evaluateClipboardQrEligibility({ kind: 'text', text: '   ' });
+      assert.equal(emptyRes.eligible, false);
+      if (!emptyRes.eligible) {
+        assert.equal(emptyRes.reason, 'empty');
+      }
+    });
+  });
 });

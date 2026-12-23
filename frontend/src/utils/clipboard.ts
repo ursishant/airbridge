@@ -131,6 +131,45 @@ export async function readTextFromClipboard(): Promise<ClipboardReadResult> {
   }
 }
 
+export const QR_CLIPBOARD_MAX_BYTES = 2048;
+
+export type ClipboardQrEligibility =
+  | { eligible: true; byteLength: number; maxBytes: number }
+  | { eligible: false; reason: 'image' | 'empty' | 'too-large'; byteLength: number; maxBytes: number };
+
+/**
+ * Computes the UTF-8 byte length of a string.
+ */
+export function getUtf8ByteLength(text: string): number {
+  if (!text) return 0;
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length;
+  }
+  return unescape(encodeURIComponent(text)).length;
+}
+
+/**
+ * Checks whether a clipboard item can be rendered as a scannable QR code.
+ * Restricts QR rendering to non-empty UTF-8 text clips at or below 2048 bytes.
+ */
+export function evaluateClipboardQrEligibility(
+  item: { kind?: 'text' | 'image'; text?: string } | null | undefined,
+  maxBytes: number = QR_CLIPBOARD_MAX_BYTES,
+): ClipboardQrEligibility {
+  if (!item || item.kind === 'image') {
+    return { eligible: false, reason: 'image', byteLength: 0, maxBytes };
+  }
+  const text = typeof item.text === 'string' ? item.text : '';
+  if (!text.trim()) {
+    return { eligible: false, reason: 'empty', byteLength: 0, maxBytes };
+  }
+  const byteLength = getUtf8ByteLength(text);
+  if (byteLength > maxBytes) {
+    return { eligible: false, reason: 'too-large', byteLength, maxBytes };
+  }
+  return { eligible: true, byteLength, maxBytes };
+}
+
 export interface ClipboardItemLike {
   text: string;
   from: string;

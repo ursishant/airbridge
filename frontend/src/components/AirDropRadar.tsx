@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -14,19 +14,27 @@ import {
   type PeerPreference,
 } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
-import { InlineLoadingShell } from './LoadingShells';
+import { InlineLoadingShell, ModalLoadingShell } from './LoadingShells';
 import {
   LazyCameraRapidSnap,
   LazyDevicePairingQR,
   LazyFirstRunPairingStage,
   LazyStagingQueueCard,
+  LazyTextSnippetModal,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
+const TextSnippetModal = LazyTextSnippetModal.Component;
+import type { TextSnippetDraft } from './TextSnippetModal';
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
-import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
+import { readTextFromClipboard } from '../utils/clipboard';
+import {
+  createStagedTextFile,
+  formatRecipientSummary,
+  type StagedItem,
+} from '../utils/stagingQueue';
 import { useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
@@ -59,7 +67,7 @@ interface AirDropRadarProps {
   onOpenDiagnostics?: () => void;
   onRingDevice: (target: 'mobile' | 'android' | 'ios' | 'mac' | 'all', targetDeviceId?: string, targetLabel?: string) => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
-  showToast: (message: string) => void;
+  showToast: (message: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
   uploadsDisabled?: boolean;
@@ -68,6 +76,7 @@ interface AirDropRadarProps {
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
   stagedItems?: StagedItem[];
+  onReplaceStagedItem?: (id: string, replacement: TraversedFile) => boolean;
   onRemoveStagedItem?: (id: string) => void;
   onRemoveStagedItems?: (ids: Set<string>) => void;
   onClearStagedItems?: () => void;
@@ -105,6 +114,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleEncrypt,
   onChangeEncryptPassphrase,
   stagedItems = [],
+  onReplaceStagedItem,
   onRemoveStagedItem,
   onRemoveStagedItems,
   onClearStagedItems,
@@ -114,6 +124,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [textModalDraft, setTextModalDraft] = useState<TextSnippetDraft | null>(null);
+  const [isReadingClipboard, setIsReadingClipboard] = useState(false);
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -163,7 +175,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
     }
   };
 
@@ -181,7 +193,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
     }
   };
 
@@ -209,6 +221,83 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       folderInputRef.current.setAttribute('directory', '');
       folderInputRef.current.click();
     }
+  };
+
+  const handleOpenTextComposer = () => {
+    void LazyTextSnippetModal.preload();
+    setTextModalDraft({
+      initialText: '',
+      initialFilename: '',
+    });
+  };
+
+  const handlePickClipboardText = async () => {
+    if (isReadingClipboard) return;
+    void LazyTextSnippetModal.preload();
+    setIsReadingClipboard(true);
+    try {
+      const result = await readTextFromClipboard();
+      if (result.ok) {
+        setTextModalDraft({
+          initialText: result.text,
+          initialFilename: '',
+        });
+        return;
+      }
+      if (result.reason === 'empty') {
+        showToast(t('clipboard.clipboardEmpty'), 'info');
+      } else if (result.reason === 'permission-denied') {
+        showToast(t('clipboard.pastePermissionDenied'), 'warning');
+      } else {
+        showToast(t('clipboard.pasteFallbackHint'), 'info');
+      }
+      setTextModalDraft({
+        initialText: '',
+        initialFilename: '',
+      });
+    } finally {
+      setIsReadingClipboard(false);
+    }
+  };
+
+  const handleEditStagedText = async (item: StagedItem) => {
+    void LazyTextSnippetModal.preload();
+    try {
+      const content = await item.file.text();
+      setTextModalDraft({
+        editingItemId: item.id,
+        initialText: content,
+        initialFilename: item.name,
+      });
+    } catch {
+      showToast('Could not read staged text snippet', 'error');
+    }
+  };
+
+  const handleSubmitTextSnippet = ({
+    text,
+    filename,
+    editingItemId,
+  }: {
+    text: string;
+    filename: string;
+    editingItemId?: string;
+  }) => {
+    const existingNames = new Set(
+      stagedItems
+        .filter((item) => item.id !== editingItemId)
+        .map((item) => item.name),
+    );
+    const stagedFile = createStagedTextFile(text, filename, new Date(), existingNames);
+
+    if (editingItemId && onReplaceStagedItem) {
+      onReplaceStagedItem(editingItemId, stagedFile);
+      showToast(t('stagingQueue.textUpdated', { name: stagedFile.relativePath }), 'success');
+    } else {
+      onDropFiles([stagedFile], true);
+      showToast(t('stagingQueue.textStaged', { name: stagedFile.relativePath }), 'success');
+    }
+    setTextModalDraft(null);
   };
 
   return (
@@ -269,6 +358,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               onPickFiles={() => fileInputRef.current?.click()}
               onPickFolder={handlePickFolder}
               onPickPhotos={() => mediaInputRef.current?.click()}
+              onPickText={handleOpenTextComposer}
+              onPickClipboard={() => void handlePickClipboardText()}
+              onEditTextItem={onReplaceStagedItem ? (item) => void handleEditStagedText(item) : undefined}
               onRemoveItem={(id) => onRemoveStagedItem?.(id)}
               onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
               onClearAll={() => onClearStagedItems?.()}
@@ -322,6 +414,27 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 >
                   <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
                   <span>{t('header.cameraSnap')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenTextComposer}
+                  {...createPrefetchHandlers(LazyTextSnippetModal.preload)}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                  data-testid="radar-pick-text-btn"
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                  <span>{t('stagingQueue.text')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isReadingClipboard}
+                  onClick={() => void handlePickClipboardText()}
+                  {...createPrefetchHandlers(LazyTextSnippetModal.preload)}
+                  className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                  data-testid="radar-pick-clipboard-btn"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                  <span>{t('stagingQueue.clipboard')}</span>
                 </button>
               </div>
 
@@ -431,6 +544,24 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onSetPeerNickname={onSetPeerNickname}
           onOpenDiagnostics={onOpenDiagnostics}
         />
+      )}
+
+      {textModalDraft !== null && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('stagingQueue.textModalTitle')}
+              onClose={() => setTextModalDraft(null)}
+            />
+          }
+        >
+          <TextSnippetModal
+            isOpen={textModalDraft !== null}
+            draft={textModalDraft}
+            onClose={() => setTextModalDraft(null)}
+            onSubmit={handleSubmitTextSnippet}
+          />
+        </Suspense>
       )}
     </div>
   );

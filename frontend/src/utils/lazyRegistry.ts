@@ -99,6 +99,10 @@ export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))
 );
 
+export const LazyTextSnippetModal = createLazyComponent(() =>
+  import('../components/TextSnippetModal.tsx').then((m) => ({ default: m.TextSnippetModal }))
+);
+
 export const LazyFolderBrowser = createLazyComponent(() =>
   import('../components/FolderBrowser.tsx').then((m) => ({ default: m.FolderBrowser }))
 );

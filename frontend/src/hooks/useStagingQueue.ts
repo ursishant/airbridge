@@ -105,6 +105,31 @@ export function useStagingQueue() {
     setStagedItems(next);
   }, []);
 
+  const replaceStagedItem = useCallback((id: string, replacement: TraversedFile): boolean => {
+    const current = stagedItemsRef.current;
+    const index = current.findIndex((item) => item.id === id);
+    if (index === -1) return false;
+
+    const { addedItems } = mergeStagedItems([], [replacement]);
+    const nextItem = addedItems[0];
+    if (!nextItem) return false;
+
+    const existing = current[index];
+    safeRevokeObjectUrl(existing.thumbnailUrl);
+    const thumbnailUrl = maybeCreateThumbnailUrl(nextItem);
+    const hydrated: StagedItem = {
+      ...nextItem,
+      id: existing.id,
+      ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    };
+
+    const next = [...current];
+    next[index] = hydrated;
+    stagedItemsRef.current = next;
+    setStagedItems(next);
+    return true;
+  }, []);
+
   const clearStagedItems = useCallback(() => {
     const current = stagedItemsRef.current;
     if (current.length === 0) return;
@@ -122,6 +147,7 @@ export function useStagingQueue() {
     stagedCount: summary.fileCount,
     stagedTotalBytes: summary.totalBytes,
     stageFiles,
+    replaceStagedItem,
     removeStagedItem,
     removeStagedItems,
     clearStagedItems,
