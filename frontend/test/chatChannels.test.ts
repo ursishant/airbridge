@@ -182,7 +182,8 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(channels[1].queuedCount, 1);
     assert.equal(channels[2].unreadCount, 2);
 
-    // Dismissing inactive offline peer hides it, but active offline peer & online peer stay visible
+    // Dismissing inactive offline peer hides it when empty, but active offline peer,
+    // online peer, and any offline peer with queued outbox items stay visible
     const afterDismiss = buildDmChannelList({
       otherDevices: onlineDevices,
       chatMessages: sampleMessages,
@@ -195,6 +196,20 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.deepEqual(
       afterDismiss.map((c) => c.id),
       ['peer-ipad', peerB, 'peer-android']
+    );
+
+    const afterDismissInactiveWithQueued = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: sampleMessages,
+      unreadByChannel: {},
+      outboxMessages: outbox,
+      myDeviceId: myId,
+      activeChannelId: ROOM_BROADCAST_CHANNEL,
+      dismissedChannelIds: new Set([peerA, peerB]),
+    });
+    assert.deepEqual(
+      afterDismissInactiveWithQueued.map((c) => c.id),
+      ['peer-ipad', peerB]
     );
 
     const activityIds = getOfflineDmActivityIds({

@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "chat.dismissPendingTitle": "لدى {name} عدد {count} رسالة في الانتظار",
+  "chat.dismissPendingDescription": "قم بإلغاء {count} رسالة في الانتظار قبل إغلاق هذا التبويب، أو أبقِه مفتوحًا.",
+  "chat.dismissPendingConfirm": "إلغاء وإغلاق",
+  "chat.dismissPendingKeep": "إبقاء التبويب مفتوحًا"
 }

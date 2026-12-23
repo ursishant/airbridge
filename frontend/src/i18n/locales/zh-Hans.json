@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "chat.dismissPendingTitle": "{name} 有 {count} 条待发送消息",
+  "chat.dismissPendingDescription": "关闭此标签页前需先取消 {count} 条待发送消息，或保持标签页打开。",
+  "chat.dismissPendingConfirm": "取消待发并关闭",
+  "chat.dismissPendingKeep": "保持打开"
 }

@@ -220,6 +220,7 @@ const RoomDashboardContent: React.FC = () => {
     queueChatMessage,
     updateOutboxMessage,
     cancelOutboxMessage,
+    cancelOutboxMessagesForChannel,
     retryOutboxMessage,
     clearChat,
     showToast,
@@ -1690,12 +1691,14 @@ const RoomDashboardContent: React.FC = () => {
                 onQueueMessage={queueChatMessage}
                 onUpdateOutboxMessage={updateOutboxMessage}
                 onCancelOutboxMessage={cancelOutboxMessage}
+                onCancelOutboxMessagesForChannel={cancelOutboxMessagesForChannel}
                 onRetryOutboxMessage={retryOutboxMessage}
                 onPasteFiles={handleClipboardFilePaste}
                 onRingDevice={ringDevice}
                 onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}
                 isHost={Boolean(serverInfo?.isHost)}
+                allowChat={roomSettings.allowChat}
                 showToast={showToast}
                 isMac={isMac}
                 isWindows={isWindows}

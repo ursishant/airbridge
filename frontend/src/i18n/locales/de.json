@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge-Server gestoppt",
   "networkSettings.stopFailed": "Server konnte nicht gestoppt werden",
   "networkSettings.wsServerRestarting": "Host-Server startet auf HTTP {httpPort} neu...",
-  "networkSettings.wsServerStopping": "Host-Server wird beendet"
+  "networkSettings.wsServerStopping": "Host-Server wird beendet",
+  "chat.dismissPendingTitle": "{name} hat {count} ausstehende Nachricht(en)",
+  "chat.dismissPendingDescription": "Brich {count} ausstehende Nachricht(en) ab, bevor du diesen Tab schließt, oder lass ihn offen.",
+  "chat.dismissPendingConfirm": "Abbrechen & schließen",
+  "chat.dismissPendingKeep": "Tab offen lassen"
 }

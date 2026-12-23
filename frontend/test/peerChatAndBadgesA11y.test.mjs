@@ -118,6 +118,10 @@ function HarnessApp() {
   const mode = params.get('mode') || 'chat';
   const [devices, setDevices] = useState(INITIAL_DEVICES);
   const [activeChannelId, setActiveChannelId] = useState(ROOM_BROADCAST_CHANNEL);
+  const [outboxMessages, setOutboxMessages] = useState([]);
+  const [isHost, setIsHost] = useState(true);
+  const [allowChat, setAllowChat] = useState(true);
+  const [retriedIds, setRetriedIds] = useState([]);
   const [unreadByChannel] = useState({
     [ROOM_BROADCAST_CHANNEL]: 3,
     'peer-1': 2,
@@ -130,11 +134,24 @@ function HarnessApp() {
     window.__resetDevices = () => {
       setDevices(INITIAL_DEVICES);
     };
+    window.__setOutboxMessages = (items) => {
+      setOutboxMessages(items);
+    };
+    window.__setChatPermission = (nextIsHost, nextAllowChat) => {
+      setIsHost(nextIsHost);
+      setAllowChat(nextAllowChat);
+    };
+    window.__getRetriedIds = () => retriedIds;
+    window.__getOutboxCount = () => outboxMessages.length;
     return () => {
       delete window.__disconnectPeer;
       delete window.__resetDevices;
+      delete window.__setOutboxMessages;
+      delete window.__setChatPermission;
+      delete window.__getRetriedIds;
+      delete window.__getOutboxCount;
     };
-  }, []);
+  }, [retriedIds, outboxMessages.length]);
 
   if (mode === 'header') {
     return React.createElement(
@@ -213,12 +230,28 @@ function HarnessApp() {
       myDeviceId: 'dev-host',
       deviceName: 'MacBook Pro',
       chatMessages: INITIAL_MESSAGES,
+      outboxMessages,
       onSendMessage: () => true,
+      onUpdateOutboxMessage: (id, text) => {
+        setOutboxMessages((prev) => prev.map((m) => (m.id === id ? { ...m, text, status: 'queued' } : m)));
+        return true;
+      },
+      onCancelOutboxMessage: (id) => {
+        setOutboxMessages((prev) => prev.filter((m) => m.id !== id));
+      },
+      onCancelOutboxMessagesForChannel: (channelId) => {
+        setOutboxMessages((prev) => prev.filter((m) => m.targetId !== channelId));
+      },
+      onRetryOutboxMessage: (id) => {
+        setRetriedIds((prev) => [...prev, id]);
+        return true;
+      },
       onRingDevice: () => {},
-      isHost: true,
+      isHost,
+      allowChat,
       showToast: () => {},
       isMac: true,
-      serverInfo: MOCK_SERVER_INFO,
+      serverInfo: { ...MOCK_SERVER_INFO, isHost },
       activeChannelId,
       onSelectChannel: setActiveChannelId,
       unreadByChannel,
@@ -426,6 +459,105 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
   }
 }
 
+async function testPeerChatOutboxAndDismissGuard(browser, baseUrl) {
+  console.log('Testing PeerChat outbox Retry controls and offline tab dismissal guard...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=chat`);
+    await page.waitForSelector('[role="tablist"][aria-label="Chat channels"]', { timeout: 5000 });
+
+    // Seed both a queued and a rejected outbox item for online peer iPad Air (peer-2)
+    await page.evaluate(() => {
+      window.__setOutboxMessages([
+        {
+          id: 'outbox-queued-1',
+          text: 'Queued follow-up note',
+          from: 'MacBook Pro',
+          fromId: 'dev-host',
+          targetId: 'peer-2',
+          targetName: 'iPad Air',
+          timestamp: Date.now() - 5000,
+          status: 'queued',
+        },
+        {
+          id: 'outbox-rejected-1',
+          text: 'Rejected message needing retry',
+          from: 'MacBook Pro',
+          fromId: 'dev-host',
+          targetId: 'peer-2',
+          targetName: 'iPad Air',
+          timestamp: Date.now() - 2000,
+          status: 'rejected',
+          errorReason: 'peer_offline',
+        },
+      ]);
+    });
+
+    // Switch to iPad Air channel
+    await page.getByRole('tab', { name: 'iPad Air' }).click();
+    await page.waitForSelector('text=Queued follow-up note', { timeout: 3000 });
+
+    // Both queued and rejected items must show Retry + Edit + Cancel when peer is online and chat is allowed
+    const retryButtons = page.getByRole('button', { name: 'Retry' });
+    assert.equal(await retryButtons.count(), 2, 'Expected Retry button on both queued and rejected items');
+    assert.equal(await page.getByRole('button', { name: 'Edit' }).count(), 2, 'Expected Edit button on both items');
+    await maybeScreenshot(page, 'peerchat-outbox-retry-controls.png');
+
+    // Clicking Retry on the queued item invokes onRetryOutboxMessage
+    await retryButtons.first().click();
+    const retried = await page.evaluate(() => window.__getRetriedIds());
+    assert.deepEqual(retried, ['outbox-queued-1']);
+
+    // When non-host and chat is disabled, Retry must be hidden
+    await page.evaluate(() => window.__setChatPermission(false, false));
+    assert.equal(await retryButtons.count(), 0, 'Retry must be hidden when chat is disabled for non-host');
+    await page.evaluate(() => window.__setChatPermission(true, true));
+
+    // Disconnect iPad Air -> attempt to dismiss while queued messages exist
+    await page.evaluate(() => window.__disconnectPeer('peer-2'));
+    await page.getByRole('button', { name: 'Dismiss iPad Air channel' }).click();
+
+    // Tab must NOT be hidden silently; inline confirmation guard must appear
+    const guardRegion = page.getByRole('region', { name: 'iPad Air has 2 queued message(s)' });
+    await guardRegion.waitFor({ state: 'visible', timeout: 3000 });
+    await assertTabState(page, 2, 3);
+    await maybeScreenshot(page, 'peerchat-offline-dismiss-guard.png');
+
+    // Axe ARIA check while inline dismiss guard is visible
+    const axeResults = await new AxeBuilder({ page })
+      .withRules(['aria-prohibited-attr', 'aria-required-children', 'aria-valid-attr-value', 'aria-roles'])
+      .analyze();
+    assert.deepEqual(
+      axeResults.violations,
+      [],
+      `Expected zero ARIA violations with dismiss guard visible, got: ${JSON.stringify(axeResults.violations, null, 2)}`
+    );
+
+    // Clicking "Keep tab open" closes the guard and preserves tab + queued messages
+    await page.getByRole('button', { name: 'Keep tab open' }).click();
+    assert.equal(await guardRegion.count(), 0, 'Dismiss guard must close on Keep tab open');
+    assert.equal(await page.evaluate(() => window.__getOutboxCount()), 2, 'Queued messages must remain');
+    await assertTabState(page, 2, 3);
+
+    // Click dismiss again and choose "Cancel queued & dismiss"
+    await page.getByRole('button', { name: 'Dismiss iPad Air channel' }).click();
+    await guardRegion.waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByRole('button', { name: 'Cancel queued & dismiss' }).click();
+
+    assert.equal(await page.evaluate(() => window.__getOutboxCount()), 0, 'Queued messages must be canceled');
+    await assertTabState(page, 0, 2);
+
+    console.log('  [PASS] PeerChat outbox Retry controls and offline tab dismissal guard');
+  } finally {
+    await context.close();
+  }
+}
+
 async function testHeaderPinnedBadge(browser, baseUrl) {
   console.log('Testing Header pinned device badge sr-only replacement...');
   const context = await browser.newContext({
@@ -574,6 +706,7 @@ async function main() {
 
   try {
     await testPeerChatTabListAndUnreadLabels(browser, baseUrl);
+    await testPeerChatOutboxAndDismissGuard(browser, baseUrl);
     await testHeaderPinnedBadge(browser, baseUrl);
     await testIncomingTransferQueuePill(browser, baseUrl);
   } finally {

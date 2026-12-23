@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "Servidor AirBridge detenido",
   "networkSettings.stopFailed": "No se pudo detener el servidor",
   "networkSettings.wsServerRestarting": "El servidor host se está reiniciando en HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "El servidor host se está apagando"
+  "networkSettings.wsServerStopping": "El servidor host se está apagando",
+  "chat.dismissPendingTitle": "{name} tiene {count} mensaje(s) en cola",
+  "chat.dismissPendingDescription": "Cancela {count} mensaje(s) en cola antes de cerrar esta pestaña o mantenla abierta.",
+  "chat.dismissPendingConfirm": "Cancelar cola y cerrar",
+  "chat.dismissPendingKeep": "Mantener pestaña"
 }

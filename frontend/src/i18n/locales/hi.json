@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge सर्वर बंद हो गया",
   "networkSettings.stopFailed": "सर्वर रोकने में विफल",
   "networkSettings.wsServerRestarting": "होस्ट सर्वर HTTP {httpPort} पर रीस्टार्ट हो रहा है...",
-  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है"
+  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है",
+  "chat.dismissPendingTitle": "{name} के लिए {count} कतारबद्ध संदेश हैं",
+  "chat.dismissPendingDescription": "इस टैब को बंद करने से पहले {count} कतारबद्ध संदेश रद्द करें, या टैब खुला रखें।",
+  "chat.dismissPendingConfirm": "रद्द करें और बंद करें",
+  "chat.dismissPendingKeep": "टैब खुला रखें"
 }

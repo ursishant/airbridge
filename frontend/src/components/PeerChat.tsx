@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users, X, Clock } from 'lucide-react';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users, X, Clock, AlertTriangle } from 'lucide-react';
 import type {
   ConnectedDevice,
   ChatMessage,
@@ -41,12 +41,14 @@ interface PeerChatProps {
   onQueueMessage?: (text: string, targetId: string, targetName?: string | null) => boolean;
   onUpdateOutboxMessage?: (id: string, text: string) => boolean;
   onCancelOutboxMessage?: (id: string) => void;
+  onCancelOutboxMessagesForChannel?: (channelId: string) => void;
   onRetryOutboxMessage?: (id: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
   isHost?: boolean;
+  allowChat?: boolean;
   showToast: (msg: string) => void;
   isMac: boolean;
   isWindows?: boolean;
@@ -69,12 +71,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   onQueueMessage,
   onUpdateOutboxMessage,
   onCancelOutboxMessage,
+  onCancelOutboxMessagesForChannel,
   onRetryOutboxMessage,
   onPasteFiles,
   onRingDevice,
   onOpenPairing,
   onClearChat,
   isHost: isHostProp,
+  allowChat,
   showToast,
   isMac,
   isWindows = false,
@@ -91,6 +95,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
+  const [pendingDismissChannelId, setPendingDismissChannelId] = useState<string | null>(null);
   const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
@@ -114,7 +119,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     [onSelectChannel]
   );
 
-  const handleDismissOfflineChannel = (channelId: string) => {
+  const dismissOfflineChannelNow = (channelId: string) => {
+    setPendingDismissChannelId((prev) => (prev === channelId ? null : prev));
     setDismissedChannelIds((prev) => {
       const next = new Set(prev);
       next.add(channelId);
@@ -123,6 +129,31 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     if (activeChannelId === channelId) {
       handleSelectChannel(ROOM_BROADCAST_CHANNEL);
     }
+  };
+
+  const handleDismissOfflineChannel = (channelId: string) => {
+    const pendingItems = filterOutboxMessagesForChannel(outboxMessages, channelId);
+    if (pendingItems.length > 0) {
+      setPendingDismissChannelId(channelId);
+      return;
+    }
+    dismissOfflineChannelNow(channelId);
+  };
+
+  const handleConfirmDismissWithCancel = (channelId: string) => {
+    const pendingItems = filterOutboxMessagesForChannel(outboxMessages, channelId);
+    if (editingOutboxId && pendingItems.some((item) => item.id === editingOutboxId)) {
+      setEditingOutboxId(null);
+      setInputText('');
+    }
+    if (onCancelOutboxMessagesForChannel) {
+      onCancelOutboxMessagesForChannel(channelId);
+    } else if (onCancelOutboxMessage) {
+      for (const item of pendingItems) {
+        onCancelOutboxMessage(item.id);
+      }
+    }
+    dismissOfflineChannelNow(channelId);
   };
 
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
@@ -140,6 +171,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [initialDraft, onConsumeDraft]);
 
   const isHost = Boolean(isHostProp ?? serverInfo?.isHost);
+  const isChatAllowed = isHost || (allowChat ?? serverInfo?.roomSettings?.allowChat ?? true);
   const canClearChat = isHost;
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
 
@@ -218,6 +250,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     () => (editingOutboxId ? visibleOutboxMessages.find((m) => m.id === editingOutboxId) || null : null),
     [editingOutboxId, visibleOutboxMessages]
   );
+
+  const pendingDismissChannel = useMemo(() => {
+    if (!pendingDismissChannelId) return null;
+    const channel = dmChannels.find((c) => c.id === pendingDismissChannelId);
+    if (!channel || channel.isOnline) return null;
+    const pendingCount = filterOutboxMessagesForChannel(outboxMessages, pendingDismissChannelId).length;
+    if (pendingCount === 0) return null;
+    return { id: channel.id, name: channel.name, count: pendingCount };
+  }, [pendingDismissChannelId, dmChannels, outboxMessages]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -476,6 +517,56 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             );
           })}
         </div>
+
+        {pendingDismissChannel && (
+          <div
+            role="region"
+            aria-label={t('chat.dismissPendingTitle', {
+              name: pendingDismissChannel.name,
+              count: pendingDismissChannel.count,
+            })}
+            className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+            style={{
+              background: 'var(--surface-alt)',
+              borderBottom: '1px solid var(--border)',
+            }}
+          >
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertTriangle
+                className="w-4 h-4 shrink-0 mt-0.5"
+                style={{ color: 'var(--status-warning-text, var(--accent))' }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 text-xs">
+                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {t('chat.dismissPendingTitle', {
+                    name: pendingDismissChannel.name,
+                    count: pendingDismissChannel.count,
+                  })}
+                </p>
+                <p className="mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {t('chat.dismissPendingDescription', { count: pendingDismissChannel.count })}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingDismissChannelId(null)}
+                className={`ab-btn ab-btn-ghost h-8 px-3 text-xs ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              >
+                {t('chat.dismissPendingKeep')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmDismissWithCancel(pendingDismissChannel.id)}
+                className={`apple-press h-8 px-3 rounded-xl text-xs font-semibold bg-rose-700 hover:bg-rose-800 active:bg-rose-900 text-white transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              >
+                {t('chat.dismissPendingConfirm')}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div {...getTabPanelProps()} className="flex-1 flex flex-col min-h-0">
           {/* Clean Minimal Chat Header */}
@@ -788,16 +879,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           </span>
 
                           <div className="flex items-center gap-2.5">
-                            {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
-                              <button
-                                type="button"
-                                onClick={() => onRetryOutboxMessage(item.id)}
-                                className={`apple-press font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                                style={{ color: 'var(--accent)' }}
-                              >
-                                {t('common.retry')}
-                              </button>
-                            )}
+                            {(item.status === 'rejected' || item.status === 'queued') &&
+                              isSelectedPeerOnline &&
+                              isChatAllowed &&
+                              onRetryOutboxMessage && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRetryOutboxMessage(item.id)}
+                                  className={`apple-press font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                  style={{ color: 'var(--accent)' }}
+                                >
+                                  {t('common.retry')}
+                                </button>
+                              )}
                             {item.status !== 'sending' && onUpdateOutboxMessage && (
                               <button
                                 type="button"

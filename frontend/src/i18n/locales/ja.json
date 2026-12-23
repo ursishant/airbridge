@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "chat.dismissPendingTitle": "{name} に {count} 件の送信待ちメッセージがあります",
+  "chat.dismissPendingDescription": "タブを閉じる前に {count} 件の送信待ちメッセージをキャンセルするか、タブを開いたままにしてください。",
+  "chat.dismissPendingConfirm": "キャンセルして閉じる",
+  "chat.dismissPendingKeep": "タブを残す"
 }

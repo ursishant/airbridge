@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "chat.dismissPendingTitle": "{name} has {count} queued message(s)",
+  "chat.dismissPendingDescription": "Cancel {count} queued message(s) before dismissing this tab, or keep it open.",
+  "chat.dismissPendingConfirm": "Cancel queued & dismiss",
+  "chat.dismissPendingKeep": "Keep tab open"
 }
