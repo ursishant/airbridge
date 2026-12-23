@@ -10,7 +10,10 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
 
   // 1. Try modern Async Clipboard API if available
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+  if (
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
@@ -23,14 +26,16 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   // Mount inside the active non-inert dialog when present so modal focus traps
   // and `inert` background subtrees do not steal focus before execCommand('copy').
   const previousActive =
-    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
   const closestDialog = previousActive?.closest<HTMLElement>(
-    '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
+    '[aria-modal="true"], [role="dialog"], [role="alertdialog"]',
   );
   const activeDialogs = Array.from(
     document.querySelectorAll<HTMLElement>(
-      '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
-    )
+      '[aria-modal="true"], [role="dialog"], [role="alertdialog"]',
+    ),
   ).filter((el) => !el.closest('[inert]'));
   const mountRoot =
     (closestDialog && !closestDialog.closest('[inert]')
@@ -74,19 +79,26 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     } finally {
       document.removeEventListener('copy', onCopy);
     }
-    return copiedViaEvent || (successful && document.activeElement === textarea);
+    return (
+      copiedViaEvent || (successful && document.activeElement === textarea)
+    );
   } catch (err) {
     console.error('All copy strategies failed:', err);
     return false;
   } finally {
     textarea.remove();
-    if (previousActive && previousActive.isConnected && !previousActive.closest('[inert]')) {
+    if (
+      previousActive &&
+      previousActive.isConnected &&
+      !previousActive.closest('[inert]')
+    ) {
       previousActive.focus({ preventScroll: true });
     }
   }
 }
 
-export type ClipboardReadFailureReason = 'empty' | 'permission-denied' | 'unsupported' | 'error';
+export type ClipboardReadFailureReason =
+  'empty' | 'permission-denied' | 'unsupported' | 'error';
 
 export type ClipboardReadResult =
   | { ok: true; text: string }
@@ -118,7 +130,10 @@ export async function readTextFromClipboard(): Promise<ClipboardReadResult> {
     return { ok: true, text };
   } catch (err) {
     const errName =
-      err && typeof err === 'object' && 'name' in err && typeof err.name === 'string'
+      err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      typeof err.name === 'string'
         ? err.name
         : '';
     if (errName === 'NotAllowedError' || errName === 'SecurityError') {
@@ -145,12 +160,16 @@ export interface ClipboardItemLike {
 export function canDeleteClipboardItem(
   item: Pick<ClipboardItemLike, 'fromId'>,
   isHost: boolean,
-  myDeviceId?: string | null
+  myDeviceId?: string | null,
 ): boolean {
   if (isHost) return true;
-  const normalizedMyId = typeof myDeviceId === 'string' ? myDeviceId.trim() : '';
-  const normalizedFromId = typeof item.fromId === 'string' ? item.fromId.trim() : '';
-  return Boolean(normalizedMyId && normalizedFromId && normalizedMyId === normalizedFromId);
+  const normalizedMyId =
+    typeof myDeviceId === 'string' ? myDeviceId.trim() : '';
+  const normalizedFromId =
+    typeof item.fromId === 'string' ? item.fromId.trim() : '';
+  return Boolean(
+    normalizedMyId && normalizedFromId && normalizedMyId === normalizedFromId,
+  );
 }
 
 /**
@@ -158,15 +177,20 @@ export function canDeleteClipboardItem(
  */
 export function filterClipboardItems<T extends ClipboardItemLike>(
   items: readonly T[],
-  query: string
+  query: string,
 ): T[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...items];
   return items.filter((item) => {
-    const textMatch = typeof item.text === 'string' && item.text.toLowerCase().includes(normalized);
-    const fromMatch = typeof item.from === 'string' && item.from.toLowerCase().includes(normalized);
+    const textMatch =
+      typeof item.text === 'string' &&
+      item.text.toLowerCase().includes(normalized);
+    const fromMatch =
+      typeof item.from === 'string' &&
+      item.from.toLowerCase().includes(normalized);
     const filenameMatch =
-      typeof item.filename === 'string' && item.filename.toLowerCase().includes(normalized);
+      typeof item.filename === 'string' &&
+      item.filename.toLowerCase().includes(normalized);
     return textMatch || fromMatch || filenameMatch;
   });
 }
@@ -229,12 +253,13 @@ function getExtensionFromMime(mimeType: string): string {
 function normalizeClipboardFile(
   file: File,
   index = 0,
-  now: Date = new Date()
+  now: Date = new Date(),
 ): File {
   const trimmedName = (file.name || '').trim();
   const isImage = (file.type || '').toLowerCase().startsWith('image/');
   const needsGeneratedName =
-    !trimmedName || (isImage && GENERIC_CLIPBOARD_IMAGE_NAME_RE.test(trimmedName));
+    !trimmedName ||
+    (isImage && GENERIC_CLIPBOARD_IMAGE_NAME_RE.test(trimmedName));
 
   if (!needsGeneratedName) {
     return file;
@@ -259,7 +284,7 @@ function normalizeClipboardFile(
  */
 export function extractFilesFromClipboardData(
   clipboardData: DataTransfer | null | undefined,
-  now: Date = new Date()
+  now: Date = new Date(),
 ): File[] {
   if (!clipboardData) return [];
 
@@ -285,7 +310,8 @@ export function extractFilesFromClipboardData(
     const trimmedName = (file.name || '').trim();
     const isImage = (file.type || '').toLowerCase().startsWith('image/');
     const isGeneric =
-      !trimmedName || (isImage && GENERIC_CLIPBOARD_IMAGE_NAME_RE.test(trimmedName));
+      !trimmedName ||
+      (isImage && GENERIC_CLIPBOARD_IMAGE_NAME_RE.test(trimmedName));
     if (isGeneric) {
       const normalized = normalizeClipboardFile(file, genericCount, now);
       genericCount += 1;
@@ -308,7 +334,9 @@ export function isEditableElement(target: EventTarget | null): boolean {
     return true;
   }
   return Boolean(
-    target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]')
+    target.closest(
+      '[contenteditable="true"], [contenteditable=""], [role="textbox"]',
+    ),
   );
 }
 
@@ -317,10 +345,10 @@ export function isEditableElement(target: EventTarget | null): boolean {
  */
 export function extractImageFilesFromClipboardData(
   clipboardData: DataTransfer | null | undefined,
-  now: Date = new Date()
+  now: Date = new Date(),
 ): File[] {
   return extractFilesFromClipboardData(clipboardData, now).filter((file) =>
-    /^image\/(png|jpe?g|webp|gif)$/i.test(file.type || '')
+    /^image\/(png|jpe?g|webp|gif)$/i.test(file.type || ''),
   );
 }
 
@@ -336,7 +364,10 @@ function buildSafeClipboardImagePath(imageUrl: string): string | null {
 /**
  * Resolves a same-origin clipboard image URL with auth query params when needed.
  */
-export function getClipboardImageSrc(imageUrl: string, download = false): string {
+export function getClipboardImageSrc(
+  imageUrl: string,
+  download = false,
+): string {
   const safePath = buildSafeClipboardImagePath(imageUrl);
   if (!safePath) return '';
   const base = serverUrl(safePath);
@@ -368,7 +399,7 @@ async function blobToPngBlob(blob: Blob): Promise<Blob> {
 export async function copyImageToClipboard(
   imageUrl: string,
   imageId?: string,
-  isHost = false
+  isHost = false,
 ): Promise<{ ok: boolean; method: 'web' | 'host' | 'unsupported' | 'error' }> {
   // 1. Modern Async Clipboard API (HTTPS / localhost)
   const safeSrc = getClipboardImageSrc(imageUrl);
@@ -384,7 +415,9 @@ export async function copyImageToClipboard(
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const rawBlob = await res.blob();
       const pngBlob = await blobToPngBlob(rawBlob);
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      await navigator.clipboard.write([
+        new ClipboardItem({ 'image/png': pngBlob }),
+      ]);
       return { ok: true, method: 'web' };
     } catch {
       // Fall through to host-only OS clipboard fallback when running on HTTP LAN host
@@ -394,10 +427,15 @@ export async function copyImageToClipboard(
   // 2. Host-only OS clipboard endpoint (works on http://192.168.x.x:5050 from host machine)
   if (isHost && imageId) {
     try {
-      const res = await fetch(serverUrl(`/api/clipboard/image/${encodeURIComponent(imageId)}/copy-host`), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-      });
+      const res = await fetch(
+        serverUrl(
+          `/api/clipboard/image/${encodeURIComponent(imageId)}/copy-host`,
+        ),
+        {
+          method: 'POST',
+          headers: getAuthHeaders(),
+        },
+      );
       if (res.ok) return { ok: true, method: 'host' };
     } catch {
       return { ok: false, method: 'error' };

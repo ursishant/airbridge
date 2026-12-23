@@ -48,7 +48,10 @@ export type Sha256WorkerResponse =
 
 interface WorkerGlobalLike {
   location?: { origin: string };
-  addEventListener: (type: 'message', listener: (event: MessageEvent<Sha256WorkerRequest>) => void) => void;
+  addEventListener: (
+    type: 'message',
+    listener: (event: MessageEvent<Sha256WorkerRequest>) => void,
+  ) => void;
   postMessage: (message: Sha256WorkerResponse) => void;
 }
 
@@ -57,8 +60,14 @@ const abortedIds = new Set<number>();
 const streamingSessions = new Map<number, Sha256Hasher>();
 let activeTaskId: number | null = null;
 
-async function handleHashRequest(id: number, file: Blob, rawChunkSize?: number): Promise<void> {
-  const chunkSize = rawChunkSize ? Math.max(64 * 1024, rawChunkSize) : STREAM_SHA256_CHUNK_SIZE;
+async function handleHashRequest(
+  id: number,
+  file: Blob,
+  rawChunkSize?: number,
+): Promise<void> {
+  const chunkSize = rawChunkSize
+    ? Math.max(64 * 1024, rawChunkSize)
+    : STREAM_SHA256_CHUNK_SIZE;
   activeTaskId = id;
 
   try {
@@ -119,98 +128,106 @@ async function handleHashRequest(id: number, file: Blob, rawChunkSize?: number):
   }
 }
 
-workerScope.addEventListener('message', (event: MessageEvent<Sha256WorkerRequest>) => {
-  // Dedicated Workers receive empty origin from their owning context per HTML spec
-  if (event.origin && workerScope.location && event.origin !== workerScope.location.origin) return;
-  const data = event.data;
-  if (!data) return;
+workerScope.addEventListener(
+  'message',
+  (event: MessageEvent<Sha256WorkerRequest>) => {
+    // Dedicated Workers receive empty origin from their owning context per HTML spec
+    if (
+      event.origin &&
+      workerScope.location &&
+      event.origin !== workerScope.location.origin
+    )
+      return;
+    const data = event.data;
+    if (!data) return;
 
-  if (data.type === 'abort') {
-    streamingSessions.delete(data.id);
-    if (activeTaskId === data.id) {
-      abortedIds.add(data.id);
-    }
-    return;
-  }
-
-  if (data.type === 'init') {
-    streamingSessions.set(data.id, new Sha256Hasher());
-    workerScope.postMessage({
-      type: 'ack',
-      id: data.id,
-      seq: 0,
-    });
-    return;
-  }
-
-  if (data.type === 'update') {
-    const hasher = streamingSessions.get(data.id);
-    if (!hasher) {
-      workerScope.postMessage({
-        type: 'error',
-        id: data.id,
-        name: 'Error',
-        message: 'Unknown SHA-256 streaming session',
-      });
+    if (data.type === 'abort') {
+      streamingSessions.delete(data.id);
+      if (activeTaskId === data.id) {
+        abortedIds.add(data.id);
+      }
       return;
     }
-    try {
-      const byteOffset = data.byteOffset ?? 0;
-      const byteLength = data.byteLength ?? data.data.byteLength - byteOffset;
-      if (byteLength > 0) {
-        hasher.update(new Uint8Array(data.data, byteOffset, byteLength));
-      }
+
+    if (data.type === 'init') {
+      streamingSessions.set(data.id, new Sha256Hasher());
       workerScope.postMessage({
         type: 'ack',
         id: data.id,
-        seq: data.seq,
-      });
-    } catch (err) {
-      streamingSessions.delete(data.id);
-      const name = err instanceof Error ? err.name : 'Error';
-      const message = err instanceof Error ? err.message : String(err);
-      workerScope.postMessage({
-        type: 'error',
-        id: data.id,
-        name,
-        message,
-      });
-    }
-    return;
-  }
-
-  if (data.type === 'digest') {
-    const hasher = streamingSessions.get(data.id);
-    if (!hasher) {
-      workerScope.postMessage({
-        type: 'error',
-        id: data.id,
-        name: 'Error',
-        message: 'Unknown SHA-256 streaming session',
+        seq: 0,
       });
       return;
     }
-    streamingSessions.delete(data.id);
-    try {
-      workerScope.postMessage({
-        type: 'result',
-        id: data.id,
-        digest: hasher.digestHex(),
-      });
-    } catch (err) {
-      const name = err instanceof Error ? err.name : 'Error';
-      const message = err instanceof Error ? err.message : String(err);
-      workerScope.postMessage({
-        type: 'error',
-        id: data.id,
-        name,
-        message,
-      });
-    }
-    return;
-  }
 
-  if (data.type === 'hash') {
-    void handleHashRequest(data.id, data.file, data.chunkSize);
-  }
-});
+    if (data.type === 'update') {
+      const hasher = streamingSessions.get(data.id);
+      if (!hasher) {
+        workerScope.postMessage({
+          type: 'error',
+          id: data.id,
+          name: 'Error',
+          message: 'Unknown SHA-256 streaming session',
+        });
+        return;
+      }
+      try {
+        const byteOffset = data.byteOffset ?? 0;
+        const byteLength = data.byteLength ?? data.data.byteLength - byteOffset;
+        if (byteLength > 0) {
+          hasher.update(new Uint8Array(data.data, byteOffset, byteLength));
+        }
+        workerScope.postMessage({
+          type: 'ack',
+          id: data.id,
+          seq: data.seq,
+        });
+      } catch (err) {
+        streamingSessions.delete(data.id);
+        const name = err instanceof Error ? err.name : 'Error';
+        const message = err instanceof Error ? err.message : String(err);
+        workerScope.postMessage({
+          type: 'error',
+          id: data.id,
+          name,
+          message,
+        });
+      }
+      return;
+    }
+
+    if (data.type === 'digest') {
+      const hasher = streamingSessions.get(data.id);
+      if (!hasher) {
+        workerScope.postMessage({
+          type: 'error',
+          id: data.id,
+          name: 'Error',
+          message: 'Unknown SHA-256 streaming session',
+        });
+        return;
+      }
+      streamingSessions.delete(data.id);
+      try {
+        workerScope.postMessage({
+          type: 'result',
+          id: data.id,
+          digest: hasher.digestHex(),
+        });
+      } catch (err) {
+        const name = err instanceof Error ? err.name : 'Error';
+        const message = err instanceof Error ? err.message : String(err);
+        workerScope.postMessage({
+          type: 'error',
+          id: data.id,
+          name,
+          message,
+        });
+      }
+      return;
+    }
+
+    if (data.type === 'hash') {
+      void handleHashRequest(data.id, data.file, data.chunkSize);
+    }
+  },
+);

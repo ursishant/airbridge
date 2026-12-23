@@ -59,7 +59,10 @@ function listSourceFiles(dir: string): string[] {
   return results;
 }
 
-function findRetiredBentoUsages(content: string, relativeFile: string): Violation[] {
+function findRetiredBentoUsages(
+  content: string,
+  relativeFile: string,
+): Violation[] {
   const violations: Violation[] = [];
   const lines = content.split(/\r?\n/);
 
@@ -96,9 +99,10 @@ describe('retired bento-* CSS class regression check', () => {
       [
         'Found retired .bento-* class name(s) in frontend/src/:',
         ...violations.map(
-          (v) => `  - ${v.file}:${v.line}: "${v.retired}" -> use "${v.replacement}" instead`
+          (v) =>
+            `  - ${v.file}:${v.line}: "${v.retired}" -> use "${v.replacement}" instead`,
         ),
-      ].join('\n')
+      ].join('\n'),
     );
   });
 
@@ -112,7 +116,10 @@ describe('retired bento-* CSS class regression check', () => {
       '.bento-modal { @apply ab-modal; }',
     ].join('\n');
 
-    assert.deepEqual(findRetiredBentoUsages(outOfScopeSample, 'sample.css'), []);
+    assert.deepEqual(
+      findRetiredBentoUsages(outOfScopeSample, 'sample.css'),
+      [],
+    );
 
     const retiredSample = [
       '<div className="bento-card p-4" />',
@@ -124,14 +131,26 @@ describe('retired bento-* CSS class regression check', () => {
 
     const matches = findRetiredBentoUsages(retiredSample, 'sample.tsx');
     assert.deepEqual(
-      matches.map((m) => ({ retired: m.retired, replacement: m.replacement, line: m.line })),
+      matches.map((m) => ({
+        retired: m.retired,
+        replacement: m.replacement,
+        line: m.line,
+      })),
       [
         { retired: 'bento-card', replacement: 'ab-card', line: 1 },
-        { retired: 'bento-btn-primary', replacement: 'ab-btn ab-btn-primary', line: 2 },
-        { retired: 'bento-btn-secondary', replacement: 'ab-btn ab-btn-ghost', line: 3 },
+        {
+          retired: 'bento-btn-primary',
+          replacement: 'ab-btn ab-btn-primary',
+          line: 2,
+        },
+        {
+          retired: 'bento-btn-secondary',
+          replacement: 'ab-btn ab-btn-ghost',
+          line: 3,
+        },
         { retired: 'bento-input', replacement: 'ab-input', line: 4 },
         { retired: 'bento-kicker', replacement: 'ab-kicker', line: 5 },
-      ]
+      ],
     );
   });
 });

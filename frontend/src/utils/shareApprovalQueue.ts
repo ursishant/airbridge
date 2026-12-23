@@ -55,9 +55,10 @@ export interface ShareRequestDecisionResult {
 
 export function filterPendingShareRequests(
   pendingRequests: PendingShareRequest[] | null | undefined,
-  nowMs?: number
+  nowMs?: number,
 ): PendingShareRequest[] {
-  if (!Array.isArray(pendingRequests) || pendingRequests.length === 0) return [];
+  if (!Array.isArray(pendingRequests) || pendingRequests.length === 0)
+    return [];
   return pendingRequests.filter((request) => {
     if (request.status && request.status !== 'pending') return false;
     if (typeof nowMs === 'number' && request.expiresAt <= nowMs) return false;
@@ -68,7 +69,7 @@ export function filterPendingShareRequests(
 export function collectPendingShareRequests(
   links: ShareLinkRecord[],
   nowMs?: number,
-  excludeLinkId?: string | null
+  excludeLinkId?: string | null,
 ): QueuedShareRequest[] {
   const queue: QueuedShareRequest[] = [];
   for (const link of links) {
@@ -84,11 +85,16 @@ export function collectPendingShareRequests(
   return queue;
 }
 
-export function countPendingShareRequests(links: ShareLinkRecord[], nowMs?: number): number {
+export function countPendingShareRequests(
+  links: ShareLinkRecord[],
+  nowMs?: number,
+): number {
   return collectPendingShareRequests(links, nowMs).length;
 }
 
-export function formatShareRequestActionText(entry: QueuedShareRequest): string {
+export function formatShareRequestActionText(
+  entry: QueuedShareRequest,
+): string {
   const { link, request } = entry;
   if (request.action === 'upload') {
     const summary = request.summary?.trim();
@@ -100,7 +106,9 @@ export function formatShareRequestActionText(entry: QueuedShareRequest): string 
   return `requested to download ${link.name}`;
 }
 
-export function formatShareRequestAnnouncement(entry: QueuedShareRequest): string {
+export function formatShareRequestAnnouncement(
+  entry: QueuedShareRequest,
+): string {
   const actionText = formatShareRequestActionText(entry);
   return `Share request from ${entry.request.deviceLabel}: ${actionText}. Use Accept or Decline in the share request banner.`;
 }

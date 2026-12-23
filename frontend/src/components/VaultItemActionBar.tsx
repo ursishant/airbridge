@@ -84,7 +84,11 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
   }
 
   const primaryPaddingClass =
-    layout === 'grid' ? 'px-3' : layout === 'folder' ? 'px-2.5' : 'px-2.5 sm:px-3';
+    layout === 'grid'
+      ? 'px-3'
+      : layout === 'folder'
+        ? 'px-2.5'
+        : 'px-2.5 sm:px-3';
 
   const renameButton = onRename ? (
     <button
@@ -133,7 +137,9 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
   const decryptIdleLabel =
     layout === 'folder' ? t('encryptedMenu.decryptDownload') : 'Decrypt & Save';
   const decryptTitle =
-    layout === 'folder' ? t('encryptedMenu.decryptDownload') : 'Unlock and save decrypted file';
+    layout === 'folder'
+      ? t('encryptedMenu.decryptDownload')
+      : 'Unlock and save decrypted file';
 
   const primaryButton = isEncrypted ? (
     onDecrypt ? (
@@ -178,13 +184,19 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
           isDownloading,
           activeDownload,
           idleSaveLabel: t('common.save'),
-          queuedLabel: layout === 'folder' ? t('transferTray.active') : t('transferTray.queued'),
+          queuedLabel:
+            layout === 'folder'
+              ? t('transferTray.active')
+              : t('transferTray.queued'),
         })}
       </span>
     </button>
   ) : null;
 
-  const hasActiveLink = hasActiveShareLink(activeLinkPaths, shareRelPath ?? itemName);
+  const hasActiveLink = hasActiveShareLink(
+    activeLinkPaths,
+    shareRelPath ?? itemName,
+  );
   const shareButton = onShare ? (
     <button
       type="button"
@@ -198,7 +210,9 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
             }
           : { color: 'var(--text-secondary)' }
       }
-      title={hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'}
+      title={
+        hasActiveLink ? 'Active share link: click to manage' : 'Share via Link'
+      }
       aria-label={
         hasActiveLink
           ? t('fileTransfer.manageActiveShareLinkAria', { name: itemName })
@@ -278,7 +292,10 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
               className="h-full rounded-full transition-all duration-200"
               style={{
                 background: 'var(--success)',
-                width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
+                width: getDecryptProgressBarWidth(
+                  decryptStage,
+                  decryptProgress,
+                ),
               }}
             />
           </div>

@@ -28,13 +28,20 @@ describe('Client download SHA-256 verification', () => {
   const originalDocument = globalThis.document;
   const originalFetch = globalThis.fetch;
   const originalWorker = (globalThis as any).Worker;
-  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'crypto',
+  );
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'navigator',
+  );
 
   before(async () => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -48,8 +55,12 @@ describe('Client download SHA-256 verification', () => {
       appType: 'custom',
       logLevel: 'silent',
     });
-    downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
-    shaMod = (await vite.ssrLoadModule('/src/utils/sha256.ts')) as typeof import('../src/utils/sha256.ts');
+    downloadMod = (await vite.ssrLoadModule(
+      '/src/utils/download.ts',
+    )) as typeof import('../src/utils/download.ts');
+    shaMod = (await vite.ssrLoadModule(
+      '/src/utils/sha256.ts',
+    )) as typeof import('../src/utils/sha256.ts');
   });
 
   after(async () => {
@@ -62,7 +73,8 @@ describe('Client download SHA-256 verification', () => {
   beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -142,23 +154,36 @@ describe('Client download SHA-256 verification', () => {
   function mockRangedFetch(
     fileBytes: Uint8Array,
     options: {
-      headerForRange?: (start: number, end: number, index: number) => string | null;
+      headerForRange?: (
+        start: number,
+        end: number,
+        index: number,
+      ) => string | null;
       corruptByteAt?: number;
-    } = {}
+    } = {},
   ) {
     let rangeCallIndex = 0;
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
+      const match = /^bytes=(\d+)-(\d+)$/.exec(
+        headers.Range || headers.range || '',
+      );
       assert.ok(match, `Expected Range header, got ${JSON.stringify(headers)}`);
       assert.equal(
-        headers['X-Request-Content-SHA256'] || headers['x-request-content-sha256'],
+        headers['X-Request-Content-SHA256'] ||
+          headers['x-request-content-sha256'],
         '1',
-        `Expected X-Request-Content-SHA256: 1 on ranged fetch, got ${JSON.stringify(headers)}`
+        `Expected X-Request-Content-SHA256: 1 on ranged fetch, got ${JSON.stringify(headers)}`,
       );
       const start = Number(match[1]);
       const end = Number(match[2]);
@@ -204,7 +229,7 @@ describe('Client download SHA-256 verification', () => {
       fileBytes.byteLength,
       undefined,
       undefined,
-      { deferBlobRevocation: true }
+      { deferBlobRevocation: true },
     );
 
     assert.equal(res.ok, true);
@@ -225,14 +250,22 @@ describe('Client download SHA-256 verification', () => {
     const res = await downloadMod.downloadFileSafely(
       '/api/files/corrupt.bin',
       'corrupt.bin',
-      fileBytes.byteLength
+      fileBytes.byteLength,
     );
 
     assert.equal(res.ok, false);
     assert.equal(res.status, 'failed');
     assert.match(res.error || '', /checksum mismatch/i);
-    assert.equal(blobUrls.length, 0, 'Must not create blob URL for corrupted download');
-    assert.equal(clickedLinks.length, 0, 'Must not fall back to native download on checksum mismatch');
+    assert.equal(
+      blobUrls.length,
+      0,
+      'Must not create blob URL for corrupted download',
+    );
+    assert.equal(
+      clickedLinks.length,
+      0,
+      'Must not fall back to native download on checksum mismatch',
+    );
   });
 
   it('rejects mid-transfer X-Content-SHA256 changes across parallel ranges without native fallback', async () => {
@@ -248,13 +281,17 @@ describe('Client download SHA-256 verification', () => {
     const res = await downloadMod.downloadFileSafely(
       '/api/files/changed-mid-transfer.bin',
       'changed-mid-transfer.bin',
-      fileBytes.byteLength
+      fileBytes.byteLength,
     );
 
     assert.equal(res.ok, false);
     assert.equal(res.status, 'failed');
     assert.match(res.error || '', /changed on server/i);
-    assert.equal(clickedLinks.length, 0, 'Must not fall back to native download on mid-transfer digest change');
+    assert.equal(
+      clickedLinks.length,
+      0,
+      'Must not fall back to native download on mid-transfer digest change',
+    );
   });
 
   it('skips verification cleanly when X-Content-SHA256 header is absent', async () => {
@@ -270,7 +307,7 @@ describe('Client download SHA-256 verification', () => {
       fileBytes.byteLength,
       undefined,
       undefined,
-      { deferBlobRevocation: true }
+      { deferBlobRevocation: true },
     );
 
     assert.equal(res.ok, true);
@@ -318,7 +355,7 @@ describe('Client download SHA-256 verification', () => {
     const ok = await downloadMod.downloadParallelToDisk(
       'http://192.168.1.50:5050/api/files/disk-good.bin',
       good.handle,
-      fileBytes.byteLength
+      fileBytes.byteLength,
     );
     assert.equal(ok, true);
     assert.equal(good.isClosed(), true);
@@ -332,9 +369,9 @@ describe('Client download SHA-256 verification', () => {
         downloadMod.downloadParallelToDisk(
           'http://192.168.1.50:5050/api/files/disk-bad.bin',
           bad.handle,
-          fileBytes.byteLength
+          fileBytes.byteLength,
         ),
-      (err: unknown) => err instanceof downloadMod.DownloadChecksumError
+      (err: unknown) => err instanceof downloadMod.DownloadChecksumError,
     );
 
     // Mid-transfer digest change aborts uncommitted writable before close
@@ -349,9 +386,9 @@ describe('Client download SHA-256 verification', () => {
         downloadMod.downloadParallelToDisk(
           'http://192.168.1.50:5050/api/files/disk-changed.bin',
           changed.handle,
-          fileBytes.byteLength
+          fileBytes.byteLength,
         ),
-      (err: unknown) => err instanceof downloadMod.DownloadChecksumError
+      (err: unknown) => err instanceof downloadMod.DownloadChecksumError,
     );
     assert.equal(changed.isClosed(), false);
     assert.equal(changed.isAborted(), true);
@@ -380,13 +417,16 @@ describe('Client download SHA-256 verification', () => {
               swPort?.close();
             }
           };
-          queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+          queueMicrotask(() =>
+            swPort?.postMessage({ type: 'ready', id: msg.id }),
+          );
         },
       };
 
       Object.defineProperty(globalThis, 'navigator', {
         value: {
-          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+          userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
           platform: 'MacIntel',
           maxTouchPoints: 0,
           serviceWorker: { controller: controllerStub },
@@ -396,7 +436,9 @@ describe('Client download SHA-256 verification', () => {
       });
 
       setupBrowserStubs();
-      (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+      (globalThis as any).document.body.appendChild = (el: {
+        src?: string;
+      }) => {
         if (el.src?.startsWith('/sw-download/')) {
           queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
         }
@@ -408,7 +450,7 @@ describe('Client download SHA-256 verification', () => {
         const res = await downloadMod.downloadParallelViaServiceWorker(
           'http://192.168.1.50:5050/api/files/sw-file.bin',
           'sw-file.bin',
-          fileBytes.byteLength
+          fileBytes.byteLength,
         );
         return { res, swEnded, swErrorMessage };
       } catch (err) {
@@ -416,7 +458,9 @@ describe('Client download SHA-256 verification', () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         return { err, swEnded, swErrorMessage };
       } finally {
-        try { swPort?.close(); } catch {}
+        try {
+          swPort?.close();
+        } catch {}
       }
     };
 
@@ -427,7 +471,11 @@ describe('Client download SHA-256 verification', () => {
 
     const invalid = await runSwCase(4 * 1024 * 1024 + 5);
     assert.ok(invalid.err instanceof downloadMod.DownloadChecksumError);
-    assert.equal(invalid.swEnded, false, 'SW stream must not receive end on checksum mismatch');
+    assert.equal(
+      invalid.swEnded,
+      false,
+      'SW stream must not receive end on checksum mismatch',
+    );
     assert.match(invalid.swErrorMessage, /checksum mismatch/i);
   });
 
@@ -441,14 +489,22 @@ describe('Client download SHA-256 verification', () => {
       let aborted = false;
       const writable = {
         async write() {},
-        async close() { closed = true; },
-        async abort() { aborted = true; },
+        async close() {
+          closed = true;
+        },
+        async abort() {
+          aborted = true;
+        },
       };
       const dirHandle = {
-        async getDirectoryHandle() { return dirHandle; },
+        async getDirectoryHandle() {
+          return dirHandle;
+        },
         async getFileHandle() {
           return {
-            async createWritable() { return writable; },
+            async createWritable() {
+              return writable;
+            },
           };
         },
       };
@@ -457,35 +513,55 @@ describe('Client download SHA-256 verification', () => {
         showDirectoryPicker: async () => dirHandle,
       });
 
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
-          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+          return new Response(
+            JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+            { status: 200 },
+          );
         }
         if (url.includes('/api/folder-manifest/')) {
           return new Response(
             JSON.stringify({
               folderName: 'Docs',
               totalBytes: payload.byteLength,
-              files: [{ relativePath: 'note.bin', size: payload.byteLength, url: '/api/files/Docs/note.bin' }],
+              files: [
+                {
+                  relativePath: 'note.bin',
+                  size: payload.byteLength,
+                  url: '/api/files/Docs/note.bin',
+                },
+              ],
             }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
         const reqHeaders = (init?.headers ?? {}) as Record<string, string>;
         assert.equal(
-          reqHeaders['X-Request-Content-SHA256'] || reqHeaders['x-request-content-sha256'],
+          reqHeaders['X-Request-Content-SHA256'] ||
+            reqHeaders['x-request-content-sha256'],
           '1',
-          `Expected X-Request-Content-SHA256: 1 on folder manifest file fetch, got ${JSON.stringify(reqHeaders)}`
+          `Expected X-Request-Content-SHA256: 1 on folder manifest file fetch, got ${JSON.stringify(reqHeaders)}`,
         );
         const headers = new Headers();
         if (headerHash !== null) {
           headers.set('X-Content-SHA256', headerHash);
         }
-        return new Response(payload.buffer as ArrayBuffer, { status: 200, headers });
+        return new Response(payload.buffer as ArrayBuffer, {
+          status: 200,
+          headers,
+        });
       }) as typeof fetch;
 
-      const res = await downloadMod.downloadFileSafely('/api/download-folder/Docs', 'Docs.zip', payload.byteLength);
+      const res = await downloadMod.downloadFileSafely(
+        '/api/download-folder/Docs',
+        'Docs.zip',
+        payload.byteLength,
+      );
       return { res, closed, aborted, clickedLinks };
     };
 
@@ -499,9 +575,21 @@ describe('Client download SHA-256 verification', () => {
     assert.equal(badRun.res.ok, false);
     assert.equal(badRun.res.status, 'failed');
     assert.match(badRun.res.error || '', /checksum mismatch/i);
-    assert.equal(badRun.closed, false, 'Corrupted file must not be closed/committed');
-    assert.equal(badRun.aborted, true, 'Uncommitted writable must be aborted on checksum mismatch');
-    assert.equal(badRun.clickedLinks.length, 0, 'Must not fall back to native ZIP download on checksum mismatch');
+    assert.equal(
+      badRun.closed,
+      false,
+      'Corrupted file must not be closed/committed',
+    );
+    assert.equal(
+      badRun.aborted,
+      true,
+      'Uncommitted writable must be aborted on checksum mismatch',
+    );
+    assert.equal(
+      badRun.clickedLinks.length,
+      0,
+      'Must not fall back to native ZIP download on checksum mismatch',
+    );
   });
 
   it('invokes zero main-thread Sha256Hasher.update calls and zero handle.getFile() re-reads across all three verified download paths when Worker is available', async () => {
@@ -540,15 +628,25 @@ describe('Client download SHA-256 verification', () => {
         if (msg.type === 'update') {
           workerUpdates++;
           const h = this.hashes.get(msg.id)!;
-          h.update(new Uint8Array(msg.data, msg.byteOffset ?? 0, msg.byteLength ?? msg.data.byteLength));
-          queueMicrotask(() => this.emit({ type: 'ack', id: msg.id, seq: msg.seq }));
+          h.update(
+            new Uint8Array(
+              msg.data,
+              msg.byteOffset ?? 0,
+              msg.byteLength ?? msg.data.byteLength,
+            ),
+          );
+          queueMicrotask(() =>
+            this.emit({ type: 'ack', id: msg.id, seq: msg.seq }),
+          );
           return;
         }
         if (msg.type === 'digest') {
           workerDigests++;
           const h = this.hashes.get(msg.id)!;
           this.hashes.delete(msg.id);
-          queueMicrotask(() => this.emit({ type: 'result', id: msg.id, digest: h.digest('hex') }));
+          queueMicrotask(() =>
+            this.emit({ type: 'result', id: msg.id, digest: h.digest('hex') }),
+          );
           return;
         }
         if (msg.type === 'abort') {
@@ -563,7 +661,9 @@ describe('Client download SHA-256 verification', () => {
 
     let mainThreadUpdateCalls = 0;
     const origUpdate = shaMod.Sha256Hasher.prototype.update;
-    shaMod.Sha256Hasher.prototype.update = function (...args: Parameters<typeof origUpdate>) {
+    shaMod.Sha256Hasher.prototype.update = function (
+      ...args: Parameters<typeof origUpdate>
+    ) {
       mainThreadUpdateCalls++;
       return origUpdate.apply(this, args);
     };
@@ -601,12 +701,16 @@ describe('Client download SHA-256 verification', () => {
       const diskOk = await downloadMod.downloadParallelToDisk(
         'http://192.168.1.50:5050/api/files/disk-stream.bin',
         diskHandle,
-        diskBytes.byteLength
+        diskBytes.byteLength,
       );
       assert.equal(diskOk, true);
       assert.equal(diskClosed, true);
       assert.equal(diskAborted, false);
-      assert.equal(getFileCalls, 0, 'downloadParallelToDisk must not call handle.getFile() after writable.close()');
+      assert.equal(
+        getFileCalls,
+        0,
+        'downloadParallelToDisk must not call handle.getFile() after writable.close()',
+      );
       assert.deepEqual(diskStorage, diskBytes);
 
       // Corrupted slice in downloadParallelToDisk aborts before writable.close() and never calls handle.getFile()
@@ -617,8 +721,12 @@ describe('Client download SHA-256 verification', () => {
         async createWritable() {
           return {
             async write() {},
-            async close() { badClosed = true; },
-            async abort() { badAborted = true; },
+            async close() {
+              badClosed = true;
+            },
+            async abort() {
+              badAborted = true;
+            },
           };
         },
         async getFile() {
@@ -631,13 +739,25 @@ describe('Client download SHA-256 verification', () => {
           downloadMod.downloadParallelToDisk(
             'http://192.168.1.50:5050/api/files/disk-bad.bin',
             badDiskHandle,
-            diskBytes.byteLength
+            diskBytes.byteLength,
           ),
-        (err: unknown) => err instanceof downloadMod.DownloadChecksumError
+        (err: unknown) => err instanceof downloadMod.DownloadChecksumError,
       );
-      assert.equal(badClosed, false, 'Corrupted disk download must not commit writable.close()');
-      assert.equal(badAborted, true, 'Corrupted disk download must abort uncommitted writable');
-      assert.equal(getFileCalls, 0, 'Corrupted disk download must not call handle.getFile()');
+      assert.equal(
+        badClosed,
+        false,
+        'Corrupted disk download must not commit writable.close()',
+      );
+      assert.equal(
+        badAborted,
+        true,
+        'Corrupted disk download must abort uncommitted writable',
+      );
+      assert.equal(
+        getFileCalls,
+        0,
+        'Corrupted disk download must not call handle.getFile()',
+      );
 
       // 2. downloadParallelViaServiceWorker: zero main-thread hashing
       let swPort: MessagePort | null = null;
@@ -654,12 +774,15 @@ describe('Client download SHA-256 verification', () => {
               swPort?.close();
             }
           };
-          queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+          queueMicrotask(() =>
+            swPort?.postMessage({ type: 'ready', id: msg.id }),
+          );
         },
       };
       Object.defineProperty(globalThis, 'navigator', {
         value: {
-          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+          userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
           platform: 'MacIntel',
           maxTouchPoints: 0,
           serviceWorker: { controller: controllerStub },
@@ -668,7 +791,9 @@ describe('Client download SHA-256 verification', () => {
         writable: true,
       });
       setupBrowserStubs();
-      (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+      (globalThis as any).document.body.appendChild = (el: {
+        src?: string;
+      }) => {
         if (el.src?.startsWith('/sw-download/')) {
           queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
         }
@@ -677,7 +802,7 @@ describe('Client download SHA-256 verification', () => {
       const swRes = await downloadMod.downloadParallelViaServiceWorker(
         'http://192.168.1.50:5050/api/files/sw-worker.bin',
         'sw-worker.bin',
-        diskBytes.byteLength
+        diskBytes.byteLength,
       );
       assert.equal(swRes.ok, true);
       assert.equal(swEnded, true);
@@ -686,7 +811,9 @@ describe('Client download SHA-256 verification', () => {
       const smallBytes = makePatternBytes(64 * 1024, 81);
       const mediumBytes = makePatternBytes(5 * 1024 * 1024, 83);
       const dirHandle = {
-        async getDirectoryHandle() { return dirHandle; },
+        async getDirectoryHandle() {
+          return dirHandle;
+        },
         async getFileHandle() {
           return {
             async createWritable() {
@@ -707,7 +834,10 @@ describe('Client download SHA-256 verification', () => {
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
-          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+          return new Response(
+            JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+            { status: 200 },
+          );
         }
         if (url.includes('/api/folder-manifest/')) {
           return new Response(
@@ -715,11 +845,19 @@ describe('Client download SHA-256 verification', () => {
               folderName: 'MixedVerify',
               totalBytes: smallBytes.byteLength + mediumBytes.byteLength,
               files: [
-                { relativePath: 'small.bin', size: smallBytes.byteLength, url: '/api/files/small.bin' },
-                { relativePath: 'medium.bin', size: mediumBytes.byteLength, url: '/api/files/medium.bin' },
+                {
+                  relativePath: 'small.bin',
+                  size: smallBytes.byteLength,
+                  url: '/api/files/small.bin',
+                },
+                {
+                  relativePath: 'medium.bin',
+                  size: mediumBytes.byteLength,
+                  url: '/api/files/medium.bin',
+                },
               ],
             }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
         if (url.includes('/api/files/small.bin')) {
@@ -733,7 +871,12 @@ describe('Client download SHA-256 verification', () => {
           start(controller) {
             const step = 1024 * 1024;
             for (let off = 0; off < mediumBytes.byteLength; off += step) {
-              controller.enqueue(mediumBytes.subarray(off, Math.min(mediumBytes.byteLength, off + step)));
+              controller.enqueue(
+                mediumBytes.subarray(
+                  off,
+                  Math.min(mediumBytes.byteLength, off + step),
+                ),
+              );
             }
             controller.close();
           },
@@ -747,7 +890,7 @@ describe('Client download SHA-256 verification', () => {
       const folderRes = await downloadMod.downloadFileSafely(
         '/api/download-folder/MixedVerify',
         'MixedVerify.zip',
-        smallBytes.byteLength + mediumBytes.byteLength
+        smallBytes.byteLength + mediumBytes.byteLength,
       );
       assert.equal(folderRes.ok, true);
       assert.equal(folderRes.status, 'saved');
@@ -755,10 +898,16 @@ describe('Client download SHA-256 verification', () => {
       assert.equal(
         mainThreadUpdateCalls,
         0,
-        'Expected zero synchronous main-thread Sha256Hasher.update calls when Worker is available'
+        'Expected zero synchronous main-thread Sha256Hasher.update calls when Worker is available',
       );
-      assert.ok(workerUpdates >= 10, `Expected worker updates across all paths, got ${workerUpdates}`);
-      assert.ok(workerDigests >= 5, `Expected worker digests across all paths, got ${workerDigests}`);
+      assert.ok(
+        workerUpdates >= 10,
+        `Expected worker updates across all paths, got ${workerUpdates}`,
+      );
+      assert.ok(
+        workerDigests >= 5,
+        `Expected worker digests across all paths, got ${workerDigests}`,
+      );
     } finally {
       shaMod.Sha256Hasher.prototype.update = origUpdate;
     }
@@ -773,8 +922,14 @@ describe('Client download SHA-256 verification', () => {
           async digest(algo: string, data: ArrayBuffer) {
             subtleDigestCalls++;
             assert.equal(algo, 'SHA-256');
-            const out = crypto.createHash('sha256').update(new Uint8Array(data)).digest();
-            return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+            const out = crypto
+              .createHash('sha256')
+              .update(new Uint8Array(data))
+              .digest();
+            return out.buffer.slice(
+              out.byteOffset,
+              out.byteOffset + out.byteLength,
+            );
           },
         },
       },
@@ -783,7 +938,9 @@ describe('Client download SHA-256 verification', () => {
 
     const payload = makePatternBytes(128 * 1024, 91);
     const dirHandle = {
-      async getDirectoryHandle() { return dirHandle; },
+      async getDirectoryHandle() {
+        return dirHandle;
+      },
       async getFileHandle() {
         return {
           async createWritable() {
@@ -800,16 +957,25 @@ describe('Client download SHA-256 verification', () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       if (url.includes('/api/folder-manifest/')) {
         return new Response(
           JSON.stringify({
             folderName: 'SecureDocs',
             totalBytes: payload.byteLength,
-            files: [{ relativePath: 'doc.bin', size: payload.byteLength, url: '/api/files/doc.bin' }],
+            files: [
+              {
+                relativePath: 'doc.bin',
+                size: payload.byteLength,
+                url: '/api/files/doc.bin',
+              },
+            ],
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       return new Response(payload.buffer as ArrayBuffer, {
@@ -818,9 +984,17 @@ describe('Client download SHA-256 verification', () => {
       });
     }) as typeof fetch;
 
-    const res = await downloadMod.downloadFileSafely('/api/download-folder/SecureDocs', 'SecureDocs.zip', payload.byteLength);
+    const res = await downloadMod.downloadFileSafely(
+      '/api/download-folder/SecureDocs',
+      'SecureDocs.zip',
+      payload.byteLength,
+    );
     assert.equal(res.ok, true);
     assert.equal(res.status, 'saved');
-    assert.equal(subtleDigestCalls, 1, 'Expected <= 4 MB folder file to hash via crypto.subtle.digest');
+    assert.equal(
+      subtleDigestCalls,
+      1,
+      'Expected <= 4 MB folder file to hash via crypto.subtle.digest',
+    );
   });
 });

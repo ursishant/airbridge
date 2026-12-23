@@ -1,7 +1,10 @@
 import { serverUrl } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
-import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
+import {
+  notifyIfHidden,
+  shouldNotifyPeerEvent,
+} from '../utils/desktopNotifications';
 import {
   getDeviceId,
   setDeviceId,
@@ -63,7 +66,8 @@ export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
 
-export type ConnectionState = 'connected' | 'reconnecting' | 'offline' | 'kicked' | 'room_full';
+export type ConnectionState =
+  'connected' | 'reconnecting' | 'offline' | 'kicked' | 'room_full';
 
 export interface ToastInfo {
   message: string;
@@ -197,7 +201,12 @@ export interface ServerInfo {
     pin?: string;
   };
   approvedDevices?: string[];
-  pendingApprovalRequests?: Array<{ id: string; name: string; ip: string; requestedAt: number }>;
+  pendingApprovalRequests?: Array<{
+    id: string;
+    name: string;
+    ip: string;
+    requestedAt: number;
+  }>;
 }
 
 export interface ClipboardItem {
@@ -284,33 +293,51 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onChatMessageRef.current = options?.onChatMessage;
   }, [options?.onChatMessage]);
-  const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
+  const desktopNotificationsEnabledRef = useRef(
+    Boolean(options?.desktopNotificationsEnabled),
+  );
   useEffect(() => {
-    desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
+    desktopNotificationsEnabledRef.current = Boolean(
+      options?.desktopNotificationsEnabled,
+    );
   }, [options?.desktopNotificationsEnabled]);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>(() =>
-    typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting'
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'offline'
+      : 'reconnecting',
   );
-  const [lastCloseEvent, setLastCloseEvent] = useState<DisconnectInfo | null>(null);
+  const [lastCloseEvent, setLastCloseEvent] = useState<DisconnectInfo | null>(
+    null,
+  );
   const [kickedInfo, setKickedInfo] = useState<KickedInfo | null>(null);
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
 
   // Office Room PIN & Security states (never persisted in permanent localStorage)
-  const [initialQueryAuth] = useState<{ pin: string; hasQueryPin: boolean; queryTicket: string }>(() => {
+  const [initialQueryAuth] = useState<{
+    pin: string;
+    hasQueryPin: boolean;
+    queryTicket: string;
+  }>(() => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const urlTicket = urlParams.get('ticket');
       const urlPin = urlParams.get('pin');
       if (urlTicket) {
-        const cleanUrl = window.location.pathname + (window.location.hash || '');
+        const cleanUrl =
+          window.location.pathname + (window.location.hash || '');
         window.history.replaceState({}, document.title, cleanUrl);
-        return { pin: getOfficePin(), hasQueryPin: false, queryTicket: urlTicket.trim() };
+        return {
+          pin: getOfficePin(),
+          hasQueryPin: false,
+          queryTicket: urlTicket.trim(),
+        };
       }
       if (urlPin) {
         const cleanPin = urlPin.trim();
         setOfficePinSession(cleanPin);
-        const cleanUrl = window.location.pathname + (window.location.hash || '');
+        const cleanUrl =
+          window.location.pathname + (window.location.hash || '');
         window.history.replaceState({}, document.title, cleanUrl);
         return { pin: cleanPin, hasQueryPin: true, queryTicket: '' };
       }
@@ -334,19 +361,24 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
   };
-  const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
+  const [roomSettings, setRoomSettings] =
+    useState<RoomSettings>(defaultRoomSettings);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
   const roomSettingsRequestSeqRef = useRef(0);
   const lastConfirmedRoomSettingsSeqRef = useRef(0);
   const inFlightRoomSettingsRef = useRef(0);
   const isClearingClipboardRef = useRef(false);
   const isClearingChatRef = useRef(false);
-  const [roomFullInfo, setRoomFullInfo] = useState<{ maxParticipants: number; currentCount: number; message: string } | null>(null);
+  const [roomFullInfo, setRoomFullInfo] = useState<{
+    maxParticipants: number;
+    currentCount: number;
+    message: string;
+  } | null>(null);
   const officePinRef = useRef(officePin);
   useEffect(() => {
     officePinRef.current = officePin;
   }, [officePin]);
-  
+
   // Persistent device ID - synchronized with server-assigned signed device identity
   const [myDeviceId, setMyDeviceId] = useState<string>(() => getDeviceId());
 
@@ -365,7 +397,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   // Persistent Chat messages hydrated asynchronously from IndexedDB
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [outboxMessages, setOutboxMessages] = useState<PendingOutboxMessage[]>([]);
+  const [outboxMessages, setOutboxMessages] = useState<PendingOutboxMessage[]>(
+    [],
+  );
 
   const hasLiveDevicesRef = useRef(false);
   const hasLiveClipboardRef = useRef(false);
@@ -384,12 +418,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const [isRinging, setIsRinging] = useState(false);
   const [ringSource, setRingSource] = useState<string>('');
-  const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
-  const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
-  const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
+  const [recentUploadedFiles, setRecentUploadedFiles] = useState<
+    UploadedFileItem[]
+  >([]);
+  const [pendingTransferReviews, setPendingTransferReviews] = useState<
+    IncomingTransferReview[]
+  >([]);
+  const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(
+    null,
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const reconnectAttemptRef = useRef(0);
   const lockoutStateRef = useRef<'kicked' | 'room_full' | null>(null);
   const isManualDisconnectRef = useRef(false);
@@ -424,7 +466,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }
 
   const [deviceName, setDeviceName] = useState(
-    () => localStorage.getItem('airbridge_device_name') || defaultDeviceName
+    () => localStorage.getItem('airbridge_device_name') || defaultDeviceName,
   );
 
   const deviceNameRef = useRef(deviceName);
@@ -446,73 +488,81 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [roomSettings.allowChat]);
   const connectRef = useRef<() => void>(() => {});
 
-  const flushOutboxForDevices = useCallback((liveDevices: ConnectedDevice[]) => {
-    const myId = myDeviceIdRef.current;
-    const onlineIds = new Set<string>();
-    for (const dev of liveDevices) {
-      if (dev?.id && dev.id !== myId) {
-        onlineIds.add(dev.id);
+  const flushOutboxForDevices = useCallback(
+    (liveDevices: ConnectedDevice[]) => {
+      const myId = myDeviceIdRef.current;
+      const onlineIds = new Set<string>();
+      for (const dev of liveDevices) {
+        if (dev?.id && dev.id !== myId) {
+          onlineIds.add(dev.id);
+        }
       }
-    }
 
-    const prevOnline = prevOnlinePeerIdsRef.current;
-    const newlyOnlineIds = new Set<string>();
-    for (const id of onlineIds) {
-      if (!prevOnline.has(id)) {
-        newlyOnlineIds.add(id);
+      const prevOnline = prevOnlinePeerIdsRef.current;
+      const newlyOnlineIds = new Set<string>();
+      for (const id of onlineIds) {
+        if (!prevOnline.has(id)) {
+          newlyOnlineIds.add(id);
+        }
       }
-    }
-    prevOnlinePeerIdsRef.current = onlineIds;
+      prevOnlinePeerIdsRef.current = onlineIds;
 
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || isOfficeLockedRef.current) {
-      return;
-    }
-    if (!isHostRef.current && !allowChatRef.current) {
-      return;
-    }
-
-    const currentOutbox = outboxMessagesRef.current;
-    if (currentOutbox.length === 0) return;
-
-    const toFlush = currentOutbox
-      .filter((item) => {
-        if (!onlineIds.has(item.targetId)) return false;
-        if (item.status === 'queued') return true;
-        if (item.status === 'rejected' && newlyOnlineIds.has(item.targetId)) return true;
-        return false;
-      })
-      .sort((a, b) => a.timestamp - b.timestamp);
-
-    if (toFlush.length === 0) return;
-
-    const flushIds = new Set(toFlush.map((item) => item.id));
-    const updatedOutbox = currentOutbox.map((item) =>
-      flushIds.has(item.id)
-        ? { ...item, status: 'sending' as const, errorReason: undefined }
-        : item
-    );
-    outboxMessagesRef.current = updatedOutbox;
-    setOutboxMessages(updatedOutbox);
-
-    for (const item of toFlush) {
-      const payload: ChatMessage = {
-        id: item.id,
-        text: item.text,
-        from: item.from || deviceNameRef.current,
-        fromId: item.fromId || myId,
-        targetId: item.targetId,
-        ...(item.targetName ? { targetName: item.targetName } : {}),
-        timestamp: item.timestamp,
-      };
-      inFlightDmRef.current.set(item.id, payload);
-      try {
-        ws.send(JSON.stringify({ type: 'send_message', payload }));
-      } catch {
-        inFlightDmRef.current.delete(item.id);
+      const ws = wsRef.current;
+      if (
+        !ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        isOfficeLockedRef.current
+      ) {
+        return;
       }
-    }
-  }, []);
+      if (!isHostRef.current && !allowChatRef.current) {
+        return;
+      }
+
+      const currentOutbox = outboxMessagesRef.current;
+      if (currentOutbox.length === 0) return;
+
+      const toFlush = currentOutbox
+        .filter((item) => {
+          if (!onlineIds.has(item.targetId)) return false;
+          if (item.status === 'queued') return true;
+          if (item.status === 'rejected' && newlyOnlineIds.has(item.targetId))
+            return true;
+          return false;
+        })
+        .sort((a, b) => a.timestamp - b.timestamp);
+
+      if (toFlush.length === 0) return;
+
+      const flushIds = new Set(toFlush.map((item) => item.id));
+      const updatedOutbox = currentOutbox.map((item) =>
+        flushIds.has(item.id)
+          ? { ...item, status: 'sending' as const, errorReason: undefined }
+          : item,
+      );
+      outboxMessagesRef.current = updatedOutbox;
+      setOutboxMessages(updatedOutbox);
+
+      for (const item of toFlush) {
+        const payload: ChatMessage = {
+          id: item.id,
+          text: item.text,
+          from: item.from || deviceNameRef.current,
+          fromId: item.fromId || myId,
+          targetId: item.targetId,
+          ...(item.targetName ? { targetName: item.targetName } : {}),
+          timestamp: item.timestamp,
+        };
+        inFlightDmRef.current.set(item.id, payload);
+        try {
+          ws.send(JSON.stringify({ type: 'send_message', payload }));
+        } catch {
+          inFlightDmRef.current.delete(item.id);
+        }
+      }
+    },
+    [],
+  );
 
   // Hydrate persisted chat, clipboard, cached devices, and DM outbox asynchronously from IndexedDB
   useEffect(() => {
@@ -521,68 +571,91 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const startClipboardEpoch = clipboardClearEpochRef.current;
 
     hydrateHistory()
-      .then(({ chatMessages: persistedChat, clipboardItems: persistedClipboard, devices: persistedDevices, outboxMessages: persistedOutbox }) => {
-        if (cancelled) return;
+      .then(
+        ({
+          chatMessages: persistedChat,
+          clipboardItems: persistedClipboard,
+          devices: persistedDevices,
+          outboxMessages: persistedOutbox,
+        }) => {
+          if (cancelled) return;
 
-        if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
-          const clean = deduplicateDevices(persistedDevices);
-          if (clean.length > 0) {
-            setDevices((prev) => (hasLiveDevicesRef.current || prev.length > 0 ? prev : clean));
+          if (!hasLiveDevicesRef.current && persistedDevices.length > 0) {
+            const clean = deduplicateDevices(persistedDevices);
+            if (clean.length > 0) {
+              setDevices((prev) =>
+                hasLiveDevicesRef.current || prev.length > 0 ? prev : clean,
+              );
+            }
           }
-        }
 
-        if (chatClearEpochRef.current === startChatEpoch && persistedChat.length > 0) {
-          setChatMessages((prev) => {
-            const map = new Map<string, ChatMessage>();
-            persistedChat.forEach((m) => map.set(m.id, m));
-            prev.forEach((m) => map.set(m.id, m));
-            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-            const capped = merged.length > CHAT_HISTORY_LIMIT ? merged.slice(-CHAT_HISTORY_LIMIT) : merged;
-            chatMessagesRef.current = capped;
-            return capped;
-          });
-        }
-
-        if (persistedOutbox.length > 0) {
-          const deliveredIds = new Set(chatMessagesRef.current.map((m) => m.id));
-          setOutboxMessages((prev) => {
-            const map = new Map<string, PendingOutboxMessage>();
-            persistedOutbox.forEach((item) => {
-              if (!deliveredIds.has(item.id)) {
-                map.set(item.id, item);
-              }
+          if (
+            chatClearEpochRef.current === startChatEpoch &&
+            persistedChat.length > 0
+          ) {
+            setChatMessages((prev) => {
+              const map = new Map<string, ChatMessage>();
+              persistedChat.forEach((m) => map.set(m.id, m));
+              prev.forEach((m) => map.set(m.id, m));
+              const merged = Array.from(map.values()).sort(
+                (a, b) => a.timestamp - b.timestamp,
+              );
+              const capped =
+                merged.length > CHAT_HISTORY_LIMIT
+                  ? merged.slice(-CHAT_HISTORY_LIMIT)
+                  : merged;
+              chatMessagesRef.current = capped;
+              return capped;
             });
-            prev.forEach((item) => {
-              if (!deliveredIds.has(item.id)) {
-                map.set(item.id, item);
-              }
-            });
-            const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-            outboxMessagesRef.current = merged;
-            return merged;
-          });
-          if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
-            flushOutboxForDevices(devicesRef.current);
           }
-        }
 
-        if (
-          !hasLiveClipboardRef.current &&
-          clipboardClearEpochRef.current === startClipboardEpoch &&
-          persistedClipboard.length > 0
-        ) {
-          setClipboardItems((prev) => {
-            if (hasLiveClipboardRef.current) return prev;
-            const map = new Map<string, ClipboardItem>();
-            persistedClipboard.forEach((c) => map.set(c.id, c));
-            prev.forEach((c) => map.set(c.id, c));
-            const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-            const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
-            clipboardItemsRef.current = capped;
-            return capped;
-          });
-        }
-      })
+          if (persistedOutbox.length > 0) {
+            const deliveredIds = new Set(
+              chatMessagesRef.current.map((m) => m.id),
+            );
+            setOutboxMessages((prev) => {
+              const map = new Map<string, PendingOutboxMessage>();
+              persistedOutbox.forEach((item) => {
+                if (!deliveredIds.has(item.id)) {
+                  map.set(item.id, item);
+                }
+              });
+              prev.forEach((item) => {
+                if (!deliveredIds.has(item.id)) {
+                  map.set(item.id, item);
+                }
+              });
+              const merged = Array.from(map.values()).sort(
+                (a, b) => a.timestamp - b.timestamp,
+              );
+              outboxMessagesRef.current = merged;
+              return merged;
+            });
+            if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+              flushOutboxForDevices(devicesRef.current);
+            }
+          }
+
+          if (
+            !hasLiveClipboardRef.current &&
+            clipboardClearEpochRef.current === startClipboardEpoch &&
+            persistedClipboard.length > 0
+          ) {
+            setClipboardItems((prev) => {
+              if (hasLiveClipboardRef.current) return prev;
+              const map = new Map<string, ClipboardItem>();
+              persistedClipboard.forEach((c) => map.set(c.id, c));
+              prev.forEach((c) => map.set(c.id, c));
+              const merged = Array.from(map.values()).sort(
+                (a, b) => b.timestamp - a.timestamp,
+              );
+              const capped = merged.slice(0, CLIPBOARD_HISTORY_LIMIT);
+              clipboardItemsRef.current = capped;
+              return capped;
+            });
+          }
+        },
+      )
       .catch(() => {});
 
     return () => {
@@ -594,13 +667,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     (
       msg: string,
       type?: 'info' | 'success' | 'error' | 'warning',
-      options?: ShowToastOptions
+      options?: ShowToastOptions,
     ) => {
       const detectedType =
         type ||
         (/fail|error|denied|reject|timed out|abort/i.test(msg)
           ? 'error'
-          : /success|beamed|synced|uploaded|unlocked|installed|received/i.test(msg)
+          : /success|beamed|synced|uploaded|unlocked|installed|received/i.test(
+                msg,
+              )
             ? 'success'
             : /warning|incorrect|disconnected|caution/i.test(msg)
               ? 'warning'
@@ -608,7 +683,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       toastIdRef.current += 1;
       const toastId = toastIdRef.current;
       const durationMs =
-        options?.durationMs ?? (options?.onAction ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
+        options?.durationMs ??
+        (options?.onAction ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
       const toastObj: ToastInfo = {
         message: msg,
         type: detectedType,
@@ -618,7 +694,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           ? {
               onAction: () => {
                 setActiveToast((curr) =>
-                  typeof curr === 'object' && curr?.id === toastId ? null : curr
+                  typeof curr === 'object' && curr?.id === toastId
+                    ? null
+                    : curr,
                 );
                 options.onAction?.();
               },
@@ -634,11 +712,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       toastTimeoutRef.current = setTimeout(() => {
         toastTimeoutRef.current = null;
         setActiveToast((curr) =>
-          typeof curr === 'object' && curr?.id === toastId ? null : curr
+          typeof curr === 'object' && curr?.id === toastId ? null : curr,
         );
       }, durationMs);
     },
-    []
+    [],
   );
 
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
@@ -656,20 +734,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     });
   }, []);
 
-  const applyServerInfo = useCallback((updater: (prev: ServerInfo | null) => ServerInfo | null) => {
-    setServerInfo((prev) => {
-      const next = updater(prev);
-      if (prev === next) return prev;
-      if (prev && next) {
-        try {
-          if (JSON.stringify(prev) === JSON.stringify(next)) {
-            return prev;
-          }
-        } catch {}
-      }
-      return next;
-    });
-  }, []);
+  const applyServerInfo = useCallback(
+    (updater: (prev: ServerInfo | null) => ServerInfo | null) => {
+      setServerInfo((prev) => {
+        const next = updater(prev);
+        if (prev === next) return prev;
+        if (prev && next) {
+          try {
+            if (JSON.stringify(prev) === JSON.stringify(next)) {
+              return prev;
+            }
+          } catch {}
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const refreshInfo = useCallback(() => {
     if (infoInFlightRef.current) return infoInFlightRef.current;
@@ -689,11 +770,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           setDeviceAuthToken(info.deviceToken);
         }
         applyServerInfo(() => info);
-        if (info.roomSettings && typeof info.roomSettings === 'object' && inFlightRoomSettingsRef.current === 0) {
+        if (
+          info.roomSettings &&
+          typeof info.roomSettings === 'object' &&
+          inFlightRoomSettingsRef.current === 0
+        ) {
           confirmedRoomSettingsRef.current = info.roomSettings;
           setRoomSettings((prev) => {
             try {
-              if (JSON.stringify(prev) === JSON.stringify(info.roomSettings)) return prev;
+              if (JSON.stringify(prev) === JSON.stringify(info.roomSettings))
+                return prev;
             } catch {}
             return info.roomSettings;
           });
@@ -742,7 +828,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       reconnectTimeoutRef.current = null;
     }
 
-    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+    if (
+      wsRef.current &&
+      (wsRef.current.readyState === WebSocket.OPEN ||
+        wsRef.current.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
 
@@ -769,10 +859,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const sessionToken = getSessionAuthToken();
     const hostToken = getHostToken();
     // Never place the reusable Room PIN in WebSocket URLs once a signed session or host token exists
-    const pinPart = (!sessionToken && !hostToken && officePinRef.current)
-      ? `&pin=${encodeURIComponent(officePinRef.current)}`
+    const pinPart =
+      !sessionToken && !hostToken && officePinRef.current
+        ? `&pin=${encodeURIComponent(officePinRef.current)}`
+        : '';
+    const hostTokenPart = hostToken
+      ? `&hostToken=${encodeURIComponent(hostToken)}`
       : '';
-    const hostTokenPart = hostToken ? `&hostToken=${encodeURIComponent(hostToken)}` : '';
     const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}${hostTokenPart}`;
 
     try {
@@ -801,32 +894,42 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         console.log('[WebSocket] Connected to AirBridge');
 
         // Identify this client immediately without blocking on battery telemetry
-        ws.send(JSON.stringify({
-          type: 'identify',
-          payload: {
-            id: myDeviceIdRef.current,
-            name: deviceNameRef.current,
-            os: myOs,
-            battery: null,
-          },
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'identify',
+            payload: {
+              id: myDeviceIdRef.current,
+              name: deviceNameRef.current,
+              os: myOs,
+              battery: null,
+            },
+          }),
+        );
 
         // Push client battery telemetry asynchronously if the browser exposes Battery Status API
         if (typeof navigator !== 'undefined' && 'getBattery' in navigator) {
           Promise.resolve()
             .then(() => (navigator as any).getBattery())
             .then((b: any) => {
-              if (!b || typeof b.level !== 'number' || !Number.isFinite(b.level)) return;
-              if (ws.readyState !== WebSocket.OPEN || wsRef.current !== ws) return;
-              ws.send(JSON.stringify({
-                type: 'battery_update',
-                payload: {
-                  battery: {
-                    level: Math.round(b.level * 100),
-                    charging: Boolean(b.charging),
+              if (
+                !b ||
+                typeof b.level !== 'number' ||
+                !Number.isFinite(b.level)
+              )
+                return;
+              if (ws.readyState !== WebSocket.OPEN || wsRef.current !== ws)
+                return;
+              ws.send(
+                JSON.stringify({
+                  type: 'battery_update',
+                  payload: {
+                    battery: {
+                      level: Math.round(b.level * 100),
+                      charging: Boolean(b.charging),
+                    },
                   },
-                },
-              }));
+                }),
+              );
             })
             .catch(() => {});
         }
@@ -842,13 +945,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const secEnabled = Boolean(data.officeSecurity);
               if (secEnabled) {
                 const activeSessionToken = getSessionAuthToken();
-                if (activeSessionToken && !attemptedSessionAuthOnSocket && ws.readyState === WebSocket.OPEN) {
+                if (
+                  activeSessionToken &&
+                  !attemptedSessionAuthOnSocket &&
+                  ws.readyState === WebSocket.OPEN
+                ) {
                   attemptedSessionAuthOnSocket = true;
-                  ws.send(JSON.stringify({
-                    type: 'authenticate',
-                    token: activeSessionToken,
-                    deviceId: myDeviceIdRef.current,
-                  }));
+                  ws.send(
+                    JSON.stringify({
+                      type: 'authenticate',
+                      token: activeSessionToken,
+                      deviceId: myDeviceIdRef.current,
+                    }),
+                  );
                   break;
                 }
                 setIsOfficeLocked(true);
@@ -892,67 +1001,105 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               } else {
                 void ensureDownloadToken();
               }
-              setServerInfo((prev) => prev ? {
-                ...prev,
-                officeSecurity: {
-                  ...prev.officeSecurity,
-                  enabled: isEnabled,
-                  pin: data.officeSecurity?.pin,
-                  requireApproval: Boolean(data.officeSecurity?.requireApproval),
-                  requiresAuth: isEnabled,
-                  isPendingApproval: false,
-                },
-                pendingApprovalRequests: isEnabled ? prev.pendingApprovalRequests : [],
-              } : prev);
+              setServerInfo((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      officeSecurity: {
+                        ...prev.officeSecurity,
+                        enabled: isEnabled,
+                        pin: data.officeSecurity?.pin,
+                        requireApproval: Boolean(
+                          data.officeSecurity?.requireApproval,
+                        ),
+                        requiresAuth: isEnabled,
+                        isPendingApproval: false,
+                      },
+                      pendingApprovalRequests: isEnabled
+                        ? prev.pendingApprovalRequests
+                        : [],
+                    }
+                  : prev,
+              );
               break;
             }
 
             case 'room_settings_updated': {
-              const nextDownloadsDir = typeof data.downloadsDir === 'string' && data.downloadsDir.trim()
-                ? data.downloadsDir.trim()
-                : null;
+              const nextDownloadsDir =
+                typeof data.downloadsDir === 'string' &&
+                data.downloadsDir.trim()
+                  ? data.downloadsDir.trim()
+                  : null;
               if (data.roomSettings && typeof data.roomSettings === 'object') {
                 confirmedRoomSettingsRef.current = data.roomSettings;
                 if (inFlightRoomSettingsRef.current === 0) {
                   setRoomSettings(data.roomSettings);
                 }
-                setServerInfo((prev) => prev ? {
-                  ...prev,
-                  roomSettings: data.roomSettings,
-                  ...(nextDownloadsDir ? { downloadsDir: nextDownloadsDir } : {}),
-                } : prev);
+                setServerInfo((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        roomSettings: data.roomSettings,
+                        ...(nextDownloadsDir
+                          ? { downloadsDir: nextDownloadsDir }
+                          : {}),
+                      }
+                    : prev,
+                );
               } else if (nextDownloadsDir) {
-                setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
+                setServerInfo((prev) =>
+                  prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev,
+                );
               }
               break;
             }
 
             case 'network_settings_updated': {
-              setServerInfo((prev) => prev ? {
-                ...prev,
-                ...(typeof data.primaryIp === 'string' && data.primaryIp ? { primaryIp: data.primaryIp } : {}),
-                ...(Array.isArray(data.allIps) ? { allIps: data.allIps } : {}),
-                ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
-                ...(typeof data.httpsUrl === 'string' ? { httpsUrl: data.httpsUrl } : {}),
-              } : prev);
+              setServerInfo((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...(typeof data.primaryIp === 'string' && data.primaryIp
+                        ? { primaryIp: data.primaryIp }
+                        : {}),
+                      ...(Array.isArray(data.allIps)
+                        ? { allIps: data.allIps }
+                        : {}),
+                      ...(typeof data.url === 'string' && data.url
+                        ? { url: data.url }
+                        : {}),
+                      ...(typeof data.httpsUrl === 'string'
+                        ? { httpsUrl: data.httpsUrl }
+                        : {}),
+                    }
+                  : prev,
+              );
               break;
             }
 
             case 'server_restarting': {
               const nextPort = Number(data.httpPort) || 5050;
-              const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+              const activeLocale = resolveLocale(
+                getSavedLanguagePreference(),
+                getBrowserLanguages(),
+              );
               showToast(
-                translate(activeLocale, 'networkSettings.wsServerRestarting', { httpPort: nextPort }),
-                'warning'
+                translate(activeLocale, 'networkSettings.wsServerRestarting', {
+                  httpPort: nextPort,
+                }),
+                'warning',
               );
               break;
             }
 
             case 'server_stopping': {
-              const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+              const activeLocale = resolveLocale(
+                getSavedLanguagePreference(),
+                getBrowserLanguages(),
+              );
               showToast(
                 translate(activeLocale, 'networkSettings.wsServerStopping'),
-                'warning'
+                'warning',
               );
               break;
             }
@@ -988,11 +1135,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 typeof data.availableUploadBytes === 'number' &&
                 Number.isFinite(data.availableUploadBytes)
               ) {
-                applyServerInfo((prev) => prev ? {
-                  ...prev,
-                  freeDiskBytes: data.freeDiskBytes,
-                  availableUploadBytes: data.availableUploadBytes,
-                } : prev);
+                applyServerInfo((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        freeDiskBytes: data.freeDiskBytes,
+                        availableUploadBytes: data.availableUploadBytes,
+                      }
+                    : prev,
+                );
               }
               break;
             }
@@ -1009,7 +1160,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const incomingDeviceToken =
                 typeof data.deviceToken === 'string' && data.deviceToken.trim()
                   ? data.deviceToken.trim()
-                  : typeof data.serverInfo?.deviceToken === 'string' && data.serverInfo.deviceToken.trim()
+                  : typeof data.serverInfo?.deviceToken === 'string' &&
+                      data.serverInfo.deviceToken.trim()
                     ? data.serverInfo.deviceToken.trim()
                     : '';
               if (incomingDeviceToken) {
@@ -1062,17 +1214,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   const map = new Map<string, ChatMessage>();
                   serverChat.forEach((m: ChatMessage) => map.set(m.id, m));
                   prev.forEach((m: ChatMessage) => map.set(m.id, m));
-                  const merged = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-                  const capped = merged.length > CHAT_HISTORY_LIMIT ? merged.slice(-CHAT_HISTORY_LIMIT) : merged;
+                  const merged = Array.from(map.values()).sort(
+                    (a, b) => a.timestamp - b.timestamp,
+                  );
+                  const capped =
+                    merged.length > CHAT_HISTORY_LIMIT
+                      ? merged.slice(-CHAT_HISTORY_LIMIT)
+                      : merged;
                   chatMessagesRef.current = capped;
                   return capped;
                 });
                 void putChatMessages(serverChat);
               }
               // Replace local clipboard cache with authoritative server clipboard history
-              if (data.clipboardHistory && Array.isArray(data.clipboardHistory)) {
+              if (
+                data.clipboardHistory &&
+                Array.isArray(data.clipboardHistory)
+              ) {
                 hasLiveClipboardRef.current = true;
-                const serverClipboard: ClipboardItem[] = [...(data.clipboardHistory as ClipboardItem[])]
+                const serverClipboard: ClipboardItem[] = [
+                  ...(data.clipboardHistory as ClipboardItem[]),
+                ]
                   .sort((a, b) => b.timestamp - a.timestamp)
                   .slice(0, CLIPBOARD_HISTORY_LIMIT);
                 clipboardItemsRef.current = serverClipboard;
@@ -1080,25 +1242,41 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 void replaceCachedClipboard(serverClipboard);
               }
               if (data.serverInfo) {
-                const incomingApprovedDevices = Array.isArray(data.approvedDevices)
+                const incomingApprovedDevices = Array.isArray(
+                  data.approvedDevices,
+                )
                   ? data.approvedDevices
                   : Array.isArray(data.serverInfo.approvedDevices)
                     ? data.serverInfo.approvedDevices
                     : undefined;
-                const incomingPendingApprovals = Array.isArray(data.pendingApprovalRequests)
+                const incomingPendingApprovals = Array.isArray(
+                  data.pendingApprovalRequests,
+                )
                   ? data.pendingApprovalRequests
                   : Array.isArray(data.serverInfo.pendingApprovalRequests)
                     ? data.serverInfo.pendingApprovalRequests
                     : undefined;
-                applyServerInfo((prev) => ({
-                  ...prev,
-                  ...data.serverInfo,
-                  isHost: typeof data.isHost === 'boolean' ? data.isHost : (data.serverInfo.isHost ?? prev?.isHost),
-                  ...(data.roomSettings && typeof data.roomSettings === 'object' ? { roomSettings: data.roomSettings } : {}),
-                  ...(data.officeSecurity && typeof data.officeSecurity === 'object' ? { officeSecurity: data.officeSecurity } : {}),
-                  approvedDevices: incomingApprovedDevices,
-                  pendingApprovalRequests: incomingPendingApprovals,
-                } as ServerInfo));
+                applyServerInfo(
+                  (prev) =>
+                    ({
+                      ...prev,
+                      ...data.serverInfo,
+                      isHost:
+                        typeof data.isHost === 'boolean'
+                          ? data.isHost
+                          : (data.serverInfo.isHost ?? prev?.isHost),
+                      ...(data.roomSettings &&
+                      typeof data.roomSettings === 'object'
+                        ? { roomSettings: data.roomSettings }
+                        : {}),
+                      ...(data.officeSecurity &&
+                      typeof data.officeSecurity === 'object'
+                        ? { officeSecurity: data.officeSecurity }
+                        : {}),
+                      approvedDevices: incomingApprovedDevices,
+                      pendingApprovalRequests: incomingPendingApprovals,
+                    }) as ServerInfo,
+                );
               }
               break;
             }
@@ -1125,24 +1303,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               hasLiveClipboardRef.current = true;
               const isClipDup = (c: ClipboardItem, next: ClipboardItem) => {
                 if (c.id === next.id) return true;
-                if (Math.abs(c.timestamp - next.timestamp) >= 2000) return false;
+                if (Math.abs(c.timestamp - next.timestamp) >= 2000)
+                  return false;
                 if (c.kind === 'image' || next.kind === 'image') {
                   return Boolean(
                     c.kind === 'image' &&
                     next.kind === 'image' &&
                     ((c.sha256 && next.sha256 && c.sha256 === next.sha256) ||
-                      (c.imageId && next.imageId && c.imageId === next.imageId))
+                      (c.imageId &&
+                        next.imageId &&
+                        c.imageId === next.imageId)),
                   );
                 }
                 return c.text === next.text;
               };
-              const isDuplicate = clipboardItemsRef.current.some((c) => isClipDup(c, incoming));
+              const isDuplicate = clipboardItemsRef.current.some((c) =>
+                isClipDup(c, incoming),
+              );
               if (isDuplicate) {
                 break;
               }
               const autoSync = (() => {
                 try {
-                  return localStorage.getItem('airbridge_auto_clip') !== 'false';
+                  return (
+                    localStorage.getItem('airbridge_auto_clip') !== 'false'
+                  );
                 } catch {
                   return true;
                 }
@@ -1159,14 +1344,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               showToast(
                 incoming.kind === 'image'
                   ? `Synced image from ${incoming.from}`
-                  : `Synced clipboard from ${incoming.from}`
+                  : `Synced clipboard from ${incoming.from}`,
               );
-              clipboardItemsRef.current = [incoming, ...clipboardItemsRef.current].slice(0, CLIPBOARD_HISTORY_LIMIT);
+              clipboardItemsRef.current = [
+                incoming,
+                ...clipboardItemsRef.current,
+              ].slice(0, CLIPBOARD_HISTORY_LIMIT);
               setClipboardItems((prev) => {
                 if (prev.some((c) => isClipDup(c, incoming))) {
                   return prev;
                 }
-                const next = [incoming, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+                const next = [incoming, ...prev].slice(
+                  0,
+                  CLIPBOARD_HISTORY_LIMIT,
+                );
                 clipboardItemsRef.current = next;
                 return next;
               });
@@ -1176,25 +1367,46 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'files_uploaded': {
               const files: UploadedFileItem[] = data.files || [];
-              const senderDeviceId = typeof data.senderDeviceId === 'string' && data.senderDeviceId.trim()
-                ? data.senderDeviceId.trim()
-                : null;
-              const hasServerSelfFlag = typeof data.isSelfUpload === 'boolean' || Boolean(senderDeviceId);
-              const isSelfUpload = Boolean(data.isSelfUpload) || Boolean(senderDeviceId && senderDeviceId === myDeviceIdRef.current);
-              setRecentUploadedFiles((prev) => [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT));
+              const senderDeviceId =
+                typeof data.senderDeviceId === 'string' &&
+                data.senderDeviceId.trim()
+                  ? data.senderDeviceId.trim()
+                  : null;
+              const hasServerSelfFlag =
+                typeof data.isSelfUpload === 'boolean' ||
+                Boolean(senderDeviceId);
+              const isSelfUpload =
+                Boolean(data.isSelfUpload) ||
+                Boolean(
+                  senderDeviceId && senderDeviceId === myDeviceIdRef.current,
+                );
+              setRecentUploadedFiles((prev) =>
+                [...files, ...prev].slice(0, RECENT_UPLOADED_FILES_LIMIT),
+              );
               const detail: FilesArrivedEventDetail = {
                 files,
                 sender: data.sender,
                 senderDeviceId,
                 isSelfUpload,
               };
-              window.dispatchEvent(new CustomEvent<FilesArrivedEventDetail>('airbridge_files_arrived', { detail }));
+              window.dispatchEvent(
+                new CustomEvent<FilesArrivedEventDetail>(
+                  'airbridge_files_arrived',
+                  { detail },
+                ),
+              );
               // Zero sound on file uploading / receiving
               const isFromOtherPeer = hasServerSelfFlag
                 ? !isSelfUpload
-                : Boolean(data.sender && data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase());
+                : Boolean(
+                    data.sender &&
+                    data.sender.toLowerCase() !==
+                      deviceNameRef.current.toLowerCase(),
+                  );
               if (isFromOtherPeer && data.sender) {
-                showToast(`Received ${files.length} file(s) from ${data.sender}!`);
+                showToast(
+                  `Received ${files.length} file(s) from ${data.sender}!`,
+                );
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: `Files received from ${data.sender}`,
@@ -1206,18 +1418,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'vault_changed': {
-              const affectedFolders: string[] | undefined = Array.isArray(data.affectedFolders)
-                ? data.affectedFolders.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+              const affectedFolders: string[] | undefined = Array.isArray(
+                data.affectedFolders,
+              )
+                ? data.affectedFolders.filter(
+                    (name: unknown): name is string =>
+                      typeof name === 'string' && name.length > 0,
+                  )
                 : undefined;
-              const fullRefresh = typeof data.fullRefresh === 'boolean' ? data.fullRefresh : undefined;
-              if (typeof data.downloadsDir === 'string' && data.downloadsDir.trim()) {
+              const fullRefresh =
+                typeof data.fullRefresh === 'boolean'
+                  ? data.fullRefresh
+                  : undefined;
+              if (
+                typeof data.downloadsDir === 'string' &&
+                data.downloadsDir.trim()
+              ) {
                 const updatedDir = data.downloadsDir.trim();
-                setServerInfo((prev) => prev ? { ...prev, downloadsDir: updatedDir } : prev);
+                setServerInfo((prev) =>
+                  prev ? { ...prev, downloadsDir: updatedDir } : prev,
+                );
               }
               window.dispatchEvent(
                 new CustomEvent('airbridge_vault_changed', {
                   detail: { affectedFolders, fullRefresh },
-                })
+                }),
               );
               break;
             }
@@ -1226,33 +1451,43 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               window.dispatchEvent(
                 new CustomEvent('airbridge_share_links_updated', {
                   detail: {
-                    action: typeof data.action === 'string' ? data.action : undefined,
+                    action:
+                      typeof data.action === 'string' ? data.action : undefined,
                     id: typeof data.id === 'string' ? data.id : undefined,
                     path: typeof data.path === 'string' ? data.path : undefined,
-                    downloadCount: typeof data.downloadCount === 'number' ? data.downloadCount : undefined,
+                    downloadCount:
+                      typeof data.downloadCount === 'number'
+                        ? data.downloadCount
+                        : undefined,
                   },
-                })
+                }),
               );
-              if (data.pendingRequest && typeof data.pendingRequest === 'object') {
+              if (
+                data.pendingRequest &&
+                typeof data.pendingRequest === 'object'
+              ) {
                 const req = data.pendingRequest as {
                   requestId?: unknown;
                   deviceLabel?: unknown;
                   action?: unknown;
                   summary?: unknown;
                 };
-                const deviceLabel = typeof req.deviceLabel === 'string' && req.deviceLabel.trim()
-                  ? req.deviceLabel.trim()
-                  : 'Guest Device';
-                const summary = typeof req.summary === 'string' && req.summary.trim()
-                  ? req.summary.trim()
-                  : req.action === 'upload'
-                    ? 'upload files'
-                    : 'download files';
-                const requestId = typeof req.requestId === 'string' && req.requestId.trim()
-                  ? req.requestId.trim()
-                  : typeof data.id === 'string'
-                    ? data.id
-                    : 'link';
+                const deviceLabel =
+                  typeof req.deviceLabel === 'string' && req.deviceLabel.trim()
+                    ? req.deviceLabel.trim()
+                    : 'Guest Device';
+                const summary =
+                  typeof req.summary === 'string' && req.summary.trim()
+                    ? req.summary.trim()
+                    : req.action === 'upload'
+                      ? 'upload files'
+                      : 'download files';
+                const requestId =
+                  typeof req.requestId === 'string' && req.requestId.trim()
+                    ? req.requestId.trim()
+                    : typeof data.id === 'string'
+                      ? data.id
+                      : 'link';
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: 'Share link approval requested',
@@ -1266,20 +1501,35 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'file_deleted': {
               const deletedFilename = data.filename;
               if (deletedFilename) {
-                setRecentUploadedFiles((prev) => prev.filter((f) => f.name !== deletedFilename));
-                window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filename: deletedFilename } }));
+                setRecentUploadedFiles((prev) =>
+                  prev.filter((f) => f.name !== deletedFilename),
+                );
+                window.dispatchEvent(
+                  new CustomEvent('airbridge_file_deleted', {
+                    detail: { filename: deletedFilename },
+                  }),
+                );
               }
               break;
             }
 
             case 'files_deleted': {
               const deletedFilenames: string[] = Array.isArray(data.filenames)
-                ? data.filenames.filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                ? data.filenames.filter(
+                    (name: unknown): name is string =>
+                      typeof name === 'string' && name.length > 0,
+                  )
                 : [];
               if (deletedFilenames.length > 0) {
                 const deletedSet = new Set(deletedFilenames);
-                setRecentUploadedFiles((prev) => prev.filter((f) => !deletedSet.has(f.name)));
-                window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filenames: deletedFilenames } }));
+                setRecentUploadedFiles((prev) =>
+                  prev.filter((f) => !deletedSet.has(f.name)),
+                );
+                window.dispatchEvent(
+                  new CustomEvent('airbridge_file_deleted', {
+                    detail: { filenames: deletedFilenames },
+                  }),
+                );
               }
               break;
             }
@@ -1290,7 +1540,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 shouldRingCurrentDevice({
                   target: typeof data.target === 'string' ? data.target : null,
                   targetDeviceId:
-                    typeof data.targetDeviceId === 'string' ? data.targetDeviceId : null,
+                    typeof data.targetDeviceId === 'string'
+                      ? data.targetDeviceId
+                      : null,
                   myDeviceId: myDeviceIdRef.current,
                   myRingOs,
                 })
@@ -1311,7 +1563,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 break;
               }
               if (data.message) {
-                showToast(data.message, data.toastType === 'error' ? 'error' : 'info');
+                showToast(
+                  data.message,
+                  data.toastType === 'error' ? 'error' : 'info',
+                );
               }
               break;
             }
@@ -1321,7 +1576,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 setServerInfo((prev) => {
                   if (!prev) return null;
                   const currentPending = prev.pendingApprovalRequests || [];
-                  if (currentPending.some(r => r.id === data.device.id)) return prev;
+                  if (currentPending.some((r) => r.id === data.device.id))
+                    return prev;
                   return {
                     ...prev,
                     pendingApprovalRequests: [...currentPending, data.device],
@@ -1331,7 +1587,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (
                   shouldNotifyPeerEvent({
                     myDeviceId: myDeviceIdRef.current,
-                    senderDeviceId: typeof data.device.id === 'string' ? data.device.id : null,
+                    senderDeviceId:
+                      typeof data.device.id === 'string'
+                        ? data.device.id
+                        : null,
                   })
                 ) {
                   notifyIfHidden({
@@ -1349,23 +1608,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (data.session && typeof data.session.sessionId === 'string') {
                 const incoming = data.session as IncomingTransferReview;
                 setPendingTransferReviews((prev) => {
-                  if (prev.some((item) => item.sessionId === incoming.sessionId)) return prev;
+                  if (
+                    prev.some((item) => item.sessionId === incoming.sessionId)
+                  )
+                    return prev;
                   return [...prev, incoming];
                 });
-                try { SoundEffects.playReceive(); } catch {}
+                try {
+                  SoundEffects.playReceive();
+                } catch {}
                 if (
                   shouldNotifyPeerEvent({
                     myDeviceId: myDeviceIdRef.current,
                     senderDeviceId: incoming.senderDeviceId ?? null,
                   })
                 ) {
-                  const fileCount = Array.isArray(incoming.files) ? incoming.files.length : 0;
+                  const fileCount = Array.isArray(incoming.files)
+                    ? incoming.files.length
+                    : 0;
                   notifyIfHidden({
                     enabled: desktopNotificationsEnabledRef.current,
                     title: `Incoming transfer from ${incoming.sender || 'Peer'}`,
-                    body: fileCount > 0
-                      ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'} waiting for review`
-                      : 'Transfer waiting for review',
+                    body:
+                      fileCount > 0
+                        ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'} waiting for review`
+                        : 'Transfer waiting for review',
                     tag: `airbridge-transfer-review-${incoming.sessionId}`,
                   });
                 }
@@ -1376,7 +1643,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             case 'incoming_transfer_review_resolved': {
               if (typeof data.sessionId === 'string') {
                 const resolvedId = data.sessionId;
-                setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== resolvedId));
+                setPendingTransferReviews((prev) =>
+                  prev.filter((item) => item.sessionId !== resolvedId),
+                );
               }
               break;
             }
@@ -1387,10 +1656,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   if (!prev) return null;
                   return {
                     ...prev,
-                    pendingApprovalRequests: (prev.pendingApprovalRequests || []).filter(r => r.id !== data.deviceId),
+                    pendingApprovalRequests: (
+                      prev.pendingApprovalRequests || []
+                    ).filter((r) => r.id !== data.deviceId),
                     approvedDevices: data.approved
-                      ? [...(prev.approvedDevices || []).filter(id => id !== data.deviceId), data.deviceId]
-                      : (prev.approvedDevices || []).filter(id => id !== data.deviceId),
+                      ? [
+                          ...(prev.approvedDevices || []).filter(
+                            (id) => id !== data.deviceId,
+                          ),
+                          data.deviceId,
+                        ]
+                      : (prev.approvedDevices || []).filter(
+                          (id) => id !== data.deviceId,
+                        ),
                   };
                 });
                 if (data.deviceId === myDeviceIdRef.current) {
@@ -1416,7 +1694,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   if (!prev) return null;
                   return {
                     ...prev,
-                    approvedDevices: (prev.approvedDevices || []).filter(id => id !== data.deviceId),
+                    approvedDevices: (prev.approvedDevices || []).filter(
+                      (id) => id !== data.deviceId,
+                    ),
                   };
                 });
                 if (data.deviceId === myDeviceIdRef.current) {
@@ -1429,28 +1709,44 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'chat_message_rejected': {
-              const rejectedId = typeof data.id === 'string' ? data.id.trim() : '';
-              const targetId = typeof data.targetId === 'string' ? data.targetId.trim() : '';
-              const reason = typeof data.reason === 'string' ? data.reason.trim() : 'peer_offline';
+              const rejectedId =
+                typeof data.id === 'string' ? data.id.trim() : '';
+              const targetId =
+                typeof data.targetId === 'string' ? data.targetId.trim() : '';
+              const reason =
+                typeof data.reason === 'string'
+                  ? data.reason.trim()
+                  : 'peer_offline';
               if (!rejectedId) break;
 
               handledRejectionsRef.current.add(rejectedId);
               const inFlight = inFlightDmRef.current.get(rejectedId);
               inFlightDmRef.current.delete(rejectedId);
 
-              const existingOutbox = outboxMessagesRef.current.find((m) => m.id === rejectedId);
-              const resolvedTargetId = targetId || existingOutbox?.targetId || inFlight?.targetId || '';
+              const existingOutbox = outboxMessagesRef.current.find(
+                (m) => m.id === rejectedId,
+              );
+              const resolvedTargetId =
+                targetId ||
+                existingOutbox?.targetId ||
+                inFlight?.targetId ||
+                '';
               if (!resolvedTargetId) break;
 
               const resolvedTargetName =
-                (typeof data.targetName === 'string' && data.targetName.trim()) ||
+                (typeof data.targetName === 'string' &&
+                  data.targetName.trim()) ||
                 existingOutbox?.targetName ||
-                (typeof inFlight?.targetName === 'string' ? inFlight.targetName : undefined);
+                (typeof inFlight?.targetName === 'string'
+                  ? inFlight.targetName
+                  : undefined);
 
               const rejectedEntry: PendingOutboxMessage = existingOutbox
                 ? {
                     ...existingOutbox,
-                    ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                    ...(resolvedTargetName
+                      ? { targetName: resolvedTargetName }
+                      : {}),
                     status: 'rejected',
                     errorReason: reason,
                   }
@@ -1460,7 +1756,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     from: inFlight?.from || deviceNameRef.current,
                     fromId: inFlight?.fromId || myDeviceIdRef.current,
                     targetId: resolvedTargetId,
-                    ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                    ...(resolvedTargetName
+                      ? { targetName: resolvedTargetName }
+                      : {}),
                     timestamp: inFlight?.timestamp || Date.now(),
                     status: 'rejected',
                     errorReason: reason,
@@ -1469,9 +1767,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (!rejectedEntry.text) break;
 
               const currentPeerCount = outboxMessagesRef.current.filter(
-                (m) => m.targetId === resolvedTargetId && m.id !== rejectedId
+                (m) => m.targetId === resolvedTargetId && m.id !== rejectedId,
               ).length;
-              if (currentPeerCount >= OUTBOX_LIMIT_PER_PEER && !existingOutbox) {
+              if (
+                currentPeerCount >= OUTBOX_LIMIT_PER_PEER &&
+                !existingOutbox
+              ) {
                 showToast('Outbox is full for this peer', 'error');
                 break;
               }
@@ -1490,7 +1791,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const incoming: ChatMessage = data.payload;
               inFlightDmRef.current.delete(incoming.id);
               if (outboxMessagesRef.current.some((m) => m.id === incoming.id)) {
-                const remainingOutbox = outboxMessagesRef.current.filter((m) => m.id !== incoming.id);
+                const remainingOutbox = outboxMessagesRef.current.filter(
+                  (m) => m.id !== incoming.id,
+                );
                 outboxMessagesRef.current = remainingOutbox;
                 setOutboxMessages(remainingOutbox);
                 void deleteOutboxMessage(incoming.id);
@@ -1499,13 +1802,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 break;
               }
               const nextRef = [...chatMessagesRef.current, incoming];
-              chatMessagesRef.current = nextRef.length > CHAT_HISTORY_LIMIT ? nextRef.slice(-CHAT_HISTORY_LIMIT) : nextRef;
+              chatMessagesRef.current =
+                nextRef.length > CHAT_HISTORY_LIMIT
+                  ? nextRef.slice(-CHAT_HISTORY_LIMIT)
+                  : nextRef;
               setChatMessages((prev) => {
                 if (prev.some((m) => m.id === incoming.id)) {
                   return prev;
                 }
                 const next = [...prev, incoming];
-                const capped = next.length > CHAT_HISTORY_LIMIT ? next.slice(-CHAT_HISTORY_LIMIT) : next;
+                const capped =
+                  next.length > CHAT_HISTORY_LIMIT
+                    ? next.slice(-CHAT_HISTORY_LIMIT)
+                    : next;
                 chatMessagesRef.current = capped;
                 return capped;
               });
@@ -1517,9 +1826,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   senderDeviceId: incoming.fromId,
                 })
               ) {
-                const preview = incoming.text.length > 120
-                  ? `${incoming.text.slice(0, 117)}...`
-                  : incoming.text;
+                const preview =
+                  incoming.text.length > 120
+                    ? `${incoming.text.slice(0, 117)}...`
+                    : incoming.text;
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: `New message from ${incoming.from || 'Peer'}`,
@@ -1534,7 +1844,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               chatClearEpochRef.current += 1;
               if (data.scope === 'broadcast') {
                 const remaining = chatMessagesRef.current.filter(
-                  (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0
+                  (m) =>
+                    typeof m.targetId === 'string' &&
+                    m.targetId.trim().length > 0,
                 );
                 chatMessagesRef.current = remaining;
                 setChatMessages(remaining);
@@ -1556,7 +1868,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     ? data.payload.id
                     : '';
               if (deletedId) {
-                const next = clipboardItemsRef.current.filter((item) => item.id !== deletedId);
+                const next = clipboardItemsRef.current.filter(
+                  (item) => item.id !== deletedId,
+                );
                 clipboardItemsRef.current = next;
                 setClipboardItems(next);
                 void deleteCachedClipboardItem(deletedId);
@@ -1591,7 +1905,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         prevOnlinePeerIdsRef.current.clear();
         if (outboxMessagesRef.current.some((m) => m.status === 'sending')) {
           const resetOutbox = outboxMessagesRef.current.map((m) =>
-            m.status === 'sending' ? { ...m, status: 'queued' as const } : m
+            m.status === 'sending' ? { ...m, status: 'queued' as const } : m,
           );
           outboxMessagesRef.current = resetOutbox;
           setOutboxMessages(resetOutbox);
@@ -1611,7 +1925,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           const reason = ev?.reason || 'Removed by host';
           lockoutStateRef.current = 'kicked';
           setConnectionState('kicked');
-          setKickedInfo((prev) => prev || { message: reason, timestamp: Date.now() });
+          setKickedInfo(
+            (prev) => prev || { message: reason, timestamp: Date.now() },
+          );
           setLastCloseEvent({ code: 4004, reason, timestamp: Date.now() });
           return;
         }
@@ -1629,13 +1945,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (!opened && (!hasLoadedInfoRef.current || attempt === 0)) {
           void refreshInfo();
         }
-        const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
+        const delayMs =
+          RECONNECT_BACKOFF_MS[
+            Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)
+          ];
         reconnectAttemptRef.current = attempt + 1;
         setReconnectAttempt(attempt + 1);
         setConnectionState('reconnecting');
         setLastCloseEvent({
           code: ev?.code ?? null,
-          reason: ev?.reason || (ev?.code === 1006 ? 'Server unreachable or connection dropped' : 'Connection closed'),
+          reason:
+            ev?.reason ||
+            (ev?.code === 1006
+              ? 'Server unreachable or connection dropped'
+              : 'Connection closed'),
           timestamp: Date.now(),
         });
 
@@ -1652,10 +1975,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       };
     } catch {
       const attempt = reconnectAttemptRef.current;
-      const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
+      const delayMs =
+        RECONNECT_BACKOFF_MS[
+          Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)
+        ];
       reconnectAttemptRef.current = attempt + 1;
       setReconnectAttempt(attempt + 1);
-      setConnectionState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting');
+      setConnectionState(
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? 'offline'
+          : 'reconnecting',
+      );
       setLastCloseEvent({
         code: null,
         reason: 'WebSocket connection failed to initialize',
@@ -1668,7 +1998,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, markDirectoryOffline, flushOutboxForDevices]);
+  }, [
+    isAndroid,
+    isIOS,
+    isMac,
+    myOs,
+    showToast,
+    refreshInfo,
+    applyServerInfo,
+    applyRoomDirectory,
+    markDirectoryOffline,
+    flushOutboxForDevices,
+  ]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1679,8 +2020,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       connect();
     };
 
-    const shouldRedeemTicket = !hasHandledInitialQueryAuthRef.current && Boolean(initialQueryAuth.queryTicket);
-    const shouldVerifyQueryPin = !hasHandledInitialQueryAuthRef.current && initialQueryAuth.hasQueryPin && Boolean(officePinRef.current);
+    const shouldRedeemTicket =
+      !hasHandledInitialQueryAuthRef.current &&
+      Boolean(initialQueryAuth.queryTicket);
+    const shouldVerifyQueryPin =
+      !hasHandledInitialQueryAuthRef.current &&
+      initialQueryAuth.hasQueryPin &&
+      Boolean(officePinRef.current);
 
     if (shouldRedeemTicket) {
       hasHandledInitialQueryAuthRef.current = true;
@@ -1693,7 +2039,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           'Content-Type': 'application/json',
           'x-airbridge-device-id': devId,
         },
-        body: JSON.stringify({ ticket: ticketToRedeem, deviceId: devId, deviceName: devName }),
+        body: JSON.stringify({
+          ticket: ticketToRedeem,
+          deviceId: devId,
+          deviceName: devName,
+        }),
       })
         .then(async (res) => {
           const data = await res.json().catch(() => null);
@@ -1706,13 +2056,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
             if (data.deviceToken) setDeviceAuthToken(data.deviceToken);
             if (data.token) setSessionAuthToken(data.token);
-            if (data.downloadToken) setDownloadToken(data.downloadToken, 120000);
+            if (data.downloadToken)
+              setDownloadToken(data.downloadToken, 120000);
             if (data.pendingApproval) {
               setIsOfficeLocked(true);
               showToast('Ticket verified. Waiting for host approval...');
             }
           } else {
-            showToast(data?.error || 'QR join ticket expired or already used. Enter Room PIN.');
+            showToast(
+              data?.error ||
+                'QR join ticket expired or already used. Enter Room PIN.',
+            );
           }
         })
         .catch(() => {
@@ -1729,7 +2083,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           'Content-Type': 'application/json',
           'x-airbridge-device-id': devId,
         },
-        body: JSON.stringify({ pin: officePinRef.current, deviceId: devId, deviceName: devName }),
+        body: JSON.stringify({
+          pin: officePinRef.current,
+          deviceId: devId,
+          deviceName: devName,
+        }),
       })
         .then((res) => (res.ok ? res.json().catch(() => null) : null))
         .then((data) => {
@@ -1776,7 +2134,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           timestamp: Date.now(),
         });
       }
-      if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN ||
+          wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
         isManualDisconnectRef.current = true;
         try {
           wsRef.current.close();
@@ -1785,7 +2147,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
     };
     const onFocus = () => {
-      if (!isWsOpen() && !lockoutStateRef.current && navigator.onLine !== false) {
+      if (
+        !isWsOpen() &&
+        !lockoutStateRef.current &&
+        navigator.onLine !== false
+      ) {
         void refreshInfo();
       }
     };
@@ -1797,7 +2163,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
     const infoPoll = setInterval(() => {
-      if (document.visibilityState === 'visible' && !isWsOpen() && navigator.onLine !== false) {
+      if (
+        document.visibilityState === 'visible' &&
+        !isWsOpen() &&
+        navigator.onLine !== false
+      ) {
         void refreshInfo();
       }
     }, 10000);
@@ -1808,7 +2178,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
       clearInterval(infoPoll);
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      if (reconnectTimeoutRef.current)
+        clearTimeout(reconnectTimeoutRef.current);
       if (toastTimeoutRef.current) {
         clearTimeout(toastTimeoutRef.current);
         toastTimeoutRef.current = null;
@@ -1824,279 +2195,365 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
 
   // Office PIN Verification
-  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
-    const cleanPin = pin.trim();
-    const devId = myDeviceIdRef.current || getDeviceId();
-    const devName = deviceNameRef.current || getDeviceName();
+  const verifyAndSetOfficePin = useCallback(
+    async (
+      pin: string,
+    ): Promise<
+      | { success: boolean; pendingApproval?: boolean; message?: string }
+      | boolean
+    > => {
+      const cleanPin = pin.trim();
+      const devId = myDeviceIdRef.current || getDeviceId();
+      const devName = deviceNameRef.current || getDeviceName();
 
-    try {
-      const res = await fetch(serverUrl('/api/office/verify-pin'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': devId,
-        },
-        body: JSON.stringify({
-          pin: cleanPin,
-          deviceId: devId,
-          deviceName: devName,
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-
-      if (res.ok && data.success) {
-        setOfficePin(cleanPin);
-        officePinRef.current = cleanPin;
-        setOfficePinSession(cleanPin);
-        if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
-          const assignedId = data.deviceId.trim();
-          setDeviceId(assignedId);
-          myDeviceIdRef.current = assignedId;
-          setMyDeviceId(assignedId);
-        }
-        if (data.deviceToken) {
-          setDeviceAuthToken(data.deviceToken);
-        }
-        if (data.token) {
-          setSessionAuthToken(data.token);
-        }
-        if (data.downloadToken) {
-          setDownloadToken(data.downloadToken, 120000);
-        }
-
-        if (data.pendingApproval) {
-          setIsOfficeLocked(true);
-          showToast('Request sent! Waiting for host approval...');
-          return { success: true, pendingApproval: true, message: data.message };
-        }
-
-        setIsOfficeLocked(false);
-        setIsAuthenticated(true);
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({
-            type: 'authenticate',
-            token: data.token,
+      try {
+        const res = await fetch(serverUrl('/api/office/verify-pin'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-device-id': devId,
+          },
+          body: JSON.stringify({
             pin: cleanPin,
             deviceId: devId,
-          }));
-        } else {
-          connect();
-        }
-        showToast('Office Workspace Unlocked');
-        return { success: true, pendingApproval: false };
-      }
+            deviceName: devName,
+          }),
+        });
 
-      showToast(data.error || 'Incorrect Office PIN');
-      return { success: false, message: data.error };
-    } catch {
-      showToast('PIN Verification Failed');
-      return { success: false, message: 'Connection error' };
-    }
-  }, [connect, showToast]);
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok && data.success) {
+          setOfficePin(cleanPin);
+          officePinRef.current = cleanPin;
+          setOfficePinSession(cleanPin);
+          if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
+            const assignedId = data.deviceId.trim();
+            setDeviceId(assignedId);
+            myDeviceIdRef.current = assignedId;
+            setMyDeviceId(assignedId);
+          }
+          if (data.deviceToken) {
+            setDeviceAuthToken(data.deviceToken);
+          }
+          if (data.token) {
+            setSessionAuthToken(data.token);
+          }
+          if (data.downloadToken) {
+            setDownloadToken(data.downloadToken, 120000);
+          }
+
+          if (data.pendingApproval) {
+            setIsOfficeLocked(true);
+            showToast('Request sent! Waiting for host approval...');
+            return {
+              success: true,
+              pendingApproval: true,
+              message: data.message,
+            };
+          }
+
+          setIsOfficeLocked(false);
+          setIsAuthenticated(true);
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'authenticate',
+                token: data.token,
+                pin: cleanPin,
+                deviceId: devId,
+              }),
+            );
+          } else {
+            connect();
+          }
+          showToast('Office Workspace Unlocked');
+          return { success: true, pendingApproval: false };
+        }
+
+        showToast(data.error || 'Incorrect Office PIN');
+        return { success: false, message: data.error };
+      } catch {
+        showToast('PIN Verification Failed');
+        return { success: false, message: 'Connection error' };
+      }
+    },
+    [connect, showToast],
+  );
 
   // Office Security Configuration (Enable/Disable/Change PIN & Toggle Device Approval)
-  const configureOfficeSecurity = useCallback(async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
-    try {
-      const pinToSend = newPin || officePinRef.current;
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/configure'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ enabled, pin: pinToSend, requireApproval }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setOfficeSecurityEnabled(data.officeSecurity.enabled);
-        if (data.officeSecurity.pin) {
-          setOfficePin(data.officeSecurity.pin);
-          officePinRef.current = data.officeSecurity.pin;
-          setOfficePinSession(data.officeSecurity.pin);
-        }
-        setDownloadToken('');
-        if (data.officeSecurity.enabled) {
-          void ensureDownloadToken();
-        }
-        setServerInfo((prev) => {
-          if (!prev) return null;
-          return {
-            ...prev,
-            officeSecurity: prev.officeSecurity ? {
-              ...prev.officeSecurity,
-              enabled: data.officeSecurity.enabled,
-              pin: data.officeSecurity.pin,
-              requireApproval: data.officeSecurity.requireApproval,
-            } : {
-              enabled: data.officeSecurity.enabled,
-              requiresAuth: true,
-              pin: data.officeSecurity.pin,
-              requireApproval: data.officeSecurity.requireApproval,
-            },
-            approvedDevices: data.approvedDevices || prev.approvedDevices || [],
-          };
+  const configureOfficeSecurity = useCallback(
+    async (
+      enabled: boolean,
+      newPin?: string,
+      requireApproval?: boolean,
+    ): Promise<boolean> => {
+      try {
+        const pinToSend = newPin || officePinRef.current;
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/office/configure'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ enabled, pin: pinToSend, requireApproval }),
         });
-        showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
-        return true;
+        if (res.ok) {
+          const data = await res.json();
+          setOfficeSecurityEnabled(data.officeSecurity.enabled);
+          if (data.officeSecurity.pin) {
+            setOfficePin(data.officeSecurity.pin);
+            officePinRef.current = data.officeSecurity.pin;
+            setOfficePinSession(data.officeSecurity.pin);
+          }
+          setDownloadToken('');
+          if (data.officeSecurity.enabled) {
+            void ensureDownloadToken();
+          }
+          setServerInfo((prev) => {
+            if (!prev) return null;
+            return {
+              ...prev,
+              officeSecurity: prev.officeSecurity
+                ? {
+                    ...prev.officeSecurity,
+                    enabled: data.officeSecurity.enabled,
+                    pin: data.officeSecurity.pin,
+                    requireApproval: data.officeSecurity.requireApproval,
+                  }
+                : {
+                    enabled: data.officeSecurity.enabled,
+                    requiresAuth: true,
+                    pin: data.officeSecurity.pin,
+                    requireApproval: data.officeSecurity.requireApproval,
+                  },
+              approvedDevices:
+                data.approvedDevices || prev.approvedDevices || [],
+            };
+          });
+          showToast(
+            enabled
+              ? 'Office Security & Space Configured'
+              : 'Office Security Disabled',
+          );
+          return true;
+        }
+        const errData = await res.json().catch(() => ({}));
+        const errMessage =
+          typeof errData?.error === 'string' && errData.error.trim()
+            ? errData.error.trim()
+            : `Failed to update office security (${res.status})`;
+        showToast(errMessage, 'error');
+        return false;
+      } catch {
+        showToast('Failed to update office security', 'error');
+        return false;
       }
-      const errData = await res.json().catch(() => ({}));
-      const errMessage =
-        typeof errData?.error === 'string' && errData.error.trim()
-          ? errData.error.trim()
-          : `Failed to update office security (${res.status})`;
-      showToast(errMessage, 'error');
-      return false;
-    } catch {
-      showToast('Failed to update office security', 'error');
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
 
   // Host Action: Approve or Deny Colleague Device
-  const handleApproveDevice = useCallback(async (deviceId: string, approved: boolean): Promise<boolean> => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const hostToken = getHostToken();
-      if (hostToken) headers['x-airbridge-host-token'] = hostToken;
+  const handleApproveDevice = useCallback(
+    async (deviceId: string, approved: boolean): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const hostToken = getHostToken();
+        if (hostToken) headers['x-airbridge-host-token'] = hostToken;
 
-      const res = await fetch(serverUrl('/api/office/approve-device'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ deviceId, approved }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setServerInfo((prev) => {
-          if (!prev) return null;
-          const pending = (prev.pendingApprovalRequests || []).filter(r => r.id !== deviceId);
-          const approvedList = approved
-            ? [...(prev.approvedDevices || []), deviceId]
-            : (prev.approvedDevices || []).filter(id => id !== deviceId);
-          return {
-            ...prev,
-            pendingApprovalRequests: pending,
-            approvedDevices: approvedList,
-          };
+        const res = await fetch(serverUrl('/api/office/approve-device'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ deviceId, approved }),
         });
-        showToast(approved ? 'Colleague Approved! Access Granted' : 'Device Access Denied');
-        return true;
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          setServerInfo((prev) => {
+            if (!prev) return null;
+            const pending = (prev.pendingApprovalRequests || []).filter(
+              (r) => r.id !== deviceId,
+            );
+            const approvedList = approved
+              ? [...(prev.approvedDevices || []), deviceId]
+              : (prev.approvedDevices || []).filter((id) => id !== deviceId);
+            return {
+              ...prev,
+              pendingApprovalRequests: pending,
+              approvedDevices: approvedList,
+            };
+          });
+          showToast(
+            approved
+              ? 'Colleague Approved! Access Granted'
+              : 'Device Access Denied',
+          );
+          return true;
+        }
+        showToast(data.error || 'Failed to approve device');
+        return false;
+      } catch {
+        showToast('Error connecting to server');
+        return false;
       }
-      showToast(data.error || 'Failed to approve device');
-      return false;
-    } catch {
-      showToast('Error connecting to server');
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
 
   // Methods to trigger
-  const sendClipboard = useCallback((text: string) => {
-    if (!text.trim()) return false;
-    if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
-      return false;
-    }
-    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
-      return false;
-    }
-    const isUrl = /^https?:\/\//i.test(text.trim());
-    const isPhone = /^\+?[0-9\s-]{7,15}$/.test(text.trim());
+  const sendClipboard = useCallback(
+    (text: string) => {
+      if (!text.trim()) return false;
+      if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
+        showToast('Clipboard sync is disabled by the room host', 'error');
+        return false;
+      }
+      if (
+        isOfficeLocked ||
+        !wsRef.current ||
+        wsRef.current.readyState !== WebSocket.OPEN
+      ) {
+        showToast('Not connected to the room', 'error');
+        return false;
+      }
+      const isUrl = /^https?:\/\//i.test(text.trim());
+      const isPhone = /^\+?[0-9\s-]{7,15}$/.test(text.trim());
 
-    const item: ClipboardItem = {
-      id: 'clip_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      kind: 'text',
-      text,
-      from: deviceName,
-      timestamp: Date.now(),
-      isUrl,
-      isPhone,
-    };
+      const item: ClipboardItem = {
+        id:
+          'clip_' +
+          Date.now() +
+          '_' +
+          Math.random().toString(36).substring(2, 6),
+        kind: 'text',
+        text,
+        from: deviceName,
+        timestamp: Date.now(),
+        isUrl,
+        isPhone,
+      };
 
-    wsRef.current.send(JSON.stringify({ type: 'clipboard_sync', payload: item }));
-    return true;
-  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+      wsRef.current.send(
+        JSON.stringify({ type: 'clipboard_sync', payload: item }),
+      );
+      return true;
+    },
+    [
+      deviceName,
+      isOfficeLocked,
+      roomSettings.allowClipboard,
+      serverInfo?.isHost,
+      showToast,
+    ],
+  );
 
-  const sendClipboardImage = useCallback(async (fileOrBlob: Blob, filename?: string): Promise<ClipboardItem | null> => {
-    if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
-      return null;
-    }
-    if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to sync images.', 'error');
-      return null;
-    }
-    if (fileOrBlob.size > 10 * 1024 * 1024) {
-      showToast('Clipboard image exceeds the 10 MB limit', 'error');
-      return null;
-    }
-    try {
-      const mimeType = fileOrBlob.type && /^image\/(png|jpeg|webp|gif)$/i.test(fileOrBlob.type)
-        ? fileOrBlob.type.toLowerCase()
-        : 'application/octet-stream';
-      const headers = getAuthHeaders({
-        'Content-Type': mimeType,
-        'X-Clipboard-From': encodeURIComponent(deviceName),
-        ...(filename ? { 'X-Clipboard-Filename': encodeURIComponent(filename) } : {}),
-      });
-      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-      const res = await fetch(serverUrl('/api/clipboard/image'), {
-        method: 'POST',
-        headers,
-        body: fileOrBlob,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.item) {
-        showToast(data.error || 'Failed to sync clipboard image', 'error');
+  const sendClipboardImage = useCallback(
+    async (
+      fileOrBlob: Blob,
+      filename?: string,
+    ): Promise<ClipboardItem | null> => {
+      if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
+        showToast('Clipboard sync is disabled by the room host', 'error');
         return null;
       }
-      const synced: ClipboardItem = data.item;
-      hasLiveClipboardRef.current = true;
-      setClipboardItems((prev) => {
-        if (prev.some((c) => c.id === synced.id)) return prev;
-        const next = [synced, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
-        clipboardItemsRef.current = next;
-        return next;
-      });
-      void putClipboardItem(synced);
-      return synced;
-    } catch {
-      showToast('Failed to sync clipboard image', 'error');
-      return null;
-    }
-  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
-
-  const deleteClipboardItem = useCallback(async (id: string): Promise<boolean> => {
-    if (!id) return false;
-    try {
-      const headers = getAuthHeaders();
-      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-      const res = await fetch(serverUrl(`/api/clipboard/${encodeURIComponent(id)}`), {
-        method: 'DELETE',
-        headers,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const next = clipboardItemsRef.current.filter((item) => item.id !== id);
-        clipboardItemsRef.current = next;
-        setClipboardItems(next);
-        void deleteCachedClipboardItem(id);
-        return true;
+      if (isOfficeLocked) {
+        showToast('Room is locked. Unlock to sync images.', 'error');
+        return null;
       }
-      showToast(data.error || 'Failed to delete clipboard item', 'error');
-      return false;
-    } catch {
-      showToast('Failed to delete clipboard item', 'error');
-      return false;
-    }
-  }, [showToast]);
+      if (fileOrBlob.size > 10 * 1024 * 1024) {
+        showToast('Clipboard image exceeds the 10 MB limit', 'error');
+        return null;
+      }
+      try {
+        const mimeType =
+          fileOrBlob.type &&
+          /^image\/(png|jpeg|webp|gif)$/i.test(fileOrBlob.type)
+            ? fileOrBlob.type.toLowerCase()
+            : 'application/octet-stream';
+        const headers = getAuthHeaders({
+          'Content-Type': mimeType,
+          'X-Clipboard-From': encodeURIComponent(deviceName),
+          ...(filename
+            ? { 'X-Clipboard-Filename': encodeURIComponent(filename) }
+            : {}),
+        });
+        if (officePinRef.current)
+          headers['x-airbridge-pin'] = officePinRef.current;
+        const res = await fetch(serverUrl('/api/clipboard/image'), {
+          method: 'POST',
+          headers,
+          body: fileOrBlob,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.item) {
+          showToast(data.error || 'Failed to sync clipboard image', 'error');
+          return null;
+        }
+        const synced: ClipboardItem = data.item;
+        hasLiveClipboardRef.current = true;
+        setClipboardItems((prev) => {
+          if (prev.some((c) => c.id === synced.id)) return prev;
+          const next = [synced, ...prev].slice(0, CLIPBOARD_HISTORY_LIMIT);
+          clipboardItemsRef.current = next;
+          return next;
+        });
+        void putClipboardItem(synced);
+        return synced;
+      } catch {
+        showToast('Failed to sync clipboard image', 'error');
+        return null;
+      }
+    },
+    [
+      deviceName,
+      isOfficeLocked,
+      roomSettings.allowClipboard,
+      serverInfo?.isHost,
+      showToast,
+    ],
+  );
+
+  const deleteClipboardItem = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!id) return false;
+      try {
+        const headers = getAuthHeaders();
+        if (officePinRef.current)
+          headers['x-airbridge-pin'] = officePinRef.current;
+        const res = await fetch(
+          serverUrl(`/api/clipboard/${encodeURIComponent(id)}`),
+          {
+            method: 'DELETE',
+            headers,
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const next = clipboardItemsRef.current.filter(
+            (item) => item.id !== id,
+          );
+          clipboardItemsRef.current = next;
+          setClipboardItems(next);
+          void deleteCachedClipboardItem(id);
+          return true;
+        }
+        showToast(data.error || 'Failed to delete clipboard item', 'error');
+        return false;
+      } catch {
+        showToast('Failed to delete clipboard item', 'error');
+        return false;
+      }
+    },
+    [showToast],
+  );
 
   const clearClipboard = useCallback(async (): Promise<boolean> => {
     if (isClearingClipboardRef.current) return false;
     isClearingClipboardRef.current = true;
     try {
       const headers = getAuthHeaders();
-      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-      const res = await fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers });
+      if (officePinRef.current)
+        headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/clipboard/clear'), {
+        method: 'POST',
+        headers,
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         clipboardClearEpochRef.current += 1;
@@ -2115,21 +2572,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
-  const ringDevice = useCallback((target: RingTarget, targetDeviceId?: string, targetLabel?: string) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      const payload: { type: 'ring_device'; target: RingTarget; targetDeviceId?: string } = {
-        type: 'ring_device',
-        target,
-      };
-      const normalizedDeviceId =
-        typeof targetDeviceId === 'string' ? targetDeviceId.trim() : '';
-      if (normalizedDeviceId) {
-        payload.targetDeviceId = normalizedDeviceId;
+  const ringDevice = useCallback(
+    (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        const payload: {
+          type: 'ring_device';
+          target: RingTarget;
+          targetDeviceId?: string;
+        } = {
+          type: 'ring_device',
+          target,
+        };
+        const normalizedDeviceId =
+          typeof targetDeviceId === 'string' ? targetDeviceId.trim() : '';
+        if (normalizedDeviceId) {
+          payload.targetDeviceId = normalizedDeviceId;
+        }
+        wsRef.current.send(JSON.stringify(payload));
+        showToast(formatRingToastMessage(target, targetLabel));
       }
-      wsRef.current.send(JSON.stringify(payload));
-      showToast(formatRingToastMessage(target, targetLabel));
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
 
   const dismissRing = useCallback(() => {
     setIsRinging(false);
@@ -2138,9 +2602,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const pingHost = useCallback(() => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'ping_mac',
-      }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'ping_mac',
+        }),
+      );
       showToast('Ping sent to host speakers');
     }
   }, [showToast]);
@@ -2149,109 +2615,154 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     setDeviceName(newName);
     localStorage.setItem('airbridge_device_name', newName);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'identify',
-        payload: { name: newName },
-      }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'identify',
+          payload: { name: newName },
+        }),
+      );
     }
   }, []);
 
-  const sendChatMessage = useCallback((
-    text: string,
-    targetId?: string | null,
-    targetName?: string | null
-  ) => {
-    if (!text.trim()) return false;
-    if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
-      return false;
-    }
-    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
-      return false;
-    }
-    const cleanTargetId = typeof targetId === 'string' && targetId.trim().length > 0 ? targetId.trim() : undefined;
-    const cleanTargetName = cleanTargetId && typeof targetName === 'string' && targetName.trim().length > 0
-      ? targetName.trim()
-      : undefined;
-    const newMsg: ChatMessage = {
-      id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text: text.trim(),
-      from: deviceName,
-      fromId: myDeviceId,
-      timestamp: Date.now(),
-      ...(cleanTargetId ? { targetId: cleanTargetId } : {}),
-      ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
-    };
+  const sendChatMessage = useCallback(
+    (text: string, targetId?: string | null, targetName?: string | null) => {
+      if (!text.trim()) return false;
+      if (!serverInfo?.isHost && !roomSettings.allowChat) {
+        showToast('Peer chat is disabled by the room host', 'error');
+        return false;
+      }
+      if (
+        isOfficeLocked ||
+        !wsRef.current ||
+        wsRef.current.readyState !== WebSocket.OPEN
+      ) {
+        showToast('Not connected to the room', 'error');
+        return false;
+      }
+      const cleanTargetId =
+        typeof targetId === 'string' && targetId.trim().length > 0
+          ? targetId.trim()
+          : undefined;
+      const cleanTargetName =
+        cleanTargetId &&
+        typeof targetName === 'string' &&
+        targetName.trim().length > 0
+          ? targetName.trim()
+          : undefined;
+      const newMsg: ChatMessage = {
+        id:
+          'msg_' +
+          Date.now() +
+          '_' +
+          Math.random().toString(36).substring(2, 6),
+        text: text.trim(),
+        from: deviceName,
+        fromId: myDeviceId,
+        timestamp: Date.now(),
+        ...(cleanTargetId ? { targetId: cleanTargetId } : {}),
+        ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
+      };
 
-    if (cleanTargetId) {
-      inFlightDmRef.current.set(newMsg.id, newMsg);
-    }
+      if (cleanTargetId) {
+        inFlightDmRef.current.set(newMsg.id, newMsg);
+      }
 
-    wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
-    return true;
-  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+      wsRef.current.send(
+        JSON.stringify({ type: 'send_message', payload: newMsg }),
+      );
+      return true;
+    },
+    [
+      deviceName,
+      myDeviceId,
+      isOfficeLocked,
+      roomSettings.allowChat,
+      serverInfo?.isHost,
+      showToast,
+    ],
+  );
 
-  const queueChatMessage = useCallback((
-    text: string,
-    targetId: string,
-    targetName?: string | null
-  ): boolean => {
-    const trimmed = text.trim();
-    const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
-    if (!trimmed || !cleanTargetId) return false;
-    if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
-      return false;
-    }
+  const queueChatMessage = useCallback(
+    (text: string, targetId: string, targetName?: string | null): boolean => {
+      const trimmed = text.trim();
+      const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
+      if (!trimmed || !cleanTargetId) return false;
+      if (!serverInfo?.isHost && !roomSettings.allowChat) {
+        showToast('Peer chat is disabled by the room host', 'error');
+        return false;
+      }
 
-    const peerCount = outboxMessagesRef.current.filter((m) => m.targetId === cleanTargetId).length;
-    if (peerCount >= OUTBOX_LIMIT_PER_PEER) {
-      showToast(`Outbox limit reached (${OUTBOX_LIMIT_PER_PEER} queued messages for this peer)`, 'error');
-      return false;
-    }
+      const peerCount = outboxMessagesRef.current.filter(
+        (m) => m.targetId === cleanTargetId,
+      ).length;
+      if (peerCount >= OUTBOX_LIMIT_PER_PEER) {
+        showToast(
+          `Outbox limit reached (${OUTBOX_LIMIT_PER_PEER} queued messages for this peer)`,
+          'error',
+        );
+        return false;
+      }
 
-    const cleanTargetName =
-      typeof targetName === 'string' && targetName.trim().length > 0
-        ? targetName.trim()
-        : undefined;
+      const cleanTargetName =
+        typeof targetName === 'string' && targetName.trim().length > 0
+          ? targetName.trim()
+          : undefined;
 
-    const entry: PendingOutboxMessage = {
-      id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      text: trimmed,
-      from: deviceName,
-      fromId: myDeviceId,
-      targetId: cleanTargetId,
-      ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
-      timestamp: Date.now(),
-      status: 'queued',
-    };
+      const entry: PendingOutboxMessage = {
+        id:
+          'msg_' +
+          Date.now() +
+          '_' +
+          Math.random().toString(36).substring(2, 6),
+        text: trimmed,
+        from: deviceName,
+        fromId: myDeviceId,
+        targetId: cleanTargetId,
+        ...(cleanTargetName ? { targetName: cleanTargetName } : {}),
+        timestamp: Date.now(),
+        status: 'queued',
+      };
 
-    const nextOutbox = [...outboxMessagesRef.current, entry].sort((a, b) => a.timestamp - b.timestamp);
-    outboxMessagesRef.current = nextOutbox;
-    setOutboxMessages(nextOutbox);
-    void putOutboxMessage(entry);
-    return true;
-  }, [deviceName, myDeviceId, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+      const nextOutbox = [...outboxMessagesRef.current, entry].sort(
+        (a, b) => a.timestamp - b.timestamp,
+      );
+      outboxMessagesRef.current = nextOutbox;
+      setOutboxMessages(nextOutbox);
+      void putOutboxMessage(entry);
+      return true;
+    },
+    [
+      deviceName,
+      myDeviceId,
+      roomSettings.allowChat,
+      serverInfo?.isHost,
+      showToast,
+    ],
+  );
 
-  const updateOutboxMessage = useCallback((id: string, text: string): boolean => {
-    const trimmed = text.trim();
-    if (!id || !trimmed) return false;
-    const existing = outboxMessagesRef.current.find((m) => m.id === id);
-    if (!existing) return false;
+  const updateOutboxMessage = useCallback(
+    (id: string, text: string): boolean => {
+      const trimmed = text.trim();
+      if (!id || !trimmed) return false;
+      const existing = outboxMessagesRef.current.find((m) => m.id === id);
+      if (!existing) return false;
 
-    const updated: PendingOutboxMessage = {
-      ...existing,
-      text: trimmed,
-      status: existing.status === 'rejected' ? 'queued' : existing.status,
-      errorReason: undefined,
-    };
-    const nextOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? updated : m));
-    outboxMessagesRef.current = nextOutbox;
-    setOutboxMessages(nextOutbox);
-    void putOutboxMessage(updated);
-    return true;
-  }, []);
+      const updated: PendingOutboxMessage = {
+        ...existing,
+        text: trimmed,
+        status: existing.status === 'rejected' ? 'queued' : existing.status,
+        errorReason: undefined,
+      };
+      const nextOutbox = outboxMessagesRef.current.map((m) =>
+        m.id === id ? updated : m,
+      );
+      outboxMessagesRef.current = nextOutbox;
+      setOutboxMessages(nextOutbox);
+      void putOutboxMessage(updated);
+      return true;
+    },
+    [],
+  );
 
   const cancelOutboxMessage = useCallback((id: string): void => {
     if (!id) return;
@@ -2262,67 +2773,83 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     void deleteOutboxMessage(id);
   }, []);
 
-  const retryOutboxMessage = useCallback((id: string): boolean => {
-    const item = outboxMessagesRef.current.find((m) => m.id === id);
-    if (!item) return false;
-    if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
-      return false;
-    }
+  const retryOutboxMessage = useCallback(
+    (id: string): boolean => {
+      const item = outboxMessagesRef.current.find((m) => m.id === id);
+      if (!item) return false;
+      if (!serverInfo?.isHost && !roomSettings.allowChat) {
+        showToast('Peer chat is disabled by the room host', 'error');
+        return false;
+      }
 
-    const isPeerOnline = devicesRef.current.some(
-      (d) => d.id === item.targetId && d.id !== myDeviceIdRef.current
-    );
-    const ws = wsRef.current;
+      const isPeerOnline = devicesRef.current.some(
+        (d) => d.id === item.targetId && d.id !== myDeviceIdRef.current,
+      );
+      const ws = wsRef.current;
 
-    if (isPeerOnline && ws && ws.readyState === WebSocket.OPEN && !isOfficeLockedRef.current) {
-      const sendingEntry: PendingOutboxMessage = {
+      if (
+        isPeerOnline &&
+        ws &&
+        ws.readyState === WebSocket.OPEN &&
+        !isOfficeLockedRef.current
+      ) {
+        const sendingEntry: PendingOutboxMessage = {
+          ...item,
+          status: 'sending',
+          errorReason: undefined,
+        };
+        const nextOutbox = outboxMessagesRef.current.map((m) =>
+          m.id === id ? sendingEntry : m,
+        );
+        outboxMessagesRef.current = nextOutbox;
+        setOutboxMessages(nextOutbox);
+
+        const payload: ChatMessage = {
+          id: item.id,
+          text: item.text,
+          from: item.from || deviceNameRef.current,
+          fromId: item.fromId || myDeviceIdRef.current,
+          targetId: item.targetId,
+          ...(item.targetName ? { targetName: item.targetName } : {}),
+          timestamp: item.timestamp,
+        };
+        inFlightDmRef.current.set(item.id, payload);
+        ws.send(JSON.stringify({ type: 'send_message', payload }));
+        return true;
+      }
+
+      const queuedEntry: PendingOutboxMessage = {
         ...item,
-        status: 'sending',
+        status: 'queued',
         errorReason: undefined,
       };
-      const nextOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? sendingEntry : m));
+      const nextOutbox = outboxMessagesRef.current.map((m) =>
+        m.id === id ? queuedEntry : m,
+      );
       outboxMessagesRef.current = nextOutbox;
       setOutboxMessages(nextOutbox);
-
-      const payload: ChatMessage = {
-        id: item.id,
-        text: item.text,
-        from: item.from || deviceNameRef.current,
-        fromId: item.fromId || myDeviceIdRef.current,
-        targetId: item.targetId,
-        ...(item.targetName ? { targetName: item.targetName } : {}),
-        timestamp: item.timestamp,
-      };
-      inFlightDmRef.current.set(item.id, payload);
-      ws.send(JSON.stringify({ type: 'send_message', payload }));
+      void putOutboxMessage(queuedEntry);
       return true;
-    }
-
-    const queuedEntry: PendingOutboxMessage = {
-      ...item,
-      status: 'queued',
-      errorReason: undefined,
-    };
-    const nextOutbox = outboxMessagesRef.current.map((m) => (m.id === id ? queuedEntry : m));
-    outboxMessagesRef.current = nextOutbox;
-    setOutboxMessages(nextOutbox);
-    void putOutboxMessage(queuedEntry);
-    return true;
-  }, [roomSettings.allowChat, serverInfo?.isHost, showToast]);
+    },
+    [roomSettings.allowChat, serverInfo?.isHost, showToast],
+  );
 
   const clearChat = useCallback(async (): Promise<boolean> => {
     if (isClearingChatRef.current) return false;
     isClearingChatRef.current = true;
     try {
       const headers = getAuthHeaders();
-      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
-      const res = await fetch(serverUrl('/api/chat/clear'), { method: 'POST', headers });
+      if (officePinRef.current)
+        headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/chat/clear'), {
+        method: 'POST',
+        headers,
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         chatClearEpochRef.current += 1;
         const remaining = chatMessagesRef.current.filter(
-          (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0
+          (m) => typeof m.targetId === 'string' && m.targetId.trim().length > 0,
         );
         chatMessagesRef.current = remaining;
         setChatMessages(remaining);
@@ -2340,199 +2867,289 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [showToast]);
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
-  const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
-    const requestSeq = ++roomSettingsRequestSeqRef.current;
-    inFlightRoomSettingsRef.current += 1;
-    // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
-    setRoomSettings((prev) => ({ ...prev, ...patch }));
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/room-settings'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(patch),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.roomSettings) {
-        if (requestSeq >= lastConfirmedRoomSettingsSeqRef.current) {
-          lastConfirmedRoomSettingsSeqRef.current = requestSeq;
-          confirmedRoomSettingsRef.current = data.roomSettings;
+  const updateRoomSettings = useCallback(
+    async (patch: Partial<RoomSettings>): Promise<boolean> => {
+      const requestSeq = ++roomSettingsRequestSeqRef.current;
+      inFlightRoomSettingsRef.current += 1;
+      // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
+      setRoomSettings((prev) => ({ ...prev, ...patch }));
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/office/room-settings'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.roomSettings) {
+          if (requestSeq >= lastConfirmedRoomSettingsSeqRef.current) {
+            lastConfirmedRoomSettingsSeqRef.current = requestSeq;
+            confirmedRoomSettingsRef.current = data.roomSettings;
+          }
+          if (requestSeq === roomSettingsRequestSeqRef.current) {
+            setRoomSettings(data.roomSettings);
+            setServerInfo((prev) =>
+              prev ? { ...prev, roomSettings: data.roomSettings } : prev,
+            );
+          }
+          return true;
         }
         if (requestSeq === roomSettingsRequestSeqRef.current) {
-          setRoomSettings(data.roomSettings);
-          setServerInfo((prev) => (prev ? { ...prev, roomSettings: data.roomSettings } : prev));
+          setRoomSettings(confirmedRoomSettingsRef.current);
+          setServerInfo((prev) =>
+            prev
+              ? { ...prev, roomSettings: confirmedRoomSettingsRef.current }
+              : prev,
+          );
+          showToast(data.error || 'Failed to update room settings', 'error');
         }
-        return true;
+        return false;
+      } catch {
+        if (requestSeq === roomSettingsRequestSeqRef.current) {
+          setRoomSettings(confirmedRoomSettingsRef.current);
+          setServerInfo((prev) =>
+            prev
+              ? { ...prev, roomSettings: confirmedRoomSettingsRef.current }
+              : prev,
+          );
+          showToast('Failed to update room settings', 'error');
+        }
+        return false;
+      } finally {
+        inFlightRoomSettingsRef.current = Math.max(
+          0,
+          inFlightRoomSettingsRef.current - 1,
+        );
       }
-      if (requestSeq === roomSettingsRequestSeqRef.current) {
-        setRoomSettings(confirmedRoomSettingsRef.current);
-        setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast(data.error || 'Failed to update room settings', 'error');
-      }
-      return false;
-    } catch {
-      if (requestSeq === roomSettingsRequestSeqRef.current) {
-        setRoomSettings(confirmedRoomSettingsRef.current);
-        setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast('Failed to update room settings', 'error');
-      }
-      return false;
-    } finally {
-      inFlightRoomSettingsRef.current = Math.max(0, inFlightRoomSettingsRef.current - 1);
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
 
   // Switch active host save folder at runtime (Host-only)
-  const updateVaultDestination = useCallback(async (destination: string): Promise<{ ok: boolean; downloadsDir?: string; error?: string }> => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/vault/destination'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ destination }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        if (typeof data.downloadsDir === 'string' && data.downloadsDir.trim()) {
-          const nextDir = data.downloadsDir.trim();
-          setServerInfo((prev) => (prev ? { ...prev, downloadsDir: nextDir } : prev));
+  const updateVaultDestination = useCallback(
+    async (
+      destination: string,
+    ): Promise<{ ok: boolean; downloadsDir?: string; error?: string }> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/vault/destination'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ destination }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          if (
+            typeof data.downloadsDir === 'string' &&
+            data.downloadsDir.trim()
+          ) {
+            const nextDir = data.downloadsDir.trim();
+            setServerInfo((prev) =>
+              prev ? { ...prev, downloadsDir: nextDir } : prev,
+            );
+          }
+          showToast(
+            `Save folder updated to ${data.downloadsDir || destination}`,
+            'success',
+          );
+          return { ok: true, downloadsDir: data.downloadsDir };
         }
-        showToast(`Save folder updated to ${data.downloadsDir || destination}`, 'success');
-        return { ok: true, downloadsDir: data.downloadsDir };
+        const errMsg = data.error || 'Failed to update save folder';
+        showToast(errMsg, 'error');
+        return { ok: false, error: errMsg };
+      } catch {
+        const errMsg = 'Failed to update save folder';
+        showToast(errMsg, 'error');
+        return { ok: false, error: errMsg };
       }
-      const errMsg = data.error || 'Failed to update save folder';
-      showToast(errMsg, 'error');
-      return { ok: false, error: errMsg };
-    } catch {
-      const errMsg = 'Failed to update save folder';
-      showToast(errMsg, 'error');
-      return { ok: false, error: errMsg };
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
 
   // Prune expired pending transfer review prompts automatically
   useEffect(() => {
     if (pendingTransferReviews.length === 0) return;
-    const soonestExpiry = Math.min(...pendingTransferReviews.map((r) => r.expiresAt));
+    const soonestExpiry = Math.min(
+      ...pendingTransferReviews.map((r) => r.expiresAt),
+    );
     const delayMs = Math.max(100, soonestExpiry - Date.now() + 50);
     const timer = setTimeout(() => {
       const now = Date.now();
-      setPendingTransferReviews((prev) => prev.filter((item) => item.expiresAt > now));
+      setPendingTransferReviews((prev) =>
+        prev.filter((item) => item.expiresAt > now),
+      );
     }, delayMs);
     return () => clearTimeout(timer);
   }, [pendingTransferReviews]);
 
   // Host live collision preview for a pending incoming transfer review
-  const previewTransferReview = useCallback(async (
-    sessionId: string,
-    payload: TransferReviewPreviewPayload
-  ): Promise<TransferReviewPreviewResult> => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/preview`), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
+  const previewTransferReview = useCallback(
+    async (
+      sessionId: string,
+      payload: TransferReviewPreviewPayload,
+    ): Promise<TransferReviewPreviewResult> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(
+          serverUrl(
+            `/api/upload-preflight/${encodeURIComponent(sessionId)}/preview`,
+          ),
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          return {
+            ok: true,
+            destinationDisplay: data.destinationDisplay,
+            collisionCount: data.collisionCount,
+            files: Array.isArray(data.files) ? data.files : undefined,
+          };
+        }
+        if (res.status === 404 || res.status === 409 || res.status === 410) {
+          setPendingTransferReviews((prev) =>
+            prev.filter((item) => item.sessionId !== sessionId),
+          );
+        }
         return {
-          ok: true,
-          destinationDisplay: data.destinationDisplay,
-          collisionCount: data.collisionCount,
-          files: Array.isArray(data.files) ? data.files : undefined,
+          ok: false,
+          error: data.error || 'Failed to check file conflicts',
+        };
+      } catch {
+        return {
+          ok: false,
+          error: 'Network error while checking file conflicts',
         };
       }
-      if (res.status === 404 || res.status === 409 || res.status === 410) {
-        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
-      }
-      return { ok: false, error: data.error || 'Failed to check file conflicts' };
-    } catch {
-      return { ok: false, error: 'Network error while checking file conflicts' };
-    }
-  }, []);
+    },
+    [],
+  );
 
   // Host decision for an incoming transfer preflight review
-  const respondToTransferReview = useCallback(async (
-    sessionId: string,
-    decision: TransferReviewDecisionPayload
-  ): Promise<{ ok: boolean; status?: string; error?: string; errorCode?: string }> => {
-    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/decision`), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(decision),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
-        if (decision.approved) {
-          showToast(
-            data.destinationDisplay
-              ? translate(activeLocale, 'incomingTransfer.acceptedToToast', { destination: data.destinationDisplay })
-              : translate(activeLocale, 'incomingTransfer.acceptedToast'),
-            'success'
-          );
-        } else {
-          showToast(translate(activeLocale, 'incomingTransfer.declinedToast'), 'info');
-        }
-        return { ok: true, status: data.status };
-      }
-      if (res.status === 404 || res.status === 409 || res.status === 410) {
-        setPendingTransferReviews((prev) => prev.filter((item) => item.sessionId !== sessionId));
-      }
-      const errorCode = typeof data.errorCode === 'string' ? data.errorCode : undefined;
-      const errMsg = translatePreflightError(
-        activeLocale,
-        errorCode,
-        data.error || 'Failed to submit transfer decision'
+  const respondToTransferReview = useCallback(
+    async (
+      sessionId: string,
+      decision: TransferReviewDecisionPayload,
+    ): Promise<{
+      ok: boolean;
+      status?: string;
+      error?: string;
+      errorCode?: string;
+    }> => {
+      const activeLocale = resolveLocale(
+        getSavedLanguagePreference(),
+        getBrowserLanguages(),
       );
-      return { ok: false, error: errMsg, errorCode };
-    } catch {
-      return { ok: false, error: translatePreflightError(activeLocale, undefined, 'Network error while submitting transfer decision') };
-    }
-  }, [showToast]);
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(
+          serverUrl(
+            `/api/upload-preflight/${encodeURIComponent(sessionId)}/decision`,
+          ),
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(decision),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          setPendingTransferReviews((prev) =>
+            prev.filter((item) => item.sessionId !== sessionId),
+          );
+          if (decision.approved) {
+            showToast(
+              data.destinationDisplay
+                ? translate(activeLocale, 'incomingTransfer.acceptedToToast', {
+                    destination: data.destinationDisplay,
+                  })
+                : translate(activeLocale, 'incomingTransfer.acceptedToast'),
+              'success',
+            );
+          } else {
+            showToast(
+              translate(activeLocale, 'incomingTransfer.declinedToast'),
+              'info',
+            );
+          }
+          return { ok: true, status: data.status };
+        }
+        if (res.status === 404 || res.status === 409 || res.status === 410) {
+          setPendingTransferReviews((prev) =>
+            prev.filter((item) => item.sessionId !== sessionId),
+          );
+        }
+        const errorCode =
+          typeof data.errorCode === 'string' ? data.errorCode : undefined;
+        const errMsg = translatePreflightError(
+          activeLocale,
+          errorCode,
+          data.error || 'Failed to submit transfer decision',
+        );
+        return { ok: false, error: errMsg, errorCode };
+      } catch {
+        return {
+          ok: false,
+          error: translatePreflightError(
+            activeLocale,
+            undefined,
+            'Network error while submitting transfer decision',
+          ),
+        };
+      }
+    },
+    [showToast],
+  );
 
   // Kick/Disconnect participant from room (Host-only)
-  const kickDevice = useCallback(async (deviceId: string): Promise<boolean> => {
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/kick-device'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ deviceId }),
-      });
-      if (res.ok) {
-        showToast('Participant removed from room', 'info');
-        return true;
+  const kickDevice = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      try {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(serverUrl('/api/office/kick-device'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ deviceId }),
+        });
+        if (res.ok) {
+          showToast('Participant removed from room', 'info');
+          return true;
+        }
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Failed to remove participant', 'error');
+        return false;
+      } catch {
+        showToast('Failed to remove participant', 'error');
+        return false;
       }
-      const data = await res.json().catch(() => ({}));
-      showToast(data.error || 'Failed to remove participant', 'error');
-      return false;
-    } catch {
-      showToast('Failed to remove participant', 'error');
-      return false;
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
 
   // Update room directory alias or pinned state (Host-only)
   const updateRoomDirectoryEntry = useCallback(
     async (
       deviceId: string,
-      updates: { roomAlias?: string | null; isPinned?: boolean }
+      updates: { roomAlias?: string | null; isPinned?: boolean },
     ): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      const activeLocale = resolveLocale(
+        getSavedLanguagePreference(),
+        getBrowserLanguages(),
+      );
       try {
         const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch(
-          serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
+          serverUrl(
+            `/api/office/room-directory/${encodeURIComponent(deviceId)}`,
+          ),
           {
             method: 'PATCH',
             headers,
             body: JSON.stringify(updates),
-          }
+          },
         );
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
@@ -2543,42 +3160,61 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             showToast(
               translate(
                 activeLocale,
-                updates.roomAlias ? 'roomDirectory.toastAliasUpdated' : 'roomDirectory.toastAliasCleared'
+                updates.roomAlias
+                  ? 'roomDirectory.toastAliasUpdated'
+                  : 'roomDirectory.toastAliasCleared',
               ),
-              'success'
+              'success',
             );
           } else if (typeof updates.isPinned === 'boolean') {
             showToast(
               translate(
                 activeLocale,
-                updates.isPinned ? 'roomDirectory.toastDevicePinned' : 'roomDirectory.toastDeviceUnpinned'
+                updates.isPinned
+                  ? 'roomDirectory.toastDevicePinned'
+                  : 'roomDirectory.toastDeviceUnpinned',
               ),
-              'info'
+              'info',
             );
           }
           return true;
         }
-        showToast(data.error || translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
+        showToast(
+          data.error ||
+            translate(activeLocale, 'roomDirectory.toastUpdateFailed'),
+          'error',
+        );
         return false;
       } catch {
-        showToast(translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
+        showToast(
+          translate(activeLocale, 'roomDirectory.toastUpdateFailed'),
+          'error',
+        );
         return false;
       }
     },
-    [showToast, applyRoomDirectory]
+    [showToast, applyRoomDirectory],
   );
 
   const commitRoomDirectoryRemoval = useCallback(
-    async (deviceId: string, removedEntry?: RoomDirectoryEntry): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+    async (
+      deviceId: string,
+      removedEntry?: RoomDirectoryEntry,
+    ): Promise<boolean> => {
+      const activeLocale = resolveLocale(
+        getSavedLanguagePreference(),
+        getBrowserLanguages(),
+      );
       try {
         const headers = getAuthHeaders();
         const res = await fetch(
-          serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
+          serverUrl(
+            `/api/office/room-directory/${encodeURIComponent(deviceId)}`,
+          ),
           {
             method: 'DELETE',
             headers,
-          }
+          },
         );
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
@@ -2594,7 +3230,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             return next;
           });
         }
-        showToast(data.error || translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
+        showToast(
+          data.error ||
+            translate(activeLocale, 'roomDirectory.toastRemoveFailed'),
+          'error',
+        );
         return false;
       } catch {
         if (removedEntry) {
@@ -2604,11 +3244,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             return next;
           });
         }
-        showToast(translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
+        showToast(
+          translate(activeLocale, 'roomDirectory.toastRemoveFailed'),
+          'error',
+        );
         return false;
       }
     },
-    [showToast, applyRoomDirectory]
+    [showToast, applyRoomDirectory],
   );
 
   const getDeferredRemovalQueue = useCallback((): DeferredRemovalQueue => {
@@ -2620,12 +3263,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         },
         onFlush: (deviceId) => {
           void fetch(
-            serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
+            serverUrl(
+              `/api/office/room-directory/${encodeURIComponent(deviceId)}`,
+            ),
             {
               method: 'DELETE',
               headers: getAuthHeaders(),
               keepalive: true,
-            }
+            },
           ).catch(() => {});
         },
       });
@@ -2636,8 +3281,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Remove device from room directory with 5-second undo window (Host-only)
   const removeRoomDirectoryEntry = useCallback(
     async (deviceId: string): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
-      const existingEntry = roomDirectoryRef.current.find((item) => item.deviceId === deviceId);
+      const activeLocale = resolveLocale(
+        getSavedLanguagePreference(),
+        getBrowserLanguages(),
+      );
+      const existingEntry = roomDirectoryRef.current.find(
+        (item) => item.deviceId === deviceId,
+      );
       if (!existingEntry) {
         return commitRoomDirectoryRemoval(deviceId);
       }
@@ -2655,7 +3305,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
       const resolvedName = getResolvedDeviceName(existingEntry);
       showToast(
-        translate(activeLocale, 'roomDirectory.toastRemovedWithUndo', { name: resolvedName }),
+        translate(activeLocale, 'roomDirectory.toastRemovedWithUndo', {
+          name: resolvedName,
+        }),
         'info',
         {
           actionLabel: translate(activeLocale, 'common.undo'),
@@ -2669,12 +3321,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               return next;
             });
           },
-        }
+        },
       );
 
       return true;
     },
-    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast]
+    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast],
   );
 
   const retryConnection = useCallback(() => {
@@ -2771,4 +3423,3 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     handleApproveDevice,
   };
 }
-

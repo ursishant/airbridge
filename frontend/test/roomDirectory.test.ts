@@ -17,9 +17,21 @@ import { loadLocaleCatalog } from '../src/i18n/locale.ts';
 
 describe('roomDirectory frontend utilities', () => {
   it('resolves roomAlias ahead of lastKnownName and falls back safely', () => {
-    assert.equal(getResolvedDeviceName({ roomAlias: 'Studio Mac', lastKnownName: 'MacBook' }), 'Studio Mac');
-    assert.equal(getResolvedDeviceName({ roomAlias: '   ', lastKnownName: 'MacBook' }), 'MacBook');
-    assert.equal(getResolvedDeviceName({ roomAlias: null, name: 'Pixel 9' }), 'Pixel 9');
+    assert.equal(
+      getResolvedDeviceName({
+        roomAlias: 'Studio Mac',
+        lastKnownName: 'MacBook',
+      }),
+      'Studio Mac',
+    );
+    assert.equal(
+      getResolvedDeviceName({ roomAlias: '   ', lastKnownName: 'MacBook' }),
+      'MacBook',
+    );
+    assert.equal(
+      getResolvedDeviceName({ roomAlias: null, name: 'Pixel 9' }),
+      'Pixel 9',
+    );
     assert.equal(getResolvedDeviceName({}), 'Office Device');
   });
 
@@ -29,8 +41,14 @@ describe('roomDirectory frontend utilities', () => {
   });
 
   it('resolves next roomAlias and resets to null when cleared or matching lastKnownName', () => {
-    assert.equal(resolveNextRoomAlias('Studio Mac', 'MacBook Pro'), 'Studio Mac');
-    assert.equal(resolveNextRoomAlias('  Studio Mac  ', 'MacBook Pro'), 'Studio Mac');
+    assert.equal(
+      resolveNextRoomAlias('Studio Mac', 'MacBook Pro'),
+      'Studio Mac',
+    );
+    assert.equal(
+      resolveNextRoomAlias('  Studio Mac  ', 'MacBook Pro'),
+      'Studio Mac',
+    );
     assert.equal(resolveNextRoomAlias('MacBook Pro', 'MacBook Pro'), null);
     assert.equal(resolveNextRoomAlias('  MacBook Pro  ', 'MacBook Pro'), null);
     assert.equal(resolveNextRoomAlias('   ', 'MacBook Pro'), null);
@@ -137,7 +155,7 @@ describe('roomDirectory frontend utilities', () => {
     const reconciled = queue.reconcile([updatedA, entryB]);
     assert.deepEqual(
       reconciled.map((e) => e.deviceId),
-      ['dev_b']
+      ['dev_b'],
     );
 
     const restored = queue.cancel('dev_a');
@@ -149,7 +167,10 @@ describe('roomDirectory frontend utilities', () => {
     // Restore helper avoids duplicates
     const afterRestore = restoreRemovedRoomDirectoryEntry([entryB], restored!);
     assert.equal(afterRestore.length, 2);
-    assert.equal(restoreRemovedRoomDirectoryEntry(afterRestore, restored!).length, 2);
+    assert.equal(
+      restoreRemovedRoomDirectoryEntry(afterRestore, restored!).length,
+      2,
+    );
 
     // 2. Schedule and let timer expire -> commits once
     assert.equal(queue.schedule(entryA), true);
@@ -160,8 +181,11 @@ describe('roomDirectory frontend utilities', () => {
     // 3. FlushAll immediately flushes pending removals without waiting for timer
     assert.equal(queue.schedule(entryB), true);
     assert.equal(
-      reconcileRoomDirectoryWithPendingRemovals([entryA, entryB], queue.getPendingIds()).length,
-      1
+      reconcileRoomDirectoryWithPendingRemovals(
+        [entryA, entryB],
+        queue.getPendingIds(),
+      ).length,
+      1,
     );
     assert.equal(queue.flushAll(), 1);
     assert.deepEqual(flushed, ['dev_b']);
@@ -235,11 +259,11 @@ describe('roomDirectory frontend utilities', () => {
     assert.equal(result.totalCount, 5);
     assert.deepEqual(
       result.pinned.map((d) => d.deviceId),
-      ['pin_on_a', 'pin_on_b', 'pin_off']
+      ['pin_on_a', 'pin_on_b', 'pin_off'],
     );
     assert.deepEqual(
       result.others.map((d) => d.deviceId),
-      ['other_on', 'other_off']
+      ['other_on', 'other_off'],
     );
   });
 });

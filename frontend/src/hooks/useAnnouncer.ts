@@ -14,7 +14,10 @@ export interface LiveAnnouncerContextValue {
   announce: (message: string, politeness?: AnnouncePoliteness) => void;
   announcePolite: (message: string) => void;
   announceAssertive: (message: string) => void;
-  createProgressTracker: (direction: TransferDirection, label: string) => ProgressAnnouncer;
+  createProgressTracker: (
+    direction: TransferDirection,
+    label: string,
+  ) => ProgressAnnouncer;
 }
 
 const noopProgressTracker: ProgressAnnouncer = {
@@ -31,7 +34,8 @@ const defaultContextValue: LiveAnnouncerContextValue = {
   createProgressTracker: () => noopProgressTracker,
 };
 
-export const LiveAnnouncerContext = createContext<LiveAnnouncerContextValue>(defaultContextValue);
+export const LiveAnnouncerContext =
+  createContext<LiveAnnouncerContextValue>(defaultContextValue);
 
 export function useAnnouncer(): LiveAnnouncerContextValue {
   return useContext(LiveAnnouncerContext);

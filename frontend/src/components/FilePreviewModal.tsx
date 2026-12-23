@@ -43,7 +43,10 @@ const PREVIEW_MAX_BYTES = 262144;
 const PREVIEW_MAX_CHARS = 250000;
 const PREVIEW_TRUNCATED_SUFFIX = '\n\n... [Preview truncated at 250 KB]';
 
-function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
+function isEmptyFileRangeResponse(
+  status: number,
+  contentRange: string | null,
+): boolean {
   return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
 }
 
@@ -51,18 +54,23 @@ function decodeBoundedTextPreview(
   buffer: ArrayBuffer,
   status: number,
   contentRange: string | null,
-  expectedFileSize?: number
+  expectedFileSize?: number,
 ): string {
   const bytes = new Uint8Array(buffer);
   let isPartialRange = false;
 
   if (status === 206) {
-    const match = (contentRange || '').trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+    const match = (contentRange || '')
+      .trim()
+      .match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
     if (match && match[3] !== '*') {
       const rangeEnd = Number(match[2]);
       const totalSize = Number(match[3]);
       isPartialRange = rangeEnd + 1 < totalSize;
-    } else if (typeof expectedFileSize === 'number' && expectedFileSize > bytes.byteLength) {
+    } else if (
+      typeof expectedFileSize === 'number' &&
+      expectedFileSize > bytes.byteLength
+    ) {
       isPartialRange = true;
     }
   }
@@ -73,7 +81,10 @@ function decodeBoundedTextPreview(
     : decoder.decode(bytes);
 
   const wasTruncated = isPartialRange || decoded.length > PREVIEW_MAX_CHARS;
-  const clipped = decoded.length > PREVIEW_MAX_CHARS ? decoded.slice(0, PREVIEW_MAX_CHARS) : decoded;
+  const clipped =
+    decoded.length > PREVIEW_MAX_CHARS
+      ? decoded.slice(0, PREVIEW_MAX_CHARS)
+      : decoded;
   return wasTruncated ? clipped + PREVIEW_TRUNCATED_SUFFIX : clipped;
 }
 
@@ -98,17 +109,27 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [codeRetryNonce, setCodeRetryNonce] = useState(0);
   const [copiedText, setCopiedText] = useState(false);
 
-  const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
-  const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
+  const previewableList = files.filter((f) =>
+    isPreviewableFile(f.name, f.isDirectory),
+  );
+  const currentIdx = file
+    ? previewableList.findIndex((f) => f.name === file.name)
+    : -1;
   const prevFile = currentIdx > 0 ? previewableList[currentIdx - 1] : null;
-  const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
+  const nextFile =
+    currentIdx >= 0 && currentIdx < previewableList.length - 1
+      ? previewableList[currentIdx + 1]
+      : null;
 
   const kind = file ? getPreviewKind(file.name) : 'unknown';
   const fileName = file?.name ?? null;
   const filePath = file?.path ?? null;
   const fileSize = file?.size ?? 0;
-  const fileKey = fileName && filePath ? `${fileName}:${filePath}:${fileSize}:${kind}` : null;
-  const [textLoading, setTextLoading] = useState(() => Boolean(filePath && kind === 'code'));
+  const fileKey =
+    fileName && filePath ? `${fileName}:${filePath}:${fileSize}:${kind}` : null;
+  const [textLoading, setTextLoading] = useState(() =>
+    Boolean(filePath && kind === 'code'),
+  );
 
   const [prevFileKey, setPrevFileKey] = useState<string | null>(fileKey);
   if (prevFileKey !== fileKey) {
@@ -142,7 +163,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buffer = await res.arrayBuffer();
         if (!cancelled) {
-          setTextContent(decodeBoundedTextPreview(buffer, res.status, contentRange, fileSize));
+          setTextContent(
+            decodeBoundedTextPreview(
+              buffer,
+              res.status,
+              contentRange,
+              fileSize,
+            ),
+          );
         }
       })
       .catch((err) => {
@@ -223,15 +251,21 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 {kind === 'video' && <Film className="w-4 h-4" />}
                 {kind === 'audio' && <Music className="w-4 h-4" />}
                 {kind === 'code' && <FileCode2 className="w-4 h-4" />}
-                {(kind === 'pdf' || kind === 'unknown') && <FileText className="w-4 h-4" />}
+                {(kind === 'pdf' || kind === 'unknown') && (
+                  <FileText className="w-4 h-4" />
+                )}
               </div>
               <div className="min-w-0">
-                <p id={titleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
+                <p
+                  id={titleId}
+                  className="font-display text-xs sm:text-sm font-bold truncate text-white"
+                >
                   {file.name}
                 </p>
                 <p className="font-mono text-[10px] text-slate-400">
                   {formatByteCount(file.size)}
-                  {previewableList.length > 1 && ` • ${currentIdx + 1} of ${previewableList.length}`}
+                  {previewableList.length > 1 &&
+                    ` • ${currentIdx + 1} of ${previewableList.length}`}
                   {' • Use ← → arrows'}
                 </p>
               </div>
@@ -243,11 +277,23 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
-                  aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
+                  aria-label={
+                    zoomed
+                      ? `${t('filePreview.zoomOut')} ${file.name}`
+                      : `${t('filePreview.zoomIn')} ${file.name}`
+                  }
                   className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
-                  title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
+                  title={
+                    zoomed
+                      ? t('filePreview.resetZoom')
+                      : t('filePreview.zoomIn')
+                  }
                 >
-                  {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                  {zoomed ? (
+                    <ZoomOut className="w-4 h-4" />
+                  ) : (
+                    <ZoomIn className="w-4 h-4" />
+                  )}
                 </button>
               )}
 
@@ -256,8 +302,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   onClick={handleCopySnippet}
                   className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
                 >
-                  {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{copiedText ? t('common.copied') : t('common.copy')}</span>
+                  {copiedText ? (
+                    <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedText ? t('common.copied') : t('common.copy')}
+                  </span>
                 </button>
               )}
 
@@ -274,7 +326,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 className="group apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                 aria-label={t('common.close')}
               >
-                <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+                <X
+                  className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90"
+                  aria-hidden="true"
+                />
               </button>
             </div>
           </m.div>

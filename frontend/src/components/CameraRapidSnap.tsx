@@ -100,91 +100,99 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
         className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+        <X
+          className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90"
+          aria-hidden="true"
+        />
       </button>
 
       <div className="text-center mb-5">
         <div className="inline-flex p-3.5 rounded-2xl bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/25 mb-2.5 shadow-sm">
           <M3CameraIcon className="w-7 h-7" />
         </div>
-        <h3 id={titleId} className="font-display text-xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
+        <h3
+          id={titleId}
+          className="font-display text-xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]"
+        >
           {t('camera.title')}
         </h3>
-              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
-                {t('tools.cameraSnapDesc')}
-              </p>
-            </div>
+        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
+          {t('tools.cameraSnapDesc')}
+        </p>
+      </div>
 
-            {/* Hidden Camera Input */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={handleCapture}
+      {/* Hidden Camera Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleCapture}
+      />
+
+      {photoData ? (
+        <div className="space-y-4">
+          <div className="relative max-h-72 rounded-2xl overflow-hidden bg-black/[0.04] dark:bg-white/[0.04] border border-black/[0.08] dark:border-white/[0.08]">
+            <img
+              src={photoData}
+              alt="Snapped"
+              className="w-full h-auto max-h-72 object-contain mx-auto"
             />
+            <button
+              onClick={() => setPhotoData(null)}
+              className="apple-press absolute top-2 end-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          </div>
 
-            {photoData ? (
-              <div className="space-y-4">
-                <div className="relative max-h-72 rounded-2xl overflow-hidden bg-black/[0.04] dark:bg-white/[0.04] border border-black/[0.08] dark:border-white/[0.08]">
-                  <img
-                    src={photoData}
-                    alt="Snapped"
-                    className="w-full h-auto max-h-72 object-contain mx-auto"
-                  />
-                  <button
-                    onClick={() => setPhotoData(null)}
-                    className="apple-press absolute top-2 end-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
-                </div>
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional label (e.g. Receipt, Passport, Note)..."
+            className="ab-input text-xs px-4 py-2.5 font-sans"
+          />
 
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Optional label (e.g. Receipt, Passport, Note)..."
-                  className="ab-input text-xs px-4 py-2.5 font-sans"
-                />
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="ab-btn ab-btn-ghost flex-1 py-2.5 text-xs"
+            >
+              Retake
+            </button>
 
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="ab-btn ab-btn-ghost flex-1 py-2.5 text-xs"
-                  >
-                    Retake
-                  </button>
-
-                  <button
-                    onClick={handleSendToMac}
-                    disabled={isSending}
-                    className="ab-btn ab-btn-primary flex-[2] py-2.5 px-5 text-xs sm:text-sm"
-                  >
-                    {isSending ? (
-                      <Sparkles className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <M3SendIcon className="w-4 h-4" />
-                    )}
-                    <span>{t('camera.capture')}</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="py-8 flex flex-col items-center justify-center">
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors"
-                >
-                  <M3CameraIcon className="w-8 h-8" />
-                  <span className="text-[11px] font-semibold">{t('camera.capture')}</span>
-                </button>
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-4 font-medium">
-                  Tap to open camera and take picture
-                </p>
-              </div>
-            )}
+            <button
+              onClick={handleSendToMac}
+              disabled={isSending}
+              className="ab-btn ab-btn-primary flex-[2] py-2.5 px-5 text-xs sm:text-sm"
+            >
+              {isSending ? (
+                <Sparkles className="w-4 h-4 animate-spin" />
+              ) : (
+                <M3SendIcon className="w-4 h-4" />
+              )}
+              <span>{t('camera.capture')}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="py-8 flex flex-col items-center justify-center">
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors"
+          >
+            <M3CameraIcon className="w-8 h-8" />
+            <span className="text-[11px] font-semibold">
+              {t('camera.capture')}
+            </span>
+          </button>
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-4 font-medium">
+            Tap to open camera and take picture
+          </p>
+        </div>
+      )}
     </AccessibleModal>
   );
 };

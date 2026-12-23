@@ -190,7 +190,11 @@ function resolveChromiumExecutable() {
   if (bundled && fs.existsSync(bundled)) {
     return undefined;
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -202,7 +206,8 @@ function resolveChromiumExecutable() {
 async function setupMockRoutes(page) {
   const longLogText = Array.from(
     { length: 120 },
-    (_, i) => `[2026-12-18T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z] INFO AirBridge transfer stream chunk ${i + 1} verified with SHA-256 checksum.`
+    (_, i) =>
+      `[2026-12-18T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z] INFO AirBridge transfer stream chunk ${i + 1} verified with SHA-256 checksum.`,
   ).join('\n');
 
   const auditEvents = Array.from({ length: 12 }, (_, i) => ({
@@ -218,7 +223,7 @@ async function setupMockRoutes(page) {
       status: 200,
       contentType: 'text/plain; charset=utf-8',
       body: longLogText,
-    })
+    }),
   );
 
   await page.route('**/api/office/security-audit*', (route) =>
@@ -226,7 +231,7 @@ async function setupMockRoutes(page) {
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ events: auditEvents }),
-    })
+    }),
   );
 
   await page.route('**/api/office/join-ticket*', (route) =>
@@ -234,7 +239,7 @@ async function setupMockRoutes(page) {
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ticket: 'sample-ticket-5m' }),
-    })
+    }),
   );
 
   await page.route('**/api/info*', (route) =>
@@ -249,7 +254,7 @@ async function setupMockRoutes(page) {
         isMac: true,
         isHost: true,
       }),
-    })
+    }),
   );
 
   await page.route('**/api/network-settings/autostart', (route) =>
@@ -262,7 +267,7 @@ async function setupMockRoutes(page) {
         platform: 'darwin',
         method: 'launchd',
       }),
-    })
+    }),
   );
 
   await page.route('**/api/network-settings*', (route) =>
@@ -291,7 +296,7 @@ async function setupMockRoutes(page) {
           },
         ],
       }),
-    })
+    }),
   );
 
   await page.route('**/api/diagnostics*', (route) =>
@@ -328,11 +333,13 @@ async function setupMockRoutes(page) {
             macos: [
               {
                 label: 'Allow Node.js through macOS Application Firewall',
-                command: 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(which node)" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(which node)"',
+                command:
+                  'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(which node)" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(which node)"',
               },
               {
                 label: 'Verify AirBridge is listening on port 5050',
-                command: 'lsof -nP -iTCP:5050,5443 -sTCP:LISTEN && netstat -anv -p tcp | grep -E "5050|5443" | awk "{print $1, $4, $6}"',
+                command:
+                  'lsof -nP -iTCP:5050,5443 -sTCP:LISTEN && netstat -anv -p tcp | grep -E "5050|5443" | awk "{print $1, $4, $6}"',
               },
             ],
             windows: [],
@@ -340,7 +347,7 @@ async function setupMockRoutes(page) {
           },
         },
       }),
-    })
+    }),
   );
 }
 
@@ -360,7 +367,9 @@ async function tabUntilFocused(page, selector, maxTabs = 45) {
 
 async function verifyView(page, baseUrl, theme, spec, failures) {
   const label = `${theme}: ${spec.name}`;
-  await page.goto(`${baseUrl}/scrollable-harness.html?view=${spec.view}`, { waitUntil: 'networkidle' });
+  await page.goto(`${baseUrl}/scrollable-harness.html?view=${spec.view}`, {
+    waitUntil: 'networkidle',
+  });
   await page.waitForSelector(spec.selector, { timeout: 10000 });
   if (spec.waitForText) {
     await page.waitForSelector(`text=${spec.waitForText}`, { timeout: 10000 });
@@ -368,20 +377,26 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
   await page.waitForTimeout(280);
 
   // 1. Confirm the container genuinely overflows along its expected axis
-  const metrics = await page.evaluate(({ sel, axis }) => {
-    const el = document.querySelector(sel);
-    if (!el) return null;
-    return {
-      role: el.getAttribute('role'),
-      ariaLabel: el.getAttribute('aria-label'),
-      tabIndex: el.getAttribute('tabindex'),
-      scrollWidth: el.scrollWidth,
-      clientWidth: el.clientWidth,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      overflows: axis === 'x' ? el.scrollWidth > el.clientWidth : el.scrollHeight > el.clientHeight,
-    };
-  }, { sel: spec.selector, axis: spec.axis });
+  const metrics = await page.evaluate(
+    ({ sel, axis }) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      return {
+        role: el.getAttribute('role'),
+        ariaLabel: el.getAttribute('aria-label'),
+        tabIndex: el.getAttribute('tabindex'),
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        overflows:
+          axis === 'x'
+            ? el.scrollWidth > el.clientWidth
+            : el.scrollHeight > el.clientHeight,
+      };
+    },
+    { sel: spec.selector, axis: spec.axis },
+  );
 
   if (!metrics || !metrics.overflows) {
     failures.push({
@@ -392,7 +407,11 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
     return;
   }
 
-  if (metrics.role !== spec.expectedRole || !metrics.ariaLabel || metrics.tabIndex !== '0') {
+  if (
+    metrics.role !== spec.expectedRole ||
+    !metrics.ariaLabel ||
+    metrics.tabIndex !== '0'
+  ) {
     failures.push({
       label,
       reason: `Unexpected ARIA/tabindex attributes: ${JSON.stringify(metrics)}`,
@@ -415,7 +434,9 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
         });
       }
     }
-    console.error(`  [FAIL] ${label}: ${axeResult.violations.length} axe violation(s)`);
+    console.error(
+      `  [FAIL] ${label}: ${axeResult.violations.length} axe violation(s)`,
+    );
     return;
   }
 
@@ -431,7 +452,12 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
   }
 
   // Wait two frames so reduced-motion 0.01ms transitions settle before reading computed styles
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
 
   const focusStyle = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
@@ -458,14 +484,20 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
       label,
       reason: `Expected visible inset focus indicator on ${spec.selector}, got ${JSON.stringify(focusStyle)}`,
     });
-    console.error(`  [FAIL] ${label}: focus-visible indicator missing or not inset`, focusStyle);
+    console.error(
+      `  [FAIL] ${label}: focus-visible indicator missing or not inset`,
+      focusStyle,
+    );
     return;
   }
 
   if (process.env.SCROLLABLE_SCREENSHOT_DIR) {
     fs.mkdirSync(process.env.SCROLLABLE_SCREENSHOT_DIR, { recursive: true });
     await page.screenshot({
-      path: path.join(process.env.SCROLLABLE_SCREENSHOT_DIR, `${spec.view}-${theme}.png`),
+      path: path.join(
+        process.env.SCROLLABLE_SCREENSHOT_DIR,
+        `${spec.view}-${theme}.png`,
+      ),
     });
   }
 
@@ -488,7 +520,10 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
 
   // 4. Verify keyboard arrow / page scrolling changes scrollLeft or scrollTop
   if (spec.axis === 'x') {
-    const initial = await page.evaluate((sel) => document.querySelector(sel)?.scrollLeft ?? 0, spec.selector);
+    const initial = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollLeft ?? 0,
+      spec.selector,
+    );
     for (let i = 0; i < 4; i += 1) {
       await page.keyboard.press('ArrowRight');
     }
@@ -499,12 +534,15 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
           return Boolean(el && el.scrollLeft > start);
         },
         { sel: spec.selector, start: initial },
-        { timeout: 2500 }
+        { timeout: 2500 },
       )
       .then(() => true)
       .catch(() => false);
     await page.waitForTimeout(150);
-    const afterRight = await page.evaluate((sel) => document.querySelector(sel)?.scrollLeft ?? 0, spec.selector);
+    const afterRight = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollLeft ?? 0,
+      spec.selector,
+    );
 
     for (let i = 0; i < 6; i += 1) {
       await page.keyboard.press('ArrowLeft');
@@ -516,13 +554,21 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
           return Boolean(el && el.scrollLeft < peak);
         },
         { sel: spec.selector, peak: afterRight },
-        { timeout: 2500 }
+        { timeout: 2500 },
       )
       .then(() => true)
       .catch(() => false);
-    const afterLeft = await page.evaluate((sel) => document.querySelector(sel)?.scrollLeft ?? 0, spec.selector);
+    const afterLeft = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollLeft ?? 0,
+      spec.selector,
+    );
 
-    if (!(scrolledRight && scrolledLeft && afterRight > initial && afterLeft < afterRight)) {
+    if (!(
+      scrolledRight &&
+      scrolledLeft &&
+      afterRight > initial &&
+      afterLeft < afterRight
+    )) {
       failures.push({
         label,
         reason: `ArrowRight/ArrowLeft did not scroll horizontally (initial=${initial}, afterRight=${afterRight}, afterLeft=${afterLeft})`,
@@ -531,7 +577,10 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
       return;
     }
   } else {
-    const initial = await page.evaluate((sel) => document.querySelector(sel)?.scrollTop ?? 0, spec.selector);
+    const initial = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollTop ?? 0,
+      spec.selector,
+    );
     for (let i = 0; i < 3; i += 1) {
       await page.keyboard.press('ArrowDown');
     }
@@ -542,16 +591,22 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
           return Boolean(el && el.scrollTop > start);
         },
         { sel: spec.selector, start: initial },
-        { timeout: 2500 }
+        { timeout: 2500 },
       )
       .then(() => true)
       .catch(() => false);
     await page.waitForTimeout(150);
-    const afterDown = await page.evaluate((sel) => document.querySelector(sel)?.scrollTop ?? 0, spec.selector);
+    const afterDown = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollTop ?? 0,
+      spec.selector,
+    );
 
     await page.keyboard.press('PageDown');
     await page.waitForTimeout(250);
-    const afterPageDown = await page.evaluate((sel) => document.querySelector(sel)?.scrollTop ?? 0, spec.selector);
+    const afterPageDown = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollTop ?? 0,
+      spec.selector,
+    );
 
     await page.keyboard.press('PageUp');
     await page.keyboard.press('ArrowUp');
@@ -562,13 +617,22 @@ async function verifyView(page, baseUrl, theme, spec, failures) {
           return Boolean(el && el.scrollTop < peak);
         },
         { sel: spec.selector, peak: afterPageDown },
-        { timeout: 2500 }
+        { timeout: 2500 },
       )
       .then(() => true)
       .catch(() => false);
-    const afterUp = await page.evaluate((sel) => document.querySelector(sel)?.scrollTop ?? 0, spec.selector);
+    const afterUp = await page.evaluate(
+      (sel) => document.querySelector(sel)?.scrollTop ?? 0,
+      spec.selector,
+    );
 
-    if (!(scrolledDown && scrolledUp && afterDown > initial && afterPageDown >= afterDown && afterUp < afterPageDown)) {
+    if (!(
+      scrolledDown &&
+      scrolledUp &&
+      afterDown > initial &&
+      afterPageDown >= afterDown &&
+      afterUp < afterPageDown
+    )) {
       failures.push({
         label,
         reason: `ArrowDown/PageDown/PageUp did not scroll vertically (initial=${initial}, afterDown=${afterDown}, afterPageDown=${afterPageDown}, afterUp=${afterUp})`,
@@ -601,7 +665,8 @@ const VIEW_SPECS = [
   {
     view: 'clipboard',
     name: 'UniversalClipboard entry body',
-    selector: 'div[role="group"][aria-label^="Clipboard entry from"][tabindex="0"]',
+    selector:
+      'div[role="group"][aria-label^="Clipboard entry from"][tabindex="0"]',
     expectedRole: 'group',
     axis: 'y',
     waitForText: 'Line 01:',
@@ -609,7 +674,8 @@ const VIEW_SPECS = [
   {
     view: 'security',
     name: 'OfficeSecuritySettingsModal audit log',
-    selector: 'div[role="region"][aria-label="Security audit log"][tabindex="0"]',
+    selector:
+      'div[role="region"][aria-label="Security audit log"][tabindex="0"]',
     expectedRole: 'region',
     axis: 'y',
     waitForText: 'Audit log entry #1:',
@@ -635,7 +701,10 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     });
     await context.addInitScript((selectedTheme) => {
       localStorage.setItem('airbridge_theme', selectedTheme);
-      document.documentElement.classList.toggle('dark', selectedTheme === 'dark');
+      document.documentElement.classList.toggle(
+        'dark',
+        selectedTheme === 'dark',
+      );
     }, theme);
 
     try {
@@ -662,8 +731,14 @@ async function main() {
         name: 'airbridge-scrollable-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/scrollable-harness.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+            if (
+              req.url &&
+              req.url.split('?')[0] === '/scrollable-harness.html'
+            ) {
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -705,17 +780,24 @@ async function main() {
   }
 
   if (failures.length > 0) {
-    console.error(`\nScrollable-region audit failed with ${failures.length} issue(s):`);
+    console.error(
+      `\nScrollable-region audit failed with ${failures.length} issue(s):`,
+    );
     for (const f of failures) {
       console.error(`\n- [${f.label}] ${f.reason}`);
     }
     process.exit(1);
   }
 
-  console.log('\nAll light and dark scrollable-region accessibility and keyboard scroll checks passed.');
+  console.log(
+    '\nAll light and dark scrollable-region accessibility and keyboard scroll checks passed.',
+  );
 }
 
 main().catch((err) => {
-  console.error('Scrollable-region audit encountered an unexpected error:', err);
+  console.error(
+    'Scrollable-region audit encountered an unexpected error:',
+    err,
+  );
   process.exit(1);
 });

@@ -95,7 +95,9 @@ describe('securityAuditHelpers state reducer and view states', () => {
     assert.equal(getAuditLogViewState(staleFailed), 'stale_error');
 
     // Subsequent retry succeeds and clears error
-    const retryStart = securityAuditReducer(staleFailed, { type: 'FETCH_START' });
+    const retryStart = securityAuditReducer(staleFailed, {
+      type: 'FETCH_START',
+    });
     assert.equal(retryStart.error, null);
     const retryOk = securityAuditReducer(retryStart, {
       type: 'FETCH_SUCCESS',

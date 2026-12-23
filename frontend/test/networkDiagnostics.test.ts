@@ -18,9 +18,10 @@ describe('buildFallbackFirewallCommands', () => {
     assert.ok(
       cmds.macos.some(
         (entry) =>
-          entry.label.includes('5353') && entry.command.includes('lsof -nP -iUDP:5353')
+          entry.label.includes('5353') &&
+          entry.command.includes('lsof -nP -iUDP:5353'),
       ),
-      'macOS fallback commands must include UDP 5353 mDNS verification'
+      'macOS fallback commands must include UDP 5353 mDNS verification',
     );
 
     // Windows: inbound UDP 5353 allow rule
@@ -30,14 +31,16 @@ describe('buildFallbackFirewallCommands', () => {
           entry.label.includes('5353') &&
           entry.command.includes('-Protocol UDP') &&
           entry.command.includes('-LocalPort 5353') &&
-          entry.command.includes('-Action Allow')
+          entry.command.includes('-Action Allow'),
       ),
-      'Windows fallback commands must include inbound UDP 5353 allow rule'
+      'Windows fallback commands must include inbound UDP 5353 allow rule',
     );
 
     // Linux: UFW and firewalld 5353/udp rules
     const ufw = cmds.linux.find((entry) => entry.command.includes('ufw'));
-    const firewalld = cmds.linux.find((entry) => entry.command.includes('firewall-cmd'));
+    const firewalld = cmds.linux.find((entry) =>
+      entry.command.includes('firewall-cmd'),
+    );
     assert.ok(ufw, 'Linux fallback commands must include UFW rule');
     assert.ok(firewalld, 'Linux fallback commands must include firewalld rule');
     assert.ok(ufw.command.includes('5050/tcp'));
@@ -52,12 +55,22 @@ describe('buildFallbackFirewallCommands', () => {
     assert.ok(cmds.macos.some((entry) => entry.command.includes('5050,5443')));
     assert.ok(cmds.macos.some((entry) => entry.command.includes('iUDP:5353')));
 
-    assert.ok(cmds.windows.some((entry) => entry.command.includes('-LocalPort 5050')));
-    assert.ok(cmds.windows.some((entry) => entry.command.includes('-LocalPort 5443')));
-    assert.ok(cmds.windows.some((entry) => entry.command.includes('-Protocol UDP -LocalPort 5353')));
+    assert.ok(
+      cmds.windows.some((entry) => entry.command.includes('-LocalPort 5050')),
+    );
+    assert.ok(
+      cmds.windows.some((entry) => entry.command.includes('-LocalPort 5443')),
+    );
+    assert.ok(
+      cmds.windows.some((entry) =>
+        entry.command.includes('-Protocol UDP -LocalPort 5353'),
+      ),
+    );
 
     const ufw = cmds.linux.find((entry) => entry.command.includes('ufw'));
-    const firewalld = cmds.linux.find((entry) => entry.command.includes('firewall-cmd'));
+    const firewalld = cmds.linux.find((entry) =>
+      entry.command.includes('firewall-cmd'),
+    );
     assert.ok(ufw?.command.includes('5050/tcp'));
     assert.ok(ufw?.command.includes('5443/tcp'));
     assert.ok(ufw?.command.includes('5353/udp'));
@@ -97,7 +110,8 @@ describe('buildDiagnosticReport & sanitization', () => {
       label: 'WebSocket Handshake',
       status: 'fail',
       summary: 'WebSocket handshake failed',
-      detail: 'ws://192.168.1.25:5050/ws?id=dev_1&pin=4821&hostToken=host_secret_abc123',
+      detail:
+        'ws://192.168.1.25:5050/ws?id=dev_1&pin=4821&hostToken=host_secret_abc123',
       latencyMs: 32,
       hint: 'Check firewall or Room PIN.',
     },
@@ -110,7 +124,10 @@ describe('buildDiagnosticReport & sanitization', () => {
       'Authorization: Bearer jwt_secret_token_999\n' +
       'Raw leaked value: my_runtime_secret_42';
 
-    const sanitized = sanitizeDiagnosticText(raw, ['my_runtime_secret_42', '4821']);
+    const sanitized = sanitizeDiagnosticText(raw, [
+      'my_runtime_secret_42',
+      '4821',
+    ]);
     assert.ok(!sanitized.includes('4821'));
     assert.ok(!sanitized.includes('host_secret_abc123'));
     assert.ok(!sanitized.includes('sess_xyz987'));
@@ -186,11 +203,15 @@ describe('buildDiagnosticReport & sanitization', () => {
       },
     };
 
-    const probeLogs = buildProbeLogEntries(sampleProbes, Date.UTC(2026, 3, 1, 12, 0, 0), [
+    const probeLogs = buildProbeLogEntries(
+      sampleProbes,
+      Date.UTC(2026, 3, 1, 12, 0, 0),
+      ['4821', 'host_secret_abc123'],
+    );
+    const formattedLogs = formatDiagnosticLogs(probeLogs, [
       '4821',
       'host_secret_abc123',
     ]);
-    const formattedLogs = formatDiagnosticLogs(probeLogs, ['4821', 'host_secret_abc123']);
     assert.ok(formattedLogs.includes('Browser Network'));
     assert.ok(!formattedLogs.includes('host_secret_abc123'));
 

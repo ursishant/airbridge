@@ -51,8 +51,18 @@ describe('pairing utilities', () => {
     primaryIp: '192.168.1.42',
     allIps: [
       { interface: 'en0', address: '192.168.1.42', isWifi: true },
-      { interface: 'bridge100', address: '172.20.10.1', isWifi: false, isHotspot: true },
-      { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
+      {
+        interface: 'bridge100',
+        address: '172.20.10.1',
+        isWifi: false,
+        isHotspot: true,
+      },
+      {
+        interface: 'en7',
+        address: '10.0.0.15',
+        isWifi: false,
+        isEthernet: true,
+      },
       { interface: 'utun3', address: '10.8.0.2', isWifi: false },
     ],
     port: 5050,
@@ -61,12 +71,18 @@ describe('pairing utilities', () => {
 
   describe('resolveActiveIp', () => {
     it('returns selectedIp when present in serverInfo.allIps', () => {
-      assert.equal(resolveActiveIp(sampleServerInfo, '172.20.10.1'), '172.20.10.1');
+      assert.equal(
+        resolveActiveIp(sampleServerInfo, '172.20.10.1'),
+        '172.20.10.1',
+      );
     });
 
     it('falls back to primaryIp when selectedIp is empty or not in allIps', () => {
       assert.equal(resolveActiveIp(sampleServerInfo, ''), '192.168.1.42');
-      assert.equal(resolveActiveIp(sampleServerInfo, '192.168.99.99'), '192.168.1.42');
+      assert.equal(
+        resolveActiveIp(sampleServerInfo, '192.168.99.99'),
+        '192.168.1.42',
+      );
       assert.equal(resolveActiveIp(sampleServerInfo), '192.168.1.42');
     });
 
@@ -77,7 +93,10 @@ describe('pairing utilities', () => {
   });
 
   describe('buildPairingBaseUrl', () => {
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const originalWindow = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'window',
+    );
 
     afterEach(() => {
       if (originalWindow) {
@@ -88,14 +107,23 @@ describe('pairing utilities', () => {
     });
 
     it('builds HTTP and HTTPS URLs from serverInfo and selectedIp', () => {
-      assert.equal(buildPairingBaseUrl(sampleServerInfo), 'http://192.168.1.42:5050');
       assert.equal(
-        buildPairingBaseUrl(sampleServerInfo, { selectedIp: '10.0.0.15', protocol: 'http' }),
-        'http://10.0.0.15:5050'
+        buildPairingBaseUrl(sampleServerInfo),
+        'http://192.168.1.42:5050',
       );
       assert.equal(
-        buildPairingBaseUrl(sampleServerInfo, { selectedIp: '172.20.10.1', protocol: 'https' }),
-        'https://172.20.10.1:5443'
+        buildPairingBaseUrl(sampleServerInfo, {
+          selectedIp: '10.0.0.15',
+          protocol: 'http',
+        }),
+        'http://10.0.0.15:5050',
+      );
+      assert.equal(
+        buildPairingBaseUrl(sampleServerInfo, {
+          selectedIp: '172.20.10.1',
+          protocol: 'https',
+        }),
+        'https://172.20.10.1:5443',
       );
     });
 
@@ -106,7 +134,7 @@ describe('pairing utilities', () => {
       };
       assert.equal(
         buildPairingBaseUrl(httpOnlyInfo, { protocol: 'https' }),
-        'http://192.168.1.42:5050'
+        'http://192.168.1.42:5050',
       );
     });
 
@@ -120,26 +148,42 @@ describe('pairing utilities', () => {
       };
 
       assert.equal(resolveDefaultAddressMode(mdnsInfo), 'mdns');
-      assert.equal(resolveDefaultAddressMode({ ...mdnsInfo, mdnsActive: false }), 'ip');
+      assert.equal(
+        resolveDefaultAddressMode({ ...mdnsInfo, mdnsActive: false }),
+        'ip',
+      );
       assert.equal(resolveDefaultAddressMode(sampleServerInfo), 'ip');
 
-      assert.equal(buildPairingBaseUrl(mdnsInfo), 'http://macbook-pro.local:5050');
+      assert.equal(
+        buildPairingBaseUrl(mdnsInfo),
+        'http://macbook-pro.local:5050',
+      );
       assert.equal(
         buildPairingBaseUrl(mdnsInfo, { protocol: 'https' }),
-        'https://macbook-pro.local:5443'
+        'https://macbook-pro.local:5443',
       );
       assert.equal(
         buildPairingBaseUrl(mdnsInfo, { addressMode: 'ip', protocol: 'http' }),
-        'http://192.168.1.42:5050'
+        'http://192.168.1.42:5050',
       );
       assert.equal(
-        buildPairingBaseUrl(mdnsInfo, { addressMode: 'ip', selectedIp: '10.0.0.15', protocol: 'https' }),
-        'https://10.0.0.15:5443'
+        buildPairingBaseUrl(mdnsInfo, {
+          addressMode: 'ip',
+          selectedIp: '10.0.0.15',
+          protocol: 'https',
+        }),
+        'https://10.0.0.15:5443',
       );
 
       // Falls back to IP when mdnsActive is false
-      const inactiveMdnsInfo: PairingServerInfo = { ...mdnsInfo, mdnsActive: false };
-      assert.equal(buildPairingBaseUrl(inactiveMdnsInfo), 'http://192.168.1.42:5050');
+      const inactiveMdnsInfo: PairingServerInfo = {
+        ...mdnsInfo,
+        mdnsActive: false,
+      };
+      assert.equal(
+        buildPairingBaseUrl(inactiveMdnsInfo),
+        'http://192.168.1.42:5050',
+      );
 
       // Builds .local URL from localHostname even if mdnsUrl/mdnsHttpsUrl are omitted
       const hostOnlyMdns: PairingServerInfo = {
@@ -147,21 +191,29 @@ describe('pairing utilities', () => {
         localHostname: 'studio.local',
         mdnsActive: true,
       };
-      assert.equal(buildPairingBaseUrl(hostOnlyMdns), 'http://studio.local:5050');
-      assert.equal(buildPairingBaseUrl(hostOnlyMdns, { protocol: 'https' }), 'https://studio.local:5443');
+      assert.equal(
+        buildPairingBaseUrl(hostOnlyMdns),
+        'http://studio.local:5050',
+      );
+      assert.equal(
+        buildPairingBaseUrl(hostOnlyMdns, { protocol: 'https' }),
+        'https://studio.local:5443',
+      );
     });
 
     it('falls back to fallbackOrigin, window origin, or empty string when serverInfo is unavailable', () => {
       assert.equal(
         buildPairingBaseUrl(null, { fallbackOrigin: 'http://127.0.0.1:5050' }),
-        'http://127.0.0.1:5050'
+        'http://127.0.0.1:5050',
       );
 
       delete (globalThis as Record<string, unknown>).window;
       assert.equal(buildPairingBaseUrl(null), '');
 
       Object.defineProperty(globalThis, 'window', {
-        value: { location: { protocol: 'http:', origin: 'http://localhost:5050' } },
+        value: {
+          location: { protocol: 'http:', origin: 'http://localhost:5050' },
+        },
         configurable: true,
         writable: true,
       });
@@ -173,31 +225,42 @@ describe('pairing utilities', () => {
     it('appends URL-encoded ?ticket= query parameter and normalizes trailing slashes', () => {
       assert.equal(
         appendJoinTicket('http://192.168.1.42:5050', 'tkt+a/b=c&d 1'),
-        'http://192.168.1.42:5050/?ticket=tkt%2Ba%2Fb%3Dc%26d%201'
+        'http://192.168.1.42:5050/?ticket=tkt%2Ba%2Fb%3Dc%26d%201',
       );
       assert.equal(
         appendJoinTicket('https://192.168.1.42:5443/', 'simple_ticket'),
-        'https://192.168.1.42:5443/?ticket=simple_ticket'
+        'https://192.168.1.42:5443/?ticket=simple_ticket',
       );
     });
 
     it('returns baseUrl unchanged when ticket or baseUrl is missing', () => {
-      assert.equal(appendJoinTicket('http://192.168.1.42:5050', ''), 'http://192.168.1.42:5050');
-      assert.equal(appendJoinTicket('http://192.168.1.42:5050', null), 'http://192.168.1.42:5050');
-      assert.equal(appendJoinTicket('http://192.168.1.42:5050'), 'http://192.168.1.42:5050');
+      assert.equal(
+        appendJoinTicket('http://192.168.1.42:5050', ''),
+        'http://192.168.1.42:5050',
+      );
+      assert.equal(
+        appendJoinTicket('http://192.168.1.42:5050', null),
+        'http://192.168.1.42:5050',
+      );
+      assert.equal(
+        appendJoinTicket('http://192.168.1.42:5050'),
+        'http://192.168.1.42:5050',
+      );
       assert.equal(appendJoinTicket('', 'simple_ticket'), '');
     });
   });
 
   describe('formatPairingQrLabel', () => {
     before(async () => {
-      await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+      await Promise.all(
+        SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)),
+      );
     });
 
     it('formats accessible label with or without a URL', () => {
       assert.equal(
         formatPairingQrLabel('http://192.168.1.42:5050/?ticket=abc'),
-        'QR code to connect to AirBridge at http://192.168.1.42:5050/?ticket=abc'
+        'QR code to connect to AirBridge at http://192.168.1.42:5050/?ticket=abc',
       );
       assert.equal(formatPairingQrLabel(''), 'QR code to connect to AirBridge');
       assert.equal(formatPairingQrLabel(), 'QR code to connect to AirBridge');
@@ -212,11 +275,25 @@ describe('pairing utilities', () => {
         const withUrl = formatPairingQrLabel(sampleUrl, locale);
         const withoutUrl = formatPairingQrLabel('', locale);
 
-        assert.ok(withUrl.includes(sampleUrl), `${locale}: QR label must include URL`);
-        assert.ok(withoutUrl.trim().length > 0, `${locale}: fallback QR label must be non-empty`);
+        assert.ok(
+          withUrl.includes(sampleUrl),
+          `${locale}: QR label must include URL`,
+        );
+        assert.ok(
+          withoutUrl.trim().length > 0,
+          `${locale}: fallback QR label must be non-empty`,
+        );
         if (locale !== 'en') {
-          assert.notEqual(withUrl, enWithUrl, `${locale}: QR label with URL should be localized`);
-          assert.notEqual(withoutUrl, enWithoutUrl, `${locale}: fallback QR label should be localized`);
+          assert.notEqual(
+            withUrl,
+            enWithUrl,
+            `${locale}: QR label with URL should be localized`,
+          );
+          assert.notEqual(
+            withoutUrl,
+            enWithoutUrl,
+            `${locale}: fallback QR label should be localized`,
+          );
         }
       }
     });
@@ -225,29 +302,57 @@ describe('pairing utilities', () => {
   describe('formatNetworkIpOptionLabel', () => {
     it('formats Hotspot, Wi-Fi, USB/LAN, and untyped interface options cleanly', () => {
       assert.equal(
-        formatNetworkIpOptionLabel({ interface: 'bridge100', address: '172.20.10.1', isWifi: true, isHotspot: true }),
-        '172.20.10.1 (bridge100) Hotspot'
+        formatNetworkIpOptionLabel({
+          interface: 'bridge100',
+          address: '172.20.10.1',
+          isWifi: true,
+          isHotspot: true,
+        }),
+        '172.20.10.1 (bridge100) Hotspot',
       );
       assert.equal(
-        formatNetworkIpOptionLabel({ interface: 'en0', address: '192.168.1.42', isWifi: true, isEthernet: true }),
-        '192.168.1.42 (en0) Wi-Fi'
+        formatNetworkIpOptionLabel({
+          interface: 'en0',
+          address: '192.168.1.42',
+          isWifi: true,
+          isEthernet: true,
+        }),
+        '192.168.1.42 (en0) Wi-Fi',
       );
       assert.equal(
-        formatNetworkIpOptionLabel({ interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true }),
-        '10.0.0.15 (en7) USB/LAN'
+        formatNetworkIpOptionLabel({
+          interface: 'en7',
+          address: '10.0.0.15',
+          isWifi: false,
+          isEthernet: true,
+        }),
+        '10.0.0.15 (en7) USB/LAN',
       );
       assert.equal(
-        formatNetworkIpOptionLabel({ interface: 'utun3', address: '10.8.0.2', isWifi: false }),
-        '10.8.0.2 (utun3)'
+        formatNetworkIpOptionLabel({
+          interface: 'utun3',
+          address: '10.8.0.2',
+          isWifi: false,
+        }),
+        '10.8.0.2 (utun3)',
       );
     });
   });
 
   describe('mintJoinTicket', () => {
     const originalFetch = globalThis.fetch;
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    const originalWindow = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'window',
+    );
+    const originalLocalStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'localStorage',
+    );
+    const originalSessionStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'sessionStorage',
+    );
 
     beforeEach(() => {
       const ls = createMemoryStorage();
@@ -264,7 +369,9 @@ describe('pairing utilities', () => {
         writable: true,
       });
       Object.defineProperty(globalThis, 'window', {
-        value: { location: { protocol: 'http:', origin: 'http://localhost:5050' } },
+        value: {
+          location: { protocol: 'http:', origin: 'http://localhost:5050' },
+        },
         configurable: true,
         writable: true,
       });
@@ -283,7 +390,11 @@ describe('pairing utilities', () => {
         delete (globalThis as Record<string, unknown>).localStorage;
       }
       if (originalSessionStorage) {
-        Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+        Object.defineProperty(
+          globalThis,
+          'sessionStorage',
+          originalSessionStorage,
+        );
       } else {
         delete (globalThis as Record<string, unknown>).sessionStorage;
       }
@@ -295,13 +406,23 @@ describe('pairing utilities', () => {
       const controller = new AbortController();
       const fixedNow = 1_700_000_000_000;
 
-      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
         capturedUrl = String(input);
         capturedInit = init;
-        return new Response(JSON.stringify({ success: true, ticket: 'ticket_xyz_123', expiresInMs: 180_000 }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            ticket: 'ticket_xyz_123',
+            expiresInMs: 180_000,
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
       }) as typeof fetch;
 
       const result = await mintJoinTicket(controller.signal, fixedNow);
@@ -323,7 +444,9 @@ describe('pairing utilities', () => {
     it('falls back to default 5-minute TTL when expiresInMs is omitted or invalid', async () => {
       const fixedNow = 1_700_000_000_000;
       globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ ticket: 'ticket_no_ttl' }), { status: 200 })) as typeof fetch;
+        new Response(JSON.stringify({ ticket: 'ticket_no_ttl' }), {
+          status: 200,
+        })) as typeof fetch;
 
       const result = await mintJoinTicket(undefined, fixedNow);
       assert.deepEqual(result, {
@@ -335,9 +458,18 @@ describe('pairing utilities', () => {
     });
 
     it('returns failure result for non-string ticket payloads or malformed JSON', async () => {
-      for (const payload of [{ ticket: 12345 }, { ticket: true }, { ticket: null }, { ticket: '' }, { ticket: {} }, {}]) {
+      for (const payload of [
+        { ticket: 12345 },
+        { ticket: true },
+        { ticket: null },
+        { ticket: '' },
+        { ticket: {} },
+        {},
+      ]) {
         globalThis.fetch = (async () =>
-          new Response(JSON.stringify(payload), { status: 200 })) as typeof fetch;
+          new Response(JSON.stringify(payload), {
+            status: 200,
+          })) as typeof fetch;
         const result = await mintJoinTicket();
         assert.equal(result.ok, false);
         assert.equal(result.ticket, '');
@@ -345,7 +477,8 @@ describe('pairing utilities', () => {
         assert.ok(result.error.length > 0);
       }
 
-      globalThis.fetch = (async () => new Response('not json', { status: 200 })) as typeof fetch;
+      globalThis.fetch = (async () =>
+        new Response('not json', { status: 200 })) as typeof fetch;
       const malformed = await mintJoinTicket();
       assert.equal(malformed.ok, false);
       assert.equal(malformed.ticket, '');
@@ -354,7 +487,10 @@ describe('pairing utilities', () => {
 
     it('returns failure result on non-OK HTTP responses, network errors, and aborts', async () => {
       globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ error: 'Host only', ticket: 'should_ignore' }), { status: 403 })) as typeof fetch;
+        new Response(
+          JSON.stringify({ error: 'Host only', ticket: 'should_ignore' }),
+          { status: 403 },
+        )) as typeof fetch;
       const forbidden = await mintJoinTicket();
       assert.equal(forbidden.ok, false);
       assert.equal(forbidden.ticket, '');
@@ -400,16 +536,31 @@ describe('pairing utilities', () => {
       assert.equal(computeRemainingSeconds(null, now), 0);
 
       assert.equal(
-        computeAutoRefreshDelayMs(expiresAt, now, TICKET_AUTO_REFRESH_LEAD_MS, 300_000),
-        270_000
+        computeAutoRefreshDelayMs(
+          expiresAt,
+          now,
+          TICKET_AUTO_REFRESH_LEAD_MS,
+          300_000,
+        ),
+        270_000,
       );
       assert.equal(
-        computeAutoRefreshDelayMs(expiresAt, now + 280_000, TICKET_AUTO_REFRESH_LEAD_MS, 300_000),
-        0
+        computeAutoRefreshDelayMs(
+          expiresAt,
+          now + 280_000,
+          TICKET_AUTO_REFRESH_LEAD_MS,
+          300_000,
+        ),
+        0,
       );
       assert.equal(
-        computeAutoRefreshDelayMs(now + 10_000, now, TICKET_AUTO_REFRESH_LEAD_MS, 10_000),
-        5_000
+        computeAutoRefreshDelayMs(
+          now + 10_000,
+          now,
+          TICKET_AUTO_REFRESH_LEAD_MS,
+          10_000,
+        ),
+        5_000,
       );
       assert.equal(computeAutoRefreshDelayMs(null, now), null);
     });
@@ -424,7 +575,7 @@ describe('pairing utilities', () => {
           remainingSeconds: 0,
           error: null,
         }),
-        'idle'
+        'idle',
       );
       assert.equal(
         derivePairingTicketStatus({
@@ -435,7 +586,7 @@ describe('pairing utilities', () => {
           remainingSeconds: 0,
           error: null,
         }),
-        'loading'
+        'loading',
       );
       assert.equal(
         derivePairingTicketStatus({
@@ -446,7 +597,7 @@ describe('pairing utilities', () => {
           remainingSeconds: 120,
           error: null,
         }),
-        'ready'
+        'ready',
       );
       assert.equal(
         derivePairingTicketStatus({
@@ -457,7 +608,7 @@ describe('pairing utilities', () => {
           remainingSeconds: 25,
           error: null,
         }),
-        'expiring'
+        'expiring',
       );
       assert.equal(
         derivePairingTicketStatus({
@@ -468,7 +619,7 @@ describe('pairing utilities', () => {
           remainingSeconds: 0,
           error: null,
         }),
-        'expired'
+        'expired',
       );
       assert.equal(
         derivePairingTicketStatus({
@@ -479,43 +630,74 @@ describe('pairing utilities', () => {
           remainingSeconds: 0,
           error: 'HTTP 500',
         }),
-        'error'
+        'error',
       );
     });
 
     it('blocks bare baseUrl when requiresTicket is true and no ticket is available', () => {
       assert.equal(
-        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: true, ticket: '' }),
-        ''
+        resolvePairingUrl('http://192.168.1.42:5050', {
+          requiresTicket: true,
+          ticket: '',
+        }),
+        '',
       );
       assert.equal(
-        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: true, ticket: '   ' }),
-        ''
+        resolvePairingUrl('http://192.168.1.42:5050', {
+          requiresTicket: true,
+          ticket: '   ',
+        }),
+        '',
       );
       assert.equal(
-        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: true, ticket: 'abc_123' }),
-        'http://192.168.1.42:5050/?ticket=abc_123'
+        resolvePairingUrl('http://192.168.1.42:5050', {
+          requiresTicket: true,
+          ticket: 'abc_123',
+        }),
+        'http://192.168.1.42:5050/?ticket=abc_123',
       );
       assert.equal(
-        resolvePairingUrl('http://192.168.1.42:5050', { requiresTicket: false, ticket: '' }),
-        'http://192.168.1.42:5050'
+        resolvePairingUrl('http://192.168.1.42:5050', {
+          requiresTicket: false,
+          ticket: '',
+        }),
+        'http://192.168.1.42:5050',
       );
     });
   });
 
   describe('6-digit pairing code helpers', () => {
     const originalFetch = globalThis.fetch;
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    const originalWindow = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'window',
+    );
+    const originalLocalStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'localStorage',
+    );
+    const originalSessionStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'sessionStorage',
+    );
 
     beforeEach(() => {
       const ls = createMemoryStorage();
       const ss = createMemoryStorage();
-      Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true, writable: true });
-      Object.defineProperty(globalThis, 'sessionStorage', { value: ss, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: ls,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        value: ss,
+        configurable: true,
+        writable: true,
+      });
       Object.defineProperty(globalThis, 'window', {
-        value: { location: { protocol: 'http:', origin: 'http://localhost:5050' } },
+        value: {
+          location: { protocol: 'http:', origin: 'http://localhost:5050' },
+        },
         configurable: true,
         writable: true,
       });
@@ -523,11 +705,18 @@ describe('pairing utilities', () => {
 
     afterEach(() => {
       globalThis.fetch = originalFetch;
-      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+      if (originalWindow)
+        Object.defineProperty(globalThis, 'window', originalWindow);
       else delete (globalThis as Record<string, unknown>).window;
-      if (originalLocalStorage) Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
+      if (originalLocalStorage)
+        Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
       else delete (globalThis as Record<string, unknown>).localStorage;
-      if (originalSessionStorage) Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+      if (originalSessionStorage)
+        Object.defineProperty(
+          globalThis,
+          'sessionStorage',
+          originalSessionStorage,
+        );
       else delete (globalThis as Record<string, unknown>).sessionStorage;
     });
 
@@ -535,8 +724,14 @@ describe('pairing utilities', () => {
       assert.equal(formatPairingCode('482917'), '482 917');
       assert.equal(formatPairingCode('482-917'), '482 917');
       assert.equal(formatPairingCode('123'), '123');
-      assert.equal(buildJoinPathUrl('https://airbridge.local:5443/'), 'https://airbridge.local:5443/join');
-      assert.equal(buildJoinPathUrl('http://192.168.1.42:5050'), 'http://192.168.1.42:5050/join');
+      assert.equal(
+        buildJoinPathUrl('https://airbridge.local:5443/'),
+        'https://airbridge.local:5443/join',
+      );
+      assert.equal(
+        buildJoinPathUrl('http://192.168.1.42:5050'),
+        'http://192.168.1.42:5050/join',
+      );
       assert.equal(buildJoinPathUrl(''), '');
     });
 
@@ -545,12 +740,20 @@ describe('pairing utilities', () => {
       globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
         seenBodies.push(String(init?.body || ''));
         return new Response(
-          JSON.stringify({ success: true, code: '482917', expiresInMs: 300000, expiresAt: 1_700_000_300_000 }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            success: true,
+            code: '482917',
+            expiresInMs: 300000,
+            expiresAt: 1_700_000_300_000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }) as typeof fetch;
 
-      const res = await mintPairingCode({ force: true, now: 1_700_000_000_000 });
+      const res = await mintPairingCode({
+        force: true,
+        now: 1_700_000_000_000,
+      });
       assert.equal(res.ok, true);
       if (res.ok) {
         assert.equal(res.code, '482917');

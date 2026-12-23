@@ -1,6 +1,24 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  Suspense,
+} from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
+import {
+  Download,
+  Users,
+  UserCheck,
+  UserX,
+  RefreshCw,
+  Copy,
+  Check,
+  Activity,
+  WifiOff,
+  Link2,
+} from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
@@ -8,7 +26,10 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
+import {
+  FileTransfer,
+  type TransferTimingRecord,
+} from './components/FileTransfer';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
@@ -44,7 +65,8 @@ import {
   preloadTab,
 } from './utils/lazyRegistry';
 
-const loadMotionFeatures = () => import('./motionFeatures').then((mod) => mod.default);
+const loadMotionFeatures = () =>
+  import('./motionFeatures').then((mod) => mod.default);
 
 const FirstRunPairingStage = LazyFirstRunPairingStage.Component;
 const OfficeLockModal = LazyOfficeLockModal.Component;
@@ -62,7 +84,11 @@ const CommandPaletteModal = LazyCommandPaletteModal.Component;
 import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites } from './utils/peerPreferences';
-import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
+import {
+  ROOM_BROADCAST_CHANNEL,
+  getMessageChannelId,
+  getOfflineDmActivityIds,
+} from './utils/chatChannels';
 import { useVaultFiles, type VaultFileItem } from './hooks/useVaultFiles';
 import { getConnectedMobilePeers } from './utils/ringDevice';
 import { getVaultDownloadFilename } from './utils/commandPalette';
@@ -75,7 +101,10 @@ import { ShareLinksProvider } from './contexts/ShareLinksContext';
 import { useShareLinksContext } from './hooks/useShareLinksContext';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useStagingQueue } from './hooks/useStagingQueue';
-import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQueue';
+import {
+  evaluateStagingCapacity,
+  summarizeStagedItems,
+} from './utils/stagingQueue';
 import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
@@ -108,13 +137,21 @@ const RoomDashboardContent: React.FC = () => {
       if (saved) {
         const parsed = JSON.parse(saved);
         return {
-          accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
+          accentColor:
+            parsed.accentColor &&
+            ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS]
+              ? parsed.accentColor
+              : 'blue',
           confettiEnabled: parsed.confettiEnabled !== false,
           soundEnabled: parsed.soundEnabled !== false,
           compactStage: Boolean(parsed.compactStage),
           language: normalizeLanguagePreference(parsed.language),
-          desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
-          autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
+          desktopNotificationsEnabled: Boolean(
+            parsed.desktopNotificationsEnabled,
+          ),
+          autoClearCompletedTransfers: Boolean(
+            parsed.autoClearCompletedTransfers,
+          ),
         };
       }
     } catch {}
@@ -147,24 +184,38 @@ const RoomDashboardContent: React.FC = () => {
   const getInitialTab = (): TabType => {
     try {
       const hash = window.location.hash.replace('#', '').toLowerCase();
-      if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
+      if (
+        hash === 'tools' ||
+        hash === 'clipboard' ||
+        hash === 'chat' ||
+        hash === 'files'
+      ) {
         return hash as TabType;
       }
       if (hash === 'airdrop') return 'files';
 
       const saved = localStorage.getItem('airbridge_active_tab') as TabType;
-      if (saved === 'tools' || saved === 'clipboard' || saved === 'chat' || saved === 'files') {
+      if (
+        saved === 'tools' ||
+        saved === 'clipboard' ||
+        saved === 'chat' ||
+        saved === 'files'
+      ) {
         return saved;
       }
-    } catch { }
+    } catch {}
     return 'files';
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
   const activeTabRef = useRef<TabType>(activeTab);
-  const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
+  const [activeChatChannelId, setActiveChatChannelId] = useState<string>(
+    ROOM_BROADCAST_CHANNEL,
+  );
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
-  const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
+  const [unreadByChannel, setUnreadByChannel] = useState<
+    Record<string, number>
+  >({});
   const myDeviceIdRef = useRef<string>('');
 
   const {
@@ -225,13 +276,19 @@ const RoomDashboardContent: React.FC = () => {
     showToast,
   } = useWebSocket({
     onToast: (toast) => {
-      const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
+      const politeness =
+        toast.type === 'error' || toast.type === 'warning'
+          ? 'assertive'
+          : 'polite';
       announce(toast.message, politeness);
     },
     onChatMessage: (message) => {
       if (message.fromId === myDeviceIdRef.current) return;
       const channelId = getMessageChannelId(message, myDeviceIdRef.current);
-      if (activeTabRef.current === 'chat' && activeChatChannelIdRef.current === channelId) {
+      if (
+        activeTabRef.current === 'chat' &&
+        activeChatChannelIdRef.current === channelId
+      ) {
         return;
       }
       setUnreadByChannel((prev) => ({
@@ -287,9 +344,12 @@ const RoomDashboardContent: React.FC = () => {
   const hasAnyPendingShareRequests = useMemo(
     () =>
       shareLinks.some(
-        (link) => !link.revoked && Array.isArray(link.pendingRequests) && link.pendingRequests.length > 0
+        (link) =>
+          !link.revoked &&
+          Array.isArray(link.pendingRequests) &&
+          link.pendingRequests.length > 0,
       ),
-    [shareLinks]
+    [shareLinks],
   );
 
   useEffect(() => {
@@ -301,17 +361,27 @@ const RoomDashboardContent: React.FC = () => {
   }, [hasAnyPendingShareRequests]);
 
   const visiblePendingShareRequests = useMemo(
-    () => collectPendingShareRequests(shareLinks, shareQueueNowMs, openShareModalLinkId),
-    [shareLinks, shareQueueNowMs, openShareModalLinkId]
+    () =>
+      collectPendingShareRequests(
+        shareLinks,
+        shareQueueNowMs,
+        openShareModalLinkId,
+      ),
+    [shareLinks, shareQueueNowMs, openShareModalLinkId],
   );
 
   const effectiveUiPrefs: UiPreferences =
-    uiPrefs.language === languagePreference ? uiPrefs : { ...uiPrefs, language: languagePreference };
+    uiPrefs.language === languagePreference
+      ? uiPrefs
+      : { ...uiPrefs, language: languagePreference };
 
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;
     const root = document.documentElement.style;
-    root.setProperty('--accent', theme === 'dark' ? preset.darkHex : preset.hex);
+    root.setProperty(
+      '--accent',
+      theme === 'dark' ? preset.darkHex : preset.hex,
+    );
     root.setProperty('--accent-soft', preset.soft);
   }, [uiPrefs.accentColor, theme]);
 
@@ -328,11 +398,15 @@ const RoomDashboardContent: React.FC = () => {
     avgSpeedMBs: number;
     fileCount: number;
   } | null>(null);
-  const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
+  const [transferTimings, setTransferTimings] = useState<
+    Record<string, TransferTimingRecord>
+  >({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
-  const [decryptTarget, setDecryptTarget] = useState<TransferEncryptedSource | null>(null);
+  const [decryptTarget, setDecryptTarget] =
+    useState<TransferEncryptedSource | null>(null);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
-  const [pendingFolderToOpen, setPendingFolderToOpen] = useState<VaultFileItem | null>(null);
+  const [pendingFolderToOpen, setPendingFolderToOpen] =
+    useState<VaultFileItem | null>(null);
   const handlePendingFolderConsumed = useCallback(() => {
     setPendingFolderToOpen(null);
   }, []);
@@ -354,7 +428,8 @@ const RoomDashboardContent: React.FC = () => {
       },
       onUploadComplete: ({ job, result, items }) => {
         if (result.status !== 'completed') return;
-        if (uiPrefs.soundEnabled && 'vibrate' in navigator) navigator.vibrate?.([12, 30, 18]);
+        if (uiPrefs.soundEnabled && 'vibrate' in navigator)
+          navigator.vibrate?.([12, 30, 18]);
         if (uiPrefs.confettiEnabled) {
           void import('canvas-confetti')
             .then(({ default: confetti }) => {
@@ -376,7 +451,13 @@ const RoomDashboardContent: React.FC = () => {
         });
       },
     });
-  }, [setTransferCallbacks, showToast, createProgressTracker, uiPrefs.soundEnabled, uiPrefs.confettiEnabled]);
+  }, [
+    setTransferCallbacks,
+    showToast,
+    createProgressTracker,
+    uiPrefs.soundEnabled,
+    uiPrefs.confettiEnabled,
+  ]);
 
   const {
     autoReceiveDrops,
@@ -413,7 +494,14 @@ const RoomDashboardContent: React.FC = () => {
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
-  const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
+  const stageIncomingFilesRef = useRef<
+    | ((
+        items: TraversedFile[] | FileList | File[],
+        isFromInput?: boolean,
+        explicitTargetIds?: string[],
+      ) => void)
+    | null
+  >(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -439,7 +527,11 @@ const RoomDashboardContent: React.FC = () => {
 
     const tryAutoPushClipboard = async () => {
       if (document.visibilityState !== 'visible') return;
-      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
+      if (
+        !navigator.clipboard ||
+        typeof navigator.clipboard.readText !== 'function'
+      )
+        return;
       try {
         const text = await navigator.clipboard.readText();
         if (text && text.trim() && text !== lastSyncedClipRef.current) {
@@ -457,7 +549,15 @@ const RoomDashboardContent: React.FC = () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [autoClipSync, isConnected, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, sendClipboard, showToast]);
+  }, [
+    autoClipSync,
+    isConnected,
+    isOfficeLocked,
+    serverInfo?.isHost,
+    roomSettings.allowClipboard,
+    sendClipboard,
+    showToast,
+  ]);
 
   useEffect(() => {
     const handleCmdK = (e: KeyboardEvent) => {
@@ -478,7 +578,7 @@ const RoomDashboardContent: React.FC = () => {
         outboxMessages,
         myDeviceId,
       }),
-    [chatMessages, unreadByChannel, outboxMessages, myDeviceId]
+    [chatMessages, unreadByChannel, outboxMessages, myDeviceId],
   );
 
   const handleSelectChatChannel = useCallback((channelId: string) => {
@@ -507,91 +607,108 @@ const RoomDashboardContent: React.FC = () => {
     try {
       localStorage.setItem('airbridge_active_tab', tab);
       window.history.replaceState(null, '', `#${tab}`);
-    } catch { }
+    } catch {}
   }, []);
 
-  const handleMessagePeer = useCallback((deviceId: string) => {
-    handleSelectChatChannel(deviceId);
-    handleTabChange('chat');
-  }, [handleSelectChatChannel, handleTabChange]);
+  const handleMessagePeer = useCallback(
+    (deviceId: string) => {
+      handleSelectChatChannel(deviceId);
+      handleTabChange('chat');
+    },
+    [handleSelectChatChannel, handleTabChange],
+  );
 
   useEffect(() => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
 
-  const handleGlobalUpload = useCallback((
-    items: TraversedFile[] | FileList | File[],
-    _isFromInput = false,
-    explicitTargetIds?: string[]
-  ) => {
-    if (!items || (items as any).length === 0) return;
+  const handleGlobalUpload = useCallback(
+    (
+      items: TraversedFile[] | FileList | File[],
+      _isFromInput = false,
+      explicitTargetIds?: string[],
+    ) => {
+      if (!items || (items as any).length === 0) return;
 
-    if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to stage files for upload.', 'error');
-      return;
-    }
-    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showToast('File uploads are disabled by the room host', 'error');
-      return;
-    }
-
-    let normalized: TraversedFile[] = [];
-    if (items instanceof FileList) {
-      normalized = extractFilesFromList(items);
-    } else if (Array.isArray(items)) {
-      if (items.length > 0 && 'relativePath' in items[0]) {
-        normalized = items as TraversedFile[];
-      } else {
-        normalized = (items as File[]).map((f) => ({
-          file: f,
-          relativePath: (f as any).webkitRelativePath || f.name,
-        }));
+      if (isOfficeLocked) {
+        showToast('Room is locked. Unlock to stage files for upload.', 'error');
+        return;
       }
-    }
+      if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+        showToast('File uploads are disabled by the room host', 'error');
+        return;
+      }
 
-    if (normalized.length === 0) return;
+      let normalized: TraversedFile[] = [];
+      if (items instanceof FileList) {
+        normalized = extractFilesFromList(items);
+      } else if (Array.isArray(items)) {
+        if (items.length > 0 && 'relativePath' in items[0]) {
+          normalized = items as TraversedFile[];
+        } else {
+          normalized = (items as File[]).map((f) => ({
+            file: f,
+            relativePath: (f as any).webkitRelativePath || f.name,
+          }));
+        }
+      }
 
-    const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
-    if (shareable.length === 0) {
-      showToast('Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.', 'error');
-      return;
-    }
+      if (normalized.length === 0) return;
 
-    if (explicitTargetIds && explicitTargetIds.length > 0) {
-      setSelectedTargetIds(explicitTargetIds);
-    }
-
-    const { addedCount, duplicateCount } = stageFiles(shareable);
-    void refreshInfo();
-    const switchedFromOtherTab = activeTabRef.current !== 'files';
-    if (switchedFromOtherTab) {
-      handleTabChange('files');
-    }
-
-    if (duplicateCount > 0) {
-      if (addedCount === 0) {
+      const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
+      if (shareable.length === 0) {
         showToast(
-          `Skipped ${duplicateCount.toLocaleString()} duplicate ${duplicateCount === 1 ? 'file' : 'files'} already in the staging queue`,
+          'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.',
+          'error',
+        );
+        return;
+      }
+
+      if (explicitTargetIds && explicitTargetIds.length > 0) {
+        setSelectedTargetIds(explicitTargetIds);
+      }
+
+      const { addedCount, duplicateCount } = stageFiles(shareable);
+      void refreshInfo();
+      const switchedFromOtherTab = activeTabRef.current !== 'files';
+      if (switchedFromOtherTab) {
+        handleTabChange('files');
+      }
+
+      if (duplicateCount > 0) {
+        if (addedCount === 0) {
+          showToast(
+            `Skipped ${duplicateCount.toLocaleString()} duplicate ${duplicateCount === 1 ? 'file' : 'files'} already in the staging queue`,
+            'info',
+          );
+        } else {
+          showToast(
+            `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} (skipped ${duplicateCount.toLocaleString()} duplicate${duplicateCount === 1 ? '' : 's'})`,
+            'info',
+          );
+        }
+      } else if (skippedHidden.length > 0) {
+        showToast(
+          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
           'info',
         );
-      } else {
+      } else if (switchedFromOtherTab && addedCount > 0) {
         showToast(
-          `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} (skipped ${duplicateCount.toLocaleString()} duplicate${duplicateCount === 1 ? '' : 's'})`,
+          `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} in Transfer`,
           'info',
         );
       }
-    } else if (skippedHidden.length > 0) {
-      showToast(
-        `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
-        'info',
-      );
-    } else if (switchedFromOtherTab && addedCount > 0) {
-      showToast(
-        `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} in Transfer`,
-        'info',
-      );
-    }
-  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, refreshInfo, handleTabChange, showToast]);
+    },
+    [
+      isOfficeLocked,
+      serverInfo?.isHost,
+      roomSettings.allowUploads,
+      stageFiles,
+      refreshInfo,
+      handleTabChange,
+      showToast,
+    ],
+  );
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -639,7 +756,12 @@ const RoomDashboardContent: React.FC = () => {
           handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.', 'error');
+        showToast(
+          error instanceof Error
+            ? error.message
+            : 'Could not read the dropped files. Select them again using Files or Folder.',
+          'error',
+        );
       }
     };
 
@@ -675,7 +797,9 @@ const RoomDashboardContent: React.FC = () => {
   }, [roomFullInfo, announceAssertive]);
 
   useEffect(() => {
-    const pending = serverInfo?.isHost ? (serverInfo.pendingApprovalRequests || []) : [];
+    const pending = serverInfo?.isHost
+      ? serverInfo.pendingApprovalRequests || []
+      : [];
     const currentIds = new Set(pending.map((req) => req.id));
     for (const id of Array.from(announcedApprovalIdsRef.current)) {
       if (!currentIds.has(id)) {
@@ -686,14 +810,20 @@ const RoomDashboardContent: React.FC = () => {
       if (!announcedApprovalIdsRef.current.has(req.id)) {
         announcedApprovalIdsRef.current.add(req.id);
         announceAssertive(
-          `Connection request from ${req.name} (${req.ip}). Verified the PIN. Use Approve or Deny in the connection request banner.`
+          `Connection request from ${req.name} (${req.ip}). Verified the PIN. Use Approve or Deny in the connection request banner.`,
         );
       }
     }
-  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, announceAssertive]);
+  }, [
+    serverInfo?.isHost,
+    serverInfo?.pendingApprovalRequests,
+    announceAssertive,
+  ]);
 
   useEffect(() => {
-    const currentIds = new Set(visiblePendingShareRequests.map((entry) => entry.request.id));
+    const currentIds = new Set(
+      visiblePendingShareRequests.map((entry) => entry.request.id),
+    );
     for (const id of Array.from(announcedShareRequestIdsRef.current)) {
       if (!currentIds.has(id)) {
         announcedShareRequestIdsRef.current.delete(id);
@@ -707,7 +837,9 @@ const RoomDashboardContent: React.FC = () => {
     }
   }, [visiblePendingShareRequests, announceAssertive]);
 
-  const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
+  const handleClipboardFilePaste = (
+    clipboardData: DataTransfer | null,
+  ): boolean => {
     const pastedFiles = extractFilesFromClipboardData(clipboardData);
     if (pastedFiles.length === 0) return false;
 
@@ -745,7 +877,9 @@ const RoomDashboardContent: React.FC = () => {
       if (isOfficeLocked || !isConnected) return;
       if (!serverInfo?.isHost && roomSettings.allowClipboard === false) return;
 
-      const text = e.clipboardData?.getData('text/plain') || e.clipboardData?.getData('text');
+      const text =
+        e.clipboardData?.getData('text/plain') ||
+        e.clipboardData?.getData('text');
       if (text && text.trim()) {
         e.preventDefault();
         if (sendClipboard(text)) {
@@ -766,35 +900,49 @@ const RoomDashboardContent: React.FC = () => {
     };
   }, []);
 
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]): Promise<boolean> => {
+  const executeUpload = async (
+    files: TraversedFile[],
+    explicitTargetIds?: string[],
+  ): Promise<boolean> => {
     if (!files || files.length === 0) return false;
 
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
-        showToast('Private encryption requires a secure HTTPS connection. Switch to HTTPS first.', 'error');
+        showToast(
+          'Private encryption requires a secure HTTPS connection. Switch to HTTPS first.',
+          'error',
+        );
         return false;
       }
       if (!encryptPassphrase) {
-        showToast('Enter a passphrase before uploading encrypted files.', 'error');
+        showToast(
+          'Enter a passphrase before uploading encrypted files.',
+          'error',
+        );
         return false;
       }
     }
 
-    const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    const targetIds =
+      explicitTargetIds && explicitTargetIds.length > 0
+        ? explicitTargetIds
+        : selectedTargetIds;
     const hasFolder = files.some((item) => item.relativePath.includes('/'));
     const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
     const label = hasFolder
       ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
       : files.length === 1
-      ? files[0].file.name
-      : `${files.length} files`;
+        ? files[0].file.name
+        : `${files.length} files`;
 
     enqueueUpload({
       items: files,
       sender: deviceName,
       label,
       targetIds,
-      options: encryptEnabled ? { e2ee: { passphrase: encryptPassphrase } } : undefined,
+      options: encryptEnabled
+        ? { e2ee: { passphrase: encryptPassphrase } }
+        : undefined,
     });
     return true;
   };
@@ -811,7 +959,10 @@ const RoomDashboardContent: React.FC = () => {
     }
 
     const { totalBytes } = summarizeStagedItems(stagedItems);
-    const capacity = evaluateStagingCapacity(totalBytes, serverInfo?.availableUploadBytes);
+    const capacity = evaluateStagingCapacity(
+      totalBytes,
+      serverInfo?.availableUploadBytes,
+    );
     if (capacity.isOverCapacity) {
       showToast(
         `Not enough space on host. Remove ${formatByteCount(capacity.shortfallBytes)} or free disk space before sending.`,
@@ -859,15 +1010,18 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(cleanDevices);
+  const { peerPreferences, toggleFavoritePeer, setPeerNickname } =
+    usePeerPreferences(cleanDevices);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set(remoteDevices.map((d) => d.id)),
     peerPreferences,
-    myDeviceId
+    myDeviceId,
   );
   const isUploading = transferJobs.some(
-    (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
+    (job) =>
+      job.kind === 'upload' &&
+      (job.status === 'queued' || job.status === 'active'),
   );
   const showFirstRunPairingStage =
     remoteDevices.length === 0 &&
@@ -912,12 +1066,17 @@ const RoomDashboardContent: React.FC = () => {
     const handleHashChange = () => {
       try {
         const hash = window.location.hash.replace('#', '').toLowerCase();
-        if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
+        if (
+          hash === 'tools' ||
+          hash === 'clipboard' ||
+          hash === 'chat' ||
+          hash === 'files'
+        ) {
           setActiveTab(hash as TabType);
         } else if (hash === 'airdrop') {
           setActiveTab('files');
         }
-      } catch { }
+      } catch {}
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -930,7 +1089,7 @@ const RoomDashboardContent: React.FC = () => {
       if (!window.location.hash) {
         window.history.replaceState(null, '', `#${activeTab}`);
       }
-    } catch { }
+    } catch {}
   }, [activeTab]);
 
   // Handle share_error query parameter on initial load
@@ -938,7 +1097,7 @@ const RoomDashboardContent: React.FC = () => {
     if (initialShareState.shareError === 'storage_failed') {
       showToast(
         'Could not stage shared content (browser storage full or unavailable). Select files directly inside AirBridge.',
-        'error'
+        'error',
       );
     }
   }, [initialShareState.shareError, showToast]);
@@ -952,7 +1111,8 @@ const RoomDashboardContent: React.FC = () => {
 
   // Consume staged IndexedDB share target payloads once the session is authenticated
   useEffect(() => {
-    if (!isAuthenticated || isOfficeLocked || isConsumingShareRef.current) return;
+    if (!isAuthenticated || isOfficeLocked || isConsumingShareRef.current)
+      return;
 
     isConsumingShareRef.current = true;
 
@@ -967,7 +1127,10 @@ const RoomDashboardContent: React.FC = () => {
           if (Array.isArray(rec.files) && rec.files.length > 0) {
             for (const f of rec.files) {
               if (f instanceof File) {
-                stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
+                stagedFiles.push({
+                  file: f,
+                  relativePath: f.name || 'shared-file',
+                });
               }
             }
           }
@@ -983,7 +1146,9 @@ const RoomDashboardContent: React.FC = () => {
 
         if (textSnippets.length > 0) {
           const combinedText = textSnippets.join('\n\n');
-          const canUseClipboard = Boolean(serverInfo?.isHost || roomSettings.allowClipboard !== false);
+          const canUseClipboard = Boolean(
+            serverInfo?.isHost || roomSettings.allowClipboard !== false,
+          );
           if (canUseClipboard) {
             setSharedClipboardDraft(combinedText);
             if (stagedFiles.length === 0) {
@@ -1011,7 +1176,14 @@ const RoomDashboardContent: React.FC = () => {
       .finally(() => {
         isConsumingShareRef.current = false;
       });
-  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showToast]);
+  }, [
+    isAuthenticated,
+    isOfficeLocked,
+    serverInfo?.isHost,
+    roomSettings.allowClipboard,
+    handleTabChange,
+    showToast,
+  ]);
 
   const isDark = theme === 'dark';
   const activeTransferJob =
@@ -1021,1013 +1193,1278 @@ const RoomDashboardContent: React.FC = () => {
 
   return (
     <MotionConfig reducedMotion="user">
-    <LazyMotion features={loadMotionFeatures} strict>
-    <div
-      className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
-      style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
-    >
-      <SkipLink />
+      <LazyMotion features={loadMotionFeatures} strict>
+        <div
+          className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
+          style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
+        >
+          <SkipLink />
 
-      {/* Full-Screen Drag & Drop Portal */}
-      <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+          {/* Full-Screen Drag & Drop Portal */}
+          <DragDropPortal
+            isDragging={isGlobalDragging}
+            targetCount={selectedTargetIds.length}
+          />
 
-      {/* Floating Apple Dynamic Island */}
-      <Header
-        isConnected={isConnected}
-        connectionState={connectionState}
-        devices={cleanDevices}
-        myDeviceId={myDeviceId}
-        serverInfo={serverInfo}
-        deviceName={deviceName}
-        officeSecurityEnabled={officeSecurityEnabled}
-        officePin={officePin}
-        roomSettings={roomSettings}
-        uiPrefs={effectiveUiPrefs}
-        onUpdateUiPrefs={updateUiPrefs}
-        onUpdateRoomSettings={updateRoomSettings}
-        onKickDevice={kickDevice}
-        peerPreferences={peerPreferences}
-        onToggleFavoritePeer={toggleFavoritePeer}
-        onSetPeerNickname={setPeerNickname}
-        theme={theme}
-        activeTab={activeTab}
-        onTabChange={handleTabChange}
-        chatCount={chatMessages.length}
-        clipboardCount={clipboardItems.length}
-        latestClipboard={clipboardItems[0] || null}
-        isTransferring={Boolean(activeTransferJob)}
-        transferProgress={activeTransferJob?.percent ?? 0}
-        transferFileName={activeTransferJob?.currentFileName || activeTransferJob?.label}
-        transferSpeedMBs={activeTransferJob?.speedMBs}
-        transferElapsedSecs={activeTransferJob?.elapsedSecs}
-        activeToast={activeToast}
-        onToggleTheme={toggleTheme}
-        onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => openOnTheGo('install')}
-        onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-        onReconnect={retryConnection}
-        onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
-        onOpenCommandPalette={() => setIsCommandOpen(true)}
-        onUpdateName={updateDeviceName}
-        onRingPhone={() => ringDevice('mobile')}
-        onPingMac={pingHost}
-        onShowToast={showToast}
-      />
+          {/* Floating Apple Dynamic Island */}
+          <Header
+            isConnected={isConnected}
+            connectionState={connectionState}
+            devices={cleanDevices}
+            myDeviceId={myDeviceId}
+            serverInfo={serverInfo}
+            deviceName={deviceName}
+            officeSecurityEnabled={officeSecurityEnabled}
+            officePin={officePin}
+            roomSettings={roomSettings}
+            uiPrefs={effectiveUiPrefs}
+            onUpdateUiPrefs={updateUiPrefs}
+            onUpdateRoomSettings={updateRoomSettings}
+            onKickDevice={kickDevice}
+            peerPreferences={peerPreferences}
+            onToggleFavoritePeer={toggleFavoritePeer}
+            onSetPeerNickname={setPeerNickname}
+            theme={theme}
+            activeTab={activeTab}
+            onTabChange={handleTabChange}
+            chatCount={chatMessages.length}
+            clipboardCount={clipboardItems.length}
+            latestClipboard={clipboardItems[0] || null}
+            isTransferring={Boolean(activeTransferJob)}
+            transferProgress={activeTransferJob?.percent ?? 0}
+            transferFileName={
+              activeTransferJob?.currentFileName || activeTransferJob?.label
+            }
+            transferSpeedMBs={activeTransferJob?.speedMBs}
+            transferElapsedSecs={activeTransferJob?.elapsedSecs}
+            activeToast={activeToast}
+            onToggleTheme={toggleTheme}
+            onOpenQR={() => setIsQrOpen(true)}
+            onOpenOnTheGo={() => openOnTheGo('install')}
+            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+            onReconnect={retryConnection}
+            onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+            onOpenCommandPalette={() => setIsCommandOpen(true)}
+            onUpdateName={updateDeviceName}
+            onRingPhone={() => ringDevice('mobile')}
+            onPingMac={pingHost}
+            onShowToast={showToast}
+          />
 
-      {/* Centered Single-Focus Content */}
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
-      >
-        {/* Persistent Removed by Host (4004) Banner */}
-        {!isConnected && connectionState === 'kicked' && (
-          <div
-            role="alert"
-            aria-label={t('app.removedByHostAria')}
-            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
+          {/* Centered Single-Focus Content */}
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
           >
-            <div className="flex items-center gap-3 min-w-0">
+            {/* Persistent Removed by Host (4004) Banner */}
+            {!isConnected && connectionState === 'kicked' && (
               <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{ background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' }}
-              >
-                <UserX className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {t('app.kickedTitle')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
-                  <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('app.rejoin')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Room Full Capacity Notice (4003) */}
-        {(roomFullInfo || (!isConnected && connectionState === 'room_full')) && (
-          <div
-            role="region"
-            aria-label={t('app.roomFullTitle')}
-            className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' }}
-              >
-                <Users className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {roomFullInfo
-                    ? `${t('app.roomFullTitle')} (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
-                    : t('app.roomFullTitle')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {roomFullInfo
-                    ? t('app.roomFullDesc', { limit: roomFullInfo.maxParticipants })
-                    : lastCloseEvent?.reason || t('app.roomFullDesc', { limit: '' })}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('common.retry')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Persistent Offline / Reconnecting Recovery Banner */}
-        {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
-          <div
-            role="status"
-            aria-label={t('common.disconnected')}
-            className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                style={{
-                  background: connectionState === 'offline' ? 'rgba(225, 29, 72, 0.1)' : 'rgba(245, 158, 11, 0.12)',
-                  color: connectionState === 'offline' ? 'var(--status-danger-text)' : 'var(--status-warning-text)',
-                }}
-              >
-                <WifiOff className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}
-                </h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {lastCloseEvent?.reason || t('app.offlineBanner')}
-                  {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
-                  {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
-              <button
-                type="button"
-                onClick={retryConnection}
-                className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('troubleshooter.reconnect')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDiagnosticsOpen(true)}
-                className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-              >
-                <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('header.diagnostics')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-        {/* Live Host Connection Approval Banner */}
-        <AnimatePresence>
-          {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
-            const firstReq = serverInfo.pendingApprovalRequests![0];
-            return (
-              <m.div
-                key="host-approval-banner"
-                role="region"
-                aria-label={t('app.hostApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <Users className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      Connection Request ({serverInfo.pendingApprovalRequests!.length})
-                    </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
-                      {' '}({firstReq.ip}) verified the PIN
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, true);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
-                  >
-                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
-                    <span>Approve</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, false);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
-                  >
-                    <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Deny</span>
-                  </button>
-                </div>
-              </m.div>
-            );
-          })()}
-        </AnimatePresence>
-
-        {/* Live Share Link Access Approval Banner */}
-        <AnimatePresence>
-          {visiblePendingShareRequests.length > 0 && (() => {
-            const firstEntry = visiblePendingShareRequests[0];
-            const isDecidingCurrent = decidingShareRequestId === firstEntry.request.id;
-            return (
-              <m.div
-                key="share-approval-banner"
-                role="region"
-                aria-label={t('app.shareApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
+                role="alert"
+                aria-label={t('app.removedByHostAria')}
+                className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-rose-500/40"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                    style={{
+                      background: 'rgba(225, 29, 72, 0.1)',
+                      color: 'var(--status-danger-text)',
+                    }}
                   >
-                    <Link2 className="w-4 h-4" aria-hidden="true" />
+                    <UserX className="w-5 h-5" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      Share Request ({visiblePendingShareRequests.length})
+                    <h2
+                      className="font-display text-sm font-bold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('app.kickedTitle')}
                     </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {firstEntry.request.deviceLabel}
-                      </span>{' '}
-                      {formatShareRequestActionText(firstEntry)}
+                    <p
+                      className="text-xs mt-0.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {kickedInfo?.message ||
+                        lastCloseEvent?.reason ||
+                        t('app.kickedDesc')}{' '}
+                      <span
+                        className="font-mono"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        (Code 4004)
+                      </span>
                     </p>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
                   <button
                     type="button"
-                    disabled={Boolean(decidingShareRequestId)}
-                    onClick={() =>
-                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
-                    }
-                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                    onClick={retryConnection}
+                    className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
                   >
-                    {isDecidingCurrent ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span>{t('common.accept')}</span>
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('app.rejoin')}</span>
                   </button>
                   <button
                     type="button"
-                    disabled={Boolean(decidingShareRequestId)}
-                    onClick={() =>
-                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
-                    }
-                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
+                    onClick={() => setIsDiagnosticsOpen(true)}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
                   >
-                    <span>{t('incomingTransfer.decline')}</span>
+                    <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('header.diagnostics')}</span>
                   </button>
                 </div>
-              </m.div>
-            );
-          })()}
-        </AnimatePresence>
-
-        {/* Android PWA Install Banner */}
-        {isAndroid && deferredPrompt && (
-          <div className="ab-card p-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
-                <Download className="w-4 h-4" />
               </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>Install AirBridge</h2>
-                <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>Add to Home Screen</p>
-              </div>
-            </div>
-            <button onClick={handleInstallPwa} className="ab-btn ab-btn-success text-xs h-8 px-3 shrink-0">
-              Install
-            </button>
-          </div>
-        )}
-
-        {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
-        {activeTab === 'files' && (
-          <m.div
-            key="files"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className="space-y-8"
-          >
-            {showFirstRunPairingStage ? (
-              <Suspense
-                fallback={
-                  <TabLoadingShell
-                    title={t('pairing.heading')}
-                    subtitle={t('pairing.subheading')}
-                    onCancel={() => setPairingStageDismissed(true)}
-                    cancelLabel={t('pairing.skipToDropzone')}
-                  />
-                }
-              >
-                <FirstRunPairingStage
-                  serverInfo={serverInfo}
-                  officeSecurityEnabled={officeSecurityEnabled}
-                  officePin={officePin}
-                  onSkipToDropzone={() => setPairingStageDismissed(true)}
-                  onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-                  onOpenOnTheGo={openOnTheGo}
-                  showToast={showToast}
-                />
-              </Suspense>
-            ) : (
-              <AirDropRadar
-                isConnected={isConnected}
-                devices={cleanDevices}
-                roomDirectory={roomDirectory}
-                myDeviceId={myDeviceId}
-                serverInfo={serverInfo}
-                lastUploadSummary={lastUploadSummary}
-                selectedTargetIds={selectedTargetIds}
-                onToggleTargetDevice={(id) =>
-                  setSelectedTargetIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-                }
-                onClearTargetDevices={() => setSelectedTargetIds([])}
-                onMessagePeer={handleMessagePeer}
-                offlineDmDeviceIds={offlineDmDeviceIds}
-                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
-                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
-                peerPreferences={peerPreferences}
-                onToggleFavoritePeer={toggleFavoritePeer}
-                onSetPeerNickname={setPeerNickname}
-                onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
-                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-                onRingDevice={ringDevice}
-                onDropFiles={handleGlobalUpload}
-                showToast={(message) => showToast(message, 'error')}
-                onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
-                compactStage={uiPrefs.compactStage}
-                uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
-                encryptEnabled={encryptEnabled}
-                encryptPassphrase={encryptPassphrase}
-                onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
-                onChangeEncryptPassphrase={setEncryptPassphrase}
-                stagedItems={stagedItems}
-                onRemoveStagedItem={removeStagedItem}
-                onRemoveStagedItems={removeStagedItems}
-                onClearStagedItems={clearStagedItems}
-                onSendStaged={handleSendStaged}
-                isSendingStaged={isSendingStaged}
-              />
             )}
 
-            {/* Live Bidirectional Clipboard Strip */}
-            {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
-              <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoClipSync}
-                    onClick={toggleAutoClipSync}
-                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+            {/* Room Full Capacity Notice (4003) */}
+            {(roomFullInfo ||
+              (!isConnected && connectionState === 'room_full')) && (
+              <div
+                role="region"
+                aria-label={t('app.roomFullTitle')}
+                className="ab-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
                     style={{
-                      background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
-                      color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      color: 'var(--status-warning-text)',
                     }}
-                    title="Toggle automatic clipboard sync"
                   >
-                    <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-                    <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
-                  </button>
-                  {clipboardItems[0] && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const latest = clipboardItems[0];
-                        if (latest.kind === 'image' && latest.imageUrl) {
-                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
-                          if (res.ok) {
-                            setCopiedLatestClip(true);
-                            showToast('Image copied to clipboard');
-                            setTimeout(() => setCopiedLatestClip(false), 1600);
-                          } else if (res.method === 'unsupported') {
-                            showToast('Open Clipboard tab to download on HTTP', 'warning');
-                          }
-                          return;
-                        }
-                        const ok = await copyToClipboard(latest.text);
-                        if (ok) {
-                          setCopiedLatestClip(true);
-                          showToast('Copied latest clip');
-                          setTimeout(() => setCopiedLatestClip(false), 1600);
-                        }
-                      }}
-                      className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
-                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    <Users className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2
+                      className="font-display text-sm font-bold"
+                      style={{ color: 'var(--text-primary)' }}
                     >
-                      {copiedLatestClip ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  )}
+                      {roomFullInfo
+                        ? `${t('app.roomFullTitle')} (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
+                        : t('app.roomFullTitle')}
+                    </h2>
+                    <p
+                      className="text-xs mt-0.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {roomFullInfo
+                        ? t('app.roomFullDesc', {
+                            limit: roomFullInfo.maxParticipants,
+                          })
+                        : lastCloseEvent?.reason ||
+                          t('app.roomFullDesc', { limit: '' })}
+                    </p>
+                  </div>
                 </div>
-
-                <div className="flex-1 min-w-0 flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={quickPasteDraft}
-                    onChange={(e) => setQuickPasteDraft(e.target.value)}
-                    onPaste={(e) => {
-                      const pastedImages = extractImageFilesFromClipboardData(e.clipboardData);
-                      if (pastedImages.length > 0) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.nativeEvent.stopPropagation();
-                        void (async () => {
-                          let count = 0;
-                          for (const img of pastedImages) {
-                            const saved = await sendClipboardImage(img, img.name);
-                            if (saved) count++;
-                          }
-                          if (count > 0) {
-                            showToast(count === 1 ? 'Image synced to clipboard' : `${count} images synced to clipboard`);
-                          }
-                        })();
-                        return;
-                      }
-                      if (handleClipboardFilePaste(e.clipboardData)) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.nativeEvent.stopPropagation();
-                        return;
-                      }
-                      const pasted = e.clipboardData?.getData('text');
-                      if (pasted && pasted.trim()) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.nativeEvent.stopPropagation();
-                        if (sendClipboard(pasted)) {
-                          lastSyncedClipRef.current = pasted;
-                          setQuickPasteDraft('');
-                        } else {
-                          setQuickPasteDraft(pasted);
-                        }
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && quickPasteDraft.trim()) {
-                        if (sendClipboard(quickPasteDraft)) {
-                          lastSyncedClipRef.current = quickPasteDraft;
-                          setQuickPasteDraft('');
-                        }
-                      }
-                    }}
-                    placeholder={
-                      clipboardItems[0]
-                        ? clipboardItems[0].kind === 'image'
-                          ? `Latest image (${clipboardItems[0].from}): ${clipboardItems[0].filename || 'clipboard.png'}`
-                          : `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
-                        : t('app.quickPastePlaceholder')
-                    }
-                    className="ab-input h-9 text-xs flex-1 min-w-0"
-                  />
-                  {clipboardItems[0] && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const latest = clipboardItems[0];
-                        if (latest.kind === 'image' && latest.imageUrl) {
-                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
-                          if (res.ok) {
-                            setCopiedLatestClip(true);
-                            showToast('Image copied to clipboard');
-                            setTimeout(() => setCopiedLatestClip(false), 1600);
-                          } else if (res.method === 'unsupported') {
-                            showToast('Open Clipboard tab to download on HTTP', 'warning');
-                          }
-                          return;
-                        }
-                        const ok = await copyToClipboard(latest.text);
-                        if (ok) {
-                          setCopiedLatestClip(true);
-                          showToast('Copied to clipboard');
-                          setTimeout(() => setCopiedLatestClip(false), 1600);
-                        }
-                      }}
-                      className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${clipboardItems[0].from}`}
-                    >
-                      {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  )}
+                <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={retryConnection}
+                    className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('common.retry')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsDiagnosticsOpen(true)}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+                  >
+                    <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('header.diagnostics')}</span>
+                  </button>
                 </div>
               </div>
             )}
 
-            <FileTransfer
-              isMac={isMac}
-              isWindows={isWindows}
-              serverInfo={serverInfo}
-              roomSettings={roomSettings}
-              onUpdateRoomSettings={updateRoomSettings}
-              onUpdateVaultDestination={updateVaultDestination}
-              files={vaultFilesList}
-              vaultStatus={vaultStatus}
-              vaultError={vaultError}
-              isRefreshingVault={isRefreshingVault}
-              onOptimisticRemove={removeFilesOptimistically}
-              onRefreshFiles={refreshVaultFiles}
-              onRetryVault={retryVaultFiles}
-              transferTimings={transferTimings}
-              autoReceiveDrops={autoReceiveDrops}
-              onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
-              mobileTurboParallel={mobileTurboParallel}
-              onToggleMobileTurboParallel={toggleMobileTurboParallel}
-              encryptEnabled={encryptEnabled}
-              showToast={showToast}
-              decryptTarget={decryptTarget}
-              onDecryptTargetChange={setDecryptTarget}
-              previewFile={previewFile}
-              onPreviewFileChange={setPreviewFile}
-              pendingFolderToOpen={pendingFolderToOpen}
-              onPendingFolderConsumed={handlePendingFolderConsumed}
-            />
-          </m.div>
-        )}
-
-        {activeTab === 'clipboard' && (
-          <m.div
-            key="clipboard"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <Suspense
-              fallback={
-                <TabLoadingShell
-                  title={t('clipboard.title')}
-                  subtitle={t('clipboard.subtitle')}
-                  onCancel={() => handleTabChange('files')}
-                />
-              }
-            >
-              <UniversalClipboard
-                items={clipboardItems}
-                onSendClipboard={sendClipboard}
-                onSendClipboardImage={sendClipboardImage}
-                onPasteFiles={handleClipboardFilePaste}
-                onDeleteClipboardItem={deleteClipboardItem}
-                onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
-                myDeviceId={myDeviceId}
-                isMac={isMac}
-                isWindows={isWindows}
-                hostLabel={getHostLabel(serverInfo)}
-                isHost={Boolean(serverInfo?.isHost)}
-                showToast={showToast}
-                initialDraft={sharedClipboardDraft}
-                onConsumeDraft={() => setSharedClipboardDraft('')}
-              />
-            </Suspense>
-          </m.div>
-        )}
-
-        {activeTab === 'chat' && (
-          <m.div
-            key="chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <Suspense
-              fallback={
-                <TabLoadingShell
-                  title={t('chat.title')}
-                  subtitle={t('chat.subtitle')}
-                  onCancel={() => handleTabChange('files')}
-                />
-              }
-            >
-              <PeerChat
-                devices={cleanDevices}
-                roomDirectory={roomDirectory}
-                myDeviceId={myDeviceId}
-                deviceName={deviceName}
-                chatMessages={chatMessages}
-                outboxMessages={outboxMessages}
-                onSendMessage={sendChatMessage}
-                onQueueMessage={queueChatMessage}
-                onUpdateOutboxMessage={updateOutboxMessage}
-                onCancelOutboxMessage={cancelOutboxMessage}
-                onRetryOutboxMessage={retryOutboxMessage}
-                onPasteFiles={handleClipboardFilePaste}
-                onRingDevice={ringDevice}
-                onOpenPairing={handleReopenPairingStage}
-                onClearChat={serverInfo?.isHost ? clearChat : undefined}
-                isHost={Boolean(serverInfo?.isHost)}
-                showToast={showToast}
-                isMac={isMac}
-                isWindows={isWindows}
-                serverInfo={serverInfo}
-                initialDraft={sharedChatDraft}
-                onConsumeDraft={() => setSharedChatDraft('')}
-                activeChannelId={activeChatChannelId}
-                onSelectChannel={handleSelectChatChannel}
-                unreadByChannel={unreadByChannel}
-              />
-            </Suspense>
-          </m.div>
-        )}
-
-        {activeTab === 'tools' && (
-          <m.div
-            key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
-            <Suspense
-              fallback={
-                <TabLoadingShell
-                  title={t('tools.title')}
-                  subtitle={t('tools.subtitle')}
-                  onCancel={() => handleTabChange('files')}
-                />
-              }
-            >
-              <DeviceRemoteTools
-                isConnected={isConnected}
-                devices={cleanDevices}
-                roomDirectory={roomDirectory}
-                myDeviceId={myDeviceId}
-                serverInfo={serverInfo}
-                onRingPhone={() => ringDevice('mobile')}
-                onPingMac={pingMac}
-                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
-                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
-                peerPreferences={peerPreferences}
-                onToggleFavoritePeer={toggleFavoritePeer}
-                onSetPeerNickname={setPeerNickname}
-                onOpenPairing={handleReopenPairingStage}
-                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-                showToast={showToast}
-              />
-            </Suspense>
-          </m.div>
-        )}
-      </main>
-
-      {/* Mobile Bottom Navigation */}
-      <nav
-        aria-label={t('nav.mobileLabel')}
-        className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
-      >
-        <div
-          className="relative pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
-          style={{
-            background: isDark ? 'rgba(17, 17, 19, 0.94)' : 'rgba(255, 255, 255, 0.95)',
-            border: '1px solid var(--border)',
-          }}
-        >
-          <SlidingIndicator
-            activeKey={activeTab}
-            measureKey={languagePreference}
-            className="rounded-xl"
-            style={{ background: 'var(--text-primary)' }}
-            stiffness={500}
-            damping={36}
-          />
-          {(
-            [
-              { id: 'files', label: t('nav.transfer'), icon: <M3AirDropIcon className="w-4 h-4" filled={activeTab === 'files'} /> },
-              { id: 'clipboard', label: t('nav.clipboard'), icon: <M3ClipboardIcon className="w-4 h-4" filled={activeTab === 'clipboard'} />, badge: clipboardItems.length },
-              { id: 'chat', label: t('nav.chat'), icon: <M3ChatIcon className="w-4 h-4" filled={activeTab === 'chat'} />, badge: chatMessages.length },
-              { id: 'tools', label: t('nav.tools'), icon: <M3ToolsIcon className="w-4 h-4" filled={activeTab === 'tools'} /> },
-            ] as { id: TabType; label: string; icon: React.ReactNode; badge?: number }[]
-          ).map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => handleTabChange(tab.id)}
-                {...createPrefetchHandlers(() => preloadTab(tab.id))}
-                aria-current={active ? 'page' : undefined}
-                data-sliding-active={active ? 'true' : undefined}
-                className="relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
-                style={{
-                  color: active ? (isDark ? '#111113' : '#FFFFFF') : 'var(--text-secondary)',
-                  fontWeight: active ? 600 : 500,
-                }}
-              >
-                <span className="relative z-10 flex items-center justify-center">
-                  {tab.icon}
-                  {tab.badge && tab.badge > 0 ? (
-                    <span
-                      className={`ms-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
-                        active ? 'bg-white/20 dark:bg-black/15' : 'bg-black/[0.06] dark:bg-white/[0.08]'
-                      }`}
+            {/* Persistent Offline / Reconnecting Recovery Banner */}
+            {!isConnected &&
+              connectionState !== 'kicked' &&
+              connectionState !== 'room_full' &&
+              !roomFullInfo && (
+                <div
+                  role="status"
+                  aria-label={t('common.disconnected')}
+                  className="ab-card p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-amber-500/40"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                      style={{
+                        background:
+                          connectionState === 'offline'
+                            ? 'rgba(225, 29, 72, 0.1)'
+                            : 'rgba(245, 158, 11, 0.12)',
+                        color:
+                          connectionState === 'offline'
+                            ? 'var(--status-danger-text)'
+                            : 'var(--status-warning-text)',
+                      }}
                     >
-                      {tab.badge}
+                      <WifiOff className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2
+                        className="font-display text-sm font-bold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {connectionState === 'offline'
+                          ? t('common.offline')
+                          : t('common.reconnecting')}
+                      </h2>
+                      <p
+                        className="text-xs mt-0.5"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {lastCloseEvent?.reason || t('app.offlineBanner')}
+                        {lastCloseEvent?.code
+                          ? ` (Code ${lastCloseEvent.code})`
+                          : ''}
+                        {connectionState === 'reconnecting' &&
+                        reconnectAttempt > 0
+                          ? ` · #${reconnectAttempt}`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={retryConnection}
+                      className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('troubleshooter.reconnect')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsDiagnosticsOpen(true)}
+                      className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
+                    >
+                      <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('header.diagnostics')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            {/* Live Host Connection Approval Banner */}
+            <AnimatePresence>
+              {serverInfo?.isHost &&
+                (serverInfo?.pendingApprovalRequests || []).length > 0 &&
+                (() => {
+                  const firstReq = serverInfo.pendingApprovalRequests![0];
+                  return (
+                    <m.div
+                      key="host-approval-banner"
+                      role="region"
+                      aria-label={t('app.hostApprovalRequestAria')}
+                      initial={{ opacity: 0, y: -8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{
+                        opacity: 0,
+                        y: -8,
+                        transition: { duration: 0.16 },
+                      }}
+                      transition={{ duration: 0.18 }}
+                      className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                      style={{ borderColor: 'var(--accent)' }}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                          }}
+                        >
+                          <Users className="w-4 h-4" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2
+                            className="font-display text-sm font-bold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            Connection Request (
+                            {serverInfo.pendingApprovalRequests!.length})
+                          </h2>
+                          <p
+                            className="text-xs truncate"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <span
+                              className="font-semibold"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {firstReq.name}
+                            </span>{' '}
+                            ({firstReq.ip}) verified the PIN
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                        <button
+                          type="button"
+                          disabled={isApprovingReq}
+                          onClick={async () => {
+                            if (isApprovingReq) return;
+                            setIsApprovingReq(true);
+                            try {
+                              await handleApproveDevice(firstReq.id, true);
+                            } finally {
+                              setIsApprovingReq(false);
+                            }
+                          }}
+                          className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                        >
+                          {isApprovingReq ? (
+                            <RefreshCw
+                              className="w-3.5 h-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <UserCheck
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isApprovingReq}
+                          onClick={async () => {
+                            if (isApprovingReq) return;
+                            setIsApprovingReq(true);
+                            try {
+                              await handleApproveDevice(firstReq.id, false);
+                            } finally {
+                              setIsApprovingReq(false);
+                            }
+                          }}
+                          className="ab-btn ab-btn-danger text-xs h-8 px-3"
+                        >
+                          <UserX className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Deny</span>
+                        </button>
+                      </div>
+                    </m.div>
+                  );
+                })()}
+            </AnimatePresence>
+
+            {/* Live Share Link Access Approval Banner */}
+            <AnimatePresence>
+              {visiblePendingShareRequests.length > 0 &&
+                (() => {
+                  const firstEntry = visiblePendingShareRequests[0];
+                  const isDecidingCurrent =
+                    decidingShareRequestId === firstEntry.request.id;
+                  return (
+                    <m.div
+                      key="share-approval-banner"
+                      role="region"
+                      aria-label={t('app.shareApprovalRequestAria')}
+                      initial={{ opacity: 0, y: -8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{
+                        opacity: 0,
+                        y: -8,
+                        transition: { duration: 0.16 },
+                      }}
+                      transition={{ duration: 0.18 }}
+                      className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                      style={{ borderColor: 'var(--accent)' }}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                          }}
+                        >
+                          <Link2 className="w-4 h-4" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2
+                            className="font-display text-sm font-bold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            Share Request ({visiblePendingShareRequests.length})
+                          </h2>
+                          <p
+                            className="text-xs truncate"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <span
+                              className="font-semibold"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {firstEntry.request.deviceLabel}
+                            </span>{' '}
+                            {formatShareRequestActionText(firstEntry)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
+                        <button
+                          type="button"
+                          disabled={Boolean(decidingShareRequestId)}
+                          onClick={() =>
+                            void decideShareRequest(
+                              firstEntry.link.id,
+                              firstEntry.request.id,
+                              'accept',
+                            )
+                          }
+                          className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                        >
+                          {isDecidingCurrent ? (
+                            <RefreshCw
+                              className="w-3.5 h-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>{t('common.accept')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(decidingShareRequestId)}
+                          onClick={() =>
+                            void decideShareRequest(
+                              firstEntry.link.id,
+                              firstEntry.request.id,
+                              'decline',
+                            )
+                          }
+                          className="ab-btn ab-btn-danger text-xs h-8 px-3"
+                        >
+                          <span>{t('incomingTransfer.decline')}</span>
+                        </button>
+                      </div>
+                    </m.div>
+                  );
+                })()}
+            </AnimatePresence>
+
+            {/* Android PWA Install Banner */}
+            {isAndroid && deferredPrompt && (
+              <div className="ab-card p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+                    <Download className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2
+                      className="font-display text-xs font-bold truncate"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      Install AirBridge
+                    </h2>
+                    <p
+                      className="text-[11px] truncate"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      Add to Home Screen
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={handleInstallPwa}
+                  className="ab-btn ab-btn-success text-xs h-8 px-3 shrink-0"
+                >
+                  Install
+                </button>
+              </div>
+            )}
+
+            {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
+            {activeTab === 'files' && (
+              <m.div
+                key="files"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.14, ease: 'easeOut' }}
+                className="space-y-8"
+              >
+                {showFirstRunPairingStage ? (
+                  <Suspense
+                    fallback={
+                      <TabLoadingShell
+                        title={t('pairing.heading')}
+                        subtitle={t('pairing.subheading')}
+                        onCancel={() => setPairingStageDismissed(true)}
+                        cancelLabel={t('pairing.skipToDropzone')}
+                      />
+                    }
+                  >
+                    <FirstRunPairingStage
+                      serverInfo={serverInfo}
+                      officeSecurityEnabled={officeSecurityEnabled}
+                      officePin={officePin}
+                      onSkipToDropzone={() => setPairingStageDismissed(true)}
+                      onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+                      onOpenOnTheGo={openOnTheGo}
+                      showToast={showToast}
+                    />
+                  </Suspense>
+                ) : (
+                  <AirDropRadar
+                    isConnected={isConnected}
+                    devices={cleanDevices}
+                    roomDirectory={roomDirectory}
+                    myDeviceId={myDeviceId}
+                    serverInfo={serverInfo}
+                    lastUploadSummary={lastUploadSummary}
+                    selectedTargetIds={selectedTargetIds}
+                    onToggleTargetDevice={(id) =>
+                      setSelectedTargetIds((prev) =>
+                        prev.includes(id)
+                          ? prev.filter((x) => x !== id)
+                          : [...prev, id],
+                      )
+                    }
+                    onClearTargetDevices={() => setSelectedTargetIds([])}
+                    onMessagePeer={handleMessagePeer}
+                    offlineDmDeviceIds={offlineDmDeviceIds}
+                    onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
+                    onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                    peerPreferences={peerPreferences}
+                    onToggleFavoritePeer={toggleFavoritePeer}
+                    onSetPeerNickname={setPeerNickname}
+                    onOpenQR={
+                      remoteDevices.length === 0
+                        ? handleReopenPairingStage
+                        : () => setIsQrOpen(true)
+                    }
+                    onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+                    onRingDevice={ringDevice}
+                    onDropFiles={handleGlobalUpload}
+                    showToast={(message) => showToast(message, 'error')}
+                    onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
+                    compactStage={uiPrefs.compactStage}
+                    uploadsDisabled={
+                      !serverInfo?.isHost && roomSettings.allowUploads === false
+                    }
+                    encryptEnabled={encryptEnabled}
+                    encryptPassphrase={encryptPassphrase}
+                    onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
+                    onChangeEncryptPassphrase={setEncryptPassphrase}
+                    stagedItems={stagedItems}
+                    onRemoveStagedItem={removeStagedItem}
+                    onRemoveStagedItems={removeStagedItems}
+                    onClearStagedItems={clearStagedItems}
+                    onSendStaged={handleSendStaged}
+                    isSendingStaged={isSendingStaged}
+                  />
+                )}
+
+                {/* Live Bidirectional Clipboard Strip */}
+                {(serverInfo?.isHost ||
+                  roomSettings.allowClipboard !== false) && (
+                  <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoClipSync}
+                        onClick={toggleAutoClipSync}
+                        className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                        style={{
+                          background: autoClipSync
+                            ? 'rgba(16, 185, 129, 0.12)'
+                            : 'var(--surface-alt)',
+                          borderColor: autoClipSync
+                            ? 'rgba(16, 185, 129, 0.3)'
+                            : 'var(--border)',
+                          color: autoClipSync
+                            ? 'var(--success)'
+                            : 'var(--text-secondary)',
+                        }}
+                        title="Toggle automatic clipboard sync"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`}
+                        />
+                        <span>
+                          {autoClipSync
+                            ? t('app.liveClipOn')
+                            : t('app.liveClipOff')}
+                        </span>
+                      </button>
+                      {clipboardItems[0] && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const latest = clipboardItems[0];
+                            if (latest.kind === 'image' && latest.imageUrl) {
+                              const res = await copyImageToClipboard(
+                                latest.imageUrl,
+                                latest.imageId,
+                                Boolean(serverInfo?.isHost),
+                              );
+                              if (res.ok) {
+                                setCopiedLatestClip(true);
+                                showToast('Image copied to clipboard');
+                                setTimeout(
+                                  () => setCopiedLatestClip(false),
+                                  1600,
+                                );
+                              } else if (res.method === 'unsupported') {
+                                showToast(
+                                  'Open Clipboard tab to download on HTTP',
+                                  'warning',
+                                );
+                              }
+                              return;
+                            }
+                            const ok = await copyToClipboard(latest.text);
+                            if (ok) {
+                              setCopiedLatestClip(true);
+                              showToast('Copied latest clip');
+                              setTimeout(
+                                () => setCopiedLatestClip(false),
+                                1600,
+                              );
+                            }
+                          }}
+                          className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
+                          style={{
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {copiedLatestClip ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-w-0 flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={quickPasteDraft}
+                        onChange={(e) => setQuickPasteDraft(e.target.value)}
+                        onPaste={(e) => {
+                          const pastedImages =
+                            extractImageFilesFromClipboardData(e.clipboardData);
+                          if (pastedImages.length > 0) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.nativeEvent.stopPropagation();
+                            void (async () => {
+                              let count = 0;
+                              for (const img of pastedImages) {
+                                const saved = await sendClipboardImage(
+                                  img,
+                                  img.name,
+                                );
+                                if (saved) count++;
+                              }
+                              if (count > 0) {
+                                showToast(
+                                  count === 1
+                                    ? 'Image synced to clipboard'
+                                    : `${count} images synced to clipboard`,
+                                );
+                              }
+                            })();
+                            return;
+                          }
+                          if (handleClipboardFilePaste(e.clipboardData)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.nativeEvent.stopPropagation();
+                            return;
+                          }
+                          const pasted = e.clipboardData?.getData('text');
+                          if (pasted && pasted.trim()) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.nativeEvent.stopPropagation();
+                            if (sendClipboard(pasted)) {
+                              lastSyncedClipRef.current = pasted;
+                              setQuickPasteDraft('');
+                            } else {
+                              setQuickPasteDraft(pasted);
+                            }
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && quickPasteDraft.trim()) {
+                            if (sendClipboard(quickPasteDraft)) {
+                              lastSyncedClipRef.current = quickPasteDraft;
+                              setQuickPasteDraft('');
+                            }
+                          }
+                        }}
+                        placeholder={
+                          clipboardItems[0]
+                            ? clipboardItems[0].kind === 'image'
+                              ? `Latest image (${clipboardItems[0].from}): ${clipboardItems[0].filename || 'clipboard.png'}`
+                              : `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                            : t('app.quickPastePlaceholder')
+                        }
+                        className="ab-input h-9 text-xs flex-1 min-w-0"
+                      />
+                      {clipboardItems[0] && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const latest = clipboardItems[0];
+                            if (latest.kind === 'image' && latest.imageUrl) {
+                              const res = await copyImageToClipboard(
+                                latest.imageUrl,
+                                latest.imageId,
+                                Boolean(serverInfo?.isHost),
+                              );
+                              if (res.ok) {
+                                setCopiedLatestClip(true);
+                                showToast('Image copied to clipboard');
+                                setTimeout(
+                                  () => setCopiedLatestClip(false),
+                                  1600,
+                                );
+                              } else if (res.method === 'unsupported') {
+                                showToast(
+                                  'Open Clipboard tab to download on HTTP',
+                                  'warning',
+                                );
+                              }
+                              return;
+                            }
+                            const ok = await copyToClipboard(latest.text);
+                            if (ok) {
+                              setCopiedLatestClip(true);
+                              showToast('Copied to clipboard');
+                              setTimeout(
+                                () => setCopiedLatestClip(false),
+                                1600,
+                              );
+                            }
+                          }}
+                          className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
+                          title={`Copy latest from ${clipboardItems[0].from}`}
+                        >
+                          {copiedLatestClip ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <FileTransfer
+                  isMac={isMac}
+                  isWindows={isWindows}
+                  serverInfo={serverInfo}
+                  roomSettings={roomSettings}
+                  onUpdateRoomSettings={updateRoomSettings}
+                  onUpdateVaultDestination={updateVaultDestination}
+                  files={vaultFilesList}
+                  vaultStatus={vaultStatus}
+                  vaultError={vaultError}
+                  isRefreshingVault={isRefreshingVault}
+                  onOptimisticRemove={removeFilesOptimistically}
+                  onRefreshFiles={refreshVaultFiles}
+                  onRetryVault={retryVaultFiles}
+                  transferTimings={transferTimings}
+                  autoReceiveDrops={autoReceiveDrops}
+                  onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
+                  mobileTurboParallel={mobileTurboParallel}
+                  onToggleMobileTurboParallel={toggleMobileTurboParallel}
+                  encryptEnabled={encryptEnabled}
+                  showToast={showToast}
+                  decryptTarget={decryptTarget}
+                  onDecryptTargetChange={setDecryptTarget}
+                  previewFile={previewFile}
+                  onPreviewFileChange={setPreviewFile}
+                  pendingFolderToOpen={pendingFolderToOpen}
+                  onPendingFolderConsumed={handlePendingFolderConsumed}
+                />
+              </m.div>
+            )}
+
+            {activeTab === 'clipboard' && (
+              <m.div
+                key="clipboard"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.14, ease: 'easeOut' }}
+              >
+                <Suspense
+                  fallback={
+                    <TabLoadingShell
+                      title={t('clipboard.title')}
+                      subtitle={t('clipboard.subtitle')}
+                      onCancel={() => handleTabChange('files')}
+                    />
+                  }
+                >
+                  <UniversalClipboard
+                    items={clipboardItems}
+                    onSendClipboard={sendClipboard}
+                    onSendClipboardImage={sendClipboardImage}
+                    onPasteFiles={handleClipboardFilePaste}
+                    onDeleteClipboardItem={deleteClipboardItem}
+                    onClearClipboard={
+                      serverInfo?.isHost ? clearClipboard : undefined
+                    }
+                    myDeviceId={myDeviceId}
+                    isMac={isMac}
+                    isWindows={isWindows}
+                    hostLabel={getHostLabel(serverInfo)}
+                    isHost={Boolean(serverInfo?.isHost)}
+                    showToast={showToast}
+                    initialDraft={sharedClipboardDraft}
+                    onConsumeDraft={() => setSharedClipboardDraft('')}
+                  />
+                </Suspense>
+              </m.div>
+            )}
+
+            {activeTab === 'chat' && (
+              <m.div
+                key="chat"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.14, ease: 'easeOut' }}
+              >
+                <Suspense
+                  fallback={
+                    <TabLoadingShell
+                      title={t('chat.title')}
+                      subtitle={t('chat.subtitle')}
+                      onCancel={() => handleTabChange('files')}
+                    />
+                  }
+                >
+                  <PeerChat
+                    devices={cleanDevices}
+                    roomDirectory={roomDirectory}
+                    myDeviceId={myDeviceId}
+                    deviceName={deviceName}
+                    chatMessages={chatMessages}
+                    outboxMessages={outboxMessages}
+                    onSendMessage={sendChatMessage}
+                    onQueueMessage={queueChatMessage}
+                    onUpdateOutboxMessage={updateOutboxMessage}
+                    onCancelOutboxMessage={cancelOutboxMessage}
+                    onRetryOutboxMessage={retryOutboxMessage}
+                    onPasteFiles={handleClipboardFilePaste}
+                    onRingDevice={ringDevice}
+                    onOpenPairing={handleReopenPairingStage}
+                    onClearChat={serverInfo?.isHost ? clearChat : undefined}
+                    isHost={Boolean(serverInfo?.isHost)}
+                    showToast={showToast}
+                    isMac={isMac}
+                    isWindows={isWindows}
+                    serverInfo={serverInfo}
+                    initialDraft={sharedChatDraft}
+                    onConsumeDraft={() => setSharedChatDraft('')}
+                    activeChannelId={activeChatChannelId}
+                    onSelectChannel={handleSelectChatChannel}
+                    unreadByChannel={unreadByChannel}
+                  />
+                </Suspense>
+              </m.div>
+            )}
+
+            {activeTab === 'tools' && (
+              <m.div
+                key="tools"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.14, ease: 'easeOut' }}
+              >
+                <Suspense
+                  fallback={
+                    <TabLoadingShell
+                      title={t('tools.title')}
+                      subtitle={t('tools.subtitle')}
+                      onCancel={() => handleTabChange('files')}
+                    />
+                  }
+                >
+                  <DeviceRemoteTools
+                    isConnected={isConnected}
+                    devices={cleanDevices}
+                    roomDirectory={roomDirectory}
+                    myDeviceId={myDeviceId}
+                    serverInfo={serverInfo}
+                    onRingPhone={() => ringDevice('mobile')}
+                    onPingMac={pingMac}
+                    onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
+                    onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                    peerPreferences={peerPreferences}
+                    onToggleFavoritePeer={toggleFavoritePeer}
+                    onSetPeerNickname={setPeerNickname}
+                    onOpenPairing={handleReopenPairingStage}
+                    onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+                    showToast={showToast}
+                  />
+                </Suspense>
+              </m.div>
+            )}
+          </main>
+
+          {/* Mobile Bottom Navigation */}
+          <nav
+            aria-label={t('nav.mobileLabel')}
+            className="md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 z-30 pointer-events-none"
+          >
+            <div
+              className="relative pointer-events-auto w-full max-w-md mx-auto grid grid-cols-4 p-1 rounded-2xl backdrop-blur-md shadow-lg"
+              style={{
+                background: isDark
+                  ? 'rgba(17, 17, 19, 0.94)'
+                  : 'rgba(255, 255, 255, 0.95)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <SlidingIndicator
+                activeKey={activeTab}
+                measureKey={languagePreference}
+                className="rounded-xl"
+                style={{ background: 'var(--text-primary)' }}
+                stiffness={500}
+                damping={36}
+              />
+              {(
+                [
+                  {
+                    id: 'files',
+                    label: t('nav.transfer'),
+                    icon: (
+                      <M3AirDropIcon
+                        className="w-4 h-4"
+                        filled={activeTab === 'files'}
+                      />
+                    ),
+                  },
+                  {
+                    id: 'clipboard',
+                    label: t('nav.clipboard'),
+                    icon: (
+                      <M3ClipboardIcon
+                        className="w-4 h-4"
+                        filled={activeTab === 'clipboard'}
+                      />
+                    ),
+                    badge: clipboardItems.length,
+                  },
+                  {
+                    id: 'chat',
+                    label: t('nav.chat'),
+                    icon: (
+                      <M3ChatIcon
+                        className="w-4 h-4"
+                        filled={activeTab === 'chat'}
+                      />
+                    ),
+                    badge: chatMessages.length,
+                  },
+                  {
+                    id: 'tools',
+                    label: t('nav.tools'),
+                    icon: (
+                      <M3ToolsIcon
+                        className="w-4 h-4"
+                        filled={activeTab === 'tools'}
+                      />
+                    ),
+                  },
+                ] as {
+                  id: TabType;
+                  label: string;
+                  icon: React.ReactNode;
+                  badge?: number;
+                }[]
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => handleTabChange(tab.id)}
+                    {...createPrefetchHandlers(() => preloadTab(tab.id))}
+                    aria-current={active ? 'page' : undefined}
+                    data-sliding-active={active ? 'true' : undefined}
+                    className="relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-xs transition-colors"
+                    style={{
+                      color: active
+                        ? isDark
+                          ? '#111113'
+                          : '#FFFFFF'
+                        : 'var(--text-secondary)',
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    <span className="relative z-10 flex items-center justify-center">
+                      {tab.icon}
+                      {tab.badge && tab.badge > 0 ? (
+                        <span
+                          className={`ms-1 inline-flex items-center justify-center text-[9px] px-1 py-0.5 leading-none rounded-full font-mono tabular-nums ${
+                            active
+                              ? 'bg-white/20 dark:bg-black/15'
+                              : 'bg-black/[0.06] dark:bg-white/[0.08]'
+                          }`}
+                        >
+                          {tab.badge}
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
-                </span>
-                <span className="relative z-10 font-display text-[10px] leading-tight">{tab.label}</span>
-              </button>
-            );
-          })}
+                    <span className="relative z-10 font-display text-[10px] leading-tight">
+                      {tab.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          {/* Collapsible Dockable Transfer Queue Tray */}
+          <TransferTray
+            showToast={showToast}
+            autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
+            onUnlockEncryptedDownload={(target) => {
+              setActiveTab('files');
+              setDecryptTarget({ ...target });
+            }}
+          />
+
+          {/* Modals */}
+          {isQrOpen && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('pairing.modalTitle')}
+                  onClose={() => setIsQrOpen(false)}
+                />
+              }
+            >
+              <DevicePairingQR
+                isOpen={isQrOpen}
+                onClose={() => setIsQrOpen(false)}
+                serverInfo={serverInfo}
+                devices={cleanDevices}
+                myDeviceId={myDeviceId}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                onOpenDiagnostics={() => {
+                  setIsQrOpen(false);
+                  setIsDiagnosticsOpen(true);
+                }}
+              />
+            </Suspense>
+          )}
+
+          {isOfficeLocked && (
+            <Suspense
+              fallback={<ModalLoadingShell title={t('officeLock.title')} />}
+            >
+              <OfficeLockModal
+                isOpen={isOfficeLocked}
+                isConnected={isConnected}
+                onVerifyPin={verifyAndSetOfficePin}
+                showToast={showToast}
+                serverInfo={serverInfo}
+              />
+            </Suspense>
+          )}
+
+          {isOfficeSecurityOpen && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('officeSecurity.title')}
+                  onClose={() => setIsOfficeSecurityOpen(false)}
+                />
+              }
+            >
+              <OfficeSecuritySettingsModal
+                isOpen={isOfficeSecurityOpen}
+                onClose={() => setIsOfficeSecurityOpen(false)}
+                officeSecurityEnabled={officeSecurityEnabled}
+                officePin={officePin}
+                serverUrl={serverInfo?.url}
+                serverInfo={serverInfo}
+                roomSettings={roomSettings}
+                onUpdateRoomSettings={updateRoomSettings}
+                onUpdateVaultDestination={updateVaultDestination}
+                onConfigureSecurity={configureOfficeSecurity}
+                onApproveDevice={handleApproveDevice}
+                showToast={showToast}
+              />
+            </Suspense>
+          )}
+
+          {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell title={t('incomingTransfer.title')} />
+              }
+            >
+              <IncomingTransferModal
+                key={pendingTransferReviews[0].sessionId}
+                session={pendingTransferReviews[0]}
+                queueCount={pendingTransferReviews.length}
+                onPreview={previewTransferReview}
+                onRespond={respondToTransferReview}
+              />
+            </Suspense>
+          )}
+
+          {isCameraSnapOpen && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('camera.title')}
+                  onClose={() => setIsCameraSnapOpen(false)}
+                />
+              }
+            >
+              <CameraRapidSnap
+                isOpen={isCameraSnapOpen}
+                onClose={() => setIsCameraSnapOpen(false)}
+                deviceName={deviceName}
+                showToast={showToast}
+                confettiEnabled={uiPrefs.confettiEnabled}
+              />
+            </Suspense>
+          )}
+
+          {isOnTheGoOpen && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('onTheGo.title')}
+                  onClose={() => setIsOnTheGoOpen(false)}
+                />
+              }
+            >
+              <OnTheGoModal
+                key={onTheGoTab}
+                isOpen={isOnTheGoOpen}
+                onClose={() => setIsOnTheGoOpen(false)}
+                deferredPrompt={deferredPrompt}
+                onInstallPwa={handleInstallPwa}
+                initialTab={onTheGoTab}
+              />
+            </Suspense>
+          )}
+
+          {isDiagnosticsOpen && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('troubleshooter.title')}
+                  onClose={() => setIsDiagnosticsOpen(false)}
+                />
+              }
+            >
+              <NetworkTroubleshooterModal
+                isOpen={isDiagnosticsOpen}
+                onClose={() => setIsDiagnosticsOpen(false)}
+                isConnected={isConnected}
+                connectionState={connectionState}
+                lastCloseEvent={lastCloseEvent}
+                serverInfo={serverInfo}
+                onReconnect={retryConnection}
+                onOpenOnTheGo={openOnTheGo}
+                showToast={showToast}
+              />
+            </Suspense>
+          )}
+
+          {isRinging && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('tools.ringDevice')}
+                  onClose={dismissRing}
+                />
+              }
+            >
+              <RingingModal
+                isOpen={isRinging}
+                ringSource={ringSource}
+                onDismiss={dismissRing}
+              />
+            </Suspense>
+          )}
+
+          {isCommandOpen && (
+            <Suspense
+              fallback={
+                <ModalLoadingShell
+                  title={t('commandPalette.title')}
+                  onClose={() => setIsCommandOpen(false)}
+                />
+              }
+            >
+              <CommandPaletteModal
+                isOpen={isCommandOpen}
+                onClose={() => setIsCommandOpen(false)}
+                theme={theme}
+                isHost={Boolean(serverInfo?.isHost)}
+                files={vaultFilesList}
+                mobileDevices={getConnectedMobilePeers(
+                  cleanDevices,
+                  myDeviceId,
+                )}
+                onNavigate={handleTabChange}
+                onToggleTheme={toggleTheme}
+                onOpenQR={() => setIsQrOpen(true)}
+                onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+                onRingDevice={ringDevice}
+                onPingMac={pingMac}
+                onDownloadFile={(f) => {
+                  const filename = getVaultDownloadFilename(f);
+                  enqueueDownload({
+                    path: f.path,
+                    filename,
+                    fileSize: f.size,
+                    trackingKey: filename,
+                    mobileTurboParallel,
+                  });
+                }}
+                onDecryptFile={(f) => {
+                  handleTabChange('files');
+                  setDecryptTarget({
+                    path: f.path,
+                    name: f.name,
+                    size: f.size,
+                  });
+                }}
+                onOpenFolder={(f) => {
+                  handleTabChange('files');
+                  setPendingFolderToOpen(f);
+                }}
+                onPreviewFile={(f) => {
+                  handleTabChange('files');
+                  setPreviewFile(f);
+                }}
+              />
+            </Suspense>
+          )}
         </div>
-      </nav>
-
-      {/* Collapsible Dockable Transfer Queue Tray */}
-      <TransferTray
-        showToast={showToast}
-        autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
-        onUnlockEncryptedDownload={(target) => {
-          setActiveTab('files');
-          setDecryptTarget({ ...target });
-        }}
-      />
-
-      {/* Modals */}
-      {isQrOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('pairing.modalTitle')}
-              onClose={() => setIsQrOpen(false)}
-            />
-          }
-        >
-          <DevicePairingQR
-            isOpen={isQrOpen}
-            onClose={() => setIsQrOpen(false)}
-            serverInfo={serverInfo}
-            devices={cleanDevices}
-            myDeviceId={myDeviceId}
-            officeSecurityEnabled={officeSecurityEnabled}
-            officePin={officePin}
-            onOpenDiagnostics={() => {
-              setIsQrOpen(false);
-              setIsDiagnosticsOpen(true);
-            }}
-          />
-        </Suspense>
-      )}
-
-      {isOfficeLocked && (
-        <Suspense fallback={<ModalLoadingShell title={t('officeLock.title')} />}>
-          <OfficeLockModal
-            isOpen={isOfficeLocked}
-            isConnected={isConnected}
-            onVerifyPin={verifyAndSetOfficePin}
-            showToast={showToast}
-            serverInfo={serverInfo}
-          />
-        </Suspense>
-      )}
-
-      {isOfficeSecurityOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('officeSecurity.title')}
-              onClose={() => setIsOfficeSecurityOpen(false)}
-            />
-          }
-        >
-          <OfficeSecuritySettingsModal
-            isOpen={isOfficeSecurityOpen}
-            onClose={() => setIsOfficeSecurityOpen(false)}
-            officeSecurityEnabled={officeSecurityEnabled}
-            officePin={officePin}
-            serverUrl={serverInfo?.url}
-            serverInfo={serverInfo}
-            roomSettings={roomSettings}
-            onUpdateRoomSettings={updateRoomSettings}
-            onUpdateVaultDestination={updateVaultDestination}
-            onConfigureSecurity={configureOfficeSecurity}
-            onApproveDevice={handleApproveDevice}
-            showToast={showToast}
-          />
-        </Suspense>
-      )}
-
-      {serverInfo?.isHost && pendingTransferReviews.length > 0 && (
-        <Suspense fallback={<ModalLoadingShell title={t('incomingTransfer.title')} />}>
-          <IncomingTransferModal
-            key={pendingTransferReviews[0].sessionId}
-            session={pendingTransferReviews[0]}
-            queueCount={pendingTransferReviews.length}
-            onPreview={previewTransferReview}
-            onRespond={respondToTransferReview}
-          />
-        </Suspense>
-      )}
-
-      {isCameraSnapOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('camera.title')}
-              onClose={() => setIsCameraSnapOpen(false)}
-            />
-          }
-        >
-          <CameraRapidSnap
-            isOpen={isCameraSnapOpen}
-            onClose={() => setIsCameraSnapOpen(false)}
-            deviceName={deviceName}
-            showToast={showToast}
-            confettiEnabled={uiPrefs.confettiEnabled}
-          />
-        </Suspense>
-      )}
-
-      {isOnTheGoOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('onTheGo.title')}
-              onClose={() => setIsOnTheGoOpen(false)}
-            />
-          }
-        >
-          <OnTheGoModal
-            key={onTheGoTab}
-            isOpen={isOnTheGoOpen}
-            onClose={() => setIsOnTheGoOpen(false)}
-            deferredPrompt={deferredPrompt}
-            onInstallPwa={handleInstallPwa}
-            initialTab={onTheGoTab}
-          />
-        </Suspense>
-      )}
-
-      {isDiagnosticsOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('troubleshooter.title')}
-              onClose={() => setIsDiagnosticsOpen(false)}
-            />
-          }
-        >
-          <NetworkTroubleshooterModal
-            isOpen={isDiagnosticsOpen}
-            onClose={() => setIsDiagnosticsOpen(false)}
-            isConnected={isConnected}
-            connectionState={connectionState}
-            lastCloseEvent={lastCloseEvent}
-            serverInfo={serverInfo}
-            onReconnect={retryConnection}
-            onOpenOnTheGo={openOnTheGo}
-            showToast={showToast}
-          />
-        </Suspense>
-      )}
-
-      {isRinging && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('tools.ringDevice')}
-              onClose={dismissRing}
-            />
-          }
-        >
-          <RingingModal
-            isOpen={isRinging}
-            ringSource={ringSource}
-            onDismiss={dismissRing}
-          />
-        </Suspense>
-      )}
-
-      {isCommandOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('commandPalette.title')}
-              onClose={() => setIsCommandOpen(false)}
-            />
-          }
-        >
-          <CommandPaletteModal
-            isOpen={isCommandOpen}
-            onClose={() => setIsCommandOpen(false)}
-            theme={theme}
-            isHost={Boolean(serverInfo?.isHost)}
-            files={vaultFilesList}
-            mobileDevices={getConnectedMobilePeers(cleanDevices, myDeviceId)}
-            onNavigate={handleTabChange}
-            onToggleTheme={toggleTheme}
-            onOpenQR={() => setIsQrOpen(true)}
-            onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
-            onRingDevice={ringDevice}
-            onPingMac={pingMac}
-            onDownloadFile={(f) => {
-              const filename = getVaultDownloadFilename(f);
-              enqueueDownload({
-                path: f.path,
-                filename,
-                fileSize: f.size,
-                trackingKey: filename,
-                mobileTurboParallel,
-              });
-            }}
-            onDecryptFile={(f) => {
-              handleTabChange('files');
-              setDecryptTarget({
-                path: f.path,
-                name: f.name,
-                size: f.size,
-              });
-            }}
-            onOpenFolder={(f) => {
-              handleTabChange('files');
-              setPendingFolderToOpen(f);
-            }}
-            onPreviewFile={(f) => {
-              handleTabChange('files');
-              setPreviewFile(f);
-            }}
-          />
-        </Suspense>
-      )}
-    </div>
-    </LazyMotion>
+      </LazyMotion>
     </MotionConfig>
   );
 };

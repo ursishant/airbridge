@@ -91,7 +91,11 @@ function resolveChromiumExecutable() {
   if (bundled && fs.existsSync(bundled)) {
     return undefined;
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -138,7 +142,8 @@ async function mockShareLinksApi(page, links) {
     const pathname = new URL(req.url()).pathname;
     if (req.method() === 'GET') {
       if (pathname !== '/api/share-links') {
-        const matched = links.find((l) => pathname.endsWith(l.id)) || links[0] || null;
+        const matched =
+          links.find((l) => pathname.endsWith(l.id)) || links[0] || null;
         await route.fulfill({
           status: matched ? 200 : 404,
           contentType: 'application/json',
@@ -162,8 +167,13 @@ async function mockShareLinksApi(page, links) {
 }
 
 async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
-  console.log('Testing ActiveLinksDrawer with active links (focus trap, inert, Escape, Edit handoff)...');
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  console.log(
+    'Testing ActiveLinksDrawer with active links (focus trap, inert, Escape, Edit handoff)...',
+  );
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+  });
   try {
     const page = await context.newPage();
     const now = Date.now();
@@ -213,9 +223,13 @@ async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
     ];
 
     await mockShareLinksApi(page, mockLinks);
-    await page.goto(`${baseUrl}/active-links-drawer.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/active-links-drawer.html`, {
+      waitUntil: 'domcontentloaded',
+    });
 
-    const triggerButton = page.getByRole('button', { name: 'Active Links (2)' });
+    const triggerButton = page.getByRole('button', {
+      name: 'Active Links (2)',
+    });
     await triggerButton.waitFor({ state: 'visible' });
 
     // Before opening, #root must not be inert
@@ -232,21 +246,42 @@ async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
     await dialog.waitFor({ state: 'visible' });
     assert.equal(await dialog.getAttribute('aria-modal'), 'true');
     const labelledBy = await dialog.getAttribute('aria-labelledby');
-    assert.ok(labelledBy, 'Dialog should have aria-labelledby pointing to the heading');
+    assert.ok(
+      labelledBy,
+      'Dialog should have aria-labelledby pointing to the heading',
+    );
 
     // #root must be inert and aria-hidden="true" while drawer is open
     const openInert = await getRootInertState(page);
-    assert.equal(openInert.hasInertAttr, true, '#root must have inert attribute while drawer is open');
-    assert.equal(openInert.inertProp, true, '#root.inert must be true while drawer is open');
-    assert.equal(openInert.ariaHidden, 'true', '#root must have aria-hidden="true" while drawer is open');
+    assert.equal(
+      openInert.hasInertAttr,
+      true,
+      '#root must have inert attribute while drawer is open',
+    );
+    assert.equal(
+      openInert.inertProp,
+      true,
+      '#root.inert must be true while drawer is open',
+    );
+    assert.equal(
+      openInert.ariaHidden,
+      'true',
+      '#root must have aria-hidden="true" while drawer is open',
+    );
 
     // Initial focus must be placed inside the drawer (on the close button)
     await page.waitForFunction(() => {
       const dlg = document.querySelector('[role="dialog"]');
-      return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+      return Boolean(
+        dlg && document.activeElement && dlg.contains(document.activeElement),
+      );
     });
     const firstFocused = await getActiveElementInfo(page);
-    assert.equal(firstFocused.insideDialog, true, 'Initial focus must be inside the dialog');
+    assert.equal(
+      firstFocused.insideDialog,
+      true,
+      'Initial focus must be inside the dialog',
+    );
     assert.equal(firstFocused.ariaLabel, 'Close Active Links drawer');
 
     // Capture screenshot of open drawer for visual verification
@@ -254,39 +289,78 @@ async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
 
     // Run axe accessibility audit on the open drawer
     const axeResult = await new AxeBuilder({ page })
-      .withRules(['button-name', 'aria-valid-attr', 'aria-valid-attr-value', 'aria-roles', 'aria-dialog-name'])
+      .withRules([
+        'button-name',
+        'aria-valid-attr',
+        'aria-valid-attr-value',
+        'aria-roles',
+        'aria-dialog-name',
+      ])
       .analyze();
     assert.equal(
       axeResult.violations.length,
       0,
-      `Expected 0 axe violations on ActiveLinksDrawer, got: ${JSON.stringify(axeResult.violations, null, 2)}`
+      `Expected 0 axe violations on ActiveLinksDrawer, got: ${JSON.stringify(axeResult.violations, null, 2)}`,
     );
 
     // Clicking empty space inside the drawer must NOT close it (barePanel guard)
     const dialogBox = await dialog.boundingBox();
     assert.ok(dialogBox, 'Dialog should have a bounding box');
-    await page.mouse.click(dialogBox.x + 24, dialogBox.y + dialogBox.height - 140);
-    assert.equal(await dialog.isVisible(), true, 'Clicking empty space inside drawer must not dismiss it');
+    await page.mouse.click(
+      dialogBox.x + 24,
+      dialogBox.y + dialogBox.height - 140,
+    );
+    assert.equal(
+      await dialog.isVisible(),
+      true,
+      'Clicking empty space inside drawer must not dismiss it',
+    );
 
     // Shift+Tab from the first focusable element wraps to the last focusable element inside the drawer
-    await page.getByRole('button', { name: 'Close Active Links drawer' }).focus();
+    await page
+      .getByRole('button', { name: 'Close Active Links drawer' })
+      .focus();
     await page.keyboard.press('Shift+Tab');
     const wrappedToLast = await getActiveElementInfo(page);
-    assert.equal(wrappedToLast.insideDialog, true, 'Shift+Tab must stay trapped inside the dialog');
-    assert.equal(wrappedToLast.text, 'Revoke', 'Shift+Tab from first element should wrap to last Revoke button');
+    assert.equal(
+      wrappedToLast.insideDialog,
+      true,
+      'Shift+Tab must stay trapped inside the dialog',
+    );
+    assert.equal(
+      wrappedToLast.text,
+      'Revoke',
+      'Shift+Tab from first element should wrap to last Revoke button',
+    );
 
     // Tab from the last focusable element wraps back to the first focusable element inside the drawer
     await page.keyboard.press('Tab');
     const wrappedToFirst = await getActiveElementInfo(page);
-    assert.equal(wrappedToFirst.insideDialog, true, 'Tab must stay trapped inside the dialog');
-    assert.equal(wrappedToFirst.ariaLabel, 'Close Active Links drawer', 'Tab from last element should wrap to close button');
+    assert.equal(
+      wrappedToFirst.insideDialog,
+      true,
+      'Tab must stay trapped inside the dialog',
+    );
+    assert.equal(
+      wrappedToFirst.ariaLabel,
+      'Close Active Links drawer',
+      'Tab from last element should wrap to close button',
+    );
 
     // Walk all focusable elements via Tab and verify focus never leaves the drawer
     for (let i = 0; i < 10; i += 1) {
       await page.keyboard.press('Tab');
       const info = await getActiveElementInfo(page);
-      assert.equal(info.insideDialog, true, `Tab step ${i + 1} escaped the dialog`);
-      assert.equal(info.insideRoot, false, `Tab step ${i + 1} focused an element inside #root`);
+      assert.equal(
+        info.insideDialog,
+        true,
+        `Tab step ${i + 1} escaped the dialog`,
+      );
+      assert.equal(
+        info.insideRoot,
+        false,
+        `Tab step ${i + 1} focused an element inside #root`,
+      );
     }
 
     // Pressing Escape dismisses the drawer, restores #root inert state, and returns focus to trigger button
@@ -294,13 +368,33 @@ async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
     await dialog.waitFor({ state: 'hidden' });
 
     const closedInert = await getRootInertState(page);
-    assert.equal(closedInert.hasInertAttr, false, '#root inert attribute must be removed after closing drawer');
-    assert.equal(closedInert.inertProp, false, '#root.inert must be false after closing drawer');
-    assert.equal(closedInert.ariaHidden, null, '#root aria-hidden must be removed after closing drawer');
+    assert.equal(
+      closedInert.hasInertAttr,
+      false,
+      '#root inert attribute must be removed after closing drawer',
+    );
+    assert.equal(
+      closedInert.inertProp,
+      false,
+      '#root.inert must be false after closing drawer',
+    );
+    assert.equal(
+      closedInert.ariaHidden,
+      null,
+      '#root aria-hidden must be removed after closing drawer',
+    );
 
     const restoredFocus = await getActiveElementInfo(page);
-    assert.equal(restoredFocus.insideRoot, true, 'Focus must return inside #root');
-    assert.equal(restoredFocus.text, 'Active Links (2)', 'Focus must return to the Active Links trigger button');
+    assert.equal(
+      restoredFocus.insideRoot,
+      true,
+      'Focus must return inside #root',
+    );
+    assert.equal(
+      restoredFocus.text,
+      'Active Links (2)',
+      'Focus must return to the Active Links trigger button',
+    );
 
     // Test drawer-to-ShareLinkModal handoff via Edit button
     await page.keyboard.press('Enter');
@@ -311,14 +405,22 @@ async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
     const shareModal = page.getByRole('dialog', { name: /Share/i });
     await shareModal.waitFor({ state: 'visible' });
     const handoffInert = await getRootInertState(page);
-    assert.equal(handoffInert.hasInertAttr, true, '#root should remain inert during drawer-to-modal handoff');
+    assert.equal(
+      handoffInert.hasInertAttr,
+      true,
+      '#root should remain inert during drawer-to-modal handoff',
+    );
     assert.equal(handoffInert.ariaHidden, 'true');
 
     // Closing ShareLinkModal via Escape must cleanly remove inert state from #root
     await page.keyboard.press('Escape');
     await shareModal.waitFor({ state: 'hidden' });
     const postHandoffInert = await getRootInertState(page);
-    assert.equal(postHandoffInert.hasInertAttr, false, '#root must not stay stuck inert after ShareLinkModal closes');
+    assert.equal(
+      postHandoffInert.hasInertAttr,
+      false,
+      '#root must not stay stuck inert after ShareLinkModal closes',
+    );
     assert.equal(postHandoffInert.ariaHidden, null);
 
     console.log('  [PASS] ActiveLinksDrawer (populated + Edit handoff)');
@@ -328,14 +430,23 @@ async function testPopulatedDrawerFocusAndHandoff(browser, baseUrl) {
 }
 
 async function testEmptyDrawerFocusTrap(browser, baseUrl) {
-  console.log('Testing ActiveLinksDrawer empty state (single focusable close button)...');
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  console.log(
+    'Testing ActiveLinksDrawer empty state (single focusable close button)...',
+  );
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+  });
   try {
     const page = await context.newPage();
     await mockShareLinksApi(page, []);
-    await page.goto(`${baseUrl}/active-links-drawer.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${baseUrl}/active-links-drawer.html`, {
+      waitUntil: 'domcontentloaded',
+    });
 
-    const triggerButton = page.getByRole('button', { name: 'Active Links (0)' });
+    const triggerButton = page.getByRole('button', {
+      name: 'Active Links (0)',
+    });
     await triggerButton.waitFor({ state: 'visible' });
 
     await triggerButton.focus();
@@ -346,7 +457,9 @@ async function testEmptyDrawerFocusTrap(browser, baseUrl) {
 
     await page.waitForFunction(() => {
       const dlg = document.querySelector('[role="dialog"]');
-      return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+      return Boolean(
+        dlg && document.activeElement && dlg.contains(document.activeElement),
+      );
     });
 
     const initialFocus = await getActiveElementInfo(page);
@@ -395,8 +508,14 @@ async function main() {
         name: 'airbridge-active-links-drawer-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/active-links-drawer.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+            if (
+              req.url &&
+              req.url.split('?')[0] === '/active-links-drawer.html'
+            ) {
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -405,7 +524,8 @@ async function main() {
           });
         },
         resolveId(id) {
-          if (id === '/@active-links-drawer-harness') return '\0active-links-drawer-harness';
+          if (id === '/@active-links-drawer-harness')
+            return '\0active-links-drawer-harness';
           return null;
         },
         load(id) {
@@ -436,7 +556,9 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll ActiveLinksDrawer keyboard and focus accessibility tests passed.');
+  console.log(
+    '\nAll ActiveLinksDrawer keyboard and focus accessibility tests passed.',
+  );
 }
 
 main().catch((err) => {

@@ -11,11 +11,17 @@ import {
 
 describe('previewPreflight utilities', () => {
   it('appends _retry nonce only when retryNonce > 0 and preserves query params and hashes', () => {
-    assert.equal(appendRetryNonce('/api/files-raw/doc.pdf?pin=1234', 0), '/api/files-raw/doc.pdf?pin=1234');
-    assert.equal(appendRetryNonce('/api/files-raw/doc.pdf', 1), '/api/files-raw/doc.pdf?_retry=1');
+    assert.equal(
+      appendRetryNonce('/api/files-raw/doc.pdf?pin=1234', 0),
+      '/api/files-raw/doc.pdf?pin=1234',
+    );
+    assert.equal(
+      appendRetryNonce('/api/files-raw/doc.pdf', 1),
+      '/api/files-raw/doc.pdf?_retry=1',
+    );
     assert.equal(
       appendRetryNonce('/api/files-raw/doc.pdf?pin=1234#page=2', 3),
-      '/api/files-raw/doc.pdf?pin=1234&_retry=3#page=2'
+      '/api/files-raw/doc.pdf?pin=1234&_retry=3#page=2',
     );
   });
 
@@ -24,7 +30,10 @@ describe('previewPreflight utilities', () => {
     assert.match(formatHttpPreviewError(403), /403/);
     assert.match(formatHttpPreviewError(404), /404/);
     assert.match(formatHttpPreviewError(500), /500/);
-    assert.equal(formatHttpPreviewError(403, 'Token expired'), 'Token expired (HTTP 403)');
+    assert.equal(
+      formatHttpPreviewError(403, 'Token expired'),
+      'Token expired (HTTP 403)',
+    );
     assert.match(formatHttpPreviewError(0), /Network error/i);
   });
 
@@ -33,7 +42,8 @@ describe('previewPreflight utilities', () => {
     let seenHeader = '';
     const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       seenMethod = init?.method || '';
-      seenHeader = (init?.headers as Record<string, string>)?.['X-Test-Auth'] || '';
+      seenHeader =
+        (init?.headers as Record<string, string>)?.['X-Test-Auth'] || '';
       return new Response(null, { status: 200 });
     }) as typeof fetch;
 
@@ -101,7 +111,7 @@ describe('previewPreflight utilities', () => {
           signal: abortController.signal,
           headers: {},
         }),
-      (err: unknown) => err instanceof Error && err.name === 'AbortError'
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
     );
 
     const networkFailFetch = (async () => {
@@ -121,10 +131,20 @@ describe('previewPreflight utilities', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const surfaceSrc = fs.readFileSync(
       path.resolve(testDir, '../src/components/MediaPreviewSurface.tsx'),
-      'utf8'
+      'utf8',
     );
-    assert.equal(surfaceSrc.includes('createObjectURL'), false, 'MediaPreviewSurface must not buffer media into Blob URLs');
-    assert.ok(surfaceSrc.includes("kind === 'pdf' && pdfPreflightPassed"), 'PDF iframe must only mount after preflight passes');
-    assert.ok(surfaceSrc.includes('controller.abort()'), 'PDF preflight must abort on unmount or file switch');
+    assert.equal(
+      surfaceSrc.includes('createObjectURL'),
+      false,
+      'MediaPreviewSurface must not buffer media into Blob URLs',
+    );
+    assert.ok(
+      surfaceSrc.includes("kind === 'pdf' && pdfPreflightPassed"),
+      'PDF iframe must only mount after preflight passes',
+    );
+    assert.ok(
+      surfaceSrc.includes('controller.abort()'),
+      'PDF preflight must abort on unmount or file switch',
+    );
   });
 });

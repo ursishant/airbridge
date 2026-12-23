@@ -18,7 +18,10 @@ interface RecordedNotification {
 
 describe('desktopNotifications', () => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalDocument = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'document',
+  );
 
   function restoreGlobals() {
     if (originalWindow) {
@@ -33,14 +36,16 @@ describe('desktopNotifications', () => {
     }
   }
 
-  function installBrowserMocks(opts: {
-    visibilityState?: DocumentVisibilityState;
-    permission?: NotificationPermission;
-    requestPermissionResult?: NotificationPermission;
-    throwOnConstruct?: boolean;
-    throwOnRequest?: boolean;
-    omitNotification?: boolean;
-  } = {}) {
+  function installBrowserMocks(
+    opts: {
+      visibilityState?: DocumentVisibilityState;
+      permission?: NotificationPermission;
+      requestPermissionResult?: NotificationPermission;
+      throwOnConstruct?: boolean;
+      throwOnRequest?: boolean;
+      omitNotification?: boolean;
+    } = {},
+  ) {
     const created: RecordedNotification[] = [];
     let focusCalls = 0;
     let requestCalls = 0;
@@ -57,7 +62,8 @@ describe('desktopNotifications', () => {
 
     if (!opts.omitNotification) {
       class MockNotification {
-        static permission: NotificationPermission = opts.permission ?? 'granted';
+        static permission: NotificationPermission =
+          opts.permission ?? 'granted';
         static requestPermission(): Promise<NotificationPermission> {
           requestCalls += 1;
           if (opts.throwOnRequest) {
@@ -117,7 +123,10 @@ describe('desktopNotifications', () => {
 
   describe('notifyIfHidden', () => {
     it('dispatches a notification with tag when hidden and permission is granted', () => {
-      const env = installBrowserMocks({ visibilityState: 'hidden', permission: 'granted' });
+      const env = installBrowserMocks({
+        visibilityState: 'hidden',
+        permission: 'granted',
+      });
 
       const result = notifyIfHidden({
         enabled: true,
@@ -130,11 +139,17 @@ describe('desktopNotifications', () => {
       assert.equal(env.created.length, 1);
       assert.equal(env.created[0].title, 'Incoming transfer from Pixel 9');
       assert.equal(env.created[0].options?.body, '2 files waiting for review');
-      assert.equal(env.created[0].options?.tag, 'airbridge-transfer-review-sess-1');
+      assert.equal(
+        env.created[0].options?.tag,
+        'airbridge-transfer-review-sess-1',
+      );
     });
 
     it('does not dispatch when the tab is visible', () => {
-      const env = installBrowserMocks({ visibilityState: 'visible', permission: 'granted' });
+      const env = installBrowserMocks({
+        visibilityState: 'visible',
+        permission: 'granted',
+      });
 
       const result = notifyIfHidden({
         enabled: true,
@@ -148,7 +163,10 @@ describe('desktopNotifications', () => {
     });
 
     it('does not dispatch when disabled by user preference', () => {
-      const env = installBrowserMocks({ visibilityState: 'hidden', permission: 'granted' });
+      const env = installBrowserMocks({
+        visibilityState: 'hidden',
+        permission: 'granted',
+      });
 
       const result = notifyIfHidden({
         enabled: false,
@@ -161,17 +179,29 @@ describe('desktopNotifications', () => {
     });
 
     it('does not dispatch when permission is denied or default', () => {
-      const deniedEnv = installBrowserMocks({ visibilityState: 'hidden', permission: 'denied' });
+      const deniedEnv = installBrowserMocks({
+        visibilityState: 'hidden',
+        permission: 'denied',
+      });
       assert.equal(notifyIfHidden({ enabled: true, title: 'Blocked' }), null);
       assert.equal(deniedEnv.created.length, 0);
 
-      const defaultEnv = installBrowserMocks({ visibilityState: 'hidden', permission: 'default' });
-      assert.equal(notifyIfHidden({ enabled: true, title: 'Not granted' }), null);
+      const defaultEnv = installBrowserMocks({
+        visibilityState: 'hidden',
+        permission: 'default',
+      });
+      assert.equal(
+        notifyIfHidden({ enabled: true, title: 'Not granted' }),
+        null,
+      );
       assert.equal(defaultEnv.created.length, 0);
     });
 
     it('focuses the window and closes the notification when clicked', () => {
-      const env = installBrowserMocks({ visibilityState: 'hidden', permission: 'granted' });
+      const env = installBrowserMocks({
+        visibilityState: 'hidden',
+        permission: 'granted',
+      });
 
       const notification = notifyIfHidden({
         enabled: true,
@@ -191,7 +221,10 @@ describe('desktopNotifications', () => {
     });
 
     it('returns null safely when Notification API is unsupported or throws', () => {
-      installBrowserMocks({ visibilityState: 'hidden', omitNotification: true });
+      installBrowserMocks({
+        visibilityState: 'hidden',
+        omitNotification: true,
+      });
       assert.equal(isDesktopNotificationSupported(), false);
       assert.equal(getDesktopNotificationPermission(), 'unsupported');
       assert.equal(notifyIfHidden({ enabled: true, title: 'No API' }), null);
@@ -228,7 +261,10 @@ describe('desktopNotifications', () => {
     });
 
     it('requests permission from default state and returns the browser decision', async () => {
-      const env = installBrowserMocks({ permission: 'default', requestPermissionResult: 'granted' });
+      const env = installBrowserMocks({
+        permission: 'default',
+        requestPermissionResult: 'granted',
+      });
       const result = await requestDesktopNotificationPermission();
       assert.equal(result, 'granted');
       assert.equal(env.getRequestCalls(), 1);
@@ -245,29 +281,42 @@ describe('desktopNotifications', () => {
   describe('shouldNotifyPeerEvent', () => {
     it('suppresses self uploads and self device IDs', () => {
       assert.equal(
-        shouldNotifyPeerEvent({ isSelfUpload: true, myDeviceId: 'dev-1', senderDeviceId: 'dev-2' }),
-        false
+        shouldNotifyPeerEvent({
+          isSelfUpload: true,
+          myDeviceId: 'dev-1',
+          senderDeviceId: 'dev-2',
+        }),
+        false,
       );
       assert.equal(
         shouldNotifyPeerEvent({ myDeviceId: 'dev-1', senderDeviceId: 'dev-1' }),
-        false
+        false,
       );
       assert.equal(
-        shouldNotifyPeerEvent({ myDeviceName: 'MacBook Pro', senderName: 'macbook pro' }),
-        false
+        shouldNotifyPeerEvent({
+          myDeviceName: 'MacBook Pro',
+          senderName: 'macbook pro',
+        }),
+        false,
       );
     });
 
     it('allows notifications for events from other peers', () => {
       assert.equal(
         shouldNotifyPeerEvent({ myDeviceId: 'dev-1', senderDeviceId: 'dev-2' }),
-        true
+        true,
       );
       assert.equal(
-        shouldNotifyPeerEvent({ myDeviceName: 'MacBook Pro', senderName: 'Pixel 9' }),
-        true
+        shouldNotifyPeerEvent({
+          myDeviceName: 'MacBook Pro',
+          senderName: 'Pixel 9',
+        }),
+        true,
       );
-      assert.equal(shouldNotifyPeerEvent({ myDeviceId: 'dev-1', senderDeviceId: null }), true);
+      assert.equal(
+        shouldNotifyPeerEvent({ myDeviceId: 'dev-1', senderDeviceId: null }),
+        true,
+      );
     });
   });
 });

@@ -10,17 +10,24 @@ import type {
 } from './types.ts';
 
 const loadedCatalogs = new Map<SupportedLocale, TranslationCatalog>();
-const pendingCatalogLoads = new Map<SupportedLocale, Promise<TranslationCatalog>>();
+const pendingCatalogLoads = new Map<
+  SupportedLocale,
+  Promise<TranslationCatalog>
+>();
 
 export function isLocaleCatalogLoaded(locale: SupportedLocale): boolean {
   return loadedCatalogs.has(locale);
 }
 
-export function getLoadedLocaleCatalog(locale: SupportedLocale): TranslationCatalog | undefined {
+export function getLoadedLocaleCatalog(
+  locale: SupportedLocale,
+): TranslationCatalog | undefined {
   return loadedCatalogs.get(locale);
 }
 
-export function loadLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
+export function loadLocaleCatalog(
+  locale: SupportedLocale,
+): Promise<TranslationCatalog> {
   const cached = loadedCatalogs.get(locale);
   if (cached) {
     return Promise.resolve(cached);
@@ -48,7 +55,10 @@ export function loadLocaleCatalog(locale: SupportedLocale): Promise<TranslationC
 
 export function getFallbackTranslationLocale(): SupportedLocale {
   if (loadedCatalogs.has('en')) return 'en';
-  const active = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+  const active = resolveLocale(
+    getSavedLanguagePreference(),
+    getBrowserLanguages(),
+  );
   if (loadedCatalogs.has(active)) return active;
   const firstLoaded = loadedCatalogs.keys().next().value;
   return firstLoaded ?? 'en';
@@ -70,7 +80,12 @@ export const LOCALE_METADATA: readonly LocaleMetadata[] = [
   { code: 'es', nativeName: 'Español', englishName: 'Spanish', dir: 'ltr' },
   { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr' },
   { code: 'de', nativeName: 'Deutsch', englishName: 'German', dir: 'ltr' },
-  { code: 'zh-Hans', nativeName: '简体中文', englishName: 'Chinese (Simplified)', dir: 'ltr' },
+  {
+    code: 'zh-Hans',
+    nativeName: '简体中文',
+    englishName: 'Chinese (Simplified)',
+    dir: 'ltr',
+  },
   { code: 'ja', nativeName: '日本語', englishName: 'Japanese', dir: 'ltr' },
   { code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', dir: 'ltr' },
   { code: 'ar', nativeName: 'العربية', englishName: 'Arabic', dir: 'rtl' },
@@ -79,14 +94,19 @@ export const LOCALE_METADATA: readonly LocaleMetadata[] = [
 const RTL_LOCALES: ReadonlySet<SupportedLocale> = new Set(['ar']);
 
 const SUPPORTED_LOCALE_LOOKUP: ReadonlyMap<string, SupportedLocale> = new Map(
-  SUPPORTED_LOCALES.map((code) => [code.toLowerCase(), code])
+  SUPPORTED_LOCALES.map((code) => [code.toLowerCase(), code]),
 );
 
 function isSupportedLocale(value: unknown): value is SupportedLocale {
-  return typeof value === 'string' && SUPPORTED_LOCALE_LOOKUP.has(value.toLowerCase());
+  return (
+    typeof value === 'string' &&
+    SUPPORTED_LOCALE_LOOKUP.has(value.toLowerCase())
+  );
 }
 
-export function normalizeLanguagePreference(value: unknown): LanguagePreference {
+export function normalizeLanguagePreference(
+  value: unknown,
+): LanguagePreference {
   if (value === 'auto') return 'auto';
   if (typeof value === 'string') {
     const matched = SUPPORTED_LOCALE_LOOKUP.get(value.trim().toLowerCase());
@@ -121,7 +141,9 @@ export function matchLocaleTag(tag: string): SupportedLocale | null {
   return SUPPORTED_LOCALE_LOOKUP.get(base) ?? null;
 }
 
-export function matchBrowserLocale(languages?: readonly string[] | null): SupportedLocale {
+export function matchBrowserLocale(
+  languages?: readonly string[] | null,
+): SupportedLocale {
   if (languages && languages.length > 0) {
     for (const lang of languages) {
       const matched = matchLocaleTag(lang);
@@ -143,7 +165,10 @@ export function getBrowserLanguages(): readonly string[] {
 }
 
 export function getSavedLanguagePreference(): LanguagePreference {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.localStorage === 'undefined'
+  ) {
     return 'auto';
   }
   try {
@@ -158,7 +183,7 @@ export function getSavedLanguagePreference(): LanguagePreference {
 
 export function resolveLocale(
   preference: LanguagePreference,
-  browserLanguages?: readonly string[] | null
+  browserLanguages?: readonly string[] | null,
 ): SupportedLocale {
   if (preference !== 'auto' && isSupportedLocale(preference)) {
     return preference;
@@ -171,10 +196,15 @@ export function getLocaleDirection(locale: SupportedLocale): TextDirection {
 }
 
 export function getLocaleMetadata(locale: SupportedLocale): LocaleMetadata {
-  return LOCALE_METADATA.find((item) => item.code === locale) ?? LOCALE_METADATA[0];
+  return (
+    LOCALE_METADATA.find((item) => item.code === locale) ?? LOCALE_METADATA[0]
+  );
 }
 
-export function interpolate(template: string, params?: TranslationParams): string {
+export function interpolate(
+  template: string,
+  params?: TranslationParams,
+): string {
   if (!params) return template;
   return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, token: string) => {
     const value = params[token];
@@ -185,7 +215,7 @@ export function interpolate(template: string, params?: TranslationParams): strin
 export function translate(
   locale: SupportedLocale,
   key: TranslationKey,
-  params?: TranslationParams
+  params?: TranslationParams,
 ): string {
   const catalog = loadedCatalogs.get(locale);
   const fallback = loadedCatalogs.get('en');
@@ -195,7 +225,7 @@ export function translate(
 
 export function formatDurationLocalized(
   locale: SupportedLocale,
-  totalSeconds: number
+  totalSeconds: number,
 ): string {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
   const formatUnit = (val: number, unit: 'second' | 'minute' | 'hour') => {
@@ -232,34 +262,52 @@ const PREFLIGHT_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
   PREFLIGHT_RENAME_NOT_STRING: 'preflight.error.PREFLIGHT_RENAME_NOT_STRING',
   PREFLIGHT_RENAME_EMPTY: 'preflight.error.PREFLIGHT_RENAME_EMPTY',
   PREFLIGHT_RENAME_INVALID: 'preflight.error.PREFLIGHT_RENAME_INVALID',
-  PREFLIGHT_RENAME_CONTROL_CHARS: 'preflight.error.PREFLIGHT_RENAME_CONTROL_CHARS',
+  PREFLIGHT_RENAME_CONTROL_CHARS:
+    'preflight.error.PREFLIGHT_RENAME_CONTROL_CHARS',
   PREFLIGHT_RENAME_BACKSLASH: 'preflight.error.PREFLIGHT_RENAME_BACKSLASH',
-  PREFLIGHT_RENAME_INVALID_PATH: 'preflight.error.PREFLIGHT_RENAME_INVALID_PATH',
+  PREFLIGHT_RENAME_INVALID_PATH:
+    'preflight.error.PREFLIGHT_RENAME_INVALID_PATH',
   PREFLIGHT_RENAME_HIDDEN_NAME: 'preflight.error.PREFLIGHT_RENAME_HIDDEN_NAME',
-  PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE: 'preflight.error.PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE',
-  PREFLIGHT_RENAME_HIDDEN_SEGMENT: 'preflight.error.PREFLIGHT_RENAME_HIDDEN_SEGMENT',
-  PREFLIGHT_RENAME_INVALID_SEGMENT: 'preflight.error.PREFLIGHT_RENAME_INVALID_SEGMENT',
-  PREFLIGHT_RENAME_RESERVED_NAME: 'preflight.error.PREFLIGHT_RENAME_RESERVED_NAME',
-  PREFLIGHT_DESTINATION_REQUIRED: 'preflight.error.PREFLIGHT_DESTINATION_REQUIRED',
-  PREFLIGHT_DESTINATION_INVALID: 'preflight.error.PREFLIGHT_DESTINATION_INVALID',
+  PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE:
+    'preflight.error.PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE',
+  PREFLIGHT_RENAME_HIDDEN_SEGMENT:
+    'preflight.error.PREFLIGHT_RENAME_HIDDEN_SEGMENT',
+  PREFLIGHT_RENAME_INVALID_SEGMENT:
+    'preflight.error.PREFLIGHT_RENAME_INVALID_SEGMENT',
+  PREFLIGHT_RENAME_RESERVED_NAME:
+    'preflight.error.PREFLIGHT_RENAME_RESERVED_NAME',
+  PREFLIGHT_DESTINATION_REQUIRED:
+    'preflight.error.PREFLIGHT_DESTINATION_REQUIRED',
+  PREFLIGHT_DESTINATION_INVALID:
+    'preflight.error.PREFLIGHT_DESTINATION_INVALID',
   PREFLIGHT_DESTINATION_HIDDEN: 'preflight.error.PREFLIGHT_DESTINATION_HIDDEN',
-  PREFLIGHT_DESTINATION_UNWRITABLE: 'preflight.error.PREFLIGHT_DESTINATION_UNWRITABLE',
+  PREFLIGHT_DESTINATION_UNWRITABLE:
+    'preflight.error.PREFLIGHT_DESTINATION_UNWRITABLE',
   PREFLIGHT_MANIFEST_EMPTY: 'preflight.error.PREFLIGHT_MANIFEST_EMPTY',
-  PREFLIGHT_MANIFEST_TOO_MANY_FILES: 'preflight.error.PREFLIGHT_MANIFEST_TOO_MANY_FILES',
-  PREFLIGHT_SAVE_DIR_UNAVAILABLE: 'preflight.error.PREFLIGHT_SAVE_DIR_UNAVAILABLE',
-  PREFLIGHT_INVALID_MANIFEST_ENTRY: 'preflight.error.PREFLIGHT_INVALID_MANIFEST_ENTRY',
-  PREFLIGHT_INVALID_OR_HIDDEN_PATH: 'preflight.error.PREFLIGHT_INVALID_OR_HIDDEN_PATH',
+  PREFLIGHT_MANIFEST_TOO_MANY_FILES:
+    'preflight.error.PREFLIGHT_MANIFEST_TOO_MANY_FILES',
+  PREFLIGHT_SAVE_DIR_UNAVAILABLE:
+    'preflight.error.PREFLIGHT_SAVE_DIR_UNAVAILABLE',
+  PREFLIGHT_INVALID_MANIFEST_ENTRY:
+    'preflight.error.PREFLIGHT_INVALID_MANIFEST_ENTRY',
+  PREFLIGHT_INVALID_OR_HIDDEN_PATH:
+    'preflight.error.PREFLIGHT_INVALID_OR_HIDDEN_PATH',
   PREFLIGHT_PATH_TRAVERSAL: 'preflight.error.PREFLIGHT_PATH_TRAVERSAL',
-  PREFLIGHT_SYMLINK_NOT_ALLOWED: 'preflight.error.PREFLIGHT_SYMLINK_NOT_ALLOWED',
-  PREFLIGHT_DESTINATION_INSPECT_FAILED: 'preflight.error.PREFLIGHT_DESTINATION_INSPECT_FAILED',
+  PREFLIGHT_SYMLINK_NOT_ALLOWED:
+    'preflight.error.PREFLIGHT_SYMLINK_NOT_ALLOWED',
+  PREFLIGHT_DESTINATION_INSPECT_FAILED:
+    'preflight.error.PREFLIGHT_DESTINATION_INSPECT_FAILED',
   PREFLIGHT_SESSION_NOT_FOUND: 'preflight.error.PREFLIGHT_SESSION_NOT_FOUND',
   PREFLIGHT_SESSION_EXPIRED: 'preflight.error.PREFLIGHT_SESSION_EXPIRED',
-  PREFLIGHT_SESSION_ALREADY_RESOLVED: 'preflight.error.PREFLIGHT_SESSION_ALREADY_RESOLVED',
-  PREFLIGHT_INVALID_CONFLICT_ACTION: 'preflight.error.PREFLIGHT_INVALID_CONFLICT_ACTION',
+  PREFLIGHT_SESSION_ALREADY_RESOLVED:
+    'preflight.error.PREFLIGHT_SESSION_ALREADY_RESOLVED',
+  PREFLIGHT_INVALID_CONFLICT_ACTION:
+    'preflight.error.PREFLIGHT_INVALID_CONFLICT_ACTION',
   PREFLIGHT_SESSION_FORBIDDEN: 'preflight.error.PREFLIGHT_SESSION_FORBIDDEN',
   PREFLIGHT_TRANSFER_DECLINED: 'preflight.error.PREFLIGHT_TRANSFER_DECLINED',
   PREFLIGHT_TRANSFER_TIMED_OUT: 'preflight.error.PREFLIGHT_TRANSFER_TIMED_OUT',
-  PREFLIGHT_TOKEN_INVALID_OR_EXPIRED: 'preflight.error.PREFLIGHT_TOKEN_INVALID_OR_EXPIRED',
+  PREFLIGHT_TOKEN_INVALID_OR_EXPIRED:
+    'preflight.error.PREFLIGHT_TOKEN_INVALID_OR_EXPIRED',
   PREFLIGHT_APPROVAL_REQUIRED: 'preflight.error.PREFLIGHT_APPROVAL_REQUIRED',
   PREFLIGHT_TOKEN_EXPIRED: 'preflight.error.PREFLIGHT_TOKEN_EXPIRED',
   PREFLIGHT_TOKEN_FORBIDDEN: 'preflight.error.PREFLIGHT_TOKEN_FORBIDDEN',
@@ -269,7 +317,7 @@ const PREFLIGHT_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
 export function translatePreflightError(
   locale: SupportedLocale,
   errorCode?: string | null,
-  fallbackMessage?: string | null
+  fallbackMessage?: string | null,
 ): string {
   if (errorCode && errorCode in PREFLIGHT_ERROR_KEY_MAP) {
     return translate(locale, PREFLIGHT_ERROR_KEY_MAP[errorCode]);
@@ -280,7 +328,9 @@ export function translatePreflightError(
   return translate(locale, 'preflight.error.UNKNOWN');
 }
 
-export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<
+  Record<string, TranslationKey>
+> = {
   origin_rejected: 'officeSecurity.auditEvent.origin_rejected',
   sec_fetch_blocked: 'officeSecurity.auditEvent.sec_fetch_blocked',
   ws_rate_limited: 'officeSecurity.auditEvent.ws_rate_limited',
@@ -294,15 +344,19 @@ export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<Record<string, TranslationKe
   office_security_updated: 'officeSecurity.auditEvent.office_security_updated',
   device_kicked: 'officeSecurity.auditEvent.device_kicked',
   share_link_rate_limited: 'officeSecurity.auditEvent.share_link_rate_limited',
-  share_link_quota_exceeded: 'officeSecurity.auditEvent.share_link_quota_exceeded',
-  share_link_capacity_reached: 'officeSecurity.auditEvent.share_link_capacity_reached',
+  share_link_quota_exceeded:
+    'officeSecurity.auditEvent.share_link_quota_exceeded',
+  share_link_capacity_reached:
+    'officeSecurity.auditEvent.share_link_capacity_reached',
   share_link_created: 'officeSecurity.auditEvent.share_link_created',
   share_link_updated: 'officeSecurity.auditEvent.share_link_updated',
   share_link_revoked: 'officeSecurity.auditEvent.share_link_revoked',
   symlink_blocked: 'officeSecurity.auditEvent.symlink_blocked',
   host_stage_denied: 'officeSecurity.auditEvent.host_stage_denied',
-  network_settings_updated: 'officeSecurity.auditEvent.network_settings_updated',
-  ws_device_reg_rate_limited: 'officeSecurity.auditEvent.ws_device_reg_rate_limited',
+  network_settings_updated:
+    'officeSecurity.auditEvent.network_settings_updated',
+  ws_device_reg_rate_limited:
+    'officeSecurity.auditEvent.ws_device_reg_rate_limited',
 };
 
 function formatUnknownAuditEventType(rawType: string): string {
@@ -318,13 +372,18 @@ function formatUnknownAuditEventType(rawType: string): string {
 
 export function translateSecurityAuditEventType(
   locale: SupportedLocale,
-  eventType?: string | null
+  eventType?: string | null,
 ): string {
   const normalized = typeof eventType === 'string' ? eventType.trim() : '';
   if (!normalized) {
     return 'Unknown Event';
   }
-  if (Object.prototype.hasOwnProperty.call(SECURITY_AUDIT_EVENT_KEY_MAP, normalized)) {
+  if (
+    Object.prototype.hasOwnProperty.call(
+      SECURITY_AUDIT_EVENT_KEY_MAP,
+      normalized,
+    )
+  ) {
     return translate(locale, SECURITY_AUDIT_EVENT_KEY_MAP[normalized]);
   }
   return formatUnknownAuditEventType(normalized);

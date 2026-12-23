@@ -33,7 +33,11 @@ export const SoundEffects = {
 
   startRinging(onTick?: () => void) {
     if (onTick) onTick();
-    if (!alertsMuted && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+    if (
+      !alertsMuted &&
+      typeof navigator !== 'undefined' &&
+      'vibrate' in navigator
+    ) {
       isVibrating = true;
       navigator.vibrate?.([400, 200, 400, 200, 800]);
     }

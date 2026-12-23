@@ -28,14 +28,18 @@ export interface DmChannelItem {
   lastActivityAt: number;
 }
 
-export function isPrivateChatMessage(msg: Pick<ChatMessage, 'targetId'> | null | undefined): boolean {
-  return Boolean(msg && typeof msg.targetId === 'string' && msg.targetId.trim().length > 0);
+export function isPrivateChatMessage(
+  msg: Pick<ChatMessage, 'targetId'> | null | undefined,
+): boolean {
+  return Boolean(
+    msg && typeof msg.targetId === 'string' && msg.targetId.trim().length > 0,
+  );
 }
 
 export function isOwnChatMessage(
   msg: Pick<ChatMessage, 'fromId' | 'from'>,
   myDeviceId: string,
-  deviceName: string
+  deviceName: string,
 ): boolean {
   const fromId = typeof msg.fromId === 'string' ? msg.fromId.trim() : '';
   if (fromId) {
@@ -46,7 +50,7 @@ export function isOwnChatMessage(
 
 export function getMessageChannelId(
   msg: Pick<ChatMessage, 'fromId' | 'targetId'>,
-  myDeviceId: string
+  myDeviceId: string,
 ): string {
   const targetId = typeof msg.targetId === 'string' ? msg.targetId.trim() : '';
   if (!targetId) {
@@ -61,7 +65,7 @@ export function getMessageChannelId(
 export function filterMessagesForChannel(
   messages: ChatMessage[],
   channelId: string,
-  myDeviceId: string
+  myDeviceId: string,
 ): ChatMessage[] {
   if (!Array.isArray(messages)) return [];
   if (!channelId || channelId === ROOM_BROADCAST_CHANNEL) {
@@ -75,9 +79,13 @@ export function filterMessagesForChannel(
 
 export function filterOutboxMessagesForChannel(
   outboxMessages: PendingOutboxMessage[],
-  channelId: string
+  channelId: string,
 ): PendingOutboxMessage[] {
-  if (!Array.isArray(outboxMessages) || !channelId || channelId === ROOM_BROADCAST_CHANNEL) {
+  if (
+    !Array.isArray(outboxMessages) ||
+    !channelId ||
+    channelId === ROOM_BROADCAST_CHANNEL
+  ) {
     return [];
   }
   return outboxMessages
@@ -97,19 +105,32 @@ export function getOfflineDmActivityIds(params: {
   for (const msg of chatMessages) {
     if (!isPrivateChatMessage(msg)) continue;
     const channelId = getMessageChannelId(msg, myDeviceId);
-    if (channelId && channelId !== ROOM_BROADCAST_CHANNEL && channelId !== myDeviceId) {
+    if (
+      channelId &&
+      channelId !== ROOM_BROADCAST_CHANNEL &&
+      channelId !== myDeviceId
+    ) {
       ids.add(channelId);
     }
   }
 
   for (const [channelId, count] of Object.entries(unreadByChannel)) {
-    if (channelId && channelId !== ROOM_BROADCAST_CHANNEL && channelId !== myDeviceId && count > 0) {
+    if (
+      channelId &&
+      channelId !== ROOM_BROADCAST_CHANNEL &&
+      channelId !== myDeviceId &&
+      count > 0
+    ) {
       ids.add(channelId);
     }
   }
 
   for (const item of outboxMessages) {
-    if (item.targetId && item.targetId !== ROOM_BROADCAST_CHANNEL && item.targetId !== myDeviceId) {
+    if (
+      item.targetId &&
+      item.targetId !== ROOM_BROADCAST_CHANNEL &&
+      item.targetId !== myDeviceId
+    ) {
       ids.add(item.targetId);
     }
   }
@@ -128,7 +149,9 @@ export interface BuildDmChannelListParams {
   dismissedChannelIds?: ReadonlySet<string>;
 }
 
-export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelItem[] {
+export function buildDmChannelList(
+  params: BuildDmChannelListParams,
+): DmChannelItem[] {
   const {
     otherDevices,
     chatMessages,
@@ -154,11 +177,19 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     }
   }
 
-  const historyMeta = new Map<string, { name: string; lastActivityAt: number }>();
+  const historyMeta = new Map<
+    string,
+    { name: string; lastActivityAt: number }
+  >();
   for (const msg of chatMessages) {
     if (!isPrivateChatMessage(msg)) continue;
     const channelId = getMessageChannelId(msg, myDeviceId);
-    if (!channelId || channelId === ROOM_BROADCAST_CHANNEL || channelId === myDeviceId) continue;
+    if (
+      !channelId ||
+      channelId === ROOM_BROADCAST_CHANNEL ||
+      channelId === myDeviceId
+    )
+      continue;
 
     const candidateName =
       msg.fromId === channelId
@@ -167,19 +198,33 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
           ? msg.targetName || ''
           : '';
     const existing = historyMeta.get(channelId);
-    const ts = typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp) ? msg.timestamp : 0;
+    const ts =
+      typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp)
+        ? msg.timestamp
+        : 0;
     historyMeta.set(channelId, {
       name: candidateName || existing?.name || '',
       lastActivityAt: Math.max(existing?.lastActivityAt || 0, ts),
     });
   }
 
-  const outboxMeta = new Map<string, { count: number; name: string; lastActivityAt: number }>();
+  const outboxMeta = new Map<
+    string,
+    { count: number; name: string; lastActivityAt: number }
+  >();
   for (const item of outboxMessages) {
     const channelId = item.targetId;
-    if (!channelId || channelId === ROOM_BROADCAST_CHANNEL || channelId === myDeviceId) continue;
+    if (
+      !channelId ||
+      channelId === ROOM_BROADCAST_CHANNEL ||
+      channelId === myDeviceId
+    )
+      continue;
     const existing = outboxMeta.get(channelId);
-    const ts = typeof item.timestamp === 'number' && Number.isFinite(item.timestamp) ? item.timestamp : 0;
+    const ts =
+      typeof item.timestamp === 'number' && Number.isFinite(item.timestamp)
+        ? item.timestamp
+        : 0;
     outboxMeta.set(channelId, {
       count: (existing?.count || 0) + 1,
       name: item.targetName || existing?.name || '',
@@ -220,13 +265,15 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
       continue;
     }
 
-    const dirName = dirEntry?.roomAlias?.trim() || dirEntry?.lastKnownName?.trim() || '';
-    const resolvedName = onlineDev?.name || dirName || hist?.name || outbox?.name || id;
+    const dirName =
+      dirEntry?.roomAlias?.trim() || dirEntry?.lastKnownName?.trim() || '';
+    const resolvedName =
+      onlineDev?.name || dirName || hist?.name || outbox?.name || id;
     const resolvedOs = onlineDev?.os || dirEntry?.os;
     const lastActivityAt = Math.max(
       hist?.lastActivityAt || 0,
       outbox?.lastActivityAt || 0,
-      dirEntry?.lastSeenAt || 0
+      dirEntry?.lastSeenAt || 0,
     );
 
     const item: DmChannelItem = {
@@ -253,7 +300,8 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     if (b.id === activeChannelId && a.id !== activeChannelId) return 1;
     if (a.queuedCount !== b.queuedCount) return b.queuedCount - a.queuedCount;
     if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
-    if (a.lastActivityAt !== b.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+    if (a.lastActivityAt !== b.lastActivityAt)
+      return b.lastActivityAt - a.lastActivityAt;
     return a.name.localeCompare(b.name);
   });
 

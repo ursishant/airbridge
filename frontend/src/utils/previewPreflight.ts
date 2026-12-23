@@ -21,29 +21,43 @@ export function appendRetryNonce(url: string, retryNonce: number): string {
   return `${base}${separator}_retry=${retryNonce}${hash}`;
 }
 
-export function formatHttpPreviewError(status: number, serverMessage?: string): string {
+export function formatHttpPreviewError(
+  status: number,
+  serverMessage?: string,
+): string {
   const trimmed = typeof serverMessage === 'string' ? serverMessage.trim() : '';
   if (trimmed) {
     return status > 0 ? `${trimmed} (HTTP ${status})` : trimmed;
   }
-  if (status === 401) return 'Authentication required to view this file (HTTP 401)';
+  if (status === 401)
+    return 'Authentication required to view this file (HTTP 401)';
   if (status === 403) return 'Access denied to this file (HTTP 403)';
   if (status === 404) return 'File is no longer available (HTTP 404)';
-  if (status >= 500) return `Host server error while loading preview (HTTP ${status})`;
+  if (status >= 500)
+    return `Host server error while loading preview (HTTP ${status})`;
   if (status > 0) return `Unable to load preview (HTTP ${status})`;
   return 'Network error while loading preview';
 }
 
-function isEmptyFileRangeResponse(status: number, contentRange: string | null): boolean {
+function isEmptyFileRangeResponse(
+  status: number,
+  contentRange: string | null,
+): boolean {
   return status === 416 && /^bytes\s+\*\/0$/i.test((contentRange || '').trim());
 }
 
-async function readOptionalJsonError(res: Response): Promise<string | undefined> {
+async function readOptionalJsonError(
+  res: Response,
+): Promise<string | undefined> {
   try {
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return undefined;
     const data = await res.json().catch(() => null);
-    if (data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string') {
+    if (
+      data &&
+      typeof data === 'object' &&
+      typeof (data as { error?: unknown }).error === 'string'
+    ) {
       const msg = (data as { error: string }).error.trim();
       if (msg) return msg;
     }
@@ -55,7 +69,7 @@ async function readOptionalJsonError(res: Response): Promise<string | undefined>
 
 export async function preflightPreviewUrl(
   url: string,
-  options: PreviewPreflightOptions = {}
+  options: PreviewPreflightOptions = {},
 ): Promise<PreviewPreflightResult> {
   const fetchFn = options.fetchImpl ?? fetch;
   const headers = options.headers ?? getAuthHeaders();
@@ -82,7 +96,13 @@ export async function preflightPreviewUrl(
         signal: options.signal,
       });
 
-      if (rangeRes.ok || isEmptyFileRangeResponse(rangeRes.status, rangeRes.headers.get('content-range'))) {
+      if (
+        rangeRes.ok ||
+        isEmptyFileRangeResponse(
+          rangeRes.status,
+          rangeRes.headers.get('content-range'),
+        )
+      ) {
         return { ok: true, status: rangeRes.status };
       }
 
@@ -104,7 +124,8 @@ export async function preflightPreviewUrl(
     if (err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
-    const detail = err instanceof Error && err.message ? err.message : undefined;
+    const detail =
+      err instanceof Error && err.message ? err.message : undefined;
     return {
       ok: false,
       status: 0,

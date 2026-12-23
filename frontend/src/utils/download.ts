@@ -1,5 +1,10 @@
 import { isLoopbackServer, serverUrl } from './serverUrl';
-import { appendAuthQueryParams, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
+import {
+  appendAuthQueryParams,
+  getAuthHeaders,
+  getDownloadToken,
+  ensureDownloadToken,
+} from './device';
 import { withTransferGuard } from './transferGuard';
 import {
   computeBufferSha256,
@@ -25,7 +30,8 @@ export interface DownloadStats {
   saveHint?: string;
 }
 
-export type DownloadOutcomeStatus = 'saved' | 'started_native' | 'cancelled' | 'failed';
+export type DownloadOutcomeStatus =
+  'saved' | 'started_native' | 'cancelled' | 'failed';
 
 export interface DownloadResult {
   ok: boolean;
@@ -54,7 +60,9 @@ export interface DownloadSessionCheckpoint {
   rangeBlobs?: Array<Blob | undefined>;
 }
 
-export function createDownloadCheckpoint(fileSize = 0): DownloadSessionCheckpoint {
+export function createDownloadCheckpoint(
+  fileSize = 0,
+): DownloadSessionCheckpoint {
   return {
     fileSize,
     chunkSize: fileSize > 0 ? getOptimalDownloadChunkSize(fileSize) : 0,
@@ -67,7 +75,9 @@ export function createDownloadCheckpoint(fileSize = 0): DownloadSessionCheckpoin
   };
 }
 
-export function clearDownloadCheckpoint(checkpoint?: DownloadSessionCheckpoint): void {
+export function clearDownloadCheckpoint(
+  checkpoint?: DownloadSessionCheckpoint,
+): void {
   if (!checkpoint) return;
   checkpoint.completedRanges.clear();
   checkpoint.loadedBytes = 0;
@@ -113,7 +123,7 @@ export class DownloadChecksumError extends Error {
     message = 'Download integrity check failed: file checksum mismatch',
     expectedSha256?: string,
     actualSha256?: string,
-    staleCheckpoint = false
+    staleCheckpoint = false,
   ) {
     super(message);
     this.name = 'DownloadChecksumError';
@@ -125,7 +135,9 @@ export class DownloadChecksumError extends Error {
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
-function normalizeSha256Header(value: string | null | undefined): string | null {
+function normalizeSha256Header(
+  value: string | null | undefined,
+): string | null {
   if (!value) return null;
   const normalized = value.trim().toLowerCase();
   return SHA256_HEX_RE.test(normalized) ? normalized : null;
@@ -143,13 +155,16 @@ export function createAbortError(message = 'Transfer cancelled'): Error {
 export function isAbortError(err: unknown): boolean {
   return Boolean(
     err &&
-      typeof err === 'object' &&
-      'name' in err &&
-      (err as { name?: string }).name === 'AbortError'
+    typeof err === 'object' &&
+    'name' in err &&
+    (err as { name?: string }).name === 'AbortError',
   );
 }
 
-export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepWithSignal(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(createAbortError());
   }
@@ -235,17 +250,20 @@ function getMimeTypeForFilename(filename: string): string {
   return MIME_BY_EXT[ext] || 'application/octet-stream';
 }
 
-function getOptimalDownloadChunkSize(fileSize: number, mobileMode = isMobile): number {
+function getOptimalDownloadChunkSize(
+  fileSize: number,
+  mobileMode = isMobile,
+): number {
   if (mobileMode) {
     if (fileSize >= 512 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices (64 reqs for 1GB)
-    if (fileSize >= 128 * 1024 * 1024) return 8 * 1024 * 1024;  // 8MB slices cut HTTP overhead
-    if (fileSize >= 32 * 1024 * 1024) return 4 * 1024 * 1024;   // 4MB slices avoid mobile RAM/GC thrash
+    if (fileSize >= 128 * 1024 * 1024) return 8 * 1024 * 1024; // 8MB slices cut HTTP overhead
+    if (fileSize >= 32 * 1024 * 1024) return 4 * 1024 * 1024; // 4MB slices avoid mobile RAM/GC thrash
     return 2 * 1024 * 1024; // 2MB slices
   }
   if (fileSize >= 2 * 1024 * 1024 * 1024) return 64 * 1024 * 1024; // 64MB slices for multi-GB transfers
-  if (fileSize >= 512 * 1024 * 1024) return 32 * 1024 * 1024;      // 32MB slices
-  if (fileSize >= 128 * 1024 * 1024) return 16 * 1024 * 1024;      // 16MB slices
-  if (fileSize >= 32 * 1024 * 1024) return 8 * 1024 * 1024;        // 8MB slices
+  if (fileSize >= 512 * 1024 * 1024) return 32 * 1024 * 1024; // 32MB slices
+  if (fileSize >= 128 * 1024 * 1024) return 16 * 1024 * 1024; // 16MB slices
+  if (fileSize >= 32 * 1024 * 1024) return 8 * 1024 * 1024; // 8MB slices
   return 4 * 1024 * 1024; // 4MB slices
 }
 
@@ -253,43 +271,56 @@ const MAX_PARALLEL_RANGES = 6; // Exact HTTP/1.1 per-origin socket cap for Deskt
 const SHARED_TRANSFER_SOCKETS = isMobile ? 4 : 6; // Full HTTP parallel socket utilization on mobile (4) and desktop (6)
 const MAX_QUEUED_DISK_WRITES = 3; // Bound queued SSD write slices across a transfer
 const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radios and RAM
-const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;     // 2MB threshold for mobile range fallback/turbo
-const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;       // 128MB cap prevents mobile WebKit/Chrome OOM
-const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;    // 4MB threshold for desktop LAN acceleration
-const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;       // 64MB threshold for direct disk write when available
+const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024; // 2MB threshold for mobile range fallback/turbo
+const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024; // 128MB cap prevents mobile WebKit/Chrome OOM
+const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024; // 4MB threshold for desktop LAN acceleration
+const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024; // 64MB threshold for direct disk write when available
 const DIRECT_FOLDER_PARALLEL_MIN_SIZE = 32 * 1024 * 1024; // Use single GET when folder workers already saturate sockets
-const DESKTOP_MAX_BLOB_SIZE = 1280 * 1024 * 1024;     // 1.25 GiB Blob cap so 1GB HTTP transfers run 6x parallel
+const DESKTOP_MAX_BLOB_SIZE = 1280 * 1024 * 1024; // 1.25 GiB Blob cap so 1GB HTTP transfers run 6x parallel
 const SW_STREAM_REGISTER_TIMEOUT_MS = 500;
 const SW_STREAM_START_TIMEOUT_MS = 6000;
 
 export function canDownloadUseParallelRanges(
   path: string,
   fileSize?: number,
-  mobileTurboParallel?: boolean
+  mobileTurboParallel?: boolean,
 ): boolean {
   if (isLoopbackServer()) return false;
   const url = serverUrl(path);
   const isSingleFileUrl = url.includes('/api/files/');
   if (!isSingleFileUrl) return false;
-  if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0) return false;
+  if (
+    typeof fileSize !== 'number' ||
+    !Number.isFinite(fileSize) ||
+    fileSize <= 0
+  )
+    return false;
 
   const mobile = isMobileDevice();
   if (mobile) {
     if (isIosDevice() || !mobileTurboParallel) return false;
-    return fileSize >= MOBILE_PARALLEL_MIN_SIZE && fileSize <= MOBILE_MAX_BLOB_SIZE;
+    return (
+      fileSize >= MOBILE_PARALLEL_MIN_SIZE && fileSize <= MOBILE_MAX_BLOB_SIZE
+    );
   }
 
-  const hasSaveFilePicker = typeof window !== 'undefined' && 'showSaveFilePicker' in window;
+  const hasSaveFilePicker =
+    typeof window !== 'undefined' && 'showSaveFilePicker' in window;
   if (hasSaveFilePicker && fileSize >= DESKTOP_DISK_MIN_SIZE) {
     return true;
   }
-  return fileSize >= DESKTOP_PARALLEL_MIN_SIZE && fileSize <= DESKTOP_MAX_BLOB_SIZE;
+  return (
+    fileSize >= DESKTOP_PARALLEL_MIN_SIZE && fileSize <= DESKTOP_MAX_BLOB_SIZE
+  );
 }
 
 function toCompressedRangeUrl(url: string): string {
-  const isArchive = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
+  const isArchive =
+    url.includes('/api/download-folder/') || url.includes('/api/download-zip');
   if (isArchive) {
-    return url.includes('compress=') ? url : `${url}${url.includes('?') ? '&' : '?'}compress=0`;
+    return url.includes('compress=')
+      ? url
+      : `${url}${url.includes('?') ? '&' : '?'}compress=0`;
   }
   const ranged = url.replace('/api/files/', '/api/files-ranged/');
   return ranged.includes('compress=')
@@ -299,7 +330,7 @@ function toCompressedRangeUrl(url: string): string {
 
 async function resolveRangedArchiveSize(
   url: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ): Promise<{ size: number; acceptsRanges: boolean } | null> {
   if (signal?.aborted) throw createAbortError();
   try {
@@ -313,25 +344,40 @@ async function resolveRangedArchiveSize(
       if (isTerminalDownloadHttpStatus(res.status)) {
         throw new DownloadHttpError(
           res.status,
-          formatHttpErrorMessage(res.status, `Download failed (HTTP ${res.status})`)
+          formatHttpErrorMessage(
+            res.status,
+            `Download failed (HTTP ${res.status})`,
+          ),
         );
       }
       return null;
     }
     const len = Number(res.headers.get('content-length'));
-    const acceptRanges = (res.headers.get('accept-ranges') || '').toLowerCase() === 'bytes';
+    const acceptRanges =
+      (res.headers.get('accept-ranges') || '').toLowerCase() === 'bytes';
     if (!Number.isFinite(len) || len <= 0 || !acceptRanges) return null;
     return { size: len, acceptsRanges: true };
   } catch (err) {
-    if (err instanceof DownloadHttpError || isAbortError(err) || signal?.aborted) {
+    if (
+      err instanceof DownloadHttpError ||
+      isAbortError(err) ||
+      signal?.aborted
+    ) {
       throw err;
     }
     return null;
   }
 }
 
-function concatUint8Arrays(chunks: Uint8Array[], totalLength: number): ArrayBuffer {
-  if (chunks.length === 1 && chunks[0].byteOffset === 0 && chunks[0].byteLength === chunks[0].buffer.byteLength) {
+function concatUint8Arrays(
+  chunks: Uint8Array[],
+  totalLength: number,
+): ArrayBuffer {
+  if (
+    chunks.length === 1 &&
+    chunks[0].byteOffset === 0 &&
+    chunks[0].byteLength === chunks[0].buffer.byteLength
+  ) {
     return chunks[0].buffer as ArrayBuffer;
   }
   const merged = new Uint8Array(totalLength);
@@ -353,7 +399,7 @@ async function fetchRangePartsStreamed(
   authHeaders: Record<string, string>,
   onBytesLoaded?: (bytesInRange: number) => void,
   signal?: AbortSignal,
-  resumeToken?: string | null
+  resumeToken?: string | null,
 ): Promise<{
   parts: Uint8Array[];
   totalLength: number;
@@ -394,21 +440,39 @@ async function fetchRangePartsStreamed(
         }
         throw new DownloadHttpError(
           response.status,
-          serverDetail || formatHttpErrorMessage(response.status, `Range request failed with status ${response.status}`)
+          serverDetail ||
+            formatHttpErrorMessage(
+              response.status,
+              `Range request failed with status ${response.status}`,
+            ),
         );
       }
 
       const contentRange = response.headers.get('Content-Range');
-      const expectedRange = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange || '');
-      if (!expectedRange || Number(expectedRange[1]) !== start || Number(expectedRange[2]) !== end) {
+      const expectedRange = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
+        contentRange || '',
+      );
+      if (
+        !expectedRange ||
+        Number(expectedRange[1]) !== start ||
+        Number(expectedRange[2]) !== end
+      ) {
         throw new Error('Server returned an unexpected byte range');
       }
-      const contentSha256 = normalizeSha256Header(response.headers.get('X-Content-SHA256'));
-      const returnedResumeToken = response.headers.get('X-AirBridge-Resume-Token')?.trim() || null;
+      const contentSha256 = normalizeSha256Header(
+        response.headers.get('X-Content-SHA256'),
+      );
+      const returnedResumeToken =
+        response.headers.get('X-AirBridge-Resume-Token')?.trim() || null;
 
       // Use native C++ response.arrayBuffer() on mobile or <=32MB slices to avoid JS reader microtask overhead
       const expectedLen = end - start + 1;
-      if (!isMobile && expectedLen > 32 * 1024 * 1024 && response.body && typeof response.body.getReader === 'function') {
+      if (
+        !isMobile &&
+        expectedLen > 32 * 1024 * 1024 &&
+        response.body &&
+        typeof response.body.getReader === 'function'
+      ) {
         const reader = response.body.getReader();
         // Copy each received chunk directly into its destination, releasing
         // network buffers sooner and avoiding a later range-sized allocation.
@@ -424,7 +488,8 @@ async function fetchRangePartsStreamed(
             const { done, value } = await reader.read();
             if (done) break;
             if (value && value.byteLength > 0) {
-              if (received + value.byteLength > expectedLen) throw new Error('Server returned too many bytes');
+              if (received + value.byteLength > expectedLen)
+                throw new Error('Server returned too many bytes');
               buffer.set(value, received);
               received += value.byteLength;
               if (onBytesLoaded) onBytesLoaded(received);
@@ -434,28 +499,45 @@ async function fetchRangePartsStreamed(
           signal?.removeEventListener('abort', onAbort);
         }
         if (signal?.aborted) throw createAbortError();
-        if (received !== expectedLen) throw new Error('Server returned an incomplete byte range');
-        return { parts: [buffer], totalLength: received, contentSha256, resumeToken: returnedResumeToken };
+        if (received !== expectedLen)
+          throw new Error('Server returned an incomplete byte range');
+        return {
+          parts: [buffer],
+          totalLength: received,
+          contentSha256,
+          resumeToken: returnedResumeToken,
+        };
       }
 
       const buf = new Uint8Array(await response.arrayBuffer());
       if (signal?.aborted) throw createAbortError();
-      if (buf.byteLength !== expectedLen) throw new Error('Server returned an incomplete byte range');
+      if (buf.byteLength !== expectedLen)
+        throw new Error('Server returned an incomplete byte range');
       if (onBytesLoaded) onBytesLoaded(buf.byteLength);
-      return { parts: [buf], totalLength: buf.byteLength, contentSha256, resumeToken: returnedResumeToken };
+      return {
+        parts: [buf],
+        totalLength: buf.byteLength,
+        contentSha256,
+        resumeToken: returnedResumeToken,
+      };
     } catch (err) {
       if (onBytesLoaded) onBytesLoaded(0);
       if (isAbortError(err) || signal?.aborted) {
         throw createAbortError();
       }
-      if (err instanceof DownloadHttpError && isTerminalDownloadHttpStatus(err.status)) {
+      if (
+        err instanceof DownloadHttpError &&
+        isTerminalDownloadHttpStatus(err.status)
+      ) {
         throw err;
       }
       console.warn(`Range ${start}-${end} attempt ${attempts} failed:`, err);
       if (attempts >= maxAttempts) {
         throw err instanceof DownloadHttpError
           ? err
-          : new Error(`Failed to download range ${start}-${end} after ${maxAttempts} attempts`);
+          : new Error(
+              `Failed to download range ${start}-${end} after ${maxAttempts} attempts`,
+            );
       }
       await sleepWithSignal(300, signal);
     }
@@ -466,7 +548,7 @@ function createProgressReporter(
   rangeLoaded: Float64Array,
   fileSize: number,
   onProgress?: (info: DownloadProgressInfo) => void,
-  initialLoadedBytes = 0
+  initialLoadedBytes = 0,
 ) {
   const startTime = performance.now();
   let lastEmitAt = 0;
@@ -508,7 +590,10 @@ interface DownloadRange {
   end: number;
 }
 
-function buildRanges(fileSize: number, chunkSizeOverride?: number): DownloadRange[] {
+function buildRanges(
+  fileSize: number,
+  chunkSizeOverride?: number,
+): DownloadRange[] {
   const chunkSize =
     chunkSizeOverride && chunkSizeOverride > 0
       ? chunkSizeOverride
@@ -525,7 +610,10 @@ function buildRanges(fileSize: number, chunkSizeOverride?: number): DownloadRang
 
 export class AsyncSemaphore {
   private available: number;
-  private readonly waiters: Array<{ resolve: () => void; cleanup?: () => void }> = [];
+  private readonly waiters: Array<{
+    resolve: () => void;
+    cleanup?: () => void;
+  }> = [];
 
   constructor(permits: number) {
     if (!Number.isInteger(permits) || permits < 1) {
@@ -590,13 +678,13 @@ async function runParallelRangeDownloads(
     range: DownloadRange,
     parts: Uint8Array[],
     totalLength: number,
-    expectedSha256: string | null
+    expectedSha256: string | null,
   ) => Promise<void> | void,
   onProgress?: (info: DownloadProgressInfo) => void,
   transferSemaphore?: AsyncSemaphore,
   signal?: AbortSignal,
   beforeRangeFetch?: (range: DownloadRange) => Promise<void> | void,
-  checkpoint?: DownloadSessionCheckpoint
+  checkpoint?: DownloadSessionCheckpoint,
 ): Promise<string | null> {
   if (signal?.aborted) throw createAbortError();
 
@@ -628,12 +716,19 @@ async function runParallelRangeDownloads(
     }
     checkpoint.loadedBytes = initialLoadedBytes;
   }
-  const emitProgress = createProgressReporter(rangeLoaded, fileSize, onProgress, initialLoadedBytes);
+  const emitProgress = createProgressReporter(
+    rangeLoaded,
+    fileSize,
+    onProgress,
+    initialLoadedBytes,
+  );
 
   const pendingRanges = checkpoint
     ? ranges.filter((range) => !checkpoint.completedRanges.has(range.index))
     : ranges;
-  const resumingFromCheckpoint = Boolean(checkpoint && checkpoint.completedRanges.size > 0);
+  const resumingFromCheckpoint = Boolean(
+    checkpoint && checkpoint.completedRanges.size > 0,
+  );
 
   let cursor = 0;
   let aborted = false;
@@ -663,17 +758,18 @@ async function runParallelRangeDownloads(
           if (signal?.aborted) throw createAbortError();
           break;
         }
-        const { parts, totalLength, contentSha256, resumeToken } = await fetchRangePartsStreamed(
-          rangedUrl,
-          range.start,
-          range.end,
-          authHeaders,
-          (loaded) => {
-            emitProgress(range.index, loaded);
-          },
-          signal,
-          activeResumeToken
-        );
+        const { parts, totalLength, contentSha256, resumeToken } =
+          await fetchRangePartsStreamed(
+            rangedUrl,
+            range.start,
+            range.end,
+            authHeaders,
+            (loaded) => {
+              emitProgress(range.index, loaded);
+            },
+            signal,
+            activeResumeToken,
+          );
         if (aborted || signal?.aborted) {
           if (signal?.aborted) throw createAbortError();
           break;
@@ -697,14 +793,17 @@ async function runParallelRangeDownloads(
               : 'Download integrity check failed: file changed on server during transfer',
             expectedSha256 ?? undefined,
             contentSha256 ?? undefined,
-            resumingFromCheckpoint
+            resumingFromCheckpoint,
           );
         }
         const rangeBytes = range.end - range.start + 1;
         await onRangeComplete(range, parts, totalLength, expectedSha256);
         if (checkpoint) {
           checkpoint.completedRanges.add(range.index);
-          checkpoint.loadedBytes = Math.min(fileSize, checkpoint.loadedBytes + rangeBytes);
+          checkpoint.loadedBytes = Math.min(
+            fileSize,
+            checkpoint.loadedBytes + rangeBytes,
+          );
         }
         emitProgress(range.index, rangeBytes, true);
       } catch (err) {
@@ -744,7 +843,7 @@ export async function downloadParallelToDisk(
   writeSemaphore?: AsyncSemaphore,
   signal?: AbortSignal,
   checkpoint?: DownloadSessionCheckpoint,
-  isPauseAbort?: () => boolean
+  isPauseAbort?: () => boolean,
 ): Promise<boolean> {
   if (signal?.aborted) throw createAbortError();
 
@@ -763,10 +862,14 @@ export async function downloadParallelToDisk(
     checkpoint.mode = 'disk';
     checkpoint.fileHandle = handle;
   }
-  const activeWriteSemaphore = writeSemaphore ?? new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
+  const activeWriteSemaphore =
+    writeSemaphore ?? new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
   let writeChain: Promise<void> = Promise.resolve();
   let writeError: unknown = null;
-  const queueDiskWrite = async (position: number, data: ArrayBuffer): Promise<{ writeDone: Promise<void> }> => {
+  const queueDiskWrite = async (
+    position: number,
+    data: ArrayBuffer,
+  ): Promise<{ writeDone: Promise<void> }> => {
     if (combinedSignal.aborted) throw createAbortError();
     if (writeError) throw writeError;
     const view = new Uint8Array(data);
@@ -798,7 +901,7 @@ export async function downloadParallelToDisk(
       (prevErr) => {
         activeWriteSemaphore.release();
         throw prevErr;
-      }
+      },
     ));
     // Prevent unhandled rejection warnings while other workers are still settling;
     // the error is still observed by `await writeChain` and subsequent `queueDiskWrite` calls.
@@ -806,7 +909,9 @@ export async function downloadParallelToDisk(
     return { writeDone: p };
   };
 
-  const maxReorderWindow = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES + 2;
+  const maxReorderWindow = isMobile
+    ? MOBILE_PARALLEL_RANGES
+    : MAX_PARALLEL_RANGES + 2;
   let hashingEnabled = false;
   let streamExpectedSha256: string | null = checkpoint?.expectedSha256 ?? null;
   let streamHashSession: StreamingSha256Session | null = null;
@@ -862,13 +967,21 @@ export async function downloadParallelToDisk(
     while (activeHashFlush) {
       await activeHashFlush;
     }
-    if (!streamHashSession || !completedSlices.has(nextHashIdx) || combinedSignal.aborted) {
+    if (
+      !streamHashSession ||
+      !completedSlices.has(nextHashIdx) ||
+      combinedSignal.aborted
+    ) {
       return;
     }
     const myToken = ++activeHashFlushToken;
     activeHashFlush = (async () => {
       try {
-        while (!combinedSignal.aborted && streamHashSession && completedSlices.has(nextHashIdx)) {
+        while (
+          !combinedSignal.aborted &&
+          streamHashSession &&
+          completedSlices.has(nextHashIdx)
+        ) {
           const buf = completedSlices.get(nextHashIdx)!;
           completedSlices.delete(nextHashIdx);
           await streamHashSession.update(buf, { transfer: true });
@@ -895,7 +1008,9 @@ export async function downloadParallelToDisk(
         }
         if (!wasResumed && expectedSha256 && !streamHashSession) {
           hashingEnabled = true;
-          streamHashSession = createStreamingSha256Session({ signal: combinedSignal });
+          streamHashSession = createStreamingSha256Session({
+            signal: combinedSignal,
+          });
         }
         const { writeDone } = await queueDiskWrite(range.start, buf);
         if (streamHashSession) {
@@ -912,13 +1027,16 @@ export async function downloadParallelToDisk(
       transferSemaphore,
       combinedSignal,
       wasResumed ? undefined : waitForReorderWindow,
-      checkpoint
+      checkpoint,
     );
     if (resolvedExpectedSha256) {
       streamExpectedSha256 = resolvedExpectedSha256;
     }
     await writeChain;
-    while (!combinedSignal.aborted && (activeHashFlush || completedSlices.has(nextHashIdx))) {
+    while (
+      !combinedSignal.aborted &&
+      (activeHashFlush || completedSlices.has(nextHashIdx))
+    ) {
       await flushContiguousHash();
     }
     if (combinedSignal.aborted) throw createAbortError();
@@ -930,21 +1048,27 @@ export async function downloadParallelToDisk(
         throw new DownloadChecksumError(
           'Download integrity check failed: written file checksum mismatch',
           streamExpectedSha256,
-          actualSha256
+          actualSha256,
         );
       }
     }
     await writable.close();
     closed = true;
-    if (wasResumed && streamExpectedSha256 && typeof handle.getFile === 'function') {
+    if (
+      wasResumed &&
+      streamExpectedSha256 &&
+      typeof handle.getFile === 'function'
+    ) {
       const writtenFile = await handle.getFile();
-      const actualSha256 = await computeFileSha256(writtenFile, { signal: combinedSignal });
+      const actualSha256 = await computeFileSha256(writtenFile, {
+        signal: combinedSignal,
+      });
       if (combinedSignal.aborted) throw createAbortError();
       if (actualSha256 !== streamExpectedSha256) {
         throw new DownloadChecksumError(
           'Download integrity check failed: written file checksum mismatch',
           streamExpectedSha256,
-          actualSha256
+          actualSha256,
         );
       }
     }
@@ -954,12 +1078,13 @@ export async function downloadParallelToDisk(
     internalAbort.abort();
     (streamHashSession as StreamingSha256Session | null)?.abort();
     const isExplicitCancel = Boolean(signal?.aborted && !isPauseAbort?.());
-    const isStaleChecksum = err instanceof DownloadChecksumError && Boolean(err.staleCheckpoint);
+    const isStaleChecksum =
+      err instanceof DownloadChecksumError && Boolean(err.staleCheckpoint);
     const shouldKeepPartial = Boolean(
       checkpoint &&
-        !isExplicitCancel &&
-        !isStaleChecksum &&
-        (isPauseAbort?.() || checkpoint.completedRanges.size > 0)
+      !isExplicitCancel &&
+      !isStaleChecksum &&
+      (isPauseAbort?.() || checkpoint.completedRanges.size > 0),
     );
     if (!closed) {
       if (shouldKeepPartial) {
@@ -968,7 +1093,9 @@ export async function downloadParallelToDisk(
           await writable.close();
         } catch {}
       } else {
-        try { await writable.abort?.(); } catch {}
+        try {
+          await writable.abort?.();
+        } catch {}
       }
     }
     if (isExplicitCancel || isStaleChecksum) {
@@ -992,7 +1119,7 @@ interface ManifestFile {
 export async function getOrCreateSubdir(
   rootDir: any,
   parts: string[],
-  dirCache?: Map<string, Promise<any>>
+  dirCache?: Map<string, Promise<any>>,
 ): Promise<any> {
   let curr = rootDir;
   let prefix = '';
@@ -1027,8 +1154,11 @@ async function downloadFolderDirect(
   archiveUrl: string,
   onProgress?: (info: DownloadProgressInfo) => void,
   signal?: AbortSignal,
-  socketSemaphore?: AsyncSemaphore
-): Promise<{ status: 'done' | 'cancelled' | 'unsupported'; totalBytes: number }> {
+  socketSemaphore?: AsyncSemaphore,
+): Promise<{
+  status: 'done' | 'cancelled' | 'unsupported';
+  totalBytes: number;
+}> {
   if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
   if (typeof window === 'undefined' || !('showDirectoryPicker' in window)) {
     return { status: 'unsupported', totalBytes: 0 };
@@ -1051,13 +1181,25 @@ async function downloadFolderDirect(
       } catch {}
       throw new DownloadHttpError(
         manifestRes.status,
-        detail || formatHttpErrorMessage(manifestRes.status, `Folder download failed (HTTP ${manifestRes.status})`)
+        detail ||
+          formatHttpErrorMessage(
+            manifestRes.status,
+            `Folder download failed (HTTP ${manifestRes.status})`,
+          ),
       );
     }
     return { status: 'unsupported', totalBytes: 0 };
   }
-  const manifest = await manifestRes.json() as { folderName: string; totalBytes: number; files: ManifestFile[] };
-  if (!manifest || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+  const manifest = (await manifestRes.json()) as {
+    folderName: string;
+    totalBytes: number;
+    files: ManifestFile[];
+  };
+  if (
+    !manifest ||
+    !Array.isArray(manifest.files) ||
+    manifest.files.length === 0
+  ) {
     return { status: 'unsupported', totalBytes: 0 };
   }
 
@@ -1065,21 +1207,32 @@ async function downloadFolderDirect(
 
   let pickedDir: any;
   try {
-    pickedDir = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
+    pickedDir = await (window as any).showDirectoryPicker({
+      mode: 'readwrite',
+    });
   } catch (err: any) {
-    if (err?.name === 'AbortError') return { status: 'cancelled', totalBytes: 0 };
+    if (err?.name === 'AbortError')
+      return { status: 'cancelled', totalBytes: 0 };
     return { status: 'unsupported', totalBytes: 0 };
   }
 
   if (signal?.aborted) return { status: 'cancelled', totalBytes: 0 };
 
-  const targetRoot = await pickedDir.getDirectoryHandle(manifest.folderName || 'AirBridge_Files', { create: true });
+  const targetRoot = await pickedDir.getDirectoryHandle(
+    manifest.folderName || 'AirBridge_Files',
+    { create: true },
+  );
   const totalBytes = Math.max(1, Number(manifest.totalBytes) || 0);
   const loadedPerFile = new Float64Array(manifest.files.length);
-  const emitProgress = createProgressReporter(loadedPerFile, totalBytes, onProgress);
+  const emitProgress = createProgressReporter(
+    loadedPerFile,
+    totalBytes,
+    onProgress,
+  );
 
   const authHeaders = getAuthHeaders({ Accept: '*/*' });
-  const transferSemaphore = socketSemaphore ?? new AsyncSemaphore(MAX_PARALLEL_RANGES);
+  const transferSemaphore =
+    socketSemaphore ?? new AsyncSemaphore(MAX_PARALLEL_RANGES);
   const writeSemaphore = new AsyncSemaphore(MAX_QUEUED_DISK_WRITES);
   const dirCache = new Map<string, Promise<any>>();
   let cursor = 0;
@@ -1099,8 +1252,12 @@ async function downloadFolderDirect(
       try {
         if (signal?.aborted) throw createAbortError();
         const parentDir =
-          segments.length > 0 ? await getOrCreateSubdir(targetRoot, segments, dirCache) : targetRoot;
-        const fileHandle = await parentDir.getFileHandle(fileName, { create: true });
+          segments.length > 0
+            ? await getOrCreateSubdir(targetRoot, segments, dirCache)
+            : targetRoot;
+        const fileHandle = await parentDir.getFileHandle(fileName, {
+          create: true,
+        });
 
         if (entry.size >= DIRECT_FOLDER_PARALLEL_MIN_SIZE) {
           await downloadParallelToDisk(
@@ -1112,7 +1269,7 @@ async function downloadFolderDirect(
             },
             transferSemaphore,
             writeSemaphore,
-            signal
+            signal,
           );
           emitProgress(idx, entry.size, true);
         } else {
@@ -1134,18 +1291,35 @@ async function downloadFolderDirect(
                   if (isTerminalDownloadHttpStatus(resp.status)) {
                     throw new DownloadHttpError(
                       resp.status,
-                      formatHttpErrorMessage(resp.status, `Failed to fetch ${entry.relativePath} (HTTP ${resp.status})`)
+                      formatHttpErrorMessage(
+                        resp.status,
+                        `Failed to fetch ${entry.relativePath} (HTTP ${resp.status})`,
+                      ),
                     );
                   }
                   throw new Error(`Failed to fetch ${entry.relativePath}`);
                 }
-                const expectedSha256 = normalizeSha256Header(resp.headers?.get?.('X-Content-SHA256'));
-                if (entry.size > 4 * 1024 * 1024 && resp.body && typeof resp.body.pipeTo === 'function') {
+                const expectedSha256 = normalizeSha256Header(
+                  resp.headers?.get?.('X-Content-SHA256'),
+                );
+                if (
+                  entry.size > 4 * 1024 * 1024 &&
+                  resp.body &&
+                  typeof resp.body.pipeTo === 'function'
+                ) {
                   if (expectedSha256) {
-                    const hashSession = createStreamingSha256Session({ signal });
+                    const hashSession = createStreamingSha256Session({
+                      signal,
+                    });
                     try {
-                      if (typeof TransformStream !== 'undefined' && typeof resp.body.pipeThrough === 'function') {
-                        const hashTransform = new TransformStream<Uint8Array, Uint8Array>({
+                      if (
+                        typeof TransformStream !== 'undefined' &&
+                        typeof resp.body.pipeThrough === 'function'
+                      ) {
+                        const hashTransform = new TransformStream<
+                          Uint8Array,
+                          Uint8Array
+                        >({
                           async transform(chunk, controller) {
                             await hashSession.update(chunk);
                             controller.enqueue(chunk);
@@ -1155,14 +1329,18 @@ async function downloadFolderDirect(
                           .pipeThrough(hashTransform)
                           .pipeTo(
                             writable,
-                            signal ? { signal, preventClose: true } : { preventClose: true }
+                            signal
+                              ? { signal, preventClose: true }
+                              : { preventClose: true },
                           );
                       } else if (typeof resp.body.getReader === 'function') {
                         const reader = resp.body.getReader();
                         const onAbort = () => {
                           reader.cancel().catch(() => {});
                         };
-                        signal?.addEventListener('abort', onAbort, { once: true });
+                        signal?.addEventListener('abort', onAbort, {
+                          once: true,
+                        });
                         try {
                           while (true) {
                             if (signal?.aborted) throw createAbortError();
@@ -1187,7 +1365,7 @@ async function downloadFolderDirect(
                         throw new DownloadChecksumError(
                           `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
                           expectedSha256,
-                          actualSha256
+                          actualSha256,
                         );
                       }
                     } catch (err) {
@@ -1198,7 +1376,9 @@ async function downloadFolderDirect(
                     // Keep writable open across pipeTo so socket permits release before atomic swap-file close() flush
                     await resp.body.pipeTo(
                       writable,
-                      signal ? { signal, preventClose: true } : { preventClose: true }
+                      signal
+                        ? { signal, preventClose: true }
+                        : { preventClose: true },
                     );
                   }
                 } else {
@@ -1207,12 +1387,14 @@ async function downloadFolderDirect(
                   transferSemaphore.release();
                   transferHeld = false;
                   if (expectedSha256) {
-                    const actualSha256 = await computeBufferSha256(buf, { signal });
+                    const actualSha256 = await computeBufferSha256(buf, {
+                      signal,
+                    });
                     if (actualSha256 !== expectedSha256) {
                       throw new DownloadChecksumError(
                         `Download integrity check failed for ${entry.relativePath}: checksum mismatch`,
                         expectedSha256,
-                        actualSha256
+                        actualSha256,
                       );
                     }
                   }
@@ -1226,7 +1408,9 @@ async function downloadFolderDirect(
             }
             await writable.close();
           } catch (err) {
-            try { await writable.abort?.(); } catch {}
+            try {
+              await writable.abort?.();
+            } catch {}
             throw err;
           }
           emitProgress(idx, entry.size, true);
@@ -1261,7 +1445,7 @@ async function downloadFileParallel(
   signal?: AbortSignal,
   socketSemaphore?: AsyncSemaphore,
   deferBlobRevocation = false,
-  checkpoint?: DownloadSessionCheckpoint
+  checkpoint?: DownloadSessionCheckpoint,
 ): Promise<{ blobUrl: string; mimeType: string } | null> {
   if (signal?.aborted) throw createAbortError();
   const rangeBlobs: Array<Blob | undefined> = checkpoint?.rangeBlobs ?? [];
@@ -1280,7 +1464,7 @@ async function downloadFileParallel(
     socketSemaphore,
     signal,
     undefined,
-    checkpoint
+    checkpoint,
   );
 
   if (signal?.aborted) throw createAbortError();
@@ -1294,7 +1478,7 @@ async function downloadFileParallel(
       throw new DownloadChecksumError(
         `Download integrity check failed for ${filename}: checksum mismatch`,
         expectedSha256,
-        actualSha256
+        actualSha256,
       );
     }
   }
@@ -1305,7 +1489,9 @@ async function downloadFileParallel(
   } else {
     // Allow 120s before revocation so mobile flash storage finishes flushing and manual Save/Share works
     triggerNativeDownload(blobUrl, filename, 120000, () => {
-      try { window.URL.revokeObjectURL(blobUrl); } catch {}
+      try {
+        window.URL.revokeObjectURL(blobUrl);
+      } catch {}
     });
   }
 
@@ -1314,17 +1500,21 @@ async function downloadFileParallel(
 }
 
 export function supportsServiceWorkerStream(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined')
+    return false;
   return Boolean(
     'serviceWorker' in navigator &&
     navigator.serviceWorker?.controller &&
     typeof MessageChannel !== 'undefined' &&
-    typeof ReadableStream !== 'undefined'
+    typeof ReadableStream !== 'undefined',
   );
 }
 
 function generateStreamId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
     return crypto.randomUUID().replace(/-/g, '');
   }
   return `sw_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
@@ -1340,10 +1530,13 @@ export async function downloadParallelViaServiceWorker(
   fileSize: number,
   onProgress?: (info: DownloadProgressInfo) => void,
   signal?: AbortSignal,
-  socketSemaphore?: AsyncSemaphore
+  socketSemaphore?: AsyncSemaphore,
 ): Promise<{ ok: boolean; mimeType?: string }> {
   if (signal?.aborted) throw createAbortError();
-  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  const controller =
+    typeof navigator !== 'undefined'
+      ? navigator.serviceWorker?.controller
+      : null;
   if (!controller || typeof MessageChannel === 'undefined') {
     return { ok: false };
   }
@@ -1360,7 +1553,9 @@ export async function downloadParallelViaServiceWorker(
   signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   const combinedSignal = internalAbort.signal;
-  const maxReorderWindow = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES + 2;
+  const maxReorderWindow = isMobile
+    ? MOBILE_PARALLEL_RANGES
+    : MAX_PARALLEL_RANGES + 2;
 
   let swStarted = false;
   let swCancelled = false;
@@ -1375,7 +1570,10 @@ export async function downloadParallelViaServiceWorker(
     }
   };
 
-  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
+  const waitUntil = (
+    predicate: () => boolean,
+    timeoutMs?: number,
+  ): Promise<void> => {
     if (predicate()) return Promise.resolve();
     if (combinedSignal.aborted) return Promise.reject(createAbortError());
     return new Promise<void>((resolve, reject) => {
@@ -1437,7 +1635,10 @@ export async function downloadParallelViaServiceWorker(
     activeFlush = (async () => {
       try {
         while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
-          await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+          await waitUntil(
+            () => swStarted && swCredits > 0,
+            SW_STREAM_START_TIMEOUT_MS,
+          );
           if (combinedSignal.aborted) break;
           const buf = completedSlices.get(nextFlushIdx)!;
           completedSlices.delete(nextFlushIdx);
@@ -1497,7 +1698,7 @@ export async function downloadParallelViaServiceWorker(
         size: fileSize,
         mimeType,
       },
-      [channel.port2]
+      [channel.port2],
     );
 
     try {
@@ -1515,7 +1716,9 @@ export async function downloadParallelViaServiceWorker(
       async (range, parts, totalLength, expectedSha256) => {
         if (expectedSha256 && !streamHashSession) {
           streamExpectedSha256 = expectedSha256;
-          streamHashSession = createStreamingSha256Session({ signal: combinedSignal });
+          streamHashSession = createStreamingSha256Session({
+            signal: combinedSignal,
+          });
         }
         const buf = concatUint8Arrays(parts, totalLength);
         completedSlices.set(range.index, buf);
@@ -1524,10 +1727,13 @@ export async function downloadParallelViaServiceWorker(
       onProgress,
       socketSemaphore,
       combinedSignal,
-      (range) => waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
+      (range) => waitUntil(() => range.index < nextFlushIdx + maxReorderWindow),
     );
 
-    while (!combinedSignal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
+    while (
+      !combinedSignal.aborted &&
+      (activeFlush || completedSlices.has(nextFlushIdx))
+    ) {
       await flushContiguous();
     }
     if (combinedSignal.aborted) throw createAbortError();
@@ -1539,7 +1745,7 @@ export async function downloadParallelViaServiceWorker(
         throw new DownloadChecksumError(
           `Download integrity check failed for ${filename}: checksum mismatch`,
           streamExpectedSha256,
-          actualSha256
+          actualSha256,
         );
       }
     }
@@ -1554,7 +1760,10 @@ export async function downloadParallelViaServiceWorker(
     }
     if (swStarted) {
       try {
-        port.postMessage({ type: 'error', message: err instanceof Error ? err.message : 'Download failed' });
+        port.postMessage({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Download failed',
+        });
       } catch {}
     }
     throw err;
@@ -1563,9 +1772,15 @@ export async function downloadParallelViaServiceWorker(
     (streamHashSession as StreamingSha256Session | null)?.abort();
     waiters.clear();
     completedSlices.clear();
-    try { cleanupStreamFrame?.(); } catch {}
-    try { port.onmessage = null; } catch {}
-    try { port.close(); } catch {}
+    try {
+      cleanupStreamFrame?.();
+    } catch {}
+    try {
+      port.onmessage = null;
+    } catch {}
+    try {
+      port.close();
+    } catch {}
   }
 }
 
@@ -1606,7 +1821,7 @@ function triggerNativeDownload(
   fullOrRelUrl: string,
   filename: string,
   cleanupDelayMs = 5000,
-  onCleanup?: () => void
+  onCleanup?: () => void,
 ): boolean {
   const link = document.createElement('a');
   link.href = fullOrRelUrl;
@@ -1615,7 +1830,9 @@ function triggerNativeDownload(
   document.body.appendChild(link);
   link.click();
   setTimeout(() => {
-    try { document.body.removeChild(link); } catch {}
+    try {
+      document.body.removeChild(link);
+    } catch {}
     onCleanup?.();
   }, cleanupDelayMs);
   return true;
@@ -1631,7 +1848,7 @@ export async function downloadFileSafely(
   fileSize?: number,
   onProgress?: (info: DownloadProgressInfo) => void,
   onComplete?: (stats: DownloadStats) => void,
-  options?: DownloadOptions
+  options?: DownloadOptions,
 ): Promise<DownloadResult> {
   const signal = options?.signal;
   const socketSemaphore = options?.socketSemaphore;
@@ -1645,7 +1862,12 @@ export async function downloadFileSafely(
   const startedAt = performance.now();
   const buildStats = (
     mode: DownloadStats['mode'],
-    extra?: { blobUrl?: string; mimeType?: string; saveHint?: string; totalBytes?: number }
+    extra?: {
+      blobUrl?: string;
+      mimeType?: string;
+      saveHint?: string;
+      totalBytes?: number;
+    },
   ): DownloadStats => {
     const durationMs = Math.max(1, performance.now() - startedAt);
     const secs = durationMs / 1000;
@@ -1666,7 +1888,12 @@ export async function downloadFileSafely(
 
   const reportDone = (
     mode: DownloadStats['mode'],
-    extra?: { blobUrl?: string; mimeType?: string; saveHint?: string; totalBytes?: number }
+    extra?: {
+      blobUrl?: string;
+      mimeType?: string;
+      saveHint?: string;
+      totalBytes?: number;
+    },
   ): DownloadStats => {
     const stats = buildStats(mode, extra);
     onComplete?.(stats);
@@ -1695,7 +1922,8 @@ export async function downloadFileSafely(
   }
 
   const isSingleFileUrl = url.includes('/api/files/');
-  const isArchiveUrl = url.includes('/api/download-folder/') || url.includes('/api/download-zip');
+  const isArchiveUrl =
+    url.includes('/api/download-folder/') || url.includes('/api/download-zip');
   let rangedTargetSize = fileSize;
   let archiveRangeReady = false;
 
@@ -1706,10 +1934,9 @@ export async function downloadFileSafely(
     mobile &&
     !ios &&
     Boolean(options?.mobileTurboParallel) &&
-    (
-      !fileSize ||
-      (fileSize >= MOBILE_PARALLEL_MIN_SIZE && (canSwStream || fileSize <= MOBILE_MAX_BLOB_SIZE))
-    );
+    (!fileSize ||
+      (fileSize >= MOBILE_PARALLEL_MIN_SIZE &&
+        (canSwStream || fileSize <= MOBILE_MAX_BLOB_SIZE)));
 
   if (mobile && !wantsMobileParallel) {
     const saveHint = getMobileSaveHint();
@@ -1736,14 +1963,22 @@ export async function downloadFileSafely(
   }
 
   // Desktop LocalSend-style fast path for folders: write files directly to a chosen directory with zero ZIP overhead
-  if (isArchiveUrl && !mobile && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+  if (
+    isArchiveUrl &&
+    !mobile &&
+    typeof window !== 'undefined' &&
+    'showDirectoryPicker' in window
+  ) {
     try {
       const directRes = await withTransferGuard(() =>
-        downloadFolderDirect(url, onProgress, signal, socketSemaphore)
+        downloadFolderDirect(url, onProgress, signal, socketSemaphore),
       );
       if (directRes.status === 'done') {
         const saveHint = 'Selected folder on your computer';
-        const stats = reportDone('disk', { saveHint, totalBytes: directRes.totalBytes });
+        const stats = reportDone('disk', {
+          saveHint,
+          totalBytes: directRes.totalBytes,
+        });
         return {
           ok: true,
           status: 'saved',
@@ -1767,7 +2002,10 @@ export async function downloadFileSafely(
           error: directErr.message,
         };
       }
-      if (directErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(directErr.status)) {
+      if (
+        directErr instanceof DownloadHttpError &&
+        isTerminalDownloadHttpStatus(directErr.status)
+      ) {
         return {
           ok: false,
           status: 'failed',
@@ -1775,7 +2013,10 @@ export async function downloadFileSafely(
           error: directErr.message,
         };
       }
-      console.warn('Direct folder download failed, falling back to ZIP:', directErr);
+      console.warn(
+        'Direct folder download failed, falling back to ZIP:',
+        directErr,
+      );
     }
   }
 
@@ -1790,7 +2031,10 @@ export async function downloadFileSafely(
       if (isAbortError(probeErr) || signal?.aborted) {
         return { ok: false, status: 'cancelled' };
       }
-      if (probeErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(probeErr.status)) {
+      if (
+        probeErr instanceof DownloadHttpError &&
+        isTerminalDownloadHttpStatus(probeErr.status)
+      ) {
         return {
           ok: false,
           status: 'failed',
@@ -1800,14 +2044,26 @@ export async function downloadFileSafely(
       }
     }
   }
-  const supportsParallel = isSingleFileUrl || (isArchiveUrl && archiveRangeReady);
+  const supportsParallel =
+    isSingleFileUrl || (isArchiveUrl && archiveRangeReady);
 
   if (mobile) {
-    if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
+    if (
+      rangedTargetSize &&
+      rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE &&
+      supportsParallel
+    ) {
       if (canSwStream) {
         try {
           const swResult = await withTransferGuard(() =>
-            downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+            downloadParallelViaServiceWorker(
+              url,
+              filename,
+              rangedTargetSize!,
+              onProgress,
+              signal,
+              socketSemaphore,
+            ),
           );
           if (swResult.ok) {
             const saveHint = getMobileSaveHint();
@@ -1837,7 +2093,10 @@ export async function downloadFileSafely(
               error: mobileSwErr.message,
             };
           }
-          if (mobileSwErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileSwErr.status)) {
+          if (
+            mobileSwErr instanceof DownloadHttpError &&
+            isTerminalDownloadHttpStatus(mobileSwErr.status)
+          ) {
             return {
               ok: false,
               status: 'failed',
@@ -1845,7 +2104,10 @@ export async function downloadFileSafely(
               error: mobileSwErr.message,
             };
           }
-          console.warn('Mobile SW stream download failed, falling back:', mobileSwErr);
+          console.warn(
+            'Mobile SW stream download failed, falling back:',
+            mobileSwErr,
+          );
         }
       }
 
@@ -1860,8 +2122,8 @@ export async function downloadFileSafely(
               signal,
               socketSemaphore,
               deferBlobRevocation,
-              isSingleFileUrl ? checkpoint : undefined
-            )
+              isSingleFileUrl ? checkpoint : undefined,
+            ),
           );
           if (result) {
             const saveHint = getMobileSaveHint();
@@ -1897,7 +2159,10 @@ export async function downloadFileSafely(
               staleCheckpoint: mobileParallelErr.staleCheckpoint,
             };
           }
-          if (mobileParallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(mobileParallelErr.status)) {
+          if (
+            mobileParallelErr instanceof DownloadHttpError &&
+            isTerminalDownloadHttpStatus(mobileParallelErr.status)
+          ) {
             return {
               ok: false,
               status: 'failed',
@@ -1905,14 +2170,24 @@ export async function downloadFileSafely(
               error: mobileParallelErr.message,
             };
           }
-          if (isSingleFileUrl && checkpoint && checkpoint.completedRanges.size > 0) {
+          if (
+            isSingleFileUrl &&
+            checkpoint &&
+            checkpoint.completedRanges.size > 0
+          ) {
             return {
               ok: false,
               status: 'failed',
-              error: mobileParallelErr instanceof Error ? mobileParallelErr.message : 'Download interrupted',
+              error:
+                mobileParallelErr instanceof Error
+                  ? mobileParallelErr.message
+                  : 'Download interrupted',
             };
           }
-          console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
+          console.warn(
+            'Mobile parallel download failed, falling back to OS download manager:',
+            mobileParallelErr,
+          );
         }
       }
     }
@@ -1934,7 +2209,8 @@ export async function downloadFileSafely(
   // Tier 1 (Desktop LAN >= 64MB): parallel writes directly to disk via File System Access API
   if (
     typeof window !== 'undefined' &&
-    ('showSaveFilePicker' in window || Boolean(isSingleFileUrl && checkpoint?.fileHandle)) &&
+    ('showSaveFilePicker' in window ||
+      Boolean(isSingleFileUrl && checkpoint?.fileHandle)) &&
     rangedTargetSize &&
     rangedTargetSize >= DESKTOP_DISK_MIN_SIZE &&
     supportsParallel
@@ -1963,12 +2239,15 @@ export async function downloadFileSafely(
           undefined,
           signal,
           activeCheckpoint,
-          isPauseAbort
-        )
+          isPauseAbort,
+        ),
       );
       if (ok) {
         const saveHint = 'Selected file location on disk';
-        const stats = reportDone('disk', { saveHint, totalBytes: rangedTargetSize });
+        const stats = reportDone('disk', {
+          saveHint,
+          totalBytes: rangedTargetSize,
+        });
         return {
           ok: true,
           status: 'saved',
@@ -1993,7 +2272,10 @@ export async function downloadFileSafely(
           staleCheckpoint: pickerErr.staleCheckpoint,
         };
       }
-      if (pickerErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(pickerErr.status)) {
+      if (
+        pickerErr instanceof DownloadHttpError &&
+        isTerminalDownloadHttpStatus(pickerErr.status)
+      ) {
         return {
           ok: false,
           status: 'failed',
@@ -2001,11 +2283,18 @@ export async function downloadFileSafely(
           error: pickerErr.message,
         };
       }
-      if (isSingleFileUrl && checkpoint && checkpoint.completedRanges.size > 0) {
+      if (
+        isSingleFileUrl &&
+        checkpoint &&
+        checkpoint.completedRanges.size > 0
+      ) {
         return {
           ok: false,
           status: 'failed',
-          error: pickerErr instanceof Error ? pickerErr.message : 'Download interrupted',
+          error:
+            pickerErr instanceof Error
+              ? pickerErr.message
+              : 'Download interrupted',
         };
       }
       console.warn('Parallel disk write failed, falling back:', pickerErr);
@@ -2021,7 +2310,14 @@ export async function downloadFileSafely(
   ) {
     try {
       const swResult = await withTransferGuard(() =>
-        downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+        downloadParallelViaServiceWorker(
+          url,
+          filename,
+          rangedTargetSize!,
+          onProgress,
+          signal,
+          socketSemaphore,
+        ),
       );
       if (swResult.ok) {
         const saveHint = 'Downloads folder';
@@ -2051,7 +2347,10 @@ export async function downloadFileSafely(
           error: swErr.message,
         };
       }
-      if (swErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(swErr.status)) {
+      if (
+        swErr instanceof DownloadHttpError &&
+        isTerminalDownloadHttpStatus(swErr.status)
+      ) {
         return {
           ok: false,
           status: 'failed',
@@ -2080,8 +2379,8 @@ export async function downloadFileSafely(
           signal,
           socketSemaphore,
           deferBlobRevocation,
-          isSingleFileUrl ? checkpoint : undefined
-        )
+          isSingleFileUrl ? checkpoint : undefined,
+        ),
       );
       if (result) {
         const saveHint = 'Downloads folder';
@@ -2116,7 +2415,10 @@ export async function downloadFileSafely(
           staleCheckpoint: parallelErr.staleCheckpoint,
         };
       }
-      if (parallelErr instanceof DownloadHttpError && isTerminalDownloadHttpStatus(parallelErr.status)) {
+      if (
+        parallelErr instanceof DownloadHttpError &&
+        isTerminalDownloadHttpStatus(parallelErr.status)
+      ) {
         return {
           ok: false,
           status: 'failed',
@@ -2124,14 +2426,24 @@ export async function downloadFileSafely(
           error: parallelErr.message,
         };
       }
-      if (isSingleFileUrl && checkpoint && checkpoint.completedRanges.size > 0) {
+      if (
+        isSingleFileUrl &&
+        checkpoint &&
+        checkpoint.completedRanges.size > 0
+      ) {
         return {
           ok: false,
           status: 'failed',
-          error: parallelErr instanceof Error ? parallelErr.message : 'Download interrupted',
+          error:
+            parallelErr instanceof Error
+              ? parallelErr.message
+              : 'Download interrupted',
         };
       }
-      console.warn('Parallel range download failed, falling back:', parallelErr);
+      console.warn(
+        'Parallel range download failed, falling back:',
+        parallelErr,
+      );
     }
   }
 
@@ -2170,16 +2482,22 @@ export async function downloadBatchZipSafely(
   filename: string,
   estimatedBytes?: number,
   onComplete?: (stats: DownloadStats) => void,
-  options?: { signal?: AbortSignal; deferBlobRevocation?: boolean }
+  options?: { signal?: AbortSignal; deferBlobRevocation?: boolean },
 ): Promise<DownloadResult> {
   const signal = options?.signal;
   if (signal?.aborted) {
     return { ok: false, status: 'cancelled' };
   }
 
-  const cleanPaths = relativePaths.filter((p) => typeof p === 'string' && p.trim().length > 0);
+  const cleanPaths = relativePaths.filter(
+    (p) => typeof p === 'string' && p.trim().length > 0,
+  );
   if (cleanPaths.length === 0) {
-    return { ok: false, status: 'failed', error: 'No files selected for batch archive' };
+    return {
+      ok: false,
+      status: 'failed',
+      error: 'No files selected for batch archive',
+    };
   }
 
   const startedAt = performance.now();
@@ -2205,7 +2523,12 @@ export async function downloadBatchZipSafely(
           ok: false,
           status: 'failed',
           httpStatus: res.status,
-          error: detail || formatHttpErrorMessage(res.status, `Batch archive download failed (${res.status})`),
+          error:
+            detail ||
+            formatHttpErrorMessage(
+              res.status,
+              `Batch archive download failed (${res.status})`,
+            ),
         };
       }
 
@@ -2219,15 +2542,18 @@ export async function downloadBatchZipSafely(
         triggerNativeDownload(blobUrl, filename, 5000);
       } else {
         triggerNativeDownload(blobUrl, filename, 120000, () => {
-          try { window.URL.revokeObjectURL(blobUrl); } catch {}
+          try {
+            window.URL.revokeObjectURL(blobUrl);
+          } catch {}
         });
       }
 
       const durationMs = Math.max(1, performance.now() - startedAt);
       const bytes = blob.size || estimatedBytes || 0;
-      const avgSpeedMBs = bytes > 0
-        ? parseFloat((bytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
-        : undefined;
+      const avgSpeedMBs =
+        bytes > 0
+          ? parseFloat((bytes / (1024 * 1024 * (durationMs / 1000))).toFixed(1))
+          : undefined;
       const saveHint = getMobileSaveHint();
       onComplete?.({
         durationMs,

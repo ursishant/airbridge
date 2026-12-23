@@ -6,20 +6,23 @@ export const STREAM_SHA256_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB
 
 // FIPS 180-4 SHA-256 initial hash values (first 32 bits of fractional parts of square roots of first 8 primes)
 const INITIAL_HASH = new Uint32Array([
-  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+  0x1f83d9ab, 0x5be0cd19,
 ]);
 
 // FIPS 180-4 SHA-256 round constants (first 32 bits of fractional parts of cube roots of first 64 primes)
 const ROUND_CONSTANTS = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+  0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+  0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+  0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+  0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+  0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+  0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+  0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+  0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -119,11 +122,22 @@ export class Sha256Hasher {
     const w = this.w;
     for (let i = 0; i < 16; i++) {
       const j = offset + i * 4;
-      w[i] = ((buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3]) >>> 0;
+      w[i] =
+        ((buf[j] << 24) |
+          (buf[j + 1] << 16) |
+          (buf[j + 2] << 8) |
+          buf[j + 3]) >>>
+        0;
     }
     for (let i = 16; i < 64; i++) {
-      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      const s0 =
+        ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^
+        ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^
+        (w[i - 15] >>> 3);
+      const s1 =
+        ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^
+        ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^
+        (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
 
@@ -137,10 +151,16 @@ export class Sha256Hasher {
     let h = this.state[7];
 
     for (let i = 0; i < 64; i++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const S1 =
+        ((e >>> 6) | (e << 26)) ^
+        ((e >>> 11) | (e << 21)) ^
+        ((e >>> 25) | (e << 7));
       const ch = (e & f) ^ (~e & g);
       const temp1 = (h + S1 + ch + ROUND_CONSTANTS[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const S0 =
+        ((a >>> 2) | (a << 30)) ^
+        ((a >>> 13) | (a << 19)) ^
+        ((a >>> 22) | (a << 10));
       const maj = (a & b) ^ (a & c) ^ (b & c);
       const temp2 = (S0 + maj) >>> 0;
 
@@ -184,14 +204,19 @@ const DESKTOP_MAX_SHA256_WORKERS = 2;
 const MOBILE_MAX_SHA256_WORKERS = 1;
 
 function isMobileSha256Device(): boolean {
-  return typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+  return (
+    typeof navigator !== 'undefined' &&
+    /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent)
+  );
 }
 
 /**
  * Returns the maximum number of SHA-256 Web Workers allowed for the current device.
  */
 export function getSha256WorkerPoolConcurrency(): number {
-  return isMobileSha256Device() ? MOBILE_MAX_SHA256_WORKERS : DESKTOP_MAX_SHA256_WORKERS;
+  return isMobileSha256Device()
+    ? MOBILE_MAX_SHA256_WORKERS
+    : DESKTOP_MAX_SHA256_WORKERS;
 }
 
 type WorkerResponseMessage =
@@ -234,7 +259,7 @@ const pendingTasks: PendingHashTask[] = [];
 async function computeFileSha256OnMainThread(
   file: Blob,
   chunkSize: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ): Promise<string> {
   const hasher = new Sha256Hasher();
   for (let offset = 0; offset < file.size; offset += chunkSize) {
@@ -274,7 +299,7 @@ function fallbackTaskToMainThread(task: PendingHashTask): void {
   task.cleanupAbort?.();
   computeFileSha256OnMainThread(task.file, task.chunkSize, task.signal).then(
     (digest) => settleTaskResolve(task, digest),
-    (err) => settleTaskReject(task, err)
+    (err) => settleTaskReject(task, err),
   );
 }
 
@@ -319,52 +344,55 @@ function spawnWorkerSlot(): PoolWorkerSlot | null {
     sessions: new Map(),
   };
 
-  worker.addEventListener('message', (event: MessageEvent<WorkerResponseMessage>) => {
-    const data = event.data;
-    if (!data) return;
+  worker.addEventListener(
+    'message',
+    (event: MessageEvent<WorkerResponseMessage>) => {
+      const data = event.data;
+      if (!data) return;
 
-    const streamingSession = slot.sessions.get(data.id);
-    if (streamingSession) {
-      workerPoolVerified = true;
-      if (data.type === 'ack') {
-        streamingSession.onAck(data.seq);
-      } else if (data.type === 'result') {
-        slot.sessions.delete(data.id);
-        streamingSession.onResult(data.digest);
-      } else {
-        slot.sessions.delete(data.id);
-        if (data.name === 'AbortError') {
-          streamingSession.onError(createAbortError());
+      const streamingSession = slot.sessions.get(data.id);
+      if (streamingSession) {
+        workerPoolVerified = true;
+        if (data.type === 'ack') {
+          streamingSession.onAck(data.seq);
+        } else if (data.type === 'result') {
+          slot.sessions.delete(data.id);
+          streamingSession.onResult(data.digest);
         } else {
-          const error = new Error(data.message || 'SHA-256 worker error');
-          error.name = data.name || 'Error';
-          streamingSession.onError(error);
+          slot.sessions.delete(data.id);
+          if (data.name === 'AbortError') {
+            streamingSession.onError(createAbortError());
+          } else {
+            const error = new Error(data.message || 'SHA-256 worker error');
+            error.name = data.name || 'Error';
+            streamingSession.onError(error);
+          }
         }
+        return;
       }
-      return;
-    }
 
-    const task = slot.currentTask;
-    if (!task || task.id !== data.id) {
-      return;
-    }
+      const task = slot.currentTask;
+      if (!task || task.id !== data.id) {
+        return;
+      }
 
-    slot.busy = false;
-    slot.currentTask = null;
-    workerPoolVerified = true;
+      slot.busy = false;
+      slot.currentTask = null;
+      workerPoolVerified = true;
 
-    if (data.type === 'result') {
-      settleTaskResolve(task, data.digest);
-    } else if (data.type === 'error' && data.name === 'AbortError') {
-      settleTaskReject(task, createAbortError());
-    } else if (data.type === 'error') {
-      const error = new Error(data.message || 'SHA-256 worker error');
-      error.name = data.name || 'Error';
-      settleTaskReject(task, error);
-    }
+      if (data.type === 'result') {
+        settleTaskResolve(task, data.digest);
+      } else if (data.type === 'error' && data.name === 'AbortError') {
+        settleTaskReject(task, createAbortError());
+      } else if (data.type === 'error') {
+        const error = new Error(data.message || 'SHA-256 worker error');
+        error.name = data.name || 'Error';
+        settleTaskReject(task, error);
+      }
 
-    pumpWorkerPool();
-  });
+      pumpWorkerPool();
+    },
+  );
 
   worker.addEventListener('error', () => {
     const failedTask = slot.currentTask;
@@ -456,7 +484,7 @@ function pumpWorkerPool(): void {
 function computeFileSha256InWorkerPool(
   file: Blob,
   chunkSize: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) {
     return Promise.reject(createAbortError());
@@ -587,7 +615,10 @@ export interface StreamingSha256Options {
 }
 
 export interface StreamingSha256Session {
-  update(chunk: ArrayBuffer | Uint8Array, options?: StreamingSha256UpdateOptions): Promise<void>;
+  update(
+    chunk: ArrayBuffer | Uint8Array,
+    options?: StreamingSha256UpdateOptions,
+  ): Promise<void>;
   digest(): Promise<string>;
   abort(): void;
 }
@@ -602,7 +633,10 @@ function copyToArrayBuffer(view: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function prepareTransferableBuffer(chunk: ArrayBuffer | Uint8Array, transfer: boolean): ArrayBuffer {
+function prepareTransferableBuffer(
+  chunk: ArrayBuffer | Uint8Array,
+  transfer: boolean,
+): ArrayBuffer {
   if (chunk instanceof ArrayBuffer) {
     return transfer ? chunk : chunk.slice(0);
   }
@@ -617,7 +651,9 @@ function prepareTransferableBuffer(chunk: ArrayBuffer | Uint8Array, transfer: bo
   return copyToArrayBuffer(chunk);
 }
 
-function createMainThreadStreamingSession(signal?: AbortSignal): StreamingSha256Session {
+function createMainThreadStreamingSession(
+  signal?: AbortSignal,
+): StreamingSha256Session {
   const hasher = new Sha256Hasher();
   let aborted = Boolean(signal?.aborted);
   let finalized = false;
@@ -674,7 +710,7 @@ function createMainThreadStreamingSession(signal?: AbortSignal): StreamingSha256
  * or fail to initialize.
  */
 export function createStreamingSha256Session(
-  options?: StreamingSha256Options
+  options?: StreamingSha256Options,
 ): StreamingSha256Session {
   const signal = options?.signal;
   if (signal?.aborted) {
@@ -696,7 +732,7 @@ export function createStreamingSha256Session(
 
   const maxInFlight = Math.max(
     1,
-    options?.maxInFlightChunks ?? (isMobileSha256Device() ? 1 : 2)
+    options?.maxInFlightChunks ?? (isMobileSha256Device() ? 1 : 2),
   );
   const sessionId = nextWorkerTaskId++;
   let activeSlot: PoolWorkerSlot | null = slot;
@@ -723,7 +759,10 @@ export function createStreamingSha256Session(
   let digestPromise: Promise<string> | null = null;
   let resolveDigest: ((digest: string) => void) | null = null;
   let rejectDigest: ((err: unknown) => void) | null = null;
-  const backpressureWaiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
+  const backpressureWaiters: Array<{
+    resolve: () => void;
+    reject: (err: unknown) => void;
+  }> = [];
 
   const wakeBackpressure = () => {
     while (inFlightCount < maxInFlight && backpressureWaiters.length > 0) {
@@ -808,7 +847,11 @@ export function createStreamingSha256Session(
         wakeBackpressure();
         return;
       }
-      failSession(new Error('SHA-256 worker terminated unexpectedly during streaming session'));
+      failSession(
+        new Error(
+          'SHA-256 worker terminated unexpectedly during streaming session',
+        ),
+      );
     },
   };
 
@@ -826,7 +869,7 @@ export function createStreamingSha256Session(
   const session: StreamingSha256Session = {
     async update(
       chunk: ArrayBuffer | Uint8Array,
-      updateOptions?: StreamingSha256UpdateOptions
+      updateOptions?: StreamingSha256UpdateOptions,
     ): Promise<void> {
       if (aborted || signal?.aborted) {
         session.abort();
@@ -876,7 +919,10 @@ export function createStreamingSha256Session(
       }
 
       if (!activeSlot) {
-        throw getSessionFatalError() ?? new Error('SHA-256 streaming session is no longer active');
+        throw (
+          getSessionFatalError() ??
+          new Error('SHA-256 streaming session is no longer active')
+        );
       }
 
       const transfer = Boolean(updateOptions?.transfer);
@@ -893,7 +939,7 @@ export function createStreamingSha256Session(
             byteOffset: 0,
             byteLength: buffer.byteLength,
           },
-          [buffer]
+          [buffer],
         );
       } catch (err) {
         inFlightCount = Math.max(0, inFlightCount - 1);
@@ -935,7 +981,10 @@ export function createStreamingSha256Session(
         }
 
         if (!activeSlot) {
-          throw fatalError ?? new Error('SHA-256 streaming session is no longer active');
+          throw (
+            fatalError ??
+            new Error('SHA-256 streaming session is no longer active')
+          );
         }
 
         return await new Promise<string>((resolve, reject) => {
@@ -986,11 +1035,16 @@ export interface ComputeBufferSha256Options {
  */
 export async function computeBufferSha256(
   data: ArrayBuffer | Uint8Array,
-  signalOrOptions?: AbortSignal | ComputeBufferSha256Options
+  signalOrOptions?: AbortSignal | ComputeBufferSha256Options,
 ): Promise<string> {
-  const signal = signalOrOptions instanceof AbortSignal ? signalOrOptions : signalOrOptions?.signal;
+  const signal =
+    signalOrOptions instanceof AbortSignal
+      ? signalOrOptions
+      : signalOrOptions?.signal;
   const transfer =
-    signalOrOptions instanceof AbortSignal ? false : Boolean(signalOrOptions?.transfer);
+    signalOrOptions instanceof AbortSignal
+      ? false
+      : Boolean(signalOrOptions?.transfer);
 
   if (signal?.aborted) {
     throw createAbortError();
@@ -1000,7 +1054,9 @@ export async function computeBufferSha256(
   if (byteLength < WEBCRYPTO_SHA256_MAX_BYTES && isWebCryptoAvailable()) {
     const view = toUint8View(data);
     const digestInput =
-      view.byteOffset === 0 && view.byteLength === view.buffer.byteLength && view.buffer instanceof ArrayBuffer
+      view.byteOffset === 0 &&
+      view.byteLength === view.buffer.byteLength &&
+      view.buffer instanceof ArrayBuffer
         ? view.buffer
         : copyToArrayBuffer(view);
     const digest = await crypto.subtle.digest('SHA-256', digestInput);
@@ -1032,9 +1088,12 @@ export async function computeBufferSha256(
  */
 export async function computeFileSha256(
   file: Blob,
-  signalOrOptions?: AbortSignal | ComputeSha256Options
+  signalOrOptions?: AbortSignal | ComputeSha256Options,
 ): Promise<string> {
-  const signal = signalOrOptions instanceof AbortSignal ? signalOrOptions : signalOrOptions?.signal;
+  const signal =
+    signalOrOptions instanceof AbortSignal
+      ? signalOrOptions
+      : signalOrOptions?.signal;
   const chunkSize =
     signalOrOptions instanceof AbortSignal || !signalOrOptions?.chunkSize
       ? STREAM_SHA256_CHUNK_SIZE

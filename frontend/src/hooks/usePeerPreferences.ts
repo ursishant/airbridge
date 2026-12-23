@@ -21,7 +21,9 @@ export interface PeerIdentityInput {
 const LAST_SEEN_REFRESH_INTERVAL_MS = 60_000;
 
 export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
-  const [peerPreferences, setPeerPreferences] = useState<Record<string, PeerPreference>>({});
+  const [peerPreferences, setPeerPreferences] = useState<
+    Record<string, PeerPreference>
+  >({});
   const prefsRef = useRef<Record<string, PeerPreference>>({});
 
   useEffect(() => {
@@ -60,8 +62,10 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
         const nextName = dev.name?.trim() || existing.lastKnownName;
         const nextOs = dev.os || existing.lastKnownOs;
         const metadataChanged =
-          nextName !== existing.lastKnownName || nextOs !== existing.lastKnownOs;
-        const staleLastSeen = now - (existing.lastSeenAt || 0) >= LAST_SEEN_REFRESH_INTERVAL_MS;
+          nextName !== existing.lastKnownName ||
+          nextOs !== existing.lastKnownOs;
+        const staleLastSeen =
+          now - (existing.lastSeenAt || 0) >= LAST_SEEN_REFRESH_INTERVAL_MS;
 
         if (metadataChanged || staleLastSeen) {
           updates.push({
@@ -99,45 +103,51 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
     };
   }, [onlineDevices]);
 
-  const toggleFavoritePeer = useCallback(async (peer: PeerIdentityInput): Promise<boolean> => {
-    const deviceId = peer.deviceId.trim();
-    if (!deviceId) return false;
+  const toggleFavoritePeer = useCallback(
+    async (peer: PeerIdentityInput): Promise<boolean> => {
+      const deviceId = peer.deviceId.trim();
+      if (!deviceId) return false;
 
-    const existing = prefsRef.current[deviceId];
-    const nextIsFavorite = !existing?.isFavorite;
-    const now = Date.now();
-    const nickname = existing?.nickname ?? null;
+      const existing = prefsRef.current[deviceId];
+      const nextIsFavorite = !existing?.isFavorite;
+      const now = Date.now();
+      const nickname = existing?.nickname ?? null;
 
-    if (!nextIsFavorite && !nickname) {
-      setPeerPreferences((prev) => {
-        const next = { ...prev };
-        delete next[deviceId];
-        return next;
-      });
-      await deletePeerPreference(deviceId);
-      return false;
-    }
+      if (!nextIsFavorite && !nickname) {
+        setPeerPreferences((prev) => {
+          const next = { ...prev };
+          delete next[deviceId];
+          return next;
+        });
+        await deletePeerPreference(deviceId);
+        return false;
+      }
 
-    const updated: PeerPreference = {
-      deviceId,
-      isFavorite: nextIsFavorite,
-      nickname,
-      lastKnownName: peer.name?.trim() || existing?.lastKnownName || 'Device',
-      lastKnownOs: peer.os || existing?.lastKnownOs || 'Browser',
-      pinnedAt: nextIsFavorite ? existing?.pinnedAt ?? now : null,
-      lastSeenAt: peer.lastSeenAt ?? existing?.lastSeenAt ?? now,
-    };
+      const updated: PeerPreference = {
+        deviceId,
+        isFavorite: nextIsFavorite,
+        nickname,
+        lastKnownName: peer.name?.trim() || existing?.lastKnownName || 'Device',
+        lastKnownOs: peer.os || existing?.lastKnownOs || 'Browser',
+        pinnedAt: nextIsFavorite ? (existing?.pinnedAt ?? now) : null,
+        lastSeenAt: peer.lastSeenAt ?? existing?.lastSeenAt ?? now,
+      };
 
-    setPeerPreferences((prev) => ({
-      ...prev,
-      [deviceId]: updated,
-    }));
-    await putPeerPreference(updated);
-    return nextIsFavorite;
-  }, []);
+      setPeerPreferences((prev) => ({
+        ...prev,
+        [deviceId]: updated,
+      }));
+      await putPeerPreference(updated);
+      return nextIsFavorite;
+    },
+    [],
+  );
 
   const setPeerNickname = useCallback(
-    async (peer: PeerIdentityInput, rawNickname: string | null): Promise<string | null> => {
+    async (
+      peer: PeerIdentityInput,
+      rawNickname: string | null,
+    ): Promise<string | null> => {
       const deviceId = peer.deviceId.trim();
       if (!deviceId) return null;
 
@@ -162,7 +172,7 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
         nickname: normalized,
         lastKnownName: peer.name?.trim() || existing?.lastKnownName || 'Device',
         lastKnownOs: peer.os || existing?.lastKnownOs || 'Browser',
-        pinnedAt: isFavorite ? existing?.pinnedAt ?? now : null,
+        pinnedAt: isFavorite ? (existing?.pinnedAt ?? now) : null,
         lastSeenAt: peer.lastSeenAt ?? existing?.lastSeenAt ?? now,
       };
 
@@ -173,7 +183,7 @@ export function usePeerPreferences(onlineDevices: ConnectedDevice[]) {
       await putPeerPreference(updated);
       return normalized;
     },
-    []
+    [],
   );
 
   return {

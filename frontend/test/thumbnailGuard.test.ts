@@ -30,15 +30,27 @@ describe('Grid View thumbnail guard & URL builder', () => {
 
     // At or below 256 KB -> allowed for raster images
     assert.equal(canFallbackToRawThumbnail('small.png', 1024, false), true);
-    assert.equal(canFallbackToRawThumbnail('exact.jpg', 256 * 1024, false), true);
+    assert.equal(
+      canFallbackToRawThumbnail('exact.jpg', 256 * 1024, false),
+      true,
+    );
 
     // Above 256 KB -> blocked (must show icon emblem instead of downloading full file)
-    assert.equal(canFallbackToRawThumbnail('large.png', 256 * 1024 + 1, false), false);
-    assert.equal(canFallbackToRawThumbnail('camera-12mp.jpg', 8 * 1024 * 1024, false), false);
+    assert.equal(
+      canFallbackToRawThumbnail('large.png', 256 * 1024 + 1, false),
+      false,
+    );
+    assert.equal(
+      canFallbackToRawThumbnail('camera-12mp.jpg', 8 * 1024 * 1024, false),
+      false,
+    );
 
     // Zero / missing size or directories -> blocked
     assert.equal(canFallbackToRawThumbnail('empty.png', 0, false), false);
-    assert.equal(canFallbackToRawThumbnail('unknown.png', undefined, false), false);
+    assert.equal(
+      canFallbackToRawThumbnail('unknown.png', undefined, false),
+      false,
+    );
     assert.equal(canFallbackToRawThumbnail('dir.png', 100, true), false);
 
     // .svg -> always excluded even when small (UNSAFE_INLINE_EXTS)
@@ -50,12 +62,15 @@ describe('Grid View thumbnail guard & URL builder', () => {
     assert.equal(GRID_THUMBNAIL_HEIGHT, 224);
     assert.equal(
       buildGridThumbnailPath('my photo #1.jpg', 1700000000000, 500000),
-      '/api/thumbnails/my%20photo%20%231.jpg?w=300&v=1700000000000'
+      '/api/thumbnails/my%20photo%20%231.jpg?w=300&v=1700000000000',
     );
     assert.equal(
       buildGridThumbnailPath('fallback-ver.png', undefined, 12345),
-      '/api/thumbnails/fallback-ver.png?w=300&v=12345'
+      '/api/thumbnails/fallback-ver.png?w=300&v=12345',
     );
-    assert.equal(getGridImageKey('a.jpg', 1700000000000, 500), 'a.jpg:1700000000000');
+    assert.equal(
+      getGridImageKey('a.jpg', 1700000000000, 500),
+      'a.jpg:1700000000000',
+    );
   });
 });

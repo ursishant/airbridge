@@ -10,7 +10,9 @@ import {
   type PendingShareRequest,
 } from '../src/utils/shareApprovalQueue.ts';
 
-function makeRequest(overrides: Partial<PendingShareRequest> = {}): PendingShareRequest {
+function makeRequest(
+  overrides: Partial<PendingShareRequest> = {},
+): PendingShareRequest {
   return {
     id: 'req-1',
     deviceLabel: 'Pixel 8',
@@ -107,14 +109,20 @@ describe('Share approval queue helpers', () => {
       makeLink({
         id: 'expired-link',
         expiresAt: 4000,
-        pendingRequests: [makeRequest({ id: 'r-expired-link', expiresAt: 15_000 })],
+        pendingRequests: [
+          makeRequest({ id: 'r-expired-link', expiresAt: 15_000 }),
+        ],
       }),
       makeLink({
         id: 'active-link',
         expiresAt: 20_000,
         pendingRequests: [
           makeRequest({ id: 'r-expired-req', expiresAt: 4000 }),
-          makeRequest({ id: 'r-approved', status: 'approved', expiresAt: 15_000 }),
+          makeRequest({
+            id: 'r-approved',
+            status: 'approved',
+            expiresAt: 15_000,
+          }),
           makeRequest({ id: 'r-valid', status: 'pending', expiresAt: 15_000 }),
         ],
       }),
@@ -137,7 +145,9 @@ describe('Share approval queue helpers', () => {
         id: 'link-b',
         mode: 'receive',
         name: 'Guest Dropbox',
-        pendingRequests: [makeRequest({ id: 'req-b', action: 'upload', createdAt: 2000 })],
+        pendingRequests: [
+          makeRequest({ id: 'req-b', action: 'upload', createdAt: 2000 }),
+        ],
       }),
     ];
 
@@ -153,10 +163,13 @@ describe('Share approval queue helpers', () => {
       link: makeLink({ name: 'Q4-Report.pdf' }),
       request: makeRequest({ deviceLabel: 'Pixel 8', action: 'download' }),
     };
-    assert.equal(formatShareRequestActionText(downloadEntry), 'requested to download Q4-Report.pdf');
+    assert.equal(
+      formatShareRequestActionText(downloadEntry),
+      'requested to download Q4-Report.pdf',
+    );
     assert.equal(
       formatShareRequestAnnouncement(downloadEntry),
-      'Share request from Pixel 8: requested to download Q4-Report.pdf. Use Accept or Decline in the share request banner.'
+      'Share request from Pixel 8: requested to download Q4-Report.pdf. Use Accept or Decline in the share request banner.',
     );
 
     const uploadWithSummary = {
@@ -169,7 +182,7 @@ describe('Share approval queue helpers', () => {
     };
     assert.equal(
       formatShareRequestActionText(uploadWithSummary),
-      'requested to upload (2 files (14.2 MB)) to Guest Dropbox'
+      'requested to upload (2 files (14.2 MB)) to Guest Dropbox',
     );
 
     const uploadGeneric = {
@@ -180,7 +193,10 @@ describe('Share approval queue helpers', () => {
         summary: 'Upload request',
       }),
     };
-    assert.equal(formatShareRequestActionText(uploadGeneric), 'requested to upload to Guest Dropbox');
+    assert.equal(
+      formatShareRequestActionText(uploadGeneric),
+      'requested to upload to Guest Dropbox',
+    );
   });
 
   it('filters a single link pendingRequests list by status and expiration', () => {
@@ -188,13 +204,17 @@ describe('Share approval queue helpers', () => {
       makeRequest({ id: 'req-pending', status: 'pending', expiresAt: 15_000 }),
       makeRequest({ id: 'req-no-status', status: '', expiresAt: 15_000 }),
       makeRequest({ id: 'req-expired', status: 'pending', expiresAt: 5000 }),
-      makeRequest({ id: 'req-declined', status: 'declined', expiresAt: 15_000 }),
+      makeRequest({
+        id: 'req-declined',
+        status: 'declined',
+        expiresAt: 15_000,
+      }),
     ];
 
     const filtered = filterPendingShareRequests(requests, 5000);
     assert.deepEqual(
       filtered.map((item) => item.id),
-      ['req-pending', 'req-no-status']
+      ['req-pending', 'req-no-status'],
     );
     assert.deepEqual(filterPendingShareRequests(undefined, 5000), []);
     assert.deepEqual(filterPendingShareRequests(null, 5000), []);

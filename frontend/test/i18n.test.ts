@@ -20,14 +20,18 @@ import {
   SECURITY_AUDIT_EVENT_KEY_MAP,
   translateSecurityAuditEventType,
 } from '../src/i18n/locale.ts';
-import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
+import type {
+  SupportedLocale,
+  TranslationCatalog,
+  TranslationKey,
+} from '../src/i18n/types.ts';
 import { formatExternalOpenLinkLabel } from '../src/utils/urlLinks.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
   it('ships all 8 core locales with matching metadata', () => {
     assert.deepEqual(
       [...SUPPORTED_LOCALES],
-      ['en', 'es', 'fr', 'de', 'zh-Hans', 'ja', 'hi', 'ar']
+      ['en', 'es', 'fr', 'de', 'zh-Hans', 'ja', 'hi', 'ar'],
     );
     assert.equal(LOCALE_METADATA.length, SUPPORTED_LOCALES.length);
   });
@@ -72,18 +76,26 @@ describe('i18n core locale resolution & typed catalogs', () => {
 
     const enCatalog = await loadLocaleCatalog('en');
     assert.equal(isLocaleCatalogLoaded('en'), true);
-    assert.equal(translate('ja', 'header.language'), enCatalog['header.language']);
+    assert.equal(
+      translate('ja', 'header.language'),
+      enCatalog['header.language'],
+    );
 
     const jaCatalog = await loadLocaleCatalog('ja');
     assert.equal(isLocaleCatalogLoaded('ja'), true);
-    assert.equal(translate('ja', 'header.language'), jaCatalog['header.language']);
+    assert.equal(
+      translate('ja', 'header.language'),
+      jaCatalog['header.language'],
+    );
   });
 
   it('ensures every locale catalog has all English keys, non-empty strings, and matching placeholders', async () => {
     const loaded = Object.fromEntries(
       await Promise.all(
-        SUPPORTED_LOCALES.map(async (locale) => [locale, await loadLocaleCatalog(locale)] as const)
-      )
+        SUPPORTED_LOCALES.map(
+          async (locale) => [locale, await loadLocaleCatalog(locale)] as const,
+        ),
+      ),
     ) as Record<SupportedLocale, TranslationCatalog>;
 
     const enKeys = Object.keys(loaded.en) as TranslationKey[];
@@ -98,7 +110,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
       assert.equal(
         localeKeys.length,
         enKeys.length,
-        `Locale ${locale} key count mismatch (${localeKeys.length} vs ${enKeys.length})`
+        `Locale ${locale} key count mismatch (${localeKeys.length} vs ${enKeys.length})`,
       );
 
       for (const key of enKeys) {
@@ -108,7 +120,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
         assert.deepEqual(
           extractTokens(val),
           extractTokens(loaded.en[key]),
-          `Placeholder mismatch for ${locale}.${key}`
+          `Placeholder mismatch for ${locale}.${key}`,
         );
       }
     }
@@ -121,10 +133,16 @@ describe('i18n core locale resolution & typed catalogs', () => {
       loadLocaleCatalog('ar'),
       loadLocaleCatalog('ja'),
     ]);
-    assert.equal(interpolate('Hello {name}, {count} files', { name: 'Ana', count: 3 }), 'Hello Ana, 3 files');
+    assert.equal(
+      interpolate('Hello {name}, {count} files', { name: 'Ana', count: 3 }),
+      'Hello Ana, 3 files',
+    );
     assert.equal(translate('es', 'header.language'), 'Idioma');
     assert.equal(translate('ar', 'header.language'), 'اللغة');
-    assert.equal(translate('ja', 'pairing.roomPin', { pin: '1234' }), 'ルーム PIN: 1234');
+    assert.equal(
+      translate('ja', 'pairing.roomPin', { pin: '1234' }),
+      'ルーム PIN: 1234',
+    );
     assert.ok(formatDurationLocalized('en', 45).length > 0);
     assert.ok(formatDurationLocalized('es', 125).length > 0);
   });
@@ -137,15 +155,15 @@ describe('i18n core locale resolution & typed catalogs', () => {
     ]);
     assert.equal(
       translatePreflightError('es', 'PREFLIGHT_RENAME_EMPTY'),
-      esCatalog['preflight.error.PREFLIGHT_RENAME_EMPTY']
+      esCatalog['preflight.error.PREFLIGHT_RENAME_EMPTY'],
     );
     assert.equal(
       translatePreflightError('ar', 'PREFLIGHT_TRANSFER_DECLINED'),
-      arCatalog['preflight.error.PREFLIGHT_TRANSFER_DECLINED']
+      arCatalog['preflight.error.PREFLIGHT_TRANSFER_DECLINED'],
     );
     assert.equal(
       translatePreflightError('ja', 'UNKNOWN_CODE', 'Custom fallback'),
-      'Custom fallback'
+      'Custom fallback',
     );
   });
 
@@ -175,23 +193,38 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'ws_device_reg_rate_limited',
     ] as const;
 
-    assert.equal(Object.keys(SECURITY_AUDIT_EVENT_KEY_MAP).length, expectedCodes.length);
-    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    assert.equal(
+      Object.keys(SECURITY_AUDIT_EVENT_KEY_MAP).length,
+      expectedCodes.length,
+    );
+    await Promise.all(
+      SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)),
+    );
 
     for (const code of expectedCodes) {
-      assert.ok(code in SECURITY_AUDIT_EVENT_KEY_MAP, `Missing mapping for ${code}`);
+      assert.ok(
+        code in SECURITY_AUDIT_EVENT_KEY_MAP,
+        `Missing mapping for ${code}`,
+      );
       for (const locale of SUPPORTED_LOCALES) {
         const label = translateSecurityAuditEventType(locale, code);
         assert.ok(label.trim().length > 0, `Empty label for ${locale}.${code}`);
-        assert.notEqual(label, code, `${locale}.${code} should not print raw snake_case code`);
+        assert.notEqual(
+          label,
+          code,
+          `${locale}.${code} should not print raw snake_case code`,
+        );
       }
     }
 
     assert.equal(
       translateSecurityAuditEventType('en', 'custom_firewall_rule_triggered'),
-      'Custom Firewall Rule Triggered'
+      'Custom Firewall Rule Triggered',
     );
-    assert.equal(translateSecurityAuditEventType('es', '  new_event_code  '), 'New Event Code');
+    assert.equal(
+      translateSecurityAuditEventType('es', '  new_event_code  '),
+      'New Event Code',
+    );
     assert.equal(translateSecurityAuditEventType('ar', ''), 'Unknown Event');
     assert.equal(translateSecurityAuditEventType('ja', null), 'Unknown Event');
   });
@@ -201,17 +234,17 @@ describe('i18n core locale resolution & typed catalogs', () => {
       const catalog = await loadLocaleCatalog(locale);
       assert.ok(
         catalog['officeSecurity.noAuditEvents'].trim().length > 0,
-        `${locale}: audit log empty state must be defined`
+        `${locale}: audit log empty state must be defined`,
       );
       assert.notEqual(
         catalog['officeSecurity.saveFolderDesc'],
         catalog['incomingTransfer.destinationPlaceholder'],
-        `${locale}: save folder helper must not reuse destinationPlaceholder`
+        `${locale}: save folder helper must not reuse destinationPlaceholder`,
       );
       assert.notEqual(
         catalog['transferTray.queued'],
         catalog['transferTray.active'],
-        `${locale}: queued badge must not reuse active`
+        `${locale}: queued badge must not reuse active`,
       );
     }
     assert.equal(translate('ar', 'hostSettings.title'), 'إعدادات المضيف');
@@ -224,28 +257,36 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const catalogsSrc = fs.readFileSync(
       path.resolve(testDir, '../src/i18n/catalogs.ts'),
-      'utf8'
+      'utf8',
     );
     assert.equal(
-      /^\s*import\s+(?!type\b)[^;\n]*['"]\.\/locales\/[^'"]+\.json['"]/m.test(catalogsSrc),
+      /^\s*import\s+(?!type\b)[^;\n]*['"]\.\/locales\/[^'"]+\.json['"]/m.test(
+        catalogsSrc,
+      ),
       false,
-      'catalogs.ts must not statically import any locales/*.json files'
+      'catalogs.ts must not statically import any locales/*.json files',
     );
     for (const locale of SUPPORTED_LOCALES) {
       assert.ok(
         catalogsSrc.includes(`import('./locales/${locale}.json'`),
-        `catalogs.ts must dynamically import ./locales/${locale}.json`
+        `catalogs.ts must dynamically import ./locales/${locale}.json`,
       );
     }
 
-    const mainSrc = fs.readFileSync(path.resolve(testDir, '../src/main.tsx'), 'utf8');
+    const mainSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/main.tsx'),
+      'utf8',
+    );
     const preloadIdx = mainSrc.indexOf('loadLocaleCatalog(');
     const renderIdx = mainSrc.indexOf('createRoot(');
-    assert.ok(preloadIdx !== -1, 'main.tsx must call loadLocaleCatalog() during bootstrap');
+    assert.ok(
+      preloadIdx !== -1,
+      'main.tsx must call loadLocaleCatalog() during bootstrap',
+    );
     assert.ok(renderIdx !== -1, 'main.tsx must call createRoot()');
     assert.ok(
       preloadIdx < renderIdx,
-      'main.tsx must preload the active locale catalog before calling createRoot().render()'
+      'main.tsx must preload the active locale catalog before calling createRoot().render()',
     );
   });
 
@@ -255,7 +296,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
 
     const modalSrc = fs.readFileSync(
       path.join(componentsDir, 'OfficeSecuritySettingsModal.tsx'),
-      'utf8'
+      'utf8',
     );
     assert.ok(modalSrc.includes("t('officeSecurity.noAuditEvents')"));
     assert.ok(modalSrc.includes("t('officeSecurity.saveFolderDesc')"));
@@ -265,25 +306,37 @@ describe('i18n core locale resolution & typed catalogs', () => {
 
     const switchSrc = fs.readFileSync(
       path.join(componentsDir, 'AccessibleSwitch.tsx'),
-      'utf8'
+      'utf8',
     );
     assert.ok(switchSrc.includes('translate-x-5 rtl:-translate-x-5'));
 
-    const traySrc = fs.readFileSync(path.join(componentsDir, 'TransferTray.tsx'), 'utf8');
+    const traySrc = fs.readFileSync(
+      path.join(componentsDir, 'TransferTray.tsx'),
+      'utf8',
+    );
     assert.ok(traySrc.includes("t('transferTray.queued')"));
-    assert.ok(!traySrc.includes("case 'queued':\n      return {\n        label: t('transferTray.active')"));
+    assert.ok(
+      !traySrc.includes(
+        "case 'queued':\n      return {\n        label: t('transferTray.active')",
+      ),
+    );
     assert.ok(traySrc.includes('ps-8'));
     assert.ok(traySrc.includes('ps-5'));
     assert.ok(!traySrc.includes('pl-8'));
     assert.ok(!traySrc.includes('pl-5'));
 
-    const headerSrc = fs.readFileSync(path.join(componentsDir, 'Header.tsx'), 'utf8');
+    const headerSrc = fs.readFileSync(
+      path.join(componentsDir, 'Header.tsx'),
+      'utf8',
+    );
     assert.ok(headerSrc.includes("t('header.desktopAlerts')"));
     assert.ok(headerSrc.includes("t('header.autoClearTray')"));
     assert.ok(!headerSrc.includes('border text-left transition-colors'));
     assert.ok(
-      /lang=\{locale\}\s+dir=\{dir\}[\s\S]{0,800}t\('header\.languageRtlBadge'\)/.test(headerSrc),
-      'Header.tsx RTL badge must restore active page lang={locale} and dir={dir}'
+      /lang=\{locale\}\s+dir=\{dir\}[\s\S]{0,800}t\('header\.languageRtlBadge'\)/.test(
+        headerSrc,
+      ),
+      'Header.tsx RTL badge must restore active page lang={locale} and dir={dir}',
     );
   });
 
@@ -397,7 +450,11 @@ describe('i18n core locale resolution & typed catalogs', () => {
             j++;
           }
           const literal = expr.slice(i + 1, j);
-          if (!isTranslationKeyArg && !isComparisonOperand && /[A-Za-z]{2,}/.test(literal)) {
+          if (
+            !isTranslationKeyArg &&
+            !isComparisonOperand &&
+            /[A-Za-z]{2,}/.test(literal)
+          ) {
             return true;
           }
           i = j;
@@ -417,7 +474,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
       let match: RegExpExecArray | null;
       while ((match = directAttrRe.exec(content)) !== null) {
         const line = content.slice(0, match.index).split('\n').length;
-        violations.push(`${relPath}:${line} -> aria-label=${match[1]}${match[2]}${match[1]}`);
+        violations.push(
+          `${relPath}:${line} -> aria-label=${match[1]}${match[2]}${match[1]}`,
+        );
       }
 
       // 2. JSX expression attribute: aria-label={...} containing raw English literals
@@ -427,7 +486,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
         const expr = extractBracedExpr(content, openBraceIdx);
         if (hasHardcodedTextLiteral(expr)) {
           const line = content.slice(0, match.index).split('\n').length;
-          violations.push(`${relPath}:${line} -> aria-label={${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`);
+          violations.push(
+            `${relPath}:${line} -> aria-label={${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`,
+          );
         }
       }
     }
@@ -435,32 +496,39 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.deepEqual(
       violations,
       [],
-      `Found hardcoded aria-label literals in frontend/src:\n${violations.join('\n')}`
+      `Found hardcoded aria-label literals in frontend/src:\n${violations.join('\n')}`,
     );
   });
 
   it('ensures ExternalOpenLink and ShareDownloadPage accessible names contain their visible labels across all 8 locales (WCAG SC 2.5.3)', async () => {
-    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    await Promise.all(
+      SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)),
+    );
     for (const locale of SUPPORTED_LOCALES) {
       const visibleOpen = translate(locale, 'common.open');
-      const hostAria = formatExternalOpenLinkLabel('https://example.com/docs', locale);
+      const hostAria = formatExternalOpenLinkLabel(
+        'https://example.com/docs',
+        locale,
+      );
       const fallbackAria = formatExternalOpenLinkLabel('', locale);
 
       assert.ok(
         hostAria.includes(visibleOpen),
-        `${locale}: ExternalOpenLink host aria-label "${hostAria}" must contain visible "${visibleOpen}"`
+        `${locale}: ExternalOpenLink host aria-label "${hostAria}" must contain visible "${visibleOpen}"`,
       );
       assert.ok(
         fallbackAria.includes(visibleOpen),
-        `${locale}: ExternalOpenLink fallback aria-label "${fallbackAria}" must contain visible "${visibleOpen}"`
+        `${locale}: ExternalOpenLink fallback aria-label "${fallbackAria}" must contain visible "${visibleOpen}"`,
       );
 
       const visibleDownload = translate(locale, 'shareDownload.downloadNow');
-      const downloadAria = translate(locale, 'shareDownload.downloadItemAria', { name: 'report.pdf' });
+      const downloadAria = translate(locale, 'shareDownload.downloadItemAria', {
+        name: 'report.pdf',
+      });
 
       assert.ok(
         downloadAria.includes(visibleDownload),
-        `${locale}: ShareDownloadPage download aria-label "${downloadAria}" must contain visible "${visibleDownload}"`
+        `${locale}: ShareDownloadPage download aria-label "${downloadAria}" must contain visible "${visibleDownload}"`,
       );
     }
   });
@@ -493,7 +561,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
       .join('\n');
 
     const enCatalog = await loadLocaleCatalog('en');
-    const unreferencedKeys = (Object.keys(enCatalog) as TranslationKey[]).filter((key) => {
+    const unreferencedKeys = (
+      Object.keys(enCatalog) as TranslationKey[]
+    ).filter((key) => {
       if (DYNAMIC_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
         return false;
       }
@@ -507,7 +577,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.deepEqual(
       unreferencedKeys,
       [],
-      `Found ${unreferencedKeys.length} unreferenced i18n key(s) in CATALOGS.en: ${unreferencedKeys.join(', ')}`
+      `Found ${unreferencedKeys.length} unreferenced i18n key(s) in CATALOGS.en: ${unreferencedKeys.join(', ')}`,
     );
   });
 });

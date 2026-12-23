@@ -10,7 +10,8 @@ export const DEFAULT_JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
 export const TICKET_AUTO_REFRESH_LEAD_MS = 30 * 1000;
 export const TICKET_EXPIRING_THRESHOLD_SECONDS = 30;
 
-export type PairingTicketStatus = 'idle' | 'loading' | 'ready' | 'expiring' | 'expired' | 'error';
+export type PairingTicketStatus =
+  'idle' | 'loading' | 'ready' | 'expiring' | 'expired' | 'error';
 
 export interface MintJoinTicketSuccess {
   ok: true;
@@ -28,7 +29,8 @@ export interface MintJoinTicketFailure {
   aborted?: boolean;
 }
 
-export type MintJoinTicketResult = MintJoinTicketSuccess | MintJoinTicketFailure;
+export type MintJoinTicketResult =
+  MintJoinTicketSuccess | MintJoinTicketFailure;
 
 export interface MintPairingCodeSuccess {
   ok: true;
@@ -46,7 +48,8 @@ export interface MintPairingCodeFailure {
   aborted?: boolean;
 }
 
-export type MintPairingCodeResult = MintPairingCodeSuccess | MintPairingCodeFailure;
+export type MintPairingCodeResult =
+  MintPairingCodeSuccess | MintPairingCodeFailure;
 
 export interface PairingNetworkIp {
   interface: string;
@@ -70,14 +73,14 @@ export interface PairingServerInfo {
 }
 
 export function resolveDefaultAddressMode(
-  serverInfo: PairingServerInfo | null | undefined
+  serverInfo: PairingServerInfo | null | undefined,
 ): PairingAddressMode {
   return serverInfo?.mdnsActive && serverInfo?.localHostname ? 'mdns' : 'ip';
 }
 
 export async function mintJoinTicket(
   signal?: AbortSignal,
-  now: number = Date.now()
+  now: number = Date.now(),
 ): Promise<MintJoinTicketResult> {
   try {
     const res = await fetch(serverUrl('/api/office/join-ticket'), {
@@ -145,7 +148,7 @@ export async function mintPairingCode(
     force?: boolean;
     signal?: AbortSignal;
     now?: number;
-  } = {}
+  } = {},
 ): Promise<MintPairingCodeResult> {
   const { force = false, signal, now = Date.now() } = options;
   try {
@@ -169,7 +172,8 @@ export async function mintPairingCode(
         error: serverError,
       };
     }
-    const rawCode = typeof data?.code === 'string' ? data.code.replace(/\D/g, '') : '';
+    const rawCode =
+      typeof data?.code === 'string' ? data.code.replace(/\D/g, '') : '';
     if (!/^\d{6}$/.test(rawCode)) {
       return {
         ok: false,
@@ -230,7 +234,7 @@ export function buildJoinPathUrl(baseUrl: string): string {
 
 export function computeRemainingSeconds(
   expiresAt: number | null,
-  now: number = Date.now()
+  now: number = Date.now(),
 ): number {
   if (expiresAt === null || !Number.isFinite(expiresAt)) return 0;
   const remainingMs = expiresAt - now;
@@ -242,11 +246,14 @@ export function computeAutoRefreshDelayMs(
   expiresAt: number | null,
   now: number = Date.now(),
   leadMs: number = TICKET_AUTO_REFRESH_LEAD_MS,
-  ttlMs?: number
+  ttlMs?: number,
 ): number | null {
   if (expiresAt === null || !Number.isFinite(expiresAt)) return null;
   const effectiveLeadMs =
-    typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs > 0 && ttlMs <= leadMs
+    typeof ttlMs === 'number' &&
+    Number.isFinite(ttlMs) &&
+    ttlMs > 0 &&
+    ttlMs <= leadMs
       ? Math.floor(ttlMs / 2)
       : leadMs;
   return Math.max(0, expiresAt - effectiveLeadMs - now);
@@ -260,7 +267,8 @@ export function derivePairingTicketStatus(params: {
   remainingSeconds: number;
   error: string | null;
 }): PairingTicketStatus {
-  const { enabled, loading, ticket, expiresAt, remainingSeconds, error } = params;
+  const { enabled, loading, ticket, expiresAt, remainingSeconds, error } =
+    params;
   if (!enabled) return 'idle';
   if (error) return 'error';
   if (!ticket || expiresAt === null) {
@@ -285,11 +293,12 @@ export function resolvePairingUrl(
   options: {
     requiresTicket: boolean;
     ticket?: string | null;
-  }
+  },
 ): string {
   if (!baseUrl) return '';
   if (options.requiresTicket) {
-    const cleanTicket = typeof options.ticket === 'string' ? options.ticket.trim() : '';
+    const cleanTicket =
+      typeof options.ticket === 'string' ? options.ticket.trim() : '';
     if (!cleanTicket) return '';
     return appendJoinTicket(baseUrl, cleanTicket);
   }
@@ -298,10 +307,13 @@ export function resolvePairingUrl(
 
 export function resolveActiveIp(
   serverInfo: PairingServerInfo | null | undefined,
-  selectedIp?: string
+  selectedIp?: string,
 ): string {
   if (!serverInfo) return '';
-  if (selectedIp && serverInfo.allIps?.some((ip) => ip.address === selectedIp)) {
+  if (
+    selectedIp &&
+    serverInfo.allIps?.some((ip) => ip.address === selectedIp)
+  ) {
     return selectedIp;
   }
   return serverInfo.primaryIp || '';
@@ -314,17 +326,26 @@ export function buildPairingBaseUrl(
     protocol?: PairingProtocol;
     addressMode?: PairingAddressMode;
     fallbackOrigin?: string;
-  } = {}
+  } = {},
 ): string {
-  const { selectedIp, protocol = 'http', addressMode, fallbackOrigin } = options;
+  const {
+    selectedIp,
+    protocol = 'http',
+    addressMode,
+    fallbackOrigin,
+  } = options;
   if (serverInfo) {
     const useHttps = protocol === 'https' && Boolean(serverInfo.httpsPort);
-    const effectiveMode: PairingAddressMode = addressMode ?? resolveDefaultAddressMode(serverInfo);
+    const effectiveMode: PairingAddressMode =
+      addressMode ?? resolveDefaultAddressMode(serverInfo);
     const localHostname = serverInfo.localHostname?.trim() || '';
 
     if (effectiveMode === 'mdns' && localHostname) {
       if (useHttps) {
-        return serverInfo.mdnsHttpsUrl || `https://${localHostname}:${serverInfo.httpsPort}`;
+        return (
+          serverInfo.mdnsHttpsUrl ||
+          `https://${localHostname}:${serverInfo.httpsPort}`
+        );
       }
       return serverInfo.mdnsUrl || `http://${localHostname}:${serverInfo.port}`;
     }
@@ -342,7 +363,10 @@ export function buildPairingBaseUrl(
   return typeof window !== 'undefined' ? serverOrigin() : '';
 }
 
-export function appendJoinTicket(baseUrl: string, ticket?: string | null): string {
+export function appendJoinTicket(
+  baseUrl: string,
+  ticket?: string | null,
+): string {
   if (!baseUrl || !ticket) return baseUrl;
   const normalizedBase = baseUrl.replace(/\/+$/, '');
   return `${normalizedBase}/?ticket=${encodeURIComponent(ticket)}`;
@@ -350,7 +374,7 @@ export function appendJoinTicket(baseUrl: string, ticket?: string | null): strin
 
 export function formatPairingQrLabel(
   url?: string,
-  locale: SupportedLocale = 'en'
+  locale: SupportedLocale = 'en',
 ): string {
   return url
     ? translate(locale, 'pairing.qrConnectAt', { url })
@@ -365,5 +389,7 @@ export function formatNetworkIpOptionLabel(ip: PairingNetworkIp): string {
       : ip.isEthernet
         ? 'USB/LAN'
         : '';
-  return kind ? `${ip.address} (${ip.interface}) ${kind}` : `${ip.address} (${ip.interface})`;
+  return kind
+    ? `${ip.address} (${ip.interface}) ${kind}`
+    : `${ip.address} (${ip.interface})`;
 }

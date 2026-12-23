@@ -190,7 +190,10 @@ function createHarnessPlugin() {
       server.middlewares.use(async (req, res, next) => {
         const reqPath = (req.url || '').split('?')[0];
         if (reqPath === '/__incoming_modal_harness') {
-          const transformed = await server.transformIndexHtml(req.url, HARNESS_HTML);
+          const transformed = await server.transformIndexHtml(
+            req.url,
+            HARNESS_HTML,
+          );
           res.statusCode = 200;
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
           res.end(transformed);
@@ -243,36 +246,60 @@ async function run() {
   try {
     // 1. Verify useModalFocusTrap respects consumed Escape (e.defaultPrevented)
     {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await page.goto(`${baseUrl}/__incoming_modal_harness?mode=escape-guard`, { waitUntil: 'networkidle' });
+      const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
+      });
+      await page.goto(`${baseUrl}/__incoming_modal_harness?mode=escape-guard`, {
+        waitUntil: 'networkidle',
+      });
 
       const input = page.getByLabel('Child escape input');
       await input.focus();
       await page.keyboard.press('Escape');
 
-      assert.equal(await page.getByTestId('input-escaped').textContent(), 'yes');
-      assert.equal(await page.getByTestId('modal-state').textContent(), 'open', 'Consumed Escape must not close modal');
+      assert.equal(
+        await page.getByTestId('input-escaped').textContent(),
+        'yes',
+      );
+      assert.equal(
+        await page.getByTestId('modal-state').textContent(),
+        'open',
+        'Consumed Escape must not close modal',
+      );
 
       // Pressing Escape on a non-consuming button still closes the dismissible modal
       await page.getByRole('button', { name: 'Focusable button' }).focus();
       await page.keyboard.press('Escape');
-      assert.equal(await page.getByTestId('modal-state').textContent(), 'closed', 'Unconsumed Escape should close dismissible modal');
+      assert.equal(
+        await page.getByTestId('modal-state').textContent(),
+        'closed',
+        'Unconsumed Escape should close dismissible modal',
+      );
       await page.close();
       console.log('PASS: useModalFocusTrap respects consumed Escape events');
     }
 
     // 2. Verify IncomingTransferModal Escape safety, backdrop safety, queue badge, live collision preview, and 0-file disable
     {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await page.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming&queueCount=3`, { waitUntil: 'networkidle' });
+      const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
+      });
+      await page.goto(
+        `${baseUrl}/__incoming_modal_harness?mode=incoming&queueCount=3`,
+        { waitUntil: 'networkidle' },
+      );
 
       // Header close button and queue badge (sr-only accessible text + aria-hidden visual count)
-      await page.getByRole('button', { name: 'Close' }).waitFor({ state: 'visible' });
+      await page
+        .getByRole('button', { name: 'Close' })
+        .waitFor({ state: 'visible' });
       const queueBadgeSrOnly = page.locator('[role="dialog"] .sr-only', {
         hasText: '3 transfers queued for review',
       });
       assert.equal(await queueBadgeSrOnly.count(), 1);
-      const queueBadgeVisual = queueBadgeSrOnly.locator('..').locator('span[aria-hidden="true"]');
+      const queueBadgeVisual = queueBadgeSrOnly
+        .locator('..')
+        .locator('span[aria-hidden="true"]');
       assert.equal((await queueBadgeVisual.textContent()).trim(), '1 / 3');
 
       if (captureScreenshots) {
@@ -281,43 +308,77 @@ async function run() {
 
       // Backdrop click must NOT decline
       await page.mouse.click(12, 12);
-      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('responses-json').textContent()),
+        [],
+      );
 
       // Stray Escape at modal level must NOT decline
       await page.keyboard.press('Escape');
-      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('responses-json').textContent()),
+        [],
+      );
 
       // Folder override Escape cancels inline edit only
       await page.getByRole('button', { name: 'Override folder' }).click();
-      const folderInput = page.getByLabel('Session destination folder override');
+      const folderInput = page.getByLabel(
+        'Session destination folder override',
+      );
       await folderInput.fill('/tmp/cancelled-folder');
       await page.keyboard.press('Escape');
       await folderInput.waitFor({ state: 'hidden' });
-      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('responses-json').textContent()),
+        [],
+      );
 
       // Inline filename rename Escape cancels inline edit only
-      await page.getByRole('button', { name: 'Rename Design_Assets/hero.png' }).click();
-      const renameInput = page.getByLabel('Edit filename for Design_Assets/hero.png');
+      await page
+        .getByRole('button', { name: 'Rename Design_Assets/hero.png' })
+        .click();
+      const renameInput = page.getByLabel(
+        'Edit filename for Design_Assets/hero.png',
+      );
       await renameInput.fill('Design_Assets/cancelled.png');
       await page.keyboard.press('Escape');
       await renameInput.waitFor({ state: 'hidden' });
-      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('responses-json').textContent()),
+        [],
+      );
 
       // Inline rename commit triggers live collision preview and clears Conflict badge
-      await page.getByRole('button', { name: 'Rename Design_Assets/hero.png' }).click();
-      const renameInput2 = page.getByLabel('Edit filename for Design_Assets/hero.png');
+      await page
+        .getByRole('button', { name: 'Rename Design_Assets/hero.png' })
+        .click();
+      const renameInput2 = page.getByLabel(
+        'Edit filename for Design_Assets/hero.png',
+      );
       await renameInput2.fill('Design_Assets/hero_v2.png');
       await page.keyboard.press('Enter');
-      await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
-      assert.equal(await page.getByText('Conflict', { exact: true }).count(), 0);
+      await page
+        .getByText('Conflict', { exact: true })
+        .waitFor({ state: 'hidden' });
+      assert.equal(
+        await page.getByText('Conflict', { exact: true }).count(),
+        0,
+      );
 
       // Folder override to /all-conflicts surfaces 2 collisions
       await page.getByRole('button', { name: 'Override folder' }).click();
-      const folderInput2 = page.getByLabel('Session destination folder override');
+      const folderInput2 = page.getByLabel(
+        'Session destination folder override',
+      );
       await folderInput2.fill('/all-conflicts');
       await page.keyboard.press('Enter');
-      await page.getByText('2 file name conflict(s) detected').waitFor({ state: 'visible' });
-      assert.equal(await page.getByText('Conflict', { exact: true }).count(), 2);
+      await page
+        .getByText('2 file name conflict(s) detected')
+        .waitFor({ state: 'visible' });
+      assert.equal(
+        await page.getByText('Conflict', { exact: true }).count(),
+        2,
+      );
 
       // Skipping all files disables Accept (0)
       const skipButtons = page.getByRole('button', { name: 'Skip' });
@@ -326,7 +387,11 @@ async function run() {
       await skipButtons.nth(1).click();
 
       const acceptBtn = page.getByRole('button', { name: 'Accept (0)' });
-      assert.equal(await acceptBtn.isDisabled(), true, 'Accept button must be disabled when acceptedCount === 0');
+      assert.equal(
+        await acceptBtn.isDisabled(),
+        true,
+        'Accept button must be disabled when acceptedCount === 0',
+      );
 
       if (captureScreenshots) {
         await page.waitForTimeout(250);
@@ -335,31 +400,55 @@ async function run() {
 
       // Stale response guard: trigger /slow-override then immediately /fast-override
       await page.getByRole('button', { name: 'Override folder' }).click();
-      await page.getByLabel('Session destination folder override').fill('/slow-override');
+      await page
+        .getByLabel('Session destination folder override')
+        .fill('/slow-override');
       await page.keyboard.press('Enter');
 
       await page.getByRole('button', { name: 'Override folder' }).click();
-      await page.getByLabel('Session destination folder override').fill('/fast-override');
+      await page
+        .getByLabel('Session destination folder override')
+        .fill('/fast-override');
       await page.keyboard.press('Enter');
 
       // Wait longer than slow-override (180ms) to ensure stale response was discarded
       await page.waitForTimeout(300);
-      assert.equal(await page.getByText('Conflict', { exact: true }).count(), 0);
-      assert.equal(await page.getByText('file name conflict(s) detected').count(), 0);
+      assert.equal(
+        await page.getByText('Conflict', { exact: true }).count(),
+        0,
+      );
+      assert.equal(
+        await page.getByText('file name conflict(s) detected').count(),
+        0,
+      );
       const acceptEnabledBtn = page.getByRole('button', { name: 'Accept (2)' });
-      assert.equal(await acceptEnabledBtn.isDisabled(), false, 'Accept button should re-enable after collisions clear');
+      assert.equal(
+        await acceptEnabledBtn.isDisabled(),
+        false,
+        'Accept button should re-enable after collisions clear',
+      );
 
       // Invalid folder override shows inline alert and keeps modal open
       await page.getByRole('button', { name: 'Override folder' }).click();
-      await page.getByLabel('Session destination folder override').fill('/unwritable-folder');
+      await page
+        .getByLabel('Session destination folder override')
+        .fill('/unwritable-folder');
       await page.keyboard.press('Enter');
       const alert = page.getByRole('alert');
       await alert.waitFor({ state: 'visible' });
-      assert.match(await alert.textContent(), /Destination folder is not writable/);
-      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
+      assert.match(
+        await alert.textContent(),
+        /Destination folder is not writable/,
+      );
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('responses-json').textContent()),
+        [],
+      );
 
       await page.close();
-      console.log('PASS: IncomingTransferModal Escape, backdrop, collision preview, stale guard, and 0-file disable');
+      console.log(
+        'PASS: IncomingTransferModal Escape, backdrop, collision preview, stale guard, and 0-file disable',
+      );
     }
   } finally {
     await browser.close();

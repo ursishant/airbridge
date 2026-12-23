@@ -15,11 +15,12 @@ interface TransferManagerProviderProps {
   children: React.ReactNode;
 }
 
-export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = ({
-  callbacks,
-  children,
-}) => {
-  const [manager] = useState<TransferManager>(() => createTransferManager({ callbacks }));
+export const TransferManagerProvider: React.FC<
+  TransferManagerProviderProps
+> = ({ callbacks, children }) => {
+  const [manager] = useState<TransferManager>(() =>
+    createTransferManager({ callbacks }),
+  );
 
   useEffect(() => {
     if (callbacks) {
@@ -33,14 +34,20 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     };
   }, [manager]);
 
-  const snapshot = useSyncExternalStore(manager.subscribe, manager.getSnapshot, manager.getSnapshot);
+  const snapshot = useSyncExternalStore(
+    manager.subscribe,
+    manager.getSnapshot,
+    manager.getSnapshot,
+  );
 
-  const getActiveDownloadForKey = (trackingKey: string): TransferJob | undefined => {
+  const getActiveDownloadForKey = (
+    trackingKey: string,
+  ): TransferJob | undefined => {
     return snapshot.jobs.find(
       (job) =>
         job.kind === 'download' &&
         job.trackingKey === trackingKey &&
-        (job.status === 'active' || job.status === 'queued')
+        (job.status === 'active' || job.status === 'queued'),
     );
   };
 

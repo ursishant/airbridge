@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FilesArrivedEventDetail, UploadedFileItem } from './useWebSocket';
-import type { TransferBatchZipInput, TransferDownloadInput } from '../utils/transferManager';
+import type {
+  TransferBatchZipInput,
+  TransferDownloadInput,
+} from '../utils/transferManager';
 
 interface UseAutoSaveDropsOptions {
   myDeviceId: string;
@@ -26,7 +29,10 @@ function formatBatchTimestamp(date: Date): string {
 }
 
 function extractRelativeVaultPath(file: UploadedFileItem): string {
-  if (typeof file.relativePath === 'string' && file.relativePath.trim().length > 0) {
+  if (
+    typeof file.relativePath === 'string' &&
+    file.relativePath.trim().length > 0
+  ) {
     return file.relativePath.trim();
   }
   if (typeof file.path === 'string' && file.path.includes('/api/files/')) {
@@ -54,10 +60,10 @@ export function useAutoSaveDrops({
   enqueueBatchZipDownload,
 }: UseAutoSaveDropsOptions) {
   const [autoReceiveDrops, setAutoReceiveDrops] = useState<boolean>(() =>
-    readStoredBoolean('airbridge_auto_receive')
+    readStoredBoolean('airbridge_auto_receive'),
   );
   const [mobileTurboParallel, setMobileTurboParallel] = useState<boolean>(() =>
-    readStoredBoolean('airbridge_mobile_turbo', true)
+    readStoredBoolean('airbridge_mobile_turbo', true),
   );
 
   // Refs guarantee the app-level listener always reads live settings & callbacks with zero stale closures
@@ -92,7 +98,9 @@ export function useAutoSaveDrops({
       localStorage.setItem('airbridge_auto_receive', next ? 'true' : 'false');
     } catch {}
     showToastRef.current(
-      next ? 'Auto-Save ON: incoming drops download automatically' : 'Auto-Save OFF'
+      next
+        ? 'Auto-Save ON: incoming drops download automatically'
+        : 'Auto-Save OFF',
     );
   }, []);
 
@@ -106,7 +114,7 @@ export function useAutoSaveDrops({
     showToastRef.current(
       next
         ? 'Fast downloads enabled: using parallel connections'
-        : 'Browser download enabled: using your browser download manager'
+        : 'Browser download enabled: using your browser download manager',
     );
   }, []);
 
@@ -119,13 +127,22 @@ export function useAutoSaveDrops({
       if (arrived.length === 0) return;
 
       if (detail?.isSelfUpload) return;
-      if (detail?.senderDeviceId && myDeviceIdRef.current && detail.senderDeviceId === myDeviceIdRef.current) {
+      if (
+        detail?.senderDeviceId &&
+        myDeviceIdRef.current &&
+        detail.senderDeviceId === myDeviceIdRef.current
+      ) {
         return;
       }
 
-      const eligible = arrived.filter(
-        (f): f is UploadedFileItem =>
-          Boolean(f && typeof f.path === 'string' && f.path.length > 0 && typeof f.name === 'string' && f.name.length > 0)
+      const eligible = arrived.filter((f): f is UploadedFileItem =>
+        Boolean(
+          f &&
+          typeof f.path === 'string' &&
+          f.path.length > 0 &&
+          typeof f.name === 'string' &&
+          f.name.length > 0,
+        ),
       );
       if (eligible.length === 0) return;
 
@@ -139,10 +156,15 @@ export function useAutoSaveDrops({
           mobileTurboParallel: mobileTurboParallelRef.current,
         });
       } else {
-        const relativePaths = eligible.map(extractRelativeVaultPath).filter(Boolean);
+        const relativePaths = eligible
+          .map(extractRelativeVaultPath)
+          .filter(Boolean);
         if (relativePaths.length === 0) return;
         const archiveFilename = `AirBridge_Drop_${formatBatchTimestamp(new Date())}.zip`;
-        const totalBytes = eligible.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+        const totalBytes = eligible.reduce(
+          (sum, f) => sum + (Number(f.size) || 0),
+          0,
+        );
         enqueueBatchZipDownloadRef.current({
           relativePaths,
           filename: archiveFilename,
@@ -152,7 +174,8 @@ export function useAutoSaveDrops({
     };
 
     window.addEventListener('airbridge_files_arrived', onFilesArrived);
-    return () => window.removeEventListener('airbridge_files_arrived', onFilesArrived);
+    return () =>
+      window.removeEventListener('airbridge_files_arrived', onFilesArrived);
   }, []);
 
   return {

@@ -2,8 +2,7 @@ import { translate } from '../i18n/locale.ts';
 import type { SupportedLocale } from '../i18n/types.ts';
 
 export type TextSegment =
-  | { type: 'text'; text: string }
-  | { type: 'link'; text: string; href: string };
+  { type: 'text'; text: string } | { type: 'link'; text: string; href: string };
 
 export interface SafeUrlMatch {
   text: string;
@@ -46,7 +45,11 @@ function countChar(value: string, ch: string): number {
   return count;
 }
 
-function splitTokenWrappers(token: string): { prefix: string; core: string; suffix: string } {
+function splitTokenWrappers(token: string): {
+  prefix: string;
+  core: string;
+  suffix: string;
+} {
   let start = 0;
   while (start < token.length && LEADING_WRAPPERS.has(token[start])) {
     start += 1;
@@ -104,18 +107,23 @@ function validateSafeUrl(candidate: string): string | null {
       const beforeColon = candidate.slice(0, schemeMatch[0].length - 1);
       const afterColon = candidate.slice(schemeMatch[0].length);
       // Allow bare domains with an explicit port (e.g. example.com:8080/path).
-      if (!isValidBareHostname(beforeColon) || !PORT_PREFIX_RE.test(afterColon)) {
+      if (
+        !isValidBareHostname(beforeColon) ||
+        !PORT_PREFIX_RE.test(afterColon)
+      ) {
         return null;
       }
     }
 
     const authorityEnd = candidate.search(/[/?#]/);
-    const authority = authorityEnd === -1 ? candidate : candidate.slice(0, authorityEnd);
+    const authority =
+      authorityEnd === -1 ? candidate : candidate.slice(0, authorityEnd);
     // Do not linkify email addresses (e.g. user@example.com) or credentials in bare domains.
     if (authority.includes('@')) return null;
 
     const colonIndex = authority.indexOf(':');
-    const hostPart = colonIndex === -1 ? authority : authority.slice(0, colonIndex);
+    const hostPart =
+      colonIndex === -1 ? authority : authority.slice(0, colonIndex);
     if (!isValidBareHostname(hostPart)) return null;
 
     normalized = `https://${candidate}`;
@@ -210,7 +218,7 @@ export function extractFirstSafeUrl(text: string): SafeUrlMatch | null {
 
 export function formatExternalOpenLinkLabel(
   href: string,
-  locale: SupportedLocale = 'en'
+  locale: SupportedLocale = 'en',
 ): string {
   if (!href) return translate(locale, 'externalLink.openLinkInNewTab');
 

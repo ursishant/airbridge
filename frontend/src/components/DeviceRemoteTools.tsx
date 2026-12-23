@@ -1,7 +1,11 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
+import type {
+  ConnectedDevice,
+  RoomDirectoryEntry,
+  ServerInfo,
+} from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
@@ -21,12 +25,15 @@ interface DeviceRemoteToolsProps {
   onPingMac: () => void;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
-    updates: { roomAlias?: string | null; isPinned?: boolean }
+    updates: { roomAlias?: string | null; isPinned?: boolean },
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
-  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
+  onSetPeerNickname?: (
+    peer: PeerIdentityInput,
+    nickname: string | null,
+  ) => Promise<string | null> | void;
   showToast: (msg: string) => void;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
@@ -78,7 +85,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         setRemoteUrl('');
       } else if (res.status === 403) {
         const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
+        showToast(
+          data?.error || `Only ${hostLabel} can open URLs in the host browser`,
+        );
       } else {
         showToast('Failed to open URL');
       }
@@ -105,24 +114,26 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const otherDevices = myDeviceId
     ? cleanDevices.filter((d) => d.id !== myDeviceId)
     : cleanDevices;
-  const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
+  const mobilePeers = otherDevices.filter(
+    (d) => d.os === 'Android' || d.os === 'iOS',
+  );
   const hasRemotePeers = otherDevices.length > 0;
   const hasMobilePeers = mobilePeers.length > 0;
   const displayDevices: ConnectedDevice[] =
     cleanDevices.length > 0
       ? cleanDevices
       : isConnected
-      ? [
-          {
-            id: 'local_host',
-            name: `${hostLabel} Host`,
-            os: hostLabel as any,
-            ip: serverInfo?.primaryIp || '127.0.0.1',
-            connectedAt: fallbackConnectedAt,
-            battery: null,
-          },
-        ]
-      : [];
+        ? [
+            {
+              id: 'local_host',
+              name: `${hostLabel} Host`,
+              os: hostLabel as any,
+              ip: serverInfo?.primaryIp || '127.0.0.1',
+              connectedAt: fallbackConnectedAt,
+              battery: null,
+            },
+          ]
+        : [];
 
   const effectiveDirectory: RoomDirectoryEntry[] =
     roomDirectory.length > 0
@@ -147,7 +158,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           role="region"
           aria-label={t('tools.pairForRemoteToolsAria')}
         >
-          <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
+          <p
+            className="text-xs sm:text-sm"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             {t('header.noPeers')}
           </p>
           <button
@@ -162,7 +176,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       )}
 
       {/* Room Directory */}
-      {effectiveDirectory.length > 0 || Object.values(peerPreferences).some((p) => p.isFavorite) ? (
+      {effectiveDirectory.length > 0 ||
+      Object.values(peerPreferences).some((p) => p.isFavorite) ? (
         <RoomDirectoryCard
           entries={effectiveDirectory}
           isHost={isHost}
@@ -180,21 +195,35 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <div
               className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-tertiary)' }}
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-tertiary)',
+              }}
             >
               <WifiOff className="w-4 h-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+              <p
+                className="font-display text-xs font-bold"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 {t('roomDirectory.emptyOfflineTitle')}
               </p>
-              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <p
+                className="text-[11px]"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {t('roomDirectory.emptyOfflineDesc')}
               </p>
             </div>
           </div>
           {onOpenDiagnostics && (
-            <button type="button" onClick={onOpenDiagnostics} className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0">
+            <button
+              type="button"
+              onClick={onOpenDiagnostics}
+              className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
+            >
               {t('header.diagnostics')}
             </button>
           )}
@@ -204,25 +233,50 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       {/* Remote Actions */}
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
-          <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h2
+            className="font-display text-sm font-bold"
+            style={{ color: 'var(--text-primary)' }}
+          >
             {t('tools.title')}
           </h2>
           {!isConnected && (
-            <span className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+            <span
+              className="text-[11px] font-mono"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {t('common.offline')}
             </span>
           )}
         </div>
 
-        <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
-          <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+        <div
+          className="ab-card divide-y"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <div
+            className="p-4 flex items-center justify-between gap-3"
+            style={{ borderColor: 'var(--border)' }}
+          >
             <div className="flex items-center gap-3 min-w-0">
-              <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--success)' : 'var(--text-tertiary)' }} />
+              <M3VibrateIcon
+                className="w-5 h-5 shrink-0"
+                style={{
+                  color: isConnected
+                    ? 'var(--success)'
+                    : 'var(--text-tertiary)',
+                }}
+              />
               <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <p
+                  className="font-display text-sm font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   {t('tools.findPhone')}
                 </p>
-                <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                <p
+                  className="text-xs truncate"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
                   {t('tools.findPhoneDesc')}
                 </p>
               </div>
@@ -243,14 +297,28 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </button>
           </div>
 
-          <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+          <div
+            className="p-4 flex items-center justify-between gap-3"
+            style={{ borderColor: 'var(--border)' }}
+          >
             <div className="flex items-center gap-3 min-w-0">
-              <M3VolumeIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />
+              <M3VolumeIcon
+                className="w-5 h-5 shrink-0"
+                style={{
+                  color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)',
+                }}
+              />
               <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <p
+                  className="font-display text-sm font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   {t('tools.pingHost')}
                 </p>
-                <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                <p
+                  className="text-xs truncate"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
                   {t('tools.pingHostDesc')}
                 </p>
               </div>
@@ -267,20 +335,39 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           </div>
 
           {isHost && (
-            <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }}>
+            <div
+              className="p-4 space-y-3"
+              style={{ borderColor: 'var(--border)' }}
+            >
               <div className="flex items-center gap-3 min-w-0">
-                <Globe className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />
+                <Globe
+                  className="w-5 h-5 shrink-0"
+                  style={{
+                    color: isConnected
+                      ? 'var(--accent)'
+                      : 'var(--text-tertiary)',
+                  }}
+                />
                 <div className="min-w-0">
-                  <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  <p
+                    className="font-display text-sm font-semibold"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
                     {t('common.open')} ({hostLabel})
                   </p>
-                  <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                  <p
+                    className="text-xs truncate"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
                     {t('tools.subtitle')}
                   </p>
                 </div>
               </div>
 
-              <form onSubmit={handleOpenRemoteUrl} className="flex flex-col sm:flex-row gap-2">
+              <form
+                onSubmit={handleOpenRemoteUrl}
+                className="flex flex-col sm:flex-row gap-2"
+              >
                 <input
                   type="text"
                   value={remoteUrl}

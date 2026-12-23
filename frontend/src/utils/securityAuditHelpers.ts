@@ -19,7 +19,8 @@ export type SecurityAuditAction =
   | { type: 'FETCH_ERROR'; error: string }
   | { type: 'RESET' };
 
-export type AuditLogViewState = 'loading' | 'error' | 'stale_error' | 'empty' | 'list';
+export type AuditLogViewState =
+  'loading' | 'error' | 'stale_error' | 'empty' | 'list';
 
 export const INITIAL_SECURITY_AUDIT_STATE: SecurityAuditState = {
   events: [],
@@ -28,7 +29,9 @@ export const INITIAL_SECURITY_AUDIT_STATE: SecurityAuditState = {
   error: null,
 };
 
-export function createInitialSecurityAuditState(loading = false): SecurityAuditState {
+export function createInitialSecurityAuditState(
+  loading = false,
+): SecurityAuditState {
   return {
     ...INITIAL_SECURITY_AUDIT_STATE,
     loading,
@@ -37,7 +40,7 @@ export function createInitialSecurityAuditState(loading = false): SecurityAuditS
 
 export function securityAuditReducer(
   state: SecurityAuditState,
-  action: SecurityAuditAction
+  action: SecurityAuditAction,
 ): SecurityAuditState {
   switch (action.type) {
     case 'FETCH_START':
@@ -66,7 +69,9 @@ export function securityAuditReducer(
   }
 }
 
-export function getAuditLogViewState(state: SecurityAuditState): AuditLogViewState {
+export function getAuditLogViewState(
+  state: SecurityAuditState,
+): AuditLogViewState {
   if (state.loading && !state.hasLoaded && state.events.length === 0) {
     return 'loading';
   }
@@ -91,7 +96,10 @@ export function isAbortError(error: unknown): boolean {
   );
 }
 
-export function toggleExpandedAuditId(current: ReadonlySet<string>, id: string): Set<string> {
+export function toggleExpandedAuditId(
+  current: ReadonlySet<string>,
+  id: string,
+): Set<string> {
   const next = new Set(current);
   if (next.has(id)) {
     next.delete(id);

@@ -66,10 +66,15 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
       onSubmit={(e) => {
         void handleSubmit(e);
       }}
-      className={isGrid ? 'flex items-center gap-1' : 'flex items-center gap-1.5 min-w-0'}
+      className={
+        isGrid ? 'flex items-center gap-1' : 'flex items-center gap-1.5 min-w-0'
+      }
     >
       {!isGrid && parentPrefix && (
-        <span className="text-xs font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+        <span
+          className="text-xs font-mono shrink-0"
+          style={{ color: 'var(--text-tertiary)' }}
+        >
           {parentPrefix}
         </span>
       )}
@@ -97,7 +102,9 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
           background: isGrid ? 'var(--surface)' : 'var(--surface-alt)',
           color: 'var(--text-primary)',
           border: '1.5px solid var(--accent)',
-          boxShadow: isGrid ? '0 0 0 2px var(--accent-soft)' : '0 0 0 3px var(--accent-soft)',
+          boxShadow: isGrid
+            ? '0 0 0 2px var(--accent-soft)'
+            : '0 0 0 3px var(--accent-soft)',
         }}
       />
       <button
@@ -109,7 +116,11 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
         title={t('vaultRename.save')}
         aria-label={t('vaultRename.save')}
       >
-        {isRenaming ? <Loader2 className={`${iconClass} animate-spin`} /> : <Check className={iconClass} />}
+        {isRenaming ? (
+          <Loader2 className={`${iconClass} animate-spin`} />
+        ) : (
+          <Check className={iconClass} />
+        )}
       </button>
       <button
         type="button"

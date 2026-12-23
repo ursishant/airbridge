@@ -46,10 +46,10 @@ function persistCachedFiles(files: VaultFileItem[]): void {
 
 export function useVaultFiles(
   recentUploadedFiles: UploadedFileItem[],
-  isConnected: boolean = true
+  isConnected: boolean = true,
 ) {
-  const [vaultState, setVaultState] = useState<VaultAsyncState<VaultFileItem>>(() =>
-    createInitialVaultState(readCachedFiles())
+  const [vaultState, setVaultState] = useState<VaultAsyncState<VaultFileItem>>(
+    () => createInitialVaultState(readCachedFiles()),
   );
 
   const isMountedRef = useRef(true);
@@ -91,7 +91,10 @@ export function useVaultFiles(
             signal: controller.signal,
           });
           if (!res.ok) {
-            const errMsg = await extractResponseErrorMessage(res, `HTTP ${res.status}`);
+            const errMsg = await extractResponseErrorMessage(
+              res,
+              `HTTP ${res.status}`,
+            );
             if (isMountedRef.current) {
               setVaultState((prev) => transitionVaultFetchError(prev, errMsg));
             }
@@ -99,7 +102,9 @@ export function useVaultFiles(
           }
 
           const data = await res.json();
-          const filesList: VaultFileItem[] = Array.isArray(data.files) ? data.files : [];
+          const filesList: VaultFileItem[] = Array.isArray(data.files)
+            ? data.files
+            : [];
           persistCachedFiles(filesList);
           if (isMountedRef.current) {
             setVaultState(transitionVaultFetchSuccess(filesList));
@@ -108,7 +113,8 @@ export function useVaultFiles(
           if (err instanceof Error && err.name === 'AbortError') {
             return;
           }
-          const errMsg = err instanceof Error && err.message ? err.message : 'Network error';
+          const errMsg =
+            err instanceof Error && err.message ? err.message : 'Network error';
           if (isMountedRef.current) {
             setVaultState((prev) => transitionVaultFetchError(prev, errMsg));
           }
@@ -192,7 +198,14 @@ export function useVaultFiles(
       hasDisconnectedRef.current = true;
       return;
     }
-    if (shouldAutoRefetchOnReconnect(wasConnected, isConnected, hasDisconnectedRef.current, statusRef.current)) {
+    if (
+      shouldAutoRefetchOnReconnect(
+        wasConnected,
+        isConnected,
+        hasDisconnectedRef.current,
+        statusRef.current,
+      )
+    ) {
       hasDisconnectedRef.current = false;
       clearDebounceTimer();
       void fetchFiles();
@@ -202,7 +215,10 @@ export function useVaultFiles(
   // Listen for WebSocket file_deleted / files_deleted broadcasts and coalesce burst refreshes
   useEffect(() => {
     const handleFileDeleted = (e: Event) => {
-      const customEvent = e as CustomEvent<{ filename?: string; filenames?: string[] }>;
+      const customEvent = e as CustomEvent<{
+        filename?: string;
+        filenames?: string[];
+      }>;
       const deletedNames = Array.isArray(customEvent.detail?.filenames)
         ? customEvent.detail.filenames
         : customEvent.detail?.filename

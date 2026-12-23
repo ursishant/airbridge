@@ -21,9 +21,15 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
       appType: 'custom',
       logLevel: 'error',
     });
-    folderMod = (await vite.ssrLoadModule('/src/utils/folderUpload.ts')) as typeof import('../src/utils/folderUpload.ts');
-    uploadMod = (await vite.ssrLoadModule('/src/utils/chunkedUpload.ts')) as typeof import('../src/utils/chunkedUpload.ts');
-    downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
+    folderMod = (await vite.ssrLoadModule(
+      '/src/utils/folderUpload.ts',
+    )) as typeof import('../src/utils/folderUpload.ts');
+    uploadMod = (await vite.ssrLoadModule(
+      '/src/utils/chunkedUpload.ts',
+    )) as typeof import('../src/utils/chunkedUpload.ts');
+    downloadMod = (await vite.ssrLoadModule(
+      '/src/utils/download.ts',
+    )) as typeof import('../src/utils/download.ts');
   });
 
   after(async () => {
@@ -33,7 +39,8 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
   beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -108,8 +115,12 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
       mk('extension for Flow to AI connecter/.DS_Store'),
       mk('extension for Flow to AI connecter/.git/objects/pack/pack-abc.pack'),
       mk('extension for Flow to AI connecter/.env'),
-      mk('extension for Flow to AI connecter/videos/flow-connector-demo/compositions/scene-02-popup-gen.html'),
-      mk('extension for Flow to AI connecter/videos/flow-connector-demo/snapshots/frame-00-at-8s.png'),
+      mk(
+        'extension for Flow to AI connecter/videos/flow-connector-demo/compositions/scene-02-popup-gen.html',
+      ),
+      mk(
+        'extension for Flow to AI connecter/videos/flow-connector-demo/snapshots/frame-00-at-8s.png',
+      ),
       mk('extension for Flow to AI connecter/manifest.v2.json'),
     ];
 
@@ -123,7 +134,10 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
       ],
     );
     assert.equal(skippedHidden.length, 3);
-    assert.equal(folderMod.hasHiddenPathSegment('proj\\.hidden\\secret.txt'), true);
+    assert.equal(
+      folderMod.hasHiddenPathSegment('proj\\.hidden\\secret.txt'),
+      true,
+    );
     assert.equal(folderMod.hasHiddenPathSegment('proj/src/v2.test.ts'), false);
   });
 
@@ -185,15 +199,20 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
 
     assert.equal(result.status, 'partial');
     assert.equal(result.uploadedCount, 4);
-    assert.deepEqual(
-      uploadedPaths.sort(),
-      ['proj/frame-00.png', 'proj/frame-01.png', 'proj/scene-01.html', 'proj/scene-02.html'],
-    );
+    assert.deepEqual(uploadedPaths.sort(), [
+      'proj/frame-00.png',
+      'proj/frame-01.png',
+      'proj/scene-01.html',
+      'proj/scene-02.html',
+    ]);
     assert.deepEqual(
       result.failedItems.map((i) => i.relativePath),
       ['proj/.git/config'],
     );
-    assert.ok(batchSizesSeen[0] === 5, 'Initial attempt should upload all 5 small files together');
+    assert.ok(
+      batchSizesSeen[0] === 5,
+      'Initial attempt should upload all 5 small files together',
+    );
   });
 
   it('does not bisect room-wide or auth errors like 403 uploads disabled', async () => {
@@ -215,7 +234,9 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
         requestCount++;
         queueMicrotask(() => {
           this.status = 403;
-          this.responseText = JSON.stringify({ error: 'File uploads are disabled by room host' });
+          this.responseText = JSON.stringify({
+            error: 'File uploads are disabled by room host',
+          });
           this.onload?.();
         });
       }
@@ -274,7 +295,8 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
               this.status = 429;
               this.retryAfter = '0.25';
               this.responseText = JSON.stringify({
-                error: 'Too many new parallel uploads started recently. Please wait a moment and retry.',
+                error:
+                  'Too many new parallel uploads started recently. Please wait a moment and retry.',
               });
             } else {
               this.status = 200;
@@ -290,7 +312,9 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
               sawBatchRateLimit = true;
               this.status = 429;
               this.retryAfter = '0.25';
-              this.responseText = JSON.stringify({ error: 'Rate limited briefly' });
+              this.responseText = JSON.stringify({
+                error: 'Rate limited briefly',
+              });
             } else {
               this.status = 200;
               this.responseText = JSON.stringify({ success: true });
@@ -322,8 +346,14 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
     assert.equal(result.status, 'completed');
     assert.equal(result.uploadedCount, 2);
     assert.equal(result.failedItems.length, 0);
-    assert.ok(sawParallelRateLimit && chunkCalls >= 4, `Expected chunk 429 retry, saw ${chunkCalls} chunk calls`);
-    assert.ok(sawBatchRateLimit && batchCalls === 2, `Expected batch 429 retry, saw ${batchCalls} batch calls`);
+    assert.ok(
+      sawParallelRateLimit && chunkCalls >= 4,
+      `Expected chunk 429 retry, saw ${chunkCalls} chunk calls`,
+    );
+    assert.ok(
+      sawBatchRateLimit && batchCalls === 2,
+      `Expected batch 429 retry, saw ${batchCalls} batch calls`,
+    );
   });
 
   it('cleans up abort listeners and releases socketSemaphore on normal completion and mid-flight abort for both chunk and batch uploads', async () => {
@@ -331,15 +361,29 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
       // 1. Normal completion: abort listeners registered during the upload must be removed without aborting
       {
         const controller = new AbortController();
-        const activeAbortListeners = new Set<EventListenerOrEventListenerObject>();
-        const origAdd = controller.signal.addEventListener.bind(controller.signal);
-        const origRemove = controller.signal.removeEventListener.bind(controller.signal);
-        controller.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, opts?: boolean | AddEventListenerOptions) => {
+        const activeAbortListeners =
+          new Set<EventListenerOrEventListenerObject>();
+        const origAdd = controller.signal.addEventListener.bind(
+          controller.signal,
+        );
+        const origRemove = controller.signal.removeEventListener.bind(
+          controller.signal,
+        );
+        controller.signal.addEventListener = ((
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          opts?: boolean | AddEventListenerOptions,
+        ) => {
           if (type === 'abort' && listener) activeAbortListeners.add(listener);
           return origAdd(type, listener as any, opts);
         }) as typeof controller.signal.addEventListener;
-        controller.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, opts?: boolean | EventListenerOptions) => {
-          if (type === 'abort' && listener) activeAbortListeners.delete(listener);
+        controller.signal.removeEventListener = ((
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          opts?: boolean | EventListenerOptions,
+        ) => {
+          if (type === 'abort' && listener)
+            activeAbortListeners.delete(listener);
           return origRemove(type, listener as any, opts);
         }) as typeof controller.signal.removeEventListener;
 
@@ -382,7 +426,9 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
                 this.responseText = JSON.stringify({
                   success: true,
                   completed: chunkIndex === totalChunks - 1,
-                  ...(chunkIndex === totalChunks - 1 ? { file: { size: fileSize } } : {}),
+                  ...(chunkIndex === totalChunks - 1
+                    ? { file: { size: fileSize } }
+                    : {}),
                 });
               } else {
                 this.responseText = JSON.stringify({ success: true });
@@ -396,27 +442,67 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
         }
         (globalThis as any).XMLHttpRequest = OkXHR;
 
-        const items = mode === 'chunk'
-          ? [{ file: new File([new Uint8Array(16 * 1024 * 1024)], 'ok-large.bin'), relativePath: 'ok-large.bin' }]
-          : [{ file: new File(['hello'], 'ok-small.txt'), relativePath: 'ok-small.txt' }];
+        const items =
+          mode === 'chunk'
+            ? [
+                {
+                  file: new File(
+                    [new Uint8Array(16 * 1024 * 1024)],
+                    'ok-large.bin',
+                  ),
+                  relativePath: 'ok-large.bin',
+                },
+              ]
+            : [
+                {
+                  file: new File(['hello'], 'ok-small.txt'),
+                  relativePath: 'ok-small.txt',
+                },
+              ];
 
-        const okResult = await uploadMod.uploadFilesSmartly(items, 'TestMac', undefined, {
-          signal: controller.signal,
-          socketSemaphore: trackedSemaphore,
-        });
+        const okResult = await uploadMod.uploadFilesSmartly(
+          items,
+          'TestMac',
+          undefined,
+          {
+            signal: controller.signal,
+            socketSemaphore: trackedSemaphore,
+          },
+        );
 
-        assert.equal(okResult.ok, true, `Expected successful upload for ${mode}`);
-        assert.ok(acquired >= 1, `Expected semaphore acquire on success for ${mode}`);
-        assert.equal(released, acquired, `Expected every acquired semaphore permit to be released on success for ${mode}`);
-        assert.equal(activeAbortListeners.size, 0, `Expected all abort listeners to be removed after normal completion for ${mode}`);
+        assert.equal(
+          okResult.ok,
+          true,
+          `Expected successful upload for ${mode}`,
+        );
+        assert.ok(
+          acquired >= 1,
+          `Expected semaphore acquire on success for ${mode}`,
+        );
+        assert.equal(
+          released,
+          acquired,
+          `Expected every acquired semaphore permit to be released on success for ${mode}`,
+        );
+        assert.equal(
+          activeAbortListeners.size,
+          0,
+          `Expected all abort listeners to be removed after normal completion for ${mode}`,
+        );
       }
 
       // 2. Mid-flight abort: aborts XHR, removes abort listener, and releases socketSemaphore
       {
         const controller = new AbortController();
         let removedAbortListeners = 0;
-        const origRemove = controller.signal.removeEventListener.bind(controller.signal);
-        controller.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, opts?: boolean | EventListenerOptions) => {
+        const origRemove = controller.signal.removeEventListener.bind(
+          controller.signal,
+        );
+        controller.signal.removeEventListener = ((
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          opts?: boolean | EventListenerOptions,
+        ) => {
           if (type === 'abort' && listener) removedAbortListeners++;
           return origRemove(type, listener as any, opts);
         }) as typeof controller.signal.removeEventListener;
@@ -460,20 +546,53 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
         }
         (globalThis as any).XMLHttpRequest = HangingXHR;
 
-        const items = mode === 'chunk'
-          ? [{ file: new File([new Uint8Array(16 * 1024 * 1024)], 'abort-large.bin'), relativePath: 'abort-large.bin' }]
-          : [{ file: new File(['hello'], 'abort-small.txt'), relativePath: 'abort-small.txt' }];
+        const items =
+          mode === 'chunk'
+            ? [
+                {
+                  file: new File(
+                    [new Uint8Array(16 * 1024 * 1024)],
+                    'abort-large.bin',
+                  ),
+                  relativePath: 'abort-large.bin',
+                },
+              ]
+            : [
+                {
+                  file: new File(['hello'], 'abort-small.txt'),
+                  relativePath: 'abort-small.txt',
+                },
+              ];
 
-        const result = await uploadMod.uploadFilesSmartly(items, 'TestMac', undefined, {
-          signal: controller.signal,
-          socketSemaphore: trackedSemaphore,
-        });
+        const result = await uploadMod.uploadFilesSmartly(
+          items,
+          'TestMac',
+          undefined,
+          {
+            signal: controller.signal,
+            socketSemaphore: trackedSemaphore,
+          },
+        );
 
-        assert.equal(result.status, 'cancelled', `Expected cancelled status for ${mode}`);
-        assert.ok(xhrAbortCalls >= 1, `Expected xhr.abort() to be called for ${mode}`);
+        assert.equal(
+          result.status,
+          'cancelled',
+          `Expected cancelled status for ${mode}`,
+        );
+        assert.ok(
+          xhrAbortCalls >= 1,
+          `Expected xhr.abort() to be called for ${mode}`,
+        );
         assert.ok(acquired >= 1, `Expected semaphore acquire for ${mode}`);
-        assert.equal(released, acquired, `Expected every acquired semaphore permit to be released for ${mode}`);
-        assert.ok(removedAbortListeners >= 1, `Expected abort listener cleanup via removeEventListener for ${mode}`);
+        assert.equal(
+          released,
+          acquired,
+          `Expected every acquired semaphore permit to be released for ${mode}`,
+        );
+        assert.ok(
+          removedAbortListeners >= 1,
+          `Expected abort listener cleanup via removeEventListener for ${mode}`,
+        );
       }
     }
   });
@@ -507,17 +626,27 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
             const fileSize = Number(body.get('fileSize'));
             if (chunkIndex === 0) {
               // Simulate multipart overhead making e.loaded exceed chunkBlob.size
-              this.upload.onprogress?.({ lengthComputable: true, loaded: chunkSize + 500_000, total: chunkSize + 500_000 });
+              this.upload.onprogress?.({
+                lengthComputable: true,
+                loaded: chunkSize + 500_000,
+                total: chunkSize + 500_000,
+              });
             }
             this.status = 200;
             this.responseText = JSON.stringify({
               success: true,
               completed: chunkIndex === totalChunks - 1,
-              ...(chunkIndex === totalChunks - 1 ? { file: { size: fileSize } } : {}),
+              ...(chunkIndex === totalChunks - 1
+                ? { file: { size: fileSize } }
+                : {}),
             });
           } else {
             // Emit progress for a 200-byte batch
-            this.upload.onprogress?.({ lengthComputable: true, loaded: 150, total: 200 });
+            this.upload.onprogress?.({
+              lengthComputable: true,
+              loaded: 150,
+              total: 200,
+            });
             this.status = 200;
             this.responseText = JSON.stringify({ success: true });
           }
@@ -532,7 +661,12 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
 
     // 1. Chunked upload with concurrency 1 so chunk 0 progress is observed in isolation
     const largeRes = await uploadMod.uploadFilesSmartly(
-      [{ file: new File([new Uint8Array(16 * 1024 * 1024)], 'clamped.bin'), relativePath: 'clamped.bin' }],
+      [
+        {
+          file: new File([new Uint8Array(16 * 1024 * 1024)], 'clamped.bin'),
+          relativePath: 'clamped.bin',
+        },
+      ],
       'TestMac',
       (info) => {
         if (typeof info.loadedBytes === 'number') {
@@ -554,8 +688,14 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
     // 2. Small batch upload forwards e.loaded directly
     const smallRes = await uploadMod.uploadFilesSmartly(
       [
-        { file: new File([new Uint8Array(100)], 'a.bin'), relativePath: 'a.bin' },
-        { file: new File([new Uint8Array(100)], 'b.bin'), relativePath: 'b.bin' },
+        {
+          file: new File([new Uint8Array(100)], 'a.bin'),
+          relativePath: 'a.bin',
+        },
+        {
+          file: new File([new Uint8Array(100)], 'b.bin'),
+          relativePath: 'b.bin',
+        },
       ],
       'TestMac',
       (info) => {
@@ -625,27 +765,71 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
       }
       (globalThis as any).XMLHttpRequest = FailingXHR;
 
-      const items = mode === 'chunk'
-        ? [{ file: new File([new Uint8Array(16 * 1024 * 1024)], 'fail-large.bin'), relativePath: 'fail-large.bin' }]
-        : [{ file: new File(['hello'], 'fail-small.txt'), relativePath: 'fail-small.txt' }];
+      const items =
+        mode === 'chunk'
+          ? [
+              {
+                file: new File(
+                  [new Uint8Array(16 * 1024 * 1024)],
+                  'fail-large.bin',
+                ),
+                relativePath: 'fail-large.bin',
+              },
+            ]
+          : [
+              {
+                file: new File(['hello'], 'fail-small.txt'),
+                relativePath: 'fail-small.txt',
+              },
+            ];
 
-      const result = await uploadMod.uploadFilesSmartly(items, 'TestMac', undefined, {
-        socketSemaphore: semaphore,
-      });
+      const result = await uploadMod.uploadFilesSmartly(
+        items,
+        'TestMac',
+        undefined,
+        {
+          socketSemaphore: semaphore,
+        },
+      );
 
       assert.equal(result.ok, false);
       assert.equal(result.status, 'failed');
-      assert.ok(counts.acquired >= 1, `Expected semaphore acquire for ${mode}/${failureType}`);
-      assert.equal(counts.released, counts.acquired, `Expected semaphore release for ${mode}/${failureType}`);
+      assert.ok(
+        counts.acquired >= 1,
+        `Expected semaphore acquire for ${mode}/${failureType}`,
+      );
+      assert.equal(
+        counts.released,
+        counts.acquired,
+        `Expected semaphore release for ${mode}/${failureType}`,
+      );
       return result.failures[0]?.error || '';
     };
 
-    assert.match(await runFailureCase('chunk', 'http'), /Chunk upload failed \(HTTP 400\)/);
-    assert.match(await runFailureCase('chunk', 'network'), /Network error during chunk upload/);
-    assert.match(await runFailureCase('chunk', 'timeout'), /Chunk upload timed out/);
+    assert.match(
+      await runFailureCase('chunk', 'http'),
+      /Chunk upload failed \(HTTP 400\)/,
+    );
+    assert.match(
+      await runFailureCase('chunk', 'network'),
+      /Network error during chunk upload/,
+    );
+    assert.match(
+      await runFailureCase('chunk', 'timeout'),
+      /Chunk upload timed out/,
+    );
 
-    assert.match(await runFailureCase('batch', 'http'), /Batch upload failed \(HTTP 400\)/);
-    assert.match(await runFailureCase('batch', 'network'), /Network error during batch upload/);
-    assert.match(await runFailureCase('batch', 'timeout'), /Batch upload timed out/);
+    assert.match(
+      await runFailureCase('batch', 'http'),
+      /Batch upload failed \(HTTP 400\)/,
+    );
+    assert.match(
+      await runFailureCase('batch', 'network'),
+      /Network error during batch upload/,
+    );
+    assert.match(
+      await runFailureCase('batch', 'timeout'),
+      /Batch upload timed out/,
+    );
   });
 });

@@ -1,7 +1,32 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+} from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power } from 'lucide-react';
+import {
+  X,
+  Copy,
+  Check,
+  RefreshCw,
+  ShieldCheck,
+  ShieldAlert,
+  UserCheck,
+  UserX,
+  Users,
+  Activity,
+  FolderOpen,
+  Inbox,
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
+  Power,
+} from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -33,7 +58,10 @@ import {
 } from '../utils/securityAuditHelpers';
 
 type HostSettingsTabId = 'security' | 'network';
-const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network'];
+const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = [
+  'security',
+  'network',
+];
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
@@ -44,13 +72,21 @@ interface OfficeSecuritySettingsModalProps {
   serverInfo?: any;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
-  onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
-  onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
+  onUpdateVaultDestination?: (
+    destination: string,
+  ) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  onConfigureSecurity: (
+    enabled: boolean,
+    pin?: string,
+    requireApproval?: boolean,
+  ) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   showToast: (msg: string) => void;
 }
 
-export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
+export const OfficeSecuritySettingsModal: React.FC<
+  OfficeSecuritySettingsModalProps
+> = ({
   isOpen,
   onClose,
   officeSecurityEnabled,
@@ -70,45 +106,64 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [copiedPin, setCopiedPin] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedFingerprint, setCopiedFingerprint] = useState(false);
-  const copiedFingerprintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedFingerprintTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
-  const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
-  const [defaultFolderInput, setDefaultFolderInput] = useState<string>(serverInfo?.downloadsDir || '~/Downloads/AirBridge');
+  const [customLimit, setCustomLimit] = useState<string>(
+    String(roomSettings?.maxParticipants || 0),
+  );
+  const [defaultFolderInput, setDefaultFolderInput] = useState<string>(
+    serverInfo?.downloadsDir || '~/Downloads/AirBridge',
+  );
   const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
   const [defaultFolderError, setDefaultFolderError] = useState('');
   const [auditState, dispatchAudit] = useReducer(
     securityAuditReducer,
     Boolean(isOpen && serverInfo?.isHost),
-    createInitialSecurityAuditState
+    createInitialSecurityAuditState,
   );
-  const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(() => new Set());
+  const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   // Host Settings tab state (Security & Room vs Network & Interfaces)
-  const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>('security');
-  const [netHttpPort, setNetHttpPort] = useState<string>(String(serverInfo?.port || 5050));
-  const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(
-    Boolean(typeof serverInfo?.httpsPort === 'number' ? serverInfo.httpsPort : null)
+  const [activeHostTab, setActiveHostTab] =
+    useState<HostSettingsTabId>('security');
+  const [netHttpPort, setNetHttpPort] = useState<string>(
+    String(serverInfo?.port || 5050),
   );
-  const [netHttpsPort, setNetHttpsPort] = useState<string>(String(serverInfo?.httpsPort || 5443));
-  const [netFilterMode, setNetFilterMode] = useState<InterfaceFilterMode>('none');
+  const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(
+    Boolean(
+      typeof serverInfo?.httpsPort === 'number' ? serverInfo.httpsPort : null,
+    ),
+  );
+  const [netHttpsPort, setNetHttpsPort] = useState<string>(
+    String(serverInfo?.httpsPort || 5443),
+  );
+  const [netFilterMode, setNetFilterMode] =
+    useState<InterfaceFilterMode>('none');
   const [netPatterns, setNetPatterns] = useState<string[]>([]);
   const [netPatternInput, setNetPatternInput] = useState<string>('');
-  const [netActiveRuntime, setNetActiveRuntime] = useState<NetworkRuntimeInfo | null>(() => {
-    if (!serverInfo?.port) return null;
-    const httpsPort = typeof serverInfo.httpsPort === 'number' ? serverInfo.httpsPort : null;
-    return {
-      httpPort: Number(serverInfo.port) || 5050,
-      httpsPort,
-      httpsEnabled: Boolean(httpsPort),
-    };
-  });
-  const [netSavedRestartRequired, setNetSavedRestartRequired] = useState<boolean>(false);
-  const [netAdapters, setNetAdapters] = useState<NetworkAdapterEntry[]>(() => (
-    Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : []
-  ));
+  const [netActiveRuntime, setNetActiveRuntime] =
+    useState<NetworkRuntimeInfo | null>(() => {
+      if (!serverInfo?.port) return null;
+      const httpsPort =
+        typeof serverInfo.httpsPort === 'number' ? serverInfo.httpsPort : null;
+      return {
+        httpPort: Number(serverInfo.port) || 5050,
+        httpsPort,
+        httpsEnabled: Boolean(httpsPort),
+      };
+    });
+  const [netSavedRestartRequired, setNetSavedRestartRequired] =
+    useState<boolean>(false);
+  const [netAdapters, setNetAdapters] = useState<NetworkAdapterEntry[]>(() =>
+    Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : [],
+  );
   const [netError, setNetError] = useState<string>('');
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
@@ -118,8 +173,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
   const [autostartSupported, setAutostartSupported] = useState<boolean>(true);
   const [autostartLoading, setAutostartLoading] = useState<boolean>(false);
-  const [isTogglingAutostart, setIsTogglingAutostart] = useState<boolean>(false);
-  const [loadingNetwork, setLoadingNetwork] = useState<boolean>(() => Boolean(isOpen && serverInfo?.isHost));
+  const [isTogglingAutostart, setIsTogglingAutostart] =
+    useState<boolean>(false);
+  const [loadingNetwork, setLoadingNetwork] = useState<boolean>(() =>
+    Boolean(isOpen && serverInfo?.isHost),
+  );
   const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
   const networkAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
@@ -129,7 +187,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   }, [t]);
 
   const isHost = Boolean(serverInfo?.isHost);
-  const effectiveHostTab: HostSettingsTabId = isHost ? activeHostTab : 'security';
+  const effectiveHostTab: HostSettingsTabId = isHost
+    ? activeHostTab
+    : 'security';
 
   const {
     getTabListProps: getHostTabListProps,
@@ -142,7 +202,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     label: t('hostSettings.tabsLabel'),
     panelMode: 'per-tab',
   });
-  const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
+  const currentDownloadsDir =
+    serverInfo?.downloadsDir || '~/Downloads/AirBridge';
   const [prevDownloadsDir, setPrevDownloadsDir] = useState(currentDownloadsDir);
   if (currentDownloadsDir !== prevDownloadsDir) {
     setPrevDownloadsDir(currentDownloadsDir);
@@ -151,8 +212,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   }
 
   const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
-  const [localRequireReceiveReview, setLocalRequireReceiveReview] = useState(requireReceiveReview);
-  const [prevRequireReceiveReview, setPrevRequireReceiveReview] = useState(requireReceiveReview);
+  const [localRequireReceiveReview, setLocalRequireReceiveReview] =
+    useState(requireReceiveReview);
+  const [prevRequireReceiveReview, setPrevRequireReceiveReview] =
+    useState(requireReceiveReview);
   if (requireReceiveReview !== prevRequireReceiveReview) {
     setPrevRequireReceiveReview(requireReceiveReview);
     setLocalRequireReceiveReview(requireReceiveReview);
@@ -176,23 +239,35 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     auditAbortRef.current = controller;
     dispatchAudit({ type: 'FETCH_START' });
     try {
-      const res = await fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
-        headers: getAuthHeaders(),
-        signal: controller.signal,
-      });
+      const res = await fetch(
+        buildServerUrl('/api/office/security-audit?limit=15'),
+        {
+          headers: getAuthHeaders(),
+          signal: controller.signal,
+        },
+      );
       if (!res.ok) {
-        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+        dispatchAudit({
+          type: 'FETCH_ERROR',
+          error: t('officeSecurity.auditLoadFailed'),
+        });
         return;
       }
       const data = await res.json().catch(() => null);
       if (Array.isArray(data?.events)) {
         dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
       } else {
-        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+        dispatchAudit({
+          type: 'FETCH_ERROR',
+          error: t('officeSecurity.auditLoadFailed'),
+        });
       }
     } catch (err) {
       if (isAbortError(err)) return;
-      dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+      dispatchAudit({
+        type: 'FETCH_ERROR',
+        error: t('officeSecurity.auditLoadFailed'),
+      });
     } finally {
       if (auditAbortRef.current === controller) {
         auditAbortRef.current = null;
@@ -201,14 +276,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   }, [isHost, t]);
 
   const maxParticipantsStr = String(roomSettings?.maxParticipants || 0);
-  const [prevMaxParticipantsStr, setPrevMaxParticipantsStr] = useState(maxParticipantsStr);
+  const [prevMaxParticipantsStr, setPrevMaxParticipantsStr] =
+    useState(maxParticipantsStr);
   if (maxParticipantsStr !== prevMaxParticipantsStr) {
     setPrevMaxParticipantsStr(maxParticipantsStr);
     setCustomLimit(maxParticipantsStr);
   }
 
   const shouldLoadAudit = isOpen && isHost;
-  const [prevShouldLoadAudit, setPrevShouldLoadAudit] = useState(shouldLoadAudit);
+  const [prevShouldLoadAudit, setPrevShouldLoadAudit] =
+    useState(shouldLoadAudit);
   if (shouldLoadAudit !== prevShouldLoadAudit) {
     setPrevShouldLoadAudit(shouldLoadAudit);
     if (shouldLoadAudit) {
@@ -238,7 +315,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       .then(async (res) => {
         if (!res.ok) {
           if (!cancelled) {
-            dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
+            dispatchAudit({
+              type: 'FETCH_ERROR',
+              error: tRef.current('officeSecurity.auditLoadFailed'),
+            });
           }
           return;
         }
@@ -247,12 +327,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         if (Array.isArray(data?.events)) {
           dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
         } else {
-          dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
+          dispatchAudit({
+            type: 'FETCH_ERROR',
+            error: tRef.current('officeSecurity.auditLoadFailed'),
+          });
         }
       })
       .catch((err) => {
         if (cancelled || isAbortError(err)) return;
-        dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
+        dispatchAudit({
+          type: 'FETCH_ERROR',
+          error: tRef.current('officeSecurity.auditLoadFailed'),
+        });
       });
     return () => {
       cancelled = true;
@@ -260,123 +346,158 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     };
   }, [shouldLoadAudit]);
 
-  const executeNetworkSettingsFetch = useCallback(async (adaptersOnly: boolean) => {
-    if (!isHost) return;
-    networkAbortRef.current?.abort();
-    const controller = new AbortController();
-    networkAbortRef.current = controller;
-    const requestId = ++networkRequestIdRef.current;
+  const executeNetworkSettingsFetch = useCallback(
+    async (adaptersOnly: boolean) => {
+      if (!isHost) return;
+      networkAbortRef.current?.abort();
+      const controller = new AbortController();
+      networkAbortRef.current = controller;
+      const requestId = ++networkRequestIdRef.current;
 
-    try {
-      if (!adaptersOnly) {
-        fetch(buildServerUrl('/api/network-settings/autostart'), {
+      try {
+        if (!adaptersOnly) {
+          fetch(buildServerUrl('/api/network-settings/autostart'), {
+            headers: getAuthHeaders(),
+            signal: controller.signal,
+          })
+            .then(async (autoRes) => {
+              if (
+                controller.signal.aborted ||
+                networkRequestIdRef.current !== requestId
+              )
+                return;
+              const autoData = await autoRes.json().catch(() => null);
+              if (autoRes.ok && autoData && typeof autoData === 'object') {
+                setAutostartEnabled(Boolean(autoData.enabled));
+                setAutostartSupported(autoData.supported !== false);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (networkRequestIdRef.current === requestId) {
+                setAutostartLoading(false);
+              }
+            });
+        }
+
+        const res = await fetch(buildServerUrl('/api/network-settings'), {
           headers: getAuthHeaders(),
           signal: controller.signal,
-        })
-          .then(async (autoRes) => {
-            if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
-            const autoData = await autoRes.json().catch(() => null);
-            if (autoRes.ok && autoData && typeof autoData === 'object') {
-              setAutostartEnabled(Boolean(autoData.enabled));
-              setAutostartSupported(autoData.supported !== false);
+        });
+        if (
+          controller.signal.aborted ||
+          networkRequestIdRef.current !== requestId
+        )
+          return;
+
+        const data = await res.json().catch(() => null);
+        if (
+          controller.signal.aborted ||
+          networkRequestIdRef.current !== requestId
+        )
+          return;
+
+        if (!res.ok) {
+          if (!adaptersOnly) setNetLoadFailed(true);
+          const serverError =
+            data && typeof data === 'object' && typeof data.error === 'string'
+              ? data.error
+              : '';
+          setNetError(serverError || tRef.current('networkSettings.loadError'));
+          return;
+        }
+
+        if (!data || typeof data !== 'object') {
+          if (!adaptersOnly) setNetLoadFailed(true);
+          setNetError(tRef.current('networkSettings.loadError'));
+          return;
+        }
+
+        if (!adaptersOnly) {
+          const ns = data.networkSettings;
+          if (ns && typeof ns === 'object') {
+            if (typeof ns.httpPort === 'number')
+              setNetHttpPort(String(ns.httpPort));
+            if (typeof ns.httpsEnabled === 'boolean')
+              setNetHttpsEnabled(ns.httpsEnabled);
+            if (typeof ns.httpsPort === 'number')
+              setNetHttpsPort(String(ns.httpsPort));
+            if (
+              ns.interfaceFilterMode === 'none' ||
+              ns.interfaceFilterMode === 'allowlist' ||
+              ns.interfaceFilterMode === 'blocklist'
+            ) {
+              setNetFilterMode(ns.interfaceFilterMode);
             }
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (networkRequestIdRef.current === requestId) {
-              setAutostartLoading(false);
+            if (Array.isArray(ns.interfacePatterns)) {
+              setNetPatterns(
+                ns.interfacePatterns.filter(
+                  (p: unknown): p is string => typeof p === 'string',
+                ),
+              );
             }
+          }
+          if (typeof data.restartRequired === 'boolean') {
+            setNetSavedRestartRequired(data.restartRequired);
+          }
+          setNetLoadFailed(false);
+          setNetError('');
+        }
+
+        if (data.activeRuntime && typeof data.activeRuntime === 'object') {
+          setNetActiveRuntime({
+            httpPort: Number(data.activeRuntime.httpPort) || 5050,
+            httpsPort:
+              typeof data.activeRuntime.httpsPort === 'number'
+                ? data.activeRuntime.httpsPort
+                : null,
+            httpsEnabled: Boolean(data.activeRuntime.httpsEnabled),
           });
-      }
-
-      const res = await fetch(buildServerUrl('/api/network-settings'), {
-        headers: getAuthHeaders(),
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
-
-      const data = await res.json().catch(() => null);
-      if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
-
-      if (!res.ok) {
+        }
+        if (Array.isArray(data.preview?.allIps)) {
+          setNetAdapters(data.preview.allIps);
+        }
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          networkRequestIdRef.current !== requestId
+        ) {
+          return;
+        }
         if (!adaptersOnly) setNetLoadFailed(true);
-        const serverError = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : '';
-        setNetError(serverError || tRef.current('networkSettings.loadError'));
-        return;
-      }
-
-      if (!data || typeof data !== 'object') {
-        if (!adaptersOnly) setNetLoadFailed(true);
-        setNetError(tRef.current('networkSettings.loadError'));
-        return;
-      }
-
-      if (!adaptersOnly) {
-        const ns = data.networkSettings;
-        if (ns && typeof ns === 'object') {
-          if (typeof ns.httpPort === 'number') setNetHttpPort(String(ns.httpPort));
-          if (typeof ns.httpsEnabled === 'boolean') setNetHttpsEnabled(ns.httpsEnabled);
-          if (typeof ns.httpsPort === 'number') setNetHttpsPort(String(ns.httpsPort));
-          if (ns.interfaceFilterMode === 'none' || ns.interfaceFilterMode === 'allowlist' || ns.interfaceFilterMode === 'blocklist') {
-            setNetFilterMode(ns.interfaceFilterMode);
+        setNetError(tRef.current('networkSettings.loadFailed'));
+      } finally {
+        if (networkRequestIdRef.current === requestId) {
+          if (networkAbortRef.current === controller) {
+            networkAbortRef.current = null;
           }
-          if (Array.isArray(ns.interfacePatterns)) {
-            setNetPatterns(ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string'));
+          if (adaptersOnly) {
+            setRefreshingAdapters(false);
+          } else {
+            setLoadingNetwork(false);
           }
         }
-        if (typeof data.restartRequired === 'boolean') {
-          setNetSavedRestartRequired(data.restartRequired);
-        }
+      }
+    },
+    [isHost],
+  );
+
+  const fetchNetworkSettings = useCallback(
+    async (options?: { adaptersOnly?: boolean }) => {
+      if (!isHost) return;
+      const adaptersOnly = Boolean(options?.adaptersOnly);
+      if (adaptersOnly) {
+        setRefreshingAdapters(true);
+      } else {
+        setLoadingNetwork(true);
         setNetLoadFailed(false);
         setNetError('');
       }
-
-      if (data.activeRuntime && typeof data.activeRuntime === 'object') {
-        setNetActiveRuntime({
-          httpPort: Number(data.activeRuntime.httpPort) || 5050,
-          httpsPort: typeof data.activeRuntime.httpsPort === 'number' ? data.activeRuntime.httpsPort : null,
-          httpsEnabled: Boolean(data.activeRuntime.httpsEnabled),
-        });
-      }
-      if (Array.isArray(data.preview?.allIps)) {
-        setNetAdapters(data.preview.allIps);
-      }
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError') ||
-        networkRequestIdRef.current !== requestId
-      ) {
-        return;
-      }
-      if (!adaptersOnly) setNetLoadFailed(true);
-      setNetError(tRef.current('networkSettings.loadFailed'));
-    } finally {
-      if (networkRequestIdRef.current === requestId) {
-        if (networkAbortRef.current === controller) {
-          networkAbortRef.current = null;
-        }
-        if (adaptersOnly) {
-          setRefreshingAdapters(false);
-        } else {
-          setLoadingNetwork(false);
-        }
-      }
-    }
-  }, [isHost]);
-
-  const fetchNetworkSettings = useCallback(async (options?: { adaptersOnly?: boolean }) => {
-    if (!isHost) return;
-    const adaptersOnly = Boolean(options?.adaptersOnly);
-    if (adaptersOnly) {
-      setRefreshingAdapters(true);
-    } else {
-      setLoadingNetwork(true);
-      setNetLoadFailed(false);
-      setNetError('');
-    }
-    await executeNetworkSettingsFetch(adaptersOnly);
-  }, [executeNetworkSettingsFetch, isHost]);
+      await executeNetworkSettingsFetch(adaptersOnly);
+    },
+    [executeNetworkSettingsFetch, isHost],
+  );
 
   // Fetch persisted network settings & live adapter list for host users when modal opens
   useEffect(() => {
@@ -403,13 +524,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const adapterPreview = useMemo(
     () => evaluateAdapterPreview(effectiveAdapters, netFilterMode, netPatterns),
-    [effectiveAdapters, netFilterMode, netPatterns]
+    [effectiveAdapters, netFilterMode, netPatterns],
   );
 
   const parsedPendingHttp = Number(netHttpPort.trim());
   const parsedPendingHttps = Number(netHttpsPort.trim());
   const draftDiffersFromRuntime = useMemo(() => {
-    if (!Number.isInteger(parsedPendingHttp) || !Number.isInteger(parsedPendingHttps)) {
+    if (
+      !Number.isInteger(parsedPendingHttp) ||
+      !Number.isInteger(parsedPendingHttps)
+    ) {
       return netSavedRestartRequired;
     }
     return isPortRestartRequired(
@@ -418,9 +542,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         httpsEnabled: netHttpsEnabled,
         httpsPort: parsedPendingHttps,
       },
-      netActiveRuntime
+      netActiveRuntime,
     );
-  }, [netActiveRuntime, netHttpsEnabled, netSavedRestartRequired, parsedPendingHttp, parsedPendingHttps]);
+  }, [
+    netActiveRuntime,
+    netHttpsEnabled,
+    netSavedRestartRequired,
+    parsedPendingHttp,
+    parsedPendingHttps,
+  ]);
 
   const showRestartBanner = netSavedRestartRequired || draftDiffersFromRuntime;
 
@@ -460,7 +590,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetError(t('networkSettings.invalidPatternHint'));
         return;
       }
-      if (!patternsToSave.some((p) => p.toLowerCase() === pendingInput.toLowerCase())) {
+      if (
+        !patternsToSave.some(
+          (p) => p.toLowerCase() === pendingInput.toLowerCase(),
+        )
+      ) {
         patternsToSave = [...patternsToSave, pendingInput];
         setNetPatterns(patternsToSave);
       }
@@ -475,7 +609,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         interfaceFilterMode: netFilterMode,
         interfacePatterns: patternsToSave,
       },
-      t
+      t,
     );
     if (!validation.ok) {
       setNetError(validation.error);
@@ -503,7 +637,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetHttpsEnabled(Boolean(data.networkSettings.httpsEnabled));
         setNetHttpsPort(String(data.networkSettings.httpsPort));
         setNetFilterMode(data.networkSettings.interfaceFilterMode);
-        setNetPatterns(Array.isArray(data.networkSettings.interfacePatterns) ? data.networkSettings.interfacePatterns : []);
+        setNetPatterns(
+          Array.isArray(data.networkSettings.interfacePatterns)
+            ? data.networkSettings.interfacePatterns
+            : [],
+        );
       }
       if (data?.activeRuntime) {
         setNetActiveRuntime(data.activeRuntime);
@@ -517,7 +655,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       showToast(
         data?.restartRequired
           ? t('networkSettings.savedRestartRequired')
-          : t('networkSettings.saved')
+          : t('networkSettings.saved'),
       );
       return true;
     } catch {
@@ -529,7 +667,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleApplyAndRestart = async () => {
-    if (isRestartingServer || isSavingNetwork || isStoppingServer || loadingNetwork || netLoadFailed) {
+    if (
+      isRestartingServer ||
+      isSavingNetwork ||
+      isStoppingServer ||
+      loadingNetwork ||
+      netLoadFailed
+    ) {
       return;
     }
     const validation = validateNetworkSettingsDraft(
@@ -540,7 +684,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         interfaceFilterMode: netFilterMode,
         interfacePatterns: netPatterns,
       },
-      t
+      t,
     );
     if (!validation.ok) {
       setNetError(validation.error);
@@ -564,14 +708,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
 
-      const restartRes = await fetch(buildServerUrl('/api/network-settings/restart'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
+      const restartRes = await fetch(
+        buildServerUrl('/api/network-settings/restart'),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders(),
+          },
+          body: '{}',
         },
-        body: '{}',
-      });
+      );
       const restartData = await restartRes.json().catch(() => null);
       if (!restartRes.ok) {
         setNetError(restartData?.error || t('networkSettings.restartFailed'));
@@ -580,23 +727,34 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
       const targetRuntime = restartData?.targetRuntime || {
         httpPort: validation.settings.httpPort,
-        httpsPort: validation.settings.httpsEnabled ? validation.settings.httpsPort : null,
+        httpsPort: validation.settings.httpsEnabled
+          ? validation.settings.httpsPort
+          : null,
         httpsEnabled: validation.settings.httpsEnabled,
       };
 
       showToast(
         t('networkSettings.restartRedirecting', {
           httpPort: targetRuntime.httpPort,
-        })
+        }),
       );
 
       if (typeof window !== 'undefined') {
         const isCurrentHttps = window.location.protocol === 'https:';
-        const useHttps = Boolean(isCurrentHttps && targetRuntime.httpsEnabled && targetRuntime.httpsPort);
+        const useHttps = Boolean(
+          isCurrentHttps &&
+          targetRuntime.httpsEnabled &&
+          targetRuntime.httpsPort,
+        );
         const nextProtocol = useHttps ? 'https:' : 'http:';
-        const nextPort = useHttps ? targetRuntime.httpsPort : targetRuntime.httpPort;
+        const nextPort = useHttps
+          ? targetRuntime.httpsPort
+          : targetRuntime.httpPort;
         const rawHost = window.location.hostname || 'localhost';
-        const formattedHost = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+        const formattedHost =
+          rawHost.includes(':') && !rawHost.startsWith('[')
+            ? `[${rawHost}]`
+            : rawHost;
         const nextOrigin = `${nextProtocol}//${formattedHost}:${nextPort}`;
         const nextUrl = `${nextOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
 
@@ -604,7 +762,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         await new Promise((resolve) => setTimeout(resolve, 180));
         while (Date.now() < deadline) {
           try {
-            await fetch(`${nextOrigin}/api/info`, { mode: 'no-cors', cache: 'no-store' });
+            await fetch(`${nextOrigin}/api/info`, {
+              mode: 'no-cors',
+              cache: 'no-store',
+            });
             break;
           } catch {
             await new Promise((resolve) => setTimeout(resolve, 180));
@@ -625,26 +786,30 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setIsTogglingAutostart(true);
     setNetError('');
     try {
-      const res = await fetch(buildServerUrl('/api/network-settings/autostart'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
+      const res = await fetch(
+        buildServerUrl('/api/network-settings/autostart'),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders(),
+          },
+          body: JSON.stringify({ enabled: nextEnabled }),
         },
-        body: JSON.stringify({ enabled: nextEnabled }),
-      });
+      );
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         setAutostartEnabled(!nextEnabled);
         setNetError(data?.error || t('networkSettings.autostartUpdateFailed'));
         return;
       }
-      const confirmed = typeof data?.enabled === 'boolean' ? data.enabled : nextEnabled;
+      const confirmed =
+        typeof data?.enabled === 'boolean' ? data.enabled : nextEnabled;
       setAutostartEnabled(confirmed);
       showToast(
         confirmed
           ? t('networkSettings.autostartEnabled')
-          : t('networkSettings.autostartDisabled')
+          : t('networkSettings.autostartDisabled'),
       );
     } catch {
       setAutostartEnabled(!nextEnabled);
@@ -690,15 +855,19 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   // Instant optimistic state for zero-latency toggle animations
   const [localEnabled, setLocalEnabled] = useState(officeSecurityEnabled);
-  const [localRequireApproval, setLocalRequireApproval] = useState(requireApproval);
+  const [localRequireApproval, setLocalRequireApproval] =
+    useState(requireApproval);
 
-  const [prevOfficeSecurityEnabled, setPrevOfficeSecurityEnabled] = useState(officeSecurityEnabled);
+  const [prevOfficeSecurityEnabled, setPrevOfficeSecurityEnabled] = useState(
+    officeSecurityEnabled,
+  );
   if (officeSecurityEnabled !== prevOfficeSecurityEnabled) {
     setPrevOfficeSecurityEnabled(officeSecurityEnabled);
     setLocalEnabled(officeSecurityEnabled);
   }
 
-  const [prevRequireApproval, setPrevRequireApproval] = useState(requireApproval);
+  const [prevRequireApproval, setPrevRequireApproval] =
+    useState(requireApproval);
   if (requireApproval !== prevRequireApproval) {
     setPrevRequireApproval(requireApproval);
     setLocalRequireApproval(requireApproval);
@@ -715,8 +884,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const baseJoinUrl = serverUrl
     ? serverUrl
     : typeof window !== 'undefined'
-    ? serverOrigin()
-    : '';
+      ? serverOrigin()
+      : '';
 
   const handleToggle = async () => {
     if (!isHost) return;
@@ -724,7 +893,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setLocalEnabled(next); // Instant 0ms visual flip
     try {
       const pinToSet = officePin || customPin;
-      const ok = await onConfigureSecurity(next, pinToSet, localRequireApproval);
+      const ok = await onConfigureSecurity(
+        next,
+        pinToSet,
+        localRequireApproval,
+      );
       if (!ok) {
         setLocalEnabled(!next);
       }
@@ -765,7 +938,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
+  const handleSaveDefaultFolder = async (
+    e: React.SubmitEvent<HTMLFormElement>,
+  ) => {
     e.preventDefault();
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
     const trimmed = defaultFolderInput.trim();
@@ -778,7 +953,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     try {
       const result = await onUpdateVaultDestination(trimmed);
       if (!result.ok) {
-        setDefaultFolderError(result.error || t('officeSecurity.saveFolderUpdateFailed'));
+        setDefaultFolderError(
+          result.error || t('officeSecurity.saveFolderUpdateFailed'),
+        );
       }
     } finally {
       setIsSavingDefaultFolder(false);
@@ -790,7 +967,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setIsGeneratingPin(true);
     try {
       let n = 0;
-      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      if (
+        typeof crypto !== 'undefined' &&
+        typeof crypto.getRandomValues === 'function'
+      ) {
         const arr = new Uint32Array(1);
         crypto.getRandomValues(arr);
         n = 1000 + (arr[0] % 9000);
@@ -853,7 +1033,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       showToast(
         urlToCopy.includes('?ticket=')
           ? 'Copied single-use QR join link (expires in 5m)'
-          : 'Copied room link'
+          : 'Copied room link',
       );
       setTimeout(() => setCopiedLink(false), 2000);
     }
@@ -875,7 +1055,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+        <X
+          className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90"
+          aria-hidden="true"
+        />
       </button>
 
       {/* Header */}
@@ -884,7 +1067,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           <ShieldCheck className="w-5 h-5" />
         </div>
         <div>
-          <h3 id={titleId} className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug">
+          <h3
+            id={titleId}
+            className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug"
+          >
             {isHost ? t('hostSettings.title') : t('officeSecurity.title')}
           </h3>
           <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 leading-relaxed">
@@ -905,12 +1091,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             stiffness={500}
             damping={36}
           />
-          {(
-            [
-              { id: 'security' as const, label: t('hostSettings.tabSecurity') },
-              { id: 'network' as const, label: t('hostSettings.tabNetwork') },
-            ]
-          ).map((tab) => {
+          {[
+            { id: 'security' as const, label: t('hostSettings.tabSecurity') },
+            { id: 'network' as const, label: t('hostSettings.tabNetwork') },
+          ].map((tab) => {
             const selected = effectiveHostTab === tab.id;
             return (
               <button
@@ -947,7 +1131,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
             {/* HTTP Port Row */}
             <div className="flex items-center justify-between gap-4">
-              <label htmlFor="airbridge-http-port" className="text-sm font-medium text-[#0F1115] dark:text-white">
+              <label
+                htmlFor="airbridge-http-port"
+                className="text-sm font-medium text-[#0F1115] dark:text-white"
+              >
                 {t('networkSettings.httpPort')}
               </label>
               <input
@@ -957,7 +1144,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 inputMode="numeric"
                 value={netHttpPort}
                 onChange={(e) => {
-                  setNetHttpPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5));
+                  setNetHttpPort(
+                    e.target.value.replace(/[^0-9]/g, '').slice(0, 5),
+                  );
                   if (netError) setNetError('');
                 }}
                 disabled={networkInputsDisabled}
@@ -1004,7 +1193,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                   inputMode="numeric"
                   value={netHttpsPort}
                   onChange={(e) => {
-                    setNetHttpsPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5));
+                    setNetHttpsPort(
+                      e.target.value.replace(/[^0-9]/g, '').slice(0, 5),
+                    );
                     if (netError) setNetError('');
                   }}
                   disabled={!netHttpsEnabled || networkInputsDisabled}
@@ -1026,13 +1217,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               aria-label={t('networkSettings.filterModeLabel')}
               className="w-full bg-black/[0.05] dark:bg-zinc-950/80 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-xl grid grid-cols-3 gap-1"
             >
-              {(
-                [
-                  { id: 'none' as const, label: t('common.off') },
-                  { id: 'allowlist' as const, label: t('networkSettings.modeAllowlist') },
-                  { id: 'blocklist' as const, label: t('networkSettings.modeBlocklist') },
-                ]
-              ).map((mode) => {
+              {[
+                { id: 'none' as const, label: t('common.off') },
+                {
+                  id: 'allowlist' as const,
+                  label: t('networkSettings.modeAllowlist'),
+                },
+                {
+                  id: 'blocklist' as const,
+                  label: t('networkSettings.modeBlocklist'),
+                },
+              ].map((mode) => {
                 const active = netFilterMode === mode.id;
                 return (
                   <button
@@ -1094,12 +1289,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     key={pattern}
                     className="inline-flex items-center gap-1 ps-2.5 pe-1 py-0.5 max-w-full rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
                   >
-                    <span dir="ltr" className="truncate">{pattern}</span>
+                    <span dir="ltr" className="truncate">
+                      {pattern}
+                    </span>
                     <button
                       type="button"
                       disabled={networkInputsDisabled}
                       onClick={() => handleRemovePattern(pattern)}
-                      aria-label={t('networkSettings.removePattern', { pattern })}
+                      aria-label={t('networkSettings.removePattern', {
+                        pattern,
+                      })}
                       className="ab-target-min -my-0.5 -me-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <X className="w-3 h-3" />
@@ -1117,11 +1316,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 </p>
                 <button
                   type="button"
-                  onClick={() => void fetchNetworkSettings({ adaptersOnly: !netLoadFailed })}
+                  onClick={() =>
+                    void fetchNetworkSettings({ adaptersOnly: !netLoadFailed })
+                  }
                   disabled={loadingNetwork || refreshingAdapters}
                   className="min-h-[24px] px-1.5 text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-50 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3 h-3 ${refreshingAdapters || loadingNetwork ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <RefreshCw
+                    className={`w-3 h-3 ${refreshingAdapters || loadingNetwork ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
                   <span>{t('common.refresh')}</span>
                 </button>
               </div>
@@ -1133,7 +1337,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               >
                 {adapterPreview.allIgnored && (
                   <div className="p-2.5 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/30 text-[#92400E] dark:text-amber-300 text-[11px] leading-relaxed">
-                    {t('networkSettings.allAdaptersExcluded', { ip: adapterPreview.primaryIp })}
+                    {t('networkSettings.allAdaptersExcluded', {
+                      ip: adapterPreview.primaryIp,
+                    })}
                   </div>
                 )}
               </LiveStatusRegion>
@@ -1167,7 +1373,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         <span dir="ltr" className="inline-block">
                           {entry.interface} · {entry.address}
                         </span>
-                        {entry.isPrimary && !entry.ignored ? ` (${t('networkSettings.primaryBadge')})` : ''}
+                        {entry.isPrimary && !entry.ignored
+                          ? ` (${t('networkSettings.primaryBadge')})`
+                          : ''}
                       </span>
                     </li>
                   ))}
@@ -1185,7 +1393,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {showRestartBanner && (
               <section className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <AlertCircle
+                    className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
                   <div className="min-w-0">
                     <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
                       {t('networkSettings.restartRequired')}
@@ -1193,13 +1404,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     <p className="text-xs text-[#92400E] dark:text-amber-200/90 mt-1 leading-relaxed">
                       {formatRestartSummary(
                         {
-                          httpPort: Number.isInteger(parsedPendingHttp) ? parsedPendingHttp : (netActiveRuntime?.httpPort || 5050),
+                          httpPort: Number.isInteger(parsedPendingHttp)
+                            ? parsedPendingHttp
+                            : netActiveRuntime?.httpPort || 5050,
                           httpsEnabled: netHttpsEnabled,
-                          httpsPort: Number.isInteger(parsedPendingHttps) ? parsedPendingHttps : (netActiveRuntime?.httpsPort || 5443),
+                          httpsPort: Number.isInteger(parsedPendingHttps)
+                            ? parsedPendingHttps
+                            : netActiveRuntime?.httpsPort || 5443,
                         },
                         netActiveRuntime,
                         adapterPreview.primaryIp,
-                        t
+                        t,
                       )}
                     </p>
                   </div>
@@ -1207,10 +1422,18 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 <button
                   type="button"
                   onClick={() => void handleApplyAndRestart()}
-                  disabled={isRestartingServer || isSavingNetwork || isStoppingServer || networkInputsDisabled}
+                  disabled={
+                    isRestartingServer ||
+                    isSavingNetwork ||
+                    isStoppingServer ||
+                    networkInputsDisabled
+                  }
                   className="apple-press shrink-0 self-start sm:self-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
                   <span>
                     {isRestartingServer
                       ? t('networkSettings.restarting')
@@ -1240,10 +1463,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               <AccessibleSwitch
                 checked={autostartEnabled}
                 aria-label={t('networkSettings.toggleAutostart')}
-                disabled={autostartLoading || isTogglingAutostart || !autostartSupported}
+                disabled={
+                  autostartLoading || isTogglingAutostart || !autostartSupported
+                }
                 inactiveColor="bg-black/20 dark:bg-zinc-700"
                 expandTouchTarget
-                onChange={(nextEnabled) => void handleToggleAutostart(nextEnabled)}
+                onChange={(nextEnabled) =>
+                  void handleToggleAutostart(nextEnabled)
+                }
               />
             </div>
 
@@ -1333,7 +1560,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               disabled={isSavingNetwork || networkInputsDisabled}
               className="apple-press px-5 py-2.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
             >
-              {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}
+              {isSavingNetwork
+                ? t('officeSecurity.saving')
+                : t('networkSettings.saveButton')}
             </button>
           </div>
         </m.div>
@@ -1345,519 +1574,607 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
         >
+          {/* Main Toggle Card */}
+          <ToggleCard
+            title={t('officeSecurity.enableProtection')}
+            description={t('officeSecurity.enableProtectionDesc')}
+            checked={localEnabled}
+            onChange={handleToggle}
+            disabled={!isHost}
+            activeColor="bg-[#10B981]"
+            ariaLabel={t('officeSecurity.enableProtection')}
+            className="mb-3"
+          />
 
-            {/* Main Toggle Card */}
-            <ToggleCard
-              title={t('officeSecurity.enableProtection')}
-              description={t('officeSecurity.enableProtectionDesc')}
-              checked={localEnabled}
-              onChange={handleToggle}
-              disabled={!isHost}
-              activeColor="bg-[#10B981]"
-              ariaLabel={t('officeSecurity.enableProtection')}
-              className="mb-3"
-            />
+          {!isHost && (
+            <div
+              data-testid="office-security-host-only-notice"
+              className="mb-3 px-3.5 py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.08] dark:border-white/[0.08] text-xs text-[#475569] dark:text-[#94A3B8] flex items-center gap-2"
+            >
+              <AlertCircle
+                className="w-4 h-4 shrink-0 text-[#64748B] dark:text-[#94A3B8]"
+                aria-hidden="true"
+              />
+              <span>{t('officeSecurity.hostOnlyNotice')}</span>
+            </div>
+          )}
 
-            {!isHost && (
-              <div
-                data-testid="office-security-host-only-notice"
-                className="mb-3 px-3.5 py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.08] dark:border-white/[0.08] text-xs text-[#475569] dark:text-[#94A3B8] flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 text-[#64748B] dark:text-[#94A3B8]" aria-hidden="true" />
-                <span>{t('officeSecurity.hostOnlyNotice')}</span>
-              </div>
-            )}
-
-            {/* Host Default Save Folder & Per-Transfer Receive Review */}
-            {isHost && (onUpdateVaultDestination || onUpdateRoomSettings) && (
-              <div className="space-y-3 mb-3">
-                {onUpdateVaultDestination && (
-                  <form
-                    onSubmit={handleSaveDefaultFolder}
-                    className="ab-card rounded-2xl p-4 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
-                  >
-                    <div className="flex items-center gap-2">
-                      <FolderOpen className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8] shrink-0" />
-                      <div>
-                        <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                          {t('header.saveFolder')}
-                        </h4>
-                        <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                          {t('officeSecurity.saveFolderDesc')}
-                        </p>
-                      </div>
+          {/* Host Default Save Folder & Per-Transfer Receive Review */}
+          {isHost && (onUpdateVaultDestination || onUpdateRoomSettings) && (
+            <div className="space-y-3 mb-3">
+              {onUpdateVaultDestination && (
+                <form
+                  onSubmit={handleSaveDefaultFolder}
+                  className="ab-card rounded-2xl p-4 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
+                >
+                  <div className="flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8] shrink-0" />
+                    <div>
+                      <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
+                        {t('header.saveFolder')}
+                      </h4>
+                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                        {t('officeSecurity.saveFolderDesc')}
+                      </p>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        dir="ltr"
-                        aria-label={t('header.saveFolder')}
-                        value={defaultFolderInput}
-                        onChange={(e) => {
-                          setDefaultFolderInput(e.target.value);
-                          if (defaultFolderError) setDefaultFolderError('');
-                        }}
-                        placeholder="~/Downloads/AirBridge"
-                        className="ab-input flex-1 py-1.5 px-2.5 text-xs font-mono text-start"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isSavingDefaultFolder}
-                        className="ab-btn ab-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
-                      >
-                        {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
-                      </button>
-                    </div>
-                    <LiveStatusRegion
-                      politeness="assertive"
-                      active={Boolean(defaultFolderError)}
-                      data-testid="default-folder-error"
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      aria-label={t('header.saveFolder')}
+                      value={defaultFolderInput}
+                      onChange={(e) => {
+                        setDefaultFolderInput(e.target.value);
+                        if (defaultFolderError) setDefaultFolderError('');
+                      }}
+                      placeholder="~/Downloads/AirBridge"
+                      className="ab-input flex-1 py-1.5 px-2.5 text-xs font-mono text-start"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSavingDefaultFolder}
+                      className="ab-btn ab-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
                     >
-                      {defaultFolderError && (
-                        <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
-                          {defaultFolderError}
-                        </p>
-                      )}
-                    </LiveStatusRegion>
-                  </form>
-                )}
-
-                {onUpdateRoomSettings && (
-                  <ToggleCard
-                    title={t('officeSecurity.receiveReviewTitle')}
-                    description={t('officeSecurity.receiveReviewDesc')}
-                    icon={<Inbox className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
-                    checked={localRequireReceiveReview}
-                    onChange={handleToggleReceiveReview}
-                    activeColor="bg-[#0071E3]"
-                    ariaLabel={t('officeSecurity.receiveReviewAriaLabel')}
-                  />
-                )}
-              </div>
-            )}
-
-            {/* Room Member Limit Selector */}
-            {onUpdateRoomSettings && (
-              <div className="ab-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
-                      {t('header.peopleLimit')}
-                    </h4>
-                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      {t('header.peopleLimitDesc')}
-                    </p>
+                      {isSavingDefaultFolder
+                        ? t('officeSecurity.saving')
+                        : t('common.save')}
+                    </button>
                   </div>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={customLimit}
-                    disabled={!isHost}
-                    onChange={(e) => {
-                      if (!isHost) return;
-                      setCustomLimit(e.target.value);
-                    }}
-                    onBlur={() => {
-                      if (!isHost) return;
-                      const n = parseInt(customLimit, 10);
-                      if (!isNaN(n) && n >= 0 && n <= 100 && n !== (roomSettings?.maxParticipants || 0)) {
-                        onUpdateRoomSettings({ maxParticipants: n });
-                      }
-                    }}
-                    className="ab-input w-16 text-center py-1 px-2 text-xs font-mono disabled:opacity-50 disabled:cursor-not-allowed"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[
-                    { label: t('common.unlimited'), val: 0 },
-                    { label: '2', val: 2 },
-                    { label: '5', val: 5 },
-                    { label: '10', val: 10 },
-                    { label: '20', val: 20 },
-                  ].map((p) => {
-                    const active = (roomSettings?.maxParticipants || 0) === p.val;
-                    return (
-                      <button
-                        key={p.val}
-                        type="button"
-                        disabled={!isHost}
-                        onClick={() => {
-                          if (!isHost) return;
-                          setCustomLimit(String(p.val));
-                          onUpdateRoomSettings({ maxParticipants: p.val });
-                        }}
-                        className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                          active
-                            ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
-                            : 'border-black/10 dark:border-white/10 text-[#64748B] dark:text-[#94A3B8]'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Strict Device Approval Gate (5-people group isolation) */}
-            <AnimatePresence initial={false}>
-              {localEnabled && (
-                <m.div
-                  key="whitelist-gate-card"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                  className="overflow-hidden px-1 -mx-1 py-0.5"
-                >
-                  <ToggleCard
-                    title={t('officeSecurity.requireApproval')}
-                    description={t('officeSecurity.requireApprovalDesc')}
-                    icon={<Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />}
-                    checked={localRequireApproval}
-                    onChange={handleToggleRequireApproval}
-                    disabled={!isHost}
-                    activeColor="bg-[#0071E3]"
-                    ariaLabel={t('officeSecurity.requireApproval')}
-                    className="mb-3"
-                  />
-                </m.div>
-              )}
-            </AnimatePresence>
-
-            {/* Pending Requests Section (Live Host Gate) */}
-            <AnimatePresence>
-              {pendingRequests.length > 0 && onApproveDevice && (
-                <m.div
-                  key="pending-requests-container"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                  className="mb-4 overflow-hidden"
-                >
-                  <div className="p-4 rounded-2xl bg-ab-accentSoft border border-[#0071E3]/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-ab-accent">
-                        {t('officeSecurity.pendingRequests')} ({pendingRequests.length})
-                      </span>
-                    </div>
-                    <div className="space-y-2">
-                      <AnimatePresence>
-                        {pendingRequests.map((req: any) => (
-                          <m.div
-                            key={req.id}
-                            initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.92, height: 0, marginBottom: 0, padding: 0 }}
-                            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                            className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2 overflow-hidden"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
-                                {req.name}
-                              </p>
-                              <p className="text-[10px] text-ab-textSecondary font-mono mt-0.5">
-                                {req.ip}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  if (approvingId) return;
-                                  setApprovingId(req.id);
-                                  try {
-                                    await onApproveDevice(req.id, true);
-                                  } finally {
-                                    setApprovingId(null);
-                                  }
-                                }}
-                                disabled={approvingId === req.id}
-                                className="ab-btn-success flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
-                                title="Approve access"
-                              >
-                                {approvingId === req.id ? (
-                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <UserCheck className="w-3.5 h-3.5" />
-                                )}
-                                <span>{t('officeSecurity.approve')}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  if (approvingId) return;
-                                  setApprovingId(req.id);
-                                  try {
-                                    await onApproveDevice(req.id, false);
-                                  } finally {
-                                    setApprovingId(null);
-                                  }
-                                }}
-                                disabled={approvingId === req.id}
-                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 hover:bg-red-500/20 active:scale-95 text-ab-danger border border-red-500/20 transition-all duration-150 disabled:opacity-60 cursor-pointer"
-                                title={t('officeSecurity.deny')}
-                              >
-                                <UserX className="w-3.5 h-3.5" />
-                                <span>{t('officeSecurity.deny')}</span>
-                              </button>
-                            </div>
-                          </m.div>
-                        ))}
-                      </AnimatePresence>
-                    </div>
-                  </div>
-                </m.div>
-              )}
-            </AnimatePresence>
-
-            {/* Approved Devices Count */}
-            <AnimatePresence>
-              {localEnabled && localRequireApproval && (
-                <m.div
-                  key="approved-devices-count"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="overflow-hidden mb-3"
-                >
-                  <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-between">
-                    <span>{t('officeSecurity.approvedDevices')}:</span>
-                    <span className="font-bold text-[#0F1115] dark:text-white">{approvedDevices.length} {t('common.devices')}</span>
-                  </div>
-                </m.div>
-              )}
-            </AnimatePresence>
-
-            {/* PIN Card / Public Mode (Smooth Cross-fade) */}
-            <AnimatePresence mode="wait">
-              {localEnabled ? (
-                <m.div
-                  key="pin-card-section"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-3"
-                >
-                  <div className="p-4 rounded-2xl bg-ab-surfaceAlt border border-black/[0.06] dark:border-white/[0.06] space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-ab-textSecondary">
-                        {t('officeSecurity.currentPin')}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleGenerateNewPin}
-                        disabled={!isHost || isGeneratingPin}
-                        className="apple-press text-[11px] font-semibold text-ab-accent flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
-                        <span>{t('officeSecurity.regeneratePin')}</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 bg-white dark:bg-[#0B0F19] px-4 py-2.5 rounded-xl border border-black/[0.08] dark:border-white/[0.08]">
-                      <span className="font-mono text-2xl font-black tracking-widest text-[#0F1115] dark:text-white">
-                        {officePin || customPin}
-                      </span>
-                      <button
-                        onClick={handleCopyPin}
-                        className="ab-btn ab-btn-primary px-3.5 py-1.5 rounded-xl text-xs"
-                      >
-                        {copiedPin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedPin ? t('common.copied') : t('common.copy')}</span>
-                      </button>
-                    </div>
-
-                    <p className="text-[11px] text-ab-textSecondary">
-                      Colleagues typing the host IP in their browser must enter this PIN to access the shared folder.
-                    </p>
-                  </div>
-
-                  {/* Single-Use Join Link Button */}
-                  <button
-                    onClick={handleCopyLink}
-                    className="ab-btn ab-btn-ghost w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(defaultFolderError)}
+                    data-testid="default-folder-error"
                   >
-                    {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
-                    <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>
-                  </button>
-                </m.div>
-              ) : (
-                <m.div
-                  key="public-mode-section"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="p-4 rounded-2xl bg-[#FFFBEB] dark:bg-[#78350F]/20 border border-[#F59E0B]/30 text-[#92400E] dark:text-[#FCD34D] text-xs space-y-1"
-                >
-                  <p className="font-bold flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>Public Local Network Mode</span>
-                  </p>
-                  <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
-                  </p>
-                </m.div>
+                    {defaultFolderError && (
+                      <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                        {defaultFolderError}
+                      </p>
+                    )}
+                  </LiveStatusRegion>
+                </form>
               )}
-            </AnimatePresence>
 
-            {/* TLS Fingerprint & Live Security Audit Log (Host-only) */}
-            {isHost && (
-              <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
-                {serverInfo?.tlsFingerprint && (
-                  <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px] space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#0F1115] dark:text-white">
-                        {t('officeSecurity.tlsFingerprintLabel')}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyFingerprint()}
-                        aria-label={t('officeSecurity.copyTlsFingerprint')}
-                        className="apple-press inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded-lg bg-white dark:bg-white/[0.08] border border-black/[0.1] dark:border-white/[0.12] hover:bg-black/[0.04] dark:hover:bg-white/[0.14] text-[10px] font-semibold text-[#0F1115] dark:text-white shrink-0 transition-colors cursor-pointer"
-                      >
-                        {copiedFingerprint ? (
-                          <Check className="w-3 h-3 text-[#059669] dark:text-emerald-400" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3 h-3 text-[#475569] dark:text-[#CBD5E1]" aria-hidden="true" />
-                        )}
-                        <span>{copiedFingerprint ? t('common.copied') : t('common.copy')}</span>
-                      </button>
-                    </div>
-                    <span dir="ltr" className="font-mono text-[10px] text-[#475569] dark:text-[#94A3B8] break-all block text-start">
-                      {serverInfo.tlsFingerprint}
+              {onUpdateRoomSettings && (
+                <ToggleCard
+                  title={t('officeSecurity.receiveReviewTitle')}
+                  description={t('officeSecurity.receiveReviewDesc')}
+                  icon={
+                    <Inbox className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
+                  }
+                  checked={localRequireReceiveReview}
+                  onChange={handleToggleReceiveReview}
+                  activeColor="bg-[#0071E3]"
+                  ariaLabel={t('officeSecurity.receiveReviewAriaLabel')}
+                />
+              )}
+            </div>
+          )}
+
+          {/* Room Member Limit Selector */}
+          {onUpdateRoomSettings && (
+            <div className="ab-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-display text-sm font-bold text-[#0F1115] dark:text-white">
+                    {t('header.peopleLimit')}
+                  </h4>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    {t('header.peopleLimitDesc')}
+                  </p>
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={customLimit}
+                  disabled={!isHost}
+                  onChange={(e) => {
+                    if (!isHost) return;
+                    setCustomLimit(e.target.value);
+                  }}
+                  onBlur={() => {
+                    if (!isHost) return;
+                    const n = parseInt(customLimit, 10);
+                    if (
+                      !isNaN(n) &&
+                      n >= 0 &&
+                      n <= 100 &&
+                      n !== (roomSettings?.maxParticipants || 0)
+                    ) {
+                      onUpdateRoomSettings({ maxParticipants: n });
+                    }
+                  }}
+                  className="ab-input w-16 text-center py-1 px-2 text-xs font-mono disabled:opacity-50 disabled:cursor-not-allowed"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { label: t('common.unlimited'), val: 0 },
+                  { label: '2', val: 2 },
+                  { label: '5', val: 5 },
+                  { label: '10', val: 10 },
+                  { label: '20', val: 20 },
+                ].map((p) => {
+                  const active = (roomSettings?.maxParticipants || 0) === p.val;
+                  return (
+                    <button
+                      key={p.val}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => {
+                        if (!isHost) return;
+                        setCustomLimit(String(p.val));
+                        onUpdateRoomSettings({ maxParticipants: p.val });
+                      }}
+                      className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                        active
+                          ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
+                          : 'border-black/10 dark:border-white/10 text-[#64748B] dark:text-[#94A3B8]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Strict Device Approval Gate (5-people group isolation) */}
+          <AnimatePresence initial={false}>
+            {localEnabled && (
+              <m.div
+                key="whitelist-gate-card"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                className="overflow-hidden px-1 -mx-1 py-0.5"
+              >
+                <ToggleCard
+                  title={t('officeSecurity.requireApproval')}
+                  description={t('officeSecurity.requireApprovalDesc')}
+                  icon={
+                    <Users className="w-4 h-4 text-[#0071E3] dark:text-[#38BDF8]" />
+                  }
+                  checked={localRequireApproval}
+                  onChange={handleToggleRequireApproval}
+                  disabled={!isHost}
+                  activeColor="bg-[#0071E3]"
+                  ariaLabel={t('officeSecurity.requireApproval')}
+                  className="mb-3"
+                />
+              </m.div>
+            )}
+          </AnimatePresence>
+
+          {/* Pending Requests Section (Live Host Gate) */}
+          <AnimatePresence>
+            {pendingRequests.length > 0 && onApproveDevice && (
+              <m.div
+                key="pending-requests-container"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="mb-4 overflow-hidden"
+              >
+                <div className="p-4 rounded-2xl bg-ab-accentSoft border border-[#0071E3]/30 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-ab-accent">
+                      {t('officeSecurity.pendingRequests')} (
+                      {pendingRequests.length})
                     </span>
                   </div>
-                )}
-
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5 text-[#10B981]" />
-                    <span>{t('officeSecurity.auditLogTitle')}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void fetchAuditEvents()}
-                    disabled={auditState.loading}
-                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-60 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${auditState.loading ? 'animate-spin' : ''}`} />
-                    <span>{t('common.refresh')}</span>
-                  </button>
-                </div>
-
-                <LiveStatusRegion
-                  politeness="assertive"
-                  active={Boolean(auditState.error)}
-                  data-testid="audit-log-error"
-                >
-                  {auditState.error && (
-                    <div className="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
-                      <div className="flex items-start gap-1.5 min-w-0">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                        <span className="leading-snug">{auditState.error}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void fetchAuditEvents()}
-                        disabled={auditState.loading}
-                        className="apple-press shrink-0 px-2.5 py-1 min-h-[24px] rounded-lg bg-red-700 hover:bg-red-800 dark:bg-red-500 dark:hover:bg-red-400 text-white dark:text-zinc-950 text-[10px] font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-                      >
-                        {t('common.retry')}
-                      </button>
-                    </div>
-                  )}
-                </LiveStatusRegion>
-
-                {auditViewState === 'loading' ? (
-                  <div
-                    role="status"
-                    aria-label={t('officeSecurity.auditLoading')}
-                    className="space-y-1.5"
-                  >
-                    <span className="sr-only">{t('officeSecurity.auditLoading')}</span>
-                    {[0, 1, 2].map((skeletonIdx) => (
-                      <div
-                        key={skeletonIdx}
-                        aria-hidden="true"
-                        className="px-2.5 py-2 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] animate-pulse space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="h-2.5 w-28 rounded bg-black/[0.08] dark:bg-white/[0.1]" />
-                          <div className="h-2.5 w-20 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
-                        </div>
-                        <div className="h-2 w-4/5 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
-                      </div>
-                    ))}
-                  </div>
-                ) : auditViewState === 'empty' ? (
-                  <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]">
-                    {t('officeSecurity.noAuditEvents')}
-                  </p>
-                ) : auditViewState === 'list' || auditViewState === 'stale_error' ? (
-                  <ScrollableRegion
-                    role="region"
-                    aria-label={t('officeSecurity.auditLogAriaLabel')}
-                    className="max-h-44 overflow-y-auto space-y-1.5 pe-1"
-                  >
-                    {auditState.events.map((ev) => {
-                      const eventLabel = translateSecurityAuditEventType(locale, ev.type);
-                      const hasDetail = Boolean(ev.detail && ev.detail.trim().length > 0);
-                      const isExpanded = expandedAuditIds.has(ev.id);
-                      return (
-                        <div
-                          key={ev.id}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] text-[10px]"
+                  <div className="space-y-2">
+                    <AnimatePresence>
+                      {pendingRequests.map((req: any) => (
+                        <m.div
+                          key={req.id}
+                          initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          exit={{
+                            opacity: 0,
+                            scale: 0.92,
+                            height: 0,
+                            marginBottom: 0,
+                            padding: 0,
+                          }}
+                          transition={{
+                            duration: 0.2,
+                            ease: [0.16, 1, 0.3, 1],
+                          }}
+                          className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2 overflow-hidden"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              title={ev.type}
-                              className="font-semibold text-[#0F1115] dark:text-white truncate min-w-0"
-                            >
-                              {eventLabel}
-                            </span>
-                            <span className="font-mono text-[#475569] dark:text-[#94A3B8] shrink-0">
-                              {ev.ip ? `${ev.ip} · ` : ''}{new Date(ev.timestamp).toLocaleTimeString(locale)}
-                            </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
+                              {req.name}
+                            </p>
+                            <p className="text-[10px] text-ab-textSecondary font-mono mt-0.5">
+                              {req.ip}
+                            </p>
                           </div>
-                          {hasDetail && (
+                          <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => setExpandedAuditIds((prev) => toggleExpandedAuditId(prev, ev.id))}
-                              aria-expanded={isExpanded}
-                              title={ev.detail}
-                              className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
+                              onClick={async () => {
+                                if (approvingId) return;
+                                setApprovingId(req.id);
+                                try {
+                                  await onApproveDevice(req.id, true);
+                                } finally {
+                                  setApprovingId(null);
+                                }
+                              }}
+                              disabled={approvingId === req.id}
+                              className="ab-btn-success flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
+                              title="Approve access"
                             >
-                              <span className={isExpanded ? 'whitespace-pre-wrap break-words min-w-0 flex-1' : 'truncate min-w-0 flex-1'}>
-                                {ev.detail}
-                              </span>
-                              {isExpanded ? (
-                                <ChevronUp className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                              {approvingId === req.id ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <ChevronDown className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                                <UserCheck className="w-3.5 h-3.5" />
                               )}
+                              <span>{t('officeSecurity.approve')}</span>
                             </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </ScrollableRegion>
-                ) : null}
-              </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (approvingId) return;
+                                setApprovingId(req.id);
+                                try {
+                                  await onApproveDevice(req.id, false);
+                                } finally {
+                                  setApprovingId(null);
+                                }
+                              }}
+                              disabled={approvingId === req.id}
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 hover:bg-red-500/20 active:scale-95 text-ab-danger border border-red-500/20 transition-all duration-150 disabled:opacity-60 cursor-pointer"
+                              title={t('officeSecurity.deny')}
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>{t('officeSecurity.deny')}</span>
+                            </button>
+                          </div>
+                        </m.div>
+                      ))}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              </m.div>
             )}
+          </AnimatePresence>
 
-            {/* Explanatory footer */}
-            <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
-              <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
-              </p>
+          {/* Approved Devices Count */}
+          <AnimatePresence>
+            {localEnabled && localRequireApproval && (
+              <m.div
+                key="approved-devices-count"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.2 }}
+                className="overflow-hidden mb-3"
+              >
+                <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-between">
+                  <span>{t('officeSecurity.approvedDevices')}:</span>
+                  <span className="font-bold text-[#0F1115] dark:text-white">
+                    {approvedDevices.length} {t('common.devices')}
+                  </span>
+                </div>
+              </m.div>
+            )}
+          </AnimatePresence>
+
+          {/* PIN Card / Public Mode (Smooth Cross-fade) */}
+          <AnimatePresence mode="wait">
+            {localEnabled ? (
+              <m.div
+                key="pin-card-section"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="space-y-3"
+              >
+                <div className="p-4 rounded-2xl bg-ab-surfaceAlt border border-black/[0.06] dark:border-white/[0.06] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-ab-textSecondary">
+                      {t('officeSecurity.currentPin')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleGenerateNewPin}
+                      disabled={!isHost || isGeneratingPin}
+                      className="apple-press text-[11px] font-semibold text-ab-accent flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`}
+                      />
+                      <span>{t('officeSecurity.regeneratePin')}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 bg-white dark:bg-[#0B0F19] px-4 py-2.5 rounded-xl border border-black/[0.08] dark:border-white/[0.08]">
+                    <span className="font-mono text-2xl font-black tracking-widest text-[#0F1115] dark:text-white">
+                      {officePin || customPin}
+                    </span>
+                    <button
+                      onClick={handleCopyPin}
+                      className="ab-btn ab-btn-primary px-3.5 py-1.5 rounded-xl text-xs"
+                    >
+                      {copiedPin ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedPin ? t('common.copied') : t('common.copy')}
+                      </span>
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-ab-textSecondary">
+                    Colleagues typing the host IP in their browser must enter
+                    this PIN to access the shared folder.
+                  </p>
+                </div>
+
+                {/* Single-Use Join Link Button */}
+                <button
+                  onClick={handleCopyLink}
+                  className="ab-btn ab-btn-ghost w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <Check className="w-4 h-4 text-[#10B981]" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                  )}
+                  <span>
+                    {copiedLink
+                      ? 'Single-Use Link Copied'
+                      : 'Copy Single-Use Join Link (5m)'}
+                  </span>
+                </button>
+              </m.div>
+            ) : (
+              <m.div
+                key="public-mode-section"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="p-4 rounded-2xl bg-[#FFFBEB] dark:bg-[#78350F]/20 border border-[#F59E0B]/30 text-[#92400E] dark:text-[#FCD34D] text-xs space-y-1"
+              >
+                <p className="font-bold flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>Public Local Network Mode</span>
+                </p>
+                <p className="text-[11px] leading-relaxed">
+                  Anyone on this Wi-Fi network who visits your IP can browse and
+                  download shared files. Enable Office Protection to isolate
+                  files to your group of 5.
+                </p>
+              </m.div>
+            )}
+          </AnimatePresence>
+
+          {/* TLS Fingerprint & Live Security Audit Log (Host-only) */}
+          {isHost && (
+            <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
+              {serverInfo?.tlsFingerprint && (
+                <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px] space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#0F1115] dark:text-white">
+                      {t('officeSecurity.tlsFingerprintLabel')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyFingerprint()}
+                      aria-label={t('officeSecurity.copyTlsFingerprint')}
+                      className="apple-press inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded-lg bg-white dark:bg-white/[0.08] border border-black/[0.1] dark:border-white/[0.12] hover:bg-black/[0.04] dark:hover:bg-white/[0.14] text-[10px] font-semibold text-[#0F1115] dark:text-white shrink-0 transition-colors cursor-pointer"
+                    >
+                      {copiedFingerprint ? (
+                        <Check
+                          className="w-3 h-3 text-[#059669] dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Copy
+                          className="w-3 h-3 text-[#475569] dark:text-[#CBD5E1]"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>
+                        {copiedFingerprint
+                          ? t('common.copied')
+                          : t('common.copy')}
+                      </span>
+                    </button>
+                  </div>
+                  <span
+                    dir="ltr"
+                    className="font-mono text-[10px] text-[#475569] dark:text-[#94A3B8] break-all block text-start"
+                  >
+                    {serverInfo.tlsFingerprint}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-[#10B981]" />
+                  <span>{t('officeSecurity.auditLogTitle')}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void fetchAuditEvents()}
+                  disabled={auditState.loading}
+                  className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${auditState.loading ? 'animate-spin' : ''}`}
+                  />
+                  <span>{t('common.refresh')}</span>
+                </button>
+              </div>
+
+              <LiveStatusRegion
+                politeness="assertive"
+                active={Boolean(auditState.error)}
+                data-testid="audit-log-error"
+              >
+                {auditState.error && (
+                  <div className="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      <AlertCircle
+                        className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span className="leading-snug">{auditState.error}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void fetchAuditEvents()}
+                      disabled={auditState.loading}
+                      className="apple-press shrink-0 px-2.5 py-1 min-h-[24px] rounded-lg bg-red-700 hover:bg-red-800 dark:bg-red-500 dark:hover:bg-red-400 text-white dark:text-zinc-950 text-[10px] font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                    >
+                      {t('common.retry')}
+                    </button>
+                  </div>
+                )}
+              </LiveStatusRegion>
+
+              {auditViewState === 'loading' ? (
+                <div
+                  role="status"
+                  aria-label={t('officeSecurity.auditLoading')}
+                  className="space-y-1.5"
+                >
+                  <span className="sr-only">
+                    {t('officeSecurity.auditLoading')}
+                  </span>
+                  {[0, 1, 2].map((skeletonIdx) => (
+                    <div
+                      key={skeletonIdx}
+                      aria-hidden="true"
+                      className="px-2.5 py-2 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] animate-pulse space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="h-2.5 w-28 rounded bg-black/[0.08] dark:bg-white/[0.1]" />
+                        <div className="h-2.5 w-20 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+                      </div>
+                      <div className="h-2 w-4/5 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+                    </div>
+                  ))}
+                </div>
+              ) : auditViewState === 'empty' ? (
+                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]">
+                  {t('officeSecurity.noAuditEvents')}
+                </p>
+              ) : auditViewState === 'list' ||
+                auditViewState === 'stale_error' ? (
+                <ScrollableRegion
+                  role="region"
+                  aria-label={t('officeSecurity.auditLogAriaLabel')}
+                  className="max-h-44 overflow-y-auto space-y-1.5 pe-1"
+                >
+                  {auditState.events.map((ev) => {
+                    const eventLabel = translateSecurityAuditEventType(
+                      locale,
+                      ev.type,
+                    );
+                    const hasDetail = Boolean(
+                      ev.detail && ev.detail.trim().length > 0,
+                    );
+                    const isExpanded = expandedAuditIds.has(ev.id);
+                    return (
+                      <div
+                        key={ev.id}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] text-[10px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            title={ev.type}
+                            className="font-semibold text-[#0F1115] dark:text-white truncate min-w-0"
+                          >
+                            {eventLabel}
+                          </span>
+                          <span className="font-mono text-[#475569] dark:text-[#94A3B8] shrink-0">
+                            {ev.ip ? `${ev.ip} · ` : ''}
+                            {new Date(ev.timestamp).toLocaleTimeString(locale)}
+                          </span>
+                        </div>
+                        {hasDetail && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedAuditIds((prev) =>
+                                toggleExpandedAuditId(prev, ev.id),
+                              )
+                            }
+                            aria-expanded={isExpanded}
+                            title={ev.detail}
+                            className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <span
+                              className={
+                                isExpanded
+                                  ? 'whitespace-pre-wrap break-words min-w-0 flex-1'
+                                  : 'truncate min-w-0 flex-1'
+                              }
+                            >
+                              {ev.detail}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronUp
+                                className="w-3 h-3 shrink-0 mt-0.5"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronDown
+                                className="w-3 h-3 shrink-0 mt-0.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </ScrollableRegion>
+              ) : null}
             </div>
+          )}
+
+          {/* Explanatory footer */}
+          <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
+            <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+              With Host Approval active, unexpected devices on the corporate
+              Wi-Fi cannot see or download files even with the PIN.
+            </p>
+          </div>
         </m.div>
       )}
     </AccessibleModal>

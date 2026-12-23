@@ -23,7 +23,7 @@ describe('autoClearTransfers', () => {
         clearTimeoutFn: (handle) => {
           scheduled.delete(handle as unknown as number);
         },
-      }
+      },
     );
 
     const jobs = [
@@ -67,7 +67,7 @@ describe('autoClearTransfers', () => {
         clearTimeoutFn: (handle) => {
           scheduled.delete(handle as unknown as number);
         },
-      }
+      },
     );
 
     controller.sync([{ id: 'job-1', status: 'completed' }], true);
@@ -101,16 +101,20 @@ describe('autoClearTransfers', () => {
         clearTimeoutFn: (handle) => {
           scheduled.delete(handle as unknown as number);
         },
-      }
+      },
     );
 
     // Active blob-backed download is preserved; empty blobUrl is treated as absent
     controller.sync(
       [
-        { id: 'job-blob', status: 'completed', blobUrl: 'blob:http://localhost/file-1' },
+        {
+          id: 'job-blob',
+          status: 'completed',
+          blobUrl: 'blob:http://localhost/file-1',
+        },
         { id: 'job-empty-blob', status: 'completed', blobUrl: '' },
       ],
-      true
+      true,
     );
     assert.equal(scheduled.size, 1);
     const [emptyBlobEntry] = Array.from(scheduled.values());
@@ -122,7 +126,7 @@ describe('autoClearTransfers', () => {
     // Once TTL expiry clears blobUrl, the expired card is scheduled for auto-clear
     controller.sync(
       [{ id: 'job-blob', status: 'completed', blobUrl: undefined }],
-      true
+      true,
     );
     assert.equal(scheduled.size, 1);
     const [expiredEntry] = Array.from(scheduled.values());
@@ -147,7 +151,7 @@ describe('autoClearTransfers', () => {
         clearTimeoutFn: (handle) => {
           scheduled.delete(handle as unknown as number);
         },
-      }
+      },
     );
 
     controller.sync(
@@ -155,7 +159,7 @@ describe('autoClearTransfers', () => {
         { id: 'job-native', status: 'started_native' },
         { id: 'job-cancelled', status: 'cancelled' },
       ],
-      true
+      true,
     );
     assert.equal(scheduled.size, 1);
     const [entry] = Array.from(scheduled.values());
@@ -181,7 +185,7 @@ describe('autoClearTransfers', () => {
         clearTimeoutFn: (handle) => {
           scheduled.delete(handle as unknown as number);
         },
-      }
+      },
     );
 
     // Initially eligible -> timer scheduled
@@ -190,8 +194,14 @@ describe('autoClearTransfers', () => {
 
     // Gaining a blobUrl cancels the pending timer
     controller.sync(
-      [{ id: 'job-1', status: 'completed', blobUrl: 'blob:http://localhost/file-2' }],
-      true
+      [
+        {
+          id: 'job-1',
+          status: 'completed',
+          blobUrl: 'blob:http://localhost/file-2',
+        },
+      ],
+      true,
     );
     assert.equal(scheduled.size, 0);
 
@@ -205,11 +215,34 @@ describe('autoClearTransfers', () => {
 
   it('evaluates eligibility across statuses and blobUrl states', () => {
     assert.equal(isAutoClearEligible({ id: '1', status: 'completed' }), true);
-    assert.equal(isAutoClearEligible({ id: '2', status: 'completed', blobUrl: '' }), true);
-    assert.equal(isAutoClearEligible({ id: '3', status: 'completed', blobUrl: 'blob:http://localhost/x' }), false);
-    assert.equal(isAutoClearEligible({ id: '4', status: 'started_native' }), true);
-    assert.equal(isAutoClearEligible({ id: '5', status: 'started_native', blobUrl: '' }), true);
-    assert.equal(isAutoClearEligible({ id: '6', status: 'started_native', blobUrl: 'blob:http://localhost/y' }), false);
+    assert.equal(
+      isAutoClearEligible({ id: '2', status: 'completed', blobUrl: '' }),
+      true,
+    );
+    assert.equal(
+      isAutoClearEligible({
+        id: '3',
+        status: 'completed',
+        blobUrl: 'blob:http://localhost/x',
+      }),
+      false,
+    );
+    assert.equal(
+      isAutoClearEligible({ id: '4', status: 'started_native' }),
+      true,
+    );
+    assert.equal(
+      isAutoClearEligible({ id: '5', status: 'started_native', blobUrl: '' }),
+      true,
+    );
+    assert.equal(
+      isAutoClearEligible({
+        id: '6',
+        status: 'started_native',
+        blobUrl: 'blob:http://localhost/y',
+      }),
+      false,
+    );
     assert.equal(isAutoClearEligible({ id: '7', status: 'cancelled' }), false);
     assert.equal(isAutoClearEligible({ id: '8', status: 'failed' }), false);
     assert.equal(isAutoClearEligible({ id: '9', status: 'partial' }), false);

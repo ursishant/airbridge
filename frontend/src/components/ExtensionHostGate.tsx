@@ -19,14 +19,18 @@ import { useTranslation } from '../i18n';
 
 type NativeRuntime = {
   id?: string;
-  sendNativeMessage: (host: string, message: { action: string }) => Promise<unknown>;
+  sendNativeMessage: (
+    host: string,
+    message: { action: string },
+  ) => Promise<unknown>;
 };
 type NativeTabs = {
   create?: (options: { url: string }) => Promise<unknown> | void;
 };
 type NativeChrome = { runtime?: NativeRuntime; tabs?: NativeTabs };
 type StartupIssue = 'setup' | 'start' | 'timeout' | 'disabled';
-type StartupResult = { ready: true } | { ready: false; issue: StartupIssue; message?: string };
+type StartupResult =
+  { ready: true } | { ready: false; issue: StartupIssue; message?: string };
 type SetupPath = 'host' | 'join';
 type DesktopOs = 'macos' | 'windows' | 'linux';
 const SETUP_PATH_TABS: readonly SetupPath[] = ['host', 'join'];
@@ -35,27 +39,48 @@ let startupPromise: Promise<StartupResult> | undefined;
 
 function detectDesktopOs(): DesktopOs {
   if (typeof navigator === 'undefined') return 'macos';
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-  const raw = (nav.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  const raw = (
+    nav.userAgentData?.platform ||
+    navigator.platform ||
+    navigator.userAgent ||
+    ''
+  ).toLowerCase();
   if (raw.includes('win')) return 'windows';
   if (raw.includes('mac') || raw.includes('darwin')) return 'macos';
   return 'linux';
 }
 
-function normalizeLanHostUrl(rawInput: string): { ok: true; url: string } | { ok: false; error: string } {
+function normalizeLanHostUrl(
+  rawInput: string,
+): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return { ok: false, error: 'Enter the AirBridge address shown on the host computer (for example, http://192.168.1.42:5050).' };
+    return {
+      ok: false,
+      error:
+        'Enter the AirBridge address shown on the host computer (for example, http://192.168.1.42:5050).',
+    };
   }
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+    ? trimmed
+    : `http://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withScheme);
   } catch {
-    return { ok: false, error: 'Enter a valid local URL such as http://192.168.1.42:5050.' };
+    return {
+      ok: false,
+      error: 'Enter a valid local URL such as http://192.168.1.42:5050.',
+    };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, error: 'Only http:// and https:// local addresses are supported.' };
+    return {
+      ok: false,
+      error: 'Only http:// and https:// local addresses are supported.',
+    };
   }
   if (!parsed.hostname) {
     return { ok: false, error: 'Enter a valid host IP address or hostname.' };
@@ -63,7 +88,10 @@ function normalizeLanHostUrl(rawInput: string): { ok: true; url: string } | { ok
   return { ok: true, url: parsed.toString() };
 }
 
-function getOsSetupSteps(os: DesktopOs, extensionId: string): {
+function getOsSetupSteps(
+  os: DesktopOs,
+  extensionId: string,
+): {
   label: string;
   shellName: string;
   command: string;
@@ -110,15 +138,25 @@ function getOsSetupSteps(os: DesktopOs, extensionId: string): {
 
 async function isHostReady(timeout = 1200): Promise<boolean> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), Math.max(1, timeout));
+  const timer = window.setTimeout(
+    () => controller.abort(),
+    Math.max(1, timeout),
+  );
   try {
-    const response = await fetch(serverUrl('/api/info'), { signal: controller.signal, cache: 'no-store' });
+    const response = await fetch(serverUrl('/api/info'), {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
     if (!response.ok) return false;
     const info: unknown = await response.json();
     if (!info || typeof info !== 'object') return false;
     const details = info as Record<string, unknown>;
-    return typeof details.hostname === 'string' && typeof details.platform === 'string' &&
-      typeof details.downloadsDir === 'string' && details.isHost === true;
+    return (
+      typeof details.hostname === 'string' &&
+      typeof details.platform === 'string' &&
+      typeof details.downloadsDir === 'string' &&
+      details.isHost === true
+    );
   } catch {
     return false;
   } finally {
@@ -127,32 +165,54 @@ async function isHostReady(timeout = 1200): Promise<boolean> {
 }
 
 async function launchHost(deadline: number): Promise<StartupResult> {
-  const runtime = (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.runtime;
+  const runtime = (globalThis as typeof globalThis & { chrome?: NativeChrome })
+    .chrome?.runtime;
   if (!runtime?.sendNativeMessage) return { ready: false, issue: 'setup' };
   const timedOut = Symbol('timeout');
   let timer: number | undefined;
   try {
     const response = await Promise.race([
-      runtime.sendNativeMessage('com.airbridge.host', { action: 'ensureServer' }),
-      new Promise<typeof timedOut>(resolve => {
-        timer = window.setTimeout(() => resolve(timedOut), Math.max(0, deadline - Date.now()));
+      runtime.sendNativeMessage('com.airbridge.host', {
+        action: 'ensureServer',
+      }),
+      new Promise<typeof timedOut>((resolve) => {
+        timer = window.setTimeout(
+          () => resolve(timedOut),
+          Math.max(0, deadline - Date.now()),
+        );
       }),
     ]);
     if (response === timedOut) return { ready: false, issue: 'timeout' };
-    const success = response && typeof response === 'object' && (response as Record<string, unknown>).ok === true;
-    const message = response && typeof response === 'object' && typeof (response as Record<string, unknown>).error === 'string'
-      ? String((response as Record<string, unknown>).error).slice(0, 300)
-      : undefined;
-    return success ? { ready: true } : { ready: false, issue: 'start', message };
+    const success =
+      response &&
+      typeof response === 'object' &&
+      (response as Record<string, unknown>).ok === true;
+    const message =
+      response &&
+      typeof response === 'object' &&
+      typeof (response as Record<string, unknown>).error === 'string'
+        ? String((response as Record<string, unknown>).error).slice(0, 300)
+        : undefined;
+    return success
+      ? { ready: true }
+      : { ready: false, issue: 'start', message };
   } catch (err) {
-    const error = err instanceof Error
-      ? err.message
-      : typeof err === 'object' && err !== null && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
-      ? (err as { message: string }).message
-      : typeof err === 'string'
-      ? err
-      : '';
-    const setupRequired = !error || /not found|forbidden|not registered|not installed|native messaging host/i.test(error);
+    const error =
+      err instanceof Error
+        ? err.message
+        : typeof err === 'object' &&
+            err !== null &&
+            'message' in err &&
+            typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : typeof err === 'string'
+            ? err
+            : '';
+    const setupRequired =
+      !error ||
+      /not found|forbidden|not registered|not installed|native messaging host/i.test(
+        error,
+      );
     return { ready: false, issue: setupRequired ? 'setup' : 'start' };
   } finally {
     window.clearTimeout(timer);
@@ -165,8 +225,14 @@ async function startHost(): Promise<StartupResult> {
   const result = await launchHost(deadline);
   if (!result.ready) return result;
   while (Date.now() < deadline) {
-    if (await isHostReady(Math.min(1200, deadline - Date.now()))) return { ready: true };
-    await new Promise(resolve => window.setTimeout(resolve, Math.max(0, Math.min(250, deadline - Date.now()))));
+    if (await isHostReady(Math.min(1200, deadline - Date.now())))
+      return { ready: true };
+    await new Promise((resolve) =>
+      window.setTimeout(
+        resolve,
+        Math.max(0, Math.min(250, deadline - Date.now())),
+      ),
+    );
   }
   return { ready: false, issue: 'timeout' };
 }
@@ -206,8 +272,12 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    void getStartup().then(result => { if (active) setState(result); });
-    return () => { active = false; };
+    void getStartup().then((result) => {
+      if (active) setState(result);
+    });
+    return () => {
+      active = false;
+    };
   }, [attempt]);
 
   if (state?.ready) return children;
@@ -215,14 +285,17 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
   const needsSetup = state && !state.ready && state.issue === 'setup';
   const isDisabled = state && !state.ready && state.issue === 'disabled';
   const extensionId =
-    (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.runtime?.id || 'YOUR_EXTENSION_ID';
+    (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome
+      ?.runtime?.id || 'YOUR_EXTENSION_ID';
   const osGuide = getOsSetupSteps(selectedOs, extensionId);
 
   const retry = () => {
-    try { localStorage.removeItem('airbridge_server_enabled'); } catch {}
+    try {
+      localStorage.removeItem('airbridge_server_enabled');
+    } catch {}
     startupPromise = undefined;
     setState(null);
-    setAttempt(value => value + 1);
+    setAttempt((value) => value + 1);
   };
 
   const handleCopyCommand = async () => {
@@ -241,7 +314,8 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
       return;
     }
     setLanHostError('');
-    const tabs = (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.tabs;
+    const tabs = (globalThis as typeof globalThis & { chrome?: NativeChrome })
+      .chrome?.tabs;
     if (tabs?.create) {
       void tabs.create({ url: normalized.url });
     } else {
@@ -250,10 +324,19 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
   };
 
   return (
-    <main className="min-h-screen flex items-center justify-center p-5" style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}>
+    <main
+      className="min-h-screen flex items-center justify-center p-5"
+      style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
+    >
       <section className="ab-card w-full max-w-lg p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
-          <span className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'var(--text-primary)', color: 'var(--surface)' }}>
+          <span
+            className="w-10 h-10 rounded-xl flex items-center justify-center"
+            style={{
+              background: 'var(--text-primary)',
+              color: 'var(--surface)',
+            }}
+          >
             <AirBridgeEmblem className="w-5 h-5" />
           </span>
           <span className="text-lg font-bold">{t('header.brand')}</span>
@@ -261,10 +344,18 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
         {!state ? (
           <div role="status" className="flex items-start gap-3">
-            <Loader2 className="w-5 h-5 animate-spin mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <Loader2
+              className="w-5 h-5 animate-spin mt-0.5 shrink-0"
+              style={{ color: 'var(--accent)' }}
+            />
             <div>
-              <h1 className="font-semibold text-base">{t('extensionGate.title')}</h1>
-              <p className="text-sm mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <h1 className="font-semibold text-base">
+                {t('extensionGate.title')}
+              </h1>
+              <p
+                className="text-sm mt-2 leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {t('extensionGate.starting')}
               </p>
             </div>
@@ -273,7 +364,10 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
           <div className="space-y-5">
             <div>
               <div className="flex items-center gap-2.5">
-                <AlertCircle className="w-5 h-5 shrink-0" style={{ color: 'var(--accent)' }} />
+                <AlertCircle
+                  className="w-5 h-5 shrink-0"
+                  style={{ color: 'var(--accent)' }}
+                />
                 <h1 className="font-semibold text-lg">
                   {needsSetup
                     ? t('extensionGate.title')
@@ -282,7 +376,10 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                       : t('extensionGate.offline')}
                 </h1>
               </div>
-              <p className="text-sm mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <p
+                className="text-sm mt-2 leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {needsSetup
                   ? 'Host AirBridge on this computer or join another computer already sharing on your Wi-Fi.'
                   : isDisabled
@@ -296,21 +393,41 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
             {needsSetup ? (
               <div className="space-y-4">
                 {/* Two-path selector */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" {...getSetupTabListProps()}>
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                  {...getSetupTabListProps()}
+                >
                   <button
                     {...getSetupTabProps('host')}
                     className="apple-press text-start p-3.5 rounded-xl border transition-all duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     style={{
-                      background: setupPath === 'host' ? 'var(--accent-soft)' : 'var(--surface-alt)',
-                      borderColor: setupPath === 'host' ? 'var(--accent)' : 'var(--border)',
+                      background:
+                        setupPath === 'host'
+                          ? 'var(--accent-soft)'
+                          : 'var(--surface-alt)',
+                      borderColor:
+                        setupPath === 'host'
+                          ? 'var(--accent)'
+                          : 'var(--border)',
                     }}
                   >
-                    <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
-                      <Laptop className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                    <div
+                      className="flex items-center gap-2 font-semibold text-sm"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <Laptop
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--accent)' }}
+                        aria-hidden="true"
+                      />
                       <span>Host on this computer</span>
                     </div>
-                    <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                      Install the native host helper on macOS, Windows, or Linux.
+                    <p
+                      className="text-xs mt-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Install the native host helper on macOS, Windows, or
+                      Linux.
                     </p>
                   </button>
 
@@ -318,16 +435,33 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                     {...getSetupTabProps('join')}
                     className="apple-press text-start p-3.5 rounded-xl border transition-all duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     style={{
-                      background: setupPath === 'join' ? 'var(--accent-soft)' : 'var(--surface-alt)',
-                      borderColor: setupPath === 'join' ? 'var(--accent)' : 'var(--border)',
+                      background:
+                        setupPath === 'join'
+                          ? 'var(--accent-soft)'
+                          : 'var(--surface-alt)',
+                      borderColor:
+                        setupPath === 'join'
+                          ? 'var(--accent)'
+                          : 'var(--border)',
                     }}
                   >
-                    <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
-                      <Wifi className="w-4 h-4 shrink-0" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+                    <div
+                      className="flex items-center gap-2 font-semibold text-sm"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <Wifi
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--status-success-text)' }}
+                        aria-hidden="true"
+                      />
                       <span>Join a LAN host</span>
                     </div>
-                    <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                      Open another computer&apos;s AirBridge address in a browser tab.
+                    <p
+                      className="text-xs mt-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Open another computer&apos;s AirBridge address in a
+                      browser tab.
                     </p>
                   </button>
                 </div>
@@ -337,33 +471,49 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                     {/* OS Switcher */}
                     <div
                       className="inline-flex items-center p-1 rounded-xl gap-1"
-                      style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      style={{
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)',
+                      }}
                       role="group"
                       aria-label={t('extensionGate.operatingSystemAria')}
                     >
-                      {(['macos', 'windows', 'linux'] as DesktopOs[]).map((os) => {
-                        const active = selectedOs === os;
-                        const label = os === 'macos' ? 'macOS' : os === 'windows' ? 'Windows' : 'Linux';
-                        return (
-                          <button
-                            key={os}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => setSelectedOs(os)}
-                            className="apple-press px-3 py-1 rounded-lg text-xs font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-                            style={
-                              active
-                                ? { background: 'var(--text-primary)', color: 'var(--surface)' }
-                                : { color: 'var(--text-secondary)' }
-                            }
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
+                      {(['macos', 'windows', 'linux'] as DesktopOs[]).map(
+                        (os) => {
+                          const active = selectedOs === os;
+                          const label =
+                            os === 'macos'
+                              ? 'macOS'
+                              : os === 'windows'
+                                ? 'Windows'
+                                : 'Linux';
+                          return (
+                            <button
+                              key={os}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setSelectedOs(os)}
+                              className="apple-press px-3 py-1 rounded-lg text-xs font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                              style={
+                                active
+                                  ? {
+                                      background: 'var(--text-primary)',
+                                      color: 'var(--surface)',
+                                    }
+                                  : { color: 'var(--text-secondary)' }
+                              }
+                            >
+                              {label}
+                            </button>
+                          );
+                        },
+                      )}
                     </div>
 
-                    <ol className="list-decimal ps-5 text-sm space-y-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    <ol
+                      className="list-decimal ps-5 text-sm space-y-2 leading-relaxed"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
                       {osGuide.steps.map((step, index) => (
                         <li key={index}>{step}</li>
                       ))}
@@ -371,21 +521,37 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
 
                     <div
                       className="p-3 rounded-xl flex items-center justify-between gap-2"
-                      style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      style={{
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)',
+                      }}
                     >
-                      <code className="font-mono text-xs break-all select-all" style={{ color: 'var(--text-primary)' }}>
+                      <code
+                        className="font-mono text-xs break-all select-all"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
                         {osGuide.command}
                       </code>
                       <button
                         type="button"
                         onClick={handleCopyCommand}
                         className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs shrink-0"
-                        aria-label={t('extensionGate.copySetupCommandAria', { os: osGuide.label })}
+                        aria-label={t('extensionGate.copySetupCommandAria', {
+                          os: osGuide.label,
+                        })}
                       >
                         {copiedCmd ? (
                           <>
-                            <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                            <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
+                            <Check
+                              className="w-3.5 h-3.5"
+                              style={{ color: 'var(--status-success-text)' }}
+                              aria-hidden="true"
+                            />
+                            <span
+                              style={{ color: 'var(--status-success-text)' }}
+                            >
+                              {t('common.copied')}
+                            </span>
                           </>
                         ) : (
                           <>
@@ -401,19 +567,33 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                         className="sr-only"
                         data-testid="extension-copy-status"
                       >
-                        {copiedCmd ? `Copied ${osGuide.label} setup command to clipboard` : ''}
+                        {copiedCmd
+                          ? `Copied ${osGuide.label} setup command to clipboard`
+                          : ''}
                       </span>
                     </div>
 
-                    <button type="button" className="ab-btn ab-btn-primary w-full" onClick={retry}>
+                    <button
+                      type="button"
+                      className="ab-btn ab-btn-primary w-full"
+                      onClick={retry}
+                    >
                       <RefreshCw className="w-4 h-4" aria-hidden="true" />
                       <span>{t('extensionGate.retry')}</span>
                     </button>
                   </div>
                 ) : (
-                  <form {...getSetupTabPanelProps('join')} onSubmit={handleOpenLanHost} className="space-y-3">
+                  <form
+                    {...getSetupTabPanelProps('join')}
+                    onSubmit={handleOpenLanHost}
+                    className="space-y-3"
+                  >
                     <div className="space-y-1.5">
-                      <label htmlFor="lan-host-url" className="block text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      <label
+                        htmlFor="lan-host-url"
+                        className="block text-xs font-semibold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
                         Host AirBridge URL on Wi-Fi
                       </label>
                       <input
@@ -436,12 +616,19 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                       >
                         {lanHostError}
                       </LiveStatusRegion>
-                      <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                        Opens the host dashboard in a normal browser tab. No extra extension permissions required.
+                      <p
+                        className="text-xs"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        Opens the host dashboard in a normal browser tab. No
+                        extra extension permissions required.
                       </p>
                     </div>
 
-                    <button type="submit" className="ab-btn ab-btn-primary w-full">
+                    <button
+                      type="submit"
+                      className="ab-btn ab-btn-primary w-full"
+                    >
                       <span>Open LAN host in browser tab</span>
                       <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     </button>
@@ -449,7 +636,11 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
                 )}
               </div>
             ) : (
-              <button type="button" className="ab-btn ab-btn-primary w-full" onClick={retry}>
+              <button
+                type="button"
+                className="ab-btn ab-btn-primary w-full"
+                onClick={retry}
+              >
                 <RefreshCw className="w-4 h-4" aria-hidden="true" />
                 <span>{t('extensionGate.retry')}</span>
               </button>

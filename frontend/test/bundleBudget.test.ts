@@ -43,7 +43,9 @@ function collectStaticImportGraph(rootChunks: string[]): string[] {
     if (!fs.existsSync(chunkPath)) continue;
 
     const code = fs.readFileSync(chunkPath, 'utf8');
-    for (const match of code.matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)) {
+    for (const match of code.matchAll(
+      /(?:from|import)\s*["']\.\/([^"']+\.js)["']/g,
+    )) {
       queue.push(match[1]);
     }
   }
@@ -55,58 +57,73 @@ describe('frontend production bundle budget', () => {
   it('keeps assets/index-*.js below the 350 kB target', () => {
     assert.ok(
       fs.existsSync(INDEX_HTML_PATH),
-      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`
+      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`,
     );
 
     const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-    const entryMatch = html.match(/<script\s+type="module"[^>]+src="\/assets\/(index-[^"]+\.js)"/);
-    assert.ok(entryMatch, 'Expected built index.html to reference /assets/index-*.js');
+    const entryMatch = html.match(
+      /<script\s+type="module"[^>]+src="\/assets\/(index-[^"]+\.js)"/,
+    );
+    assert.ok(
+      entryMatch,
+      'Expected built index.html to reference /assets/index-*.js',
+    );
 
     const entryFile = path.join(ASSETS_DIR, entryMatch[1]);
-    assert.ok(fs.existsSync(entryFile), `Entry chunk not found on disk: ${entryFile}`);
+    assert.ok(
+      fs.existsSync(entryFile),
+      `Entry chunk not found on disk: ${entryFile}`,
+    );
 
     const sizeBytes = fs.statSync(entryFile).size;
     assert.ok(
       sizeBytes <= ENTRY_BUDGET_BYTES,
-      `Entry bundle ${entryMatch[1]} is ${(sizeBytes / 1000).toFixed(2)} kB, exceeding the ${ENTRY_BUDGET_BYTES / 1000} kB budget.`
+      `Entry bundle ${entryMatch[1]} is ${(sizeBytes / 1000).toFixed(2)} kB, exceeding the ${ENTRY_BUDGET_BYTES / 1000} kB budget.`,
     );
   });
 
   it('splits vendor-react out of the entry chunk and excludes vendor-motion and vendor-qr from root modulepreload', () => {
     assert.ok(
       fs.existsSync(INDEX_HTML_PATH),
-      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`
+      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`,
     );
 
     const assets = fs.readdirSync(ASSETS_DIR);
-    const vendorReactChunks = assets.filter((file) => /^vendor-react-.*\.js$/.test(file));
+    const vendorReactChunks = assets.filter((file) =>
+      /^vendor-react-.*\.js$/.test(file),
+    );
     assert.equal(
       vendorReactChunks.length,
       1,
-      `Expected exactly one vendor-react-*.js chunk in ${ASSETS_DIR}, found: ${vendorReactChunks.join(', ') || 'none'}`
+      `Expected exactly one vendor-react-*.js chunk in ${ASSETS_DIR}, found: ${vendorReactChunks.join(', ') || 'none'}`,
     );
 
     const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-    const preloadMatches = [...html.matchAll(/<link\s+rel="modulepreload"[^>]+href="([^"]+)"/g)].map(
-      (match) => match[1]
-    );
+    const preloadMatches = [
+      ...html.matchAll(/<link\s+rel="modulepreload"[^>]+href="([^"]+)"/g),
+    ].map((match) => match[1]);
 
     assert.ok(
-      preloadMatches.some((href) => /\/assets\/vendor-react-.*\.js$/.test(href)),
-      `Expected vendor-react in root modulepreload links, found: ${preloadMatches.join(', ')}`
+      preloadMatches.some((href) =>
+        /\/assets\/vendor-react-.*\.js$/.test(href),
+      ),
+      `Expected vendor-react in root modulepreload links, found: ${preloadMatches.join(', ')}`,
     );
     assert.ok(
-      !preloadMatches.some((href) => /\/assets\/vendor-motion-.*\.js$/.test(href)),
-      `vendor-motion should not be in root index.html modulepreload links: ${preloadMatches.join(', ')}`
+      !preloadMatches.some((href) =>
+        /\/assets\/vendor-motion-.*\.js$/.test(href),
+      ),
+      `vendor-motion should not be in root index.html modulepreload links: ${preloadMatches.join(', ')}`,
     );
     assert.ok(
       !preloadMatches.some((href) => /\/assets\/vendor-qr-.*\.js$/.test(href)),
-      `vendor-qr should not be in root index.html modulepreload links: ${preloadMatches.join(', ')}`
+      `vendor-qr should not be in root index.html modulepreload links: ${preloadMatches.join(', ')}`,
     );
   });
 
   it('forbids eager motion imports from framer-motion across frontend/src', () => {
-    const eagerMotionPattern = /import\s*\{[^}]*\bmotion\b[^}]*\}\s*from\s*['"]framer-motion['"]/;
+    const eagerMotionPattern =
+      /import\s*\{[^}]*\bmotion\b[^}]*\}\s*from\s*['"]framer-motion['"]/;
     const offenders: string[] = [];
 
     for (const filePath of listSourceFiles(SRC_DIR)) {
@@ -119,38 +136,58 @@ describe('frontend production bundle budget', () => {
     assert.deepEqual(
       offenders,
       [],
-      `Found eager "motion" import from framer-motion (use LazyMotion + "m" instead): ${offenders.join(', ')}`
+      `Found eager "motion" import from framer-motion (use LazyMotion + "m" instead): ${offenders.join(', ')}`,
     );
   });
 
   it('defers domAnimation into an async chunk and strips drag/layout projection from initial dashboard JS', () => {
     assert.ok(
       fs.existsSync(INDEX_HTML_PATH),
-      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`
+      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`,
     );
 
     const assets = fs.readdirSync(ASSETS_DIR);
     const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-    const entryMatch = html.match(/<script\s+type="module"[^>]+src="\/assets\/(index-[^"]+\.js)"/);
-    assert.ok(entryMatch, 'Expected built index.html to reference /assets/index-*.js');
+    const entryMatch = html.match(
+      /<script\s+type="module"[^>]+src="\/assets\/(index-[^"]+\.js)"/,
+    );
+    assert.ok(
+      entryMatch,
+      'Expected built index.html to reference /assets/index-*.js',
+    );
 
-    const dashboardChunk = assets.find((file) => /^RoomDashboardApp-.*\.js$/.test(file));
-    assert.ok(dashboardChunk, 'Expected RoomDashboardApp-*.js chunk in build output');
+    const dashboardChunk = assets.find((file) =>
+      /^RoomDashboardApp-.*\.js$/.test(file),
+    );
+    assert.ok(
+      dashboardChunk,
+      'Expected RoomDashboardApp-*.js chunk in build output',
+    );
 
-    const motionFeaturesChunk = assets.find((file) => /^motionFeatures-.*\.js$/.test(file));
-    assert.ok(motionFeaturesChunk, 'Expected deferred motionFeatures-*.js chunk for async domAnimation');
+    const motionFeaturesChunk = assets.find((file) =>
+      /^motionFeatures-.*\.js$/.test(file),
+    );
+    assert.ok(
+      motionFeaturesChunk,
+      'Expected deferred motionFeatures-*.js chunk for async domAnimation',
+    );
 
-    const vendorMotionChunks = assets.filter((file) => /^vendor-motion-.*\.js$/.test(file));
+    const vendorMotionChunks = assets.filter((file) =>
+      /^vendor-motion-.*\.js$/.test(file),
+    );
     assert.deepEqual(
       vendorMotionChunks,
       [],
-      `Unexpected eager vendor-motion chunk(s) found: ${vendorMotionChunks.join(', ')}`
+      `Unexpected eager vendor-motion chunk(s) found: ${vendorMotionChunks.join(', ')}`,
     );
 
-    const initialGraph = collectStaticImportGraph([entryMatch[1], dashboardChunk]);
+    const initialGraph = collectStaticImportGraph([
+      entryMatch[1],
+      dashboardChunk,
+    ]);
     assert.ok(
       !initialGraph.includes(motionFeaturesChunk),
-      `Deferred ${motionFeaturesChunk} must not be in the synchronous initial import graph of RoomDashboardApp`
+      `Deferred ${motionFeaturesChunk} must not be in the synchronous initial import graph of RoomDashboardApp`,
     );
 
     const forbiddenRuntimeSymbols = [
@@ -172,22 +209,27 @@ describe('frontend production bundle budget', () => {
       for (const symbol of forbiddenRuntimeSymbols) {
         assert.ok(
           !code.includes(symbol),
-          `Initial dashboard chunk ${chunk} unexpectedly contains "${symbol}"`
+          `Initial dashboard chunk ${chunk} unexpectedly contains "${symbol}"`,
         );
       }
     }
 
     assert.ok(
       totalGzipBytes <= INITIAL_DASHBOARD_GZIP_BUDGET_BYTES,
-      `Initial dashboard gzipped JS (${totalGzipBytes} B) exceeded the ${INITIAL_DASHBOARD_GZIP_BUDGET_BYTES} B budget.`
+      `Initial dashboard gzipped JS (${totalGzipBytes} B) exceeded the ${INITIAL_DASHBOARD_GZIP_BUDGET_BYTES} B budget.`,
     );
 
-    const sharePageChunk = assets.find((file) => /^ShareDownloadPage-.*\.js$/.test(file));
-    assert.ok(sharePageChunk, 'Expected ShareDownloadPage-*.js chunk in build output');
+    const sharePageChunk = assets.find((file) =>
+      /^ShareDownloadPage-.*\.js$/.test(file),
+    );
+    assert.ok(
+      sharePageChunk,
+      'Expected ShareDownloadPage-*.js chunk in build output',
+    );
     const shareGraph = collectStaticImportGraph([sharePageChunk]);
     assert.ok(
       !shareGraph.includes(motionFeaturesChunk),
-      `ShareDownloadPage static import graph should exclude ${motionFeaturesChunk}`
+      `ShareDownloadPage static import graph should exclude ${motionFeaturesChunk}`,
     );
   });
 });

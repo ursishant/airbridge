@@ -1,4 +1,5 @@
-export type DesktopNotificationPermissionState = NotificationPermission | 'unsupported';
+export type DesktopNotificationPermissionState =
+  NotificationPermission | 'unsupported';
 
 export interface DesktopNotificationOptions {
   title: string;
@@ -34,7 +35,11 @@ export function getDesktopNotificationPermission(): DesktopNotificationPermissio
   }
   try {
     const permission = window.Notification.permission;
-    if (permission === 'granted' || permission === 'denied' || permission === 'default') {
+    if (
+      permission === 'granted' ||
+      permission === 'denied' ||
+      permission === 'default'
+    ) {
       return permission;
     }
     return 'unsupported';
@@ -55,7 +60,9 @@ export async function requestDesktopNotificationPermission(): Promise<DesktopNot
     if (typeof window.Notification.requestPermission !== 'function') {
       return 'unsupported';
     }
-    const result = await Promise.resolve(window.Notification.requestPermission());
+    const result = await Promise.resolve(
+      window.Notification.requestPermission(),
+    );
     if (result === 'granted' || result === 'denied' || result === 'default') {
       return result;
     }
@@ -69,20 +76,32 @@ export function shouldNotifyPeerEvent(identity: PeerEventIdentity): boolean {
   if (identity.isSelfUpload) {
     return false;
   }
-  const myId = typeof identity.myDeviceId === 'string' ? identity.myDeviceId.trim() : '';
-  const senderId = typeof identity.senderDeviceId === 'string' ? identity.senderDeviceId.trim() : '';
+  const myId =
+    typeof identity.myDeviceId === 'string' ? identity.myDeviceId.trim() : '';
+  const senderId =
+    typeof identity.senderDeviceId === 'string'
+      ? identity.senderDeviceId.trim()
+      : '';
   if (senderId) {
     return !myId || senderId !== myId;
   }
-  const myName = typeof identity.myDeviceName === 'string' ? identity.myDeviceName.trim().toLowerCase() : '';
-  const senderName = typeof identity.senderName === 'string' ? identity.senderName.trim().toLowerCase() : '';
+  const myName =
+    typeof identity.myDeviceName === 'string'
+      ? identity.myDeviceName.trim().toLowerCase()
+      : '';
+  const senderName =
+    typeof identity.senderName === 'string'
+      ? identity.senderName.trim().toLowerCase()
+      : '';
   if (senderName && myName) {
     return senderName !== myName;
   }
   return true;
 }
 
-export function notifyIfHidden(options: DesktopNotificationOptions): Notification | null {
+export function notifyIfHidden(
+  options: DesktopNotificationOptions,
+): Notification | null {
   if (options.enabled === false) {
     return null;
   }
@@ -90,7 +109,10 @@ export function notifyIfHidden(options: DesktopNotificationOptions): Notificatio
     return null;
   }
   try {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    if (
+      typeof document === 'undefined' ||
+      document.visibilityState === 'visible'
+    ) {
       return null;
     }
     if (window.Notification.permission !== 'granted') {
@@ -106,7 +128,10 @@ export function notifyIfHidden(options: DesktopNotificationOptions): Notificatio
     if (typeof options.icon === 'string' && options.icon.length > 0) {
       notificationInit.icon = options.icon;
     }
-    const notification = new window.Notification(options.title, notificationInit);
+    const notification = new window.Notification(
+      options.title,
+      notificationInit,
+    );
     notification.onclick = () => {
       try {
         window.focus();

@@ -15,13 +15,16 @@ export interface DownloadProgress {
 export function isWebCryptoAvailable(): boolean {
   return Boolean(
     typeof crypto !== 'undefined' &&
-      crypto.subtle &&
-      typeof crypto.getRandomValues === 'function'
+    crypto.subtle &&
+    typeof crypto.getRandomValues === 'function',
   );
 }
 
 export function isEncryptedPayloadFilename(filename: string): boolean {
-  return String(filename || '').trim().toLowerCase().endsWith('.abenc');
+  return String(filename || '')
+    .trim()
+    .toLowerCase()
+    .endsWith('.abenc');
 }
 
 function encodeFileMetadata(file: File): Uint8Array {
@@ -29,7 +32,7 @@ function encodeFileMetadata(file: File): Uint8Array {
     JSON.stringify({
       name: file.name || 'file',
       mimeType: file.type || 'application/octet-stream',
-    })
+    }),
   );
 }
 
@@ -43,15 +46,19 @@ export function getEncryptedFileSize(file: File): number {
     return file.size || 0;
   }
   const metaBytes = encodeFileMetadata(file);
-  return HEADER_BYTES + 4 + metaBytes.byteLength + (file.size || 0) + GCM_TAG_BYTES;
+  return (
+    HEADER_BYTES + 4 + metaBytes.byteLength + (file.size || 0) + GCM_TAG_BYTES
+  );
 }
 
 async function buildPlaintextFrame(
   file: File,
-  metaBytes: Uint8Array
+  metaBytes: Uint8Array,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const fileBytes = new Uint8Array(await file.arrayBuffer());
-  const plaintextFrame = new Uint8Array(4 + metaBytes.length + fileBytes.length);
+  const plaintextFrame = new Uint8Array(
+    4 + metaBytes.length + fileBytes.length,
+  );
   const view = new DataView(plaintextFrame.buffer);
   view.setUint32(0, metaBytes.length, false);
   plaintextFrame.set(metaBytes, 4);
@@ -69,19 +76,22 @@ export function stripEncryptedExtension(filename: string): string {
 
 export function buildHttpsSwitchUrl(
   httpsPort?: number | null,
-  loc?: Pick<Location, 'hostname' | 'pathname' | 'search' | 'hash'>
+  loc?: Pick<Location, 'hostname' | 'pathname' | 'search' | 'hash'>,
 ): string | null {
   const port = Number(httpsPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return null;
   }
-  const targetLoc = loc || (typeof window !== 'undefined' ? window.location : null);
+  const targetLoc =
+    loc || (typeof window !== 'undefined' ? window.location : null);
   if (!targetLoc || !targetLoc.hostname) {
     return null;
   }
   const rawHost = targetLoc.hostname;
   const formattedHost =
-    rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+    rawHost.includes(':') && !rawHost.startsWith('[')
+      ? `[${rawHost}]`
+      : rawHost;
   const pathname = targetLoc.pathname || '/';
   const search = targetLoc.search || '';
   const hash = targetLoc.hash || '';
@@ -91,13 +101,14 @@ export function buildHttpsSwitchUrl(
 export async function readResponseWithProgress(
   response: Response,
   fallbackTotalBytes?: number,
-  onProgress?: (progress: DownloadProgress) => void
+  onProgress?: (progress: DownloadProgress) => void,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const headerLen = Number(response.headers.get('content-length'));
   const total =
     Number.isFinite(headerLen) && headerLen > 0
       ? headerLen
-      : Number.isFinite(fallbackTotalBytes) && (fallbackTotalBytes as number) > 0
+      : Number.isFinite(fallbackTotalBytes) &&
+          (fallbackTotalBytes as number) > 0
         ? (fallbackTotalBytes as number)
         : 0;
 
@@ -116,7 +127,8 @@ export async function readResponseWithProgress(
   const chunks: Uint8Array[] = [];
   let loaded = 0;
 
-  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const nowMs = () =>
+    typeof performance !== 'undefined' ? performance.now() : Date.now();
   const initialPercent = total > 0 ? 0 : null;
   let lastEmitAt = nowMs();
   let lastEmittedPercent: number | null = initialPercent;
@@ -131,8 +143,13 @@ export async function readResponseWithProgress(
 
   const emitProgressIfChanged = (now: number) => {
     if (!onProgress) return;
-    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
-    if (percent === null || lastEmittedPercent === null || percent !== lastEmittedPercent) {
+    const percent =
+      total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
+    if (
+      percent === null ||
+      lastEmittedPercent === null ||
+      percent !== lastEmittedPercent
+    ) {
       lastEmitAt = now;
       lastEmittedPercent = percent;
       onProgress({
@@ -163,7 +180,10 @@ export async function readResponseWithProgress(
             clearPendingTimer();
             emitProgressIfChanged(now);
           } else if (pendingTimer === null) {
-            const delayMs = Math.min(PROGRESS_THROTTLE_MS, Math.max(0, PROGRESS_THROTTLE_MS - elapsed));
+            const delayMs = Math.min(
+              PROGRESS_THROTTLE_MS,
+              Math.max(0, PROGRESS_THROTTLE_MS - elapsed),
+            );
             pendingTimer = globalThis.setTimeout(() => {
               pendingTimer = null;
               emitProgressIfChanged(nowMs());
@@ -196,7 +216,7 @@ export async function readResponseWithProgress(
 async function deriveAesGcmKey(
   passphrase: string,
   salt: Uint8Array,
-  usage: KeyUsage[]
+  usage: KeyUsage[],
 ): Promise<CryptoKey> {
   if (!isWebCryptoAvailable()) {
     throw new Error('Private encryption requires HTTPS or localhost');
@@ -207,7 +227,7 @@ async function deriveAesGcmKey(
     encoder.encode(passphrase),
     'PBKDF2',
     false,
-    ['deriveKey']
+    ['deriveKey'],
   );
   const saltView = new Uint8Array(salt);
   return crypto.subtle.deriveKey(
@@ -220,7 +240,7 @@ async function deriveAesGcmKey(
     baseKey,
     { name: 'AES-GCM', length: 256 },
     false,
-    usage
+    usage,
   );
 }
 
@@ -229,7 +249,10 @@ async function deriveAesGcmKey(
  * Original filename and MIME type are packed inside the authenticated ciphertext
  * so zero plaintext bytes or metadata leave the browser.
  */
-export async function encryptFileAesGcm(file: File, passphrase: string): Promise<File> {
+export async function encryptFileAesGcm(
+  file: File,
+  passphrase: string,
+): Promise<File> {
   const cleanPass = passphrase;
   if (!cleanPass) {
     throw new Error('Enter a passphrase to encrypt this file');
@@ -257,7 +280,7 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
       tagLength: 128,
     },
     key,
-    plaintextFrame
+    plaintextFrame,
   );
 
   const encryptedName = isEncryptedPayloadFilename(file.name)
@@ -282,7 +305,7 @@ export interface DecryptedPayload {
 export async function decryptBufferAesGcm(
   encryptedInput: ArrayBuffer | Uint8Array<ArrayBuffer>,
   passphrase: string,
-  fallbackName = 'decrypted-file'
+  fallbackName = 'decrypted-file',
 ): Promise<DecryptedPayload> {
   if (!passphrase) {
     throw new Error('Passphrase is required to decrypt');
@@ -291,7 +314,10 @@ export async function decryptBufferAesGcm(
     throw new Error('Client-side decryption requires HTTPS or localhost');
   }
 
-  const raw = encryptedInput instanceof Uint8Array ? encryptedInput : new Uint8Array(encryptedInput);
+  const raw =
+    encryptedInput instanceof Uint8Array
+      ? encryptedInput
+      : new Uint8Array(encryptedInput);
   if (raw.byteLength < HEADER_BYTES + GCM_TAG_BYTES) {
     throw new Error('Invalid or truncated encrypted payload');
   }
@@ -303,7 +329,10 @@ export async function decryptBufferAesGcm(
   }
 
   const header = raw.subarray(0, HEADER_BYTES);
-  const salt = raw.subarray(ABENC_MAGIC.length, ABENC_MAGIC.length + SALT_BYTES);
+  const salt = raw.subarray(
+    ABENC_MAGIC.length,
+    ABENC_MAGIC.length + SALT_BYTES,
+  );
   const iv = raw.subarray(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
   const ciphertext = raw.subarray(HEADER_BYTES);
 
@@ -318,7 +347,7 @@ export async function decryptBufferAesGcm(
         tagLength: 128,
       },
       key,
-      ciphertext
+      ciphertext,
     );
   } catch {
     throw new Error('Incorrect passphrase or tampered encrypted file');
@@ -329,7 +358,11 @@ export async function decryptBufferAesGcm(
     throw new Error('Corrupted encrypted metadata');
   }
 
-  const metaLen = new DataView(plainBytes.buffer, plainBytes.byteOffset, 4).getUint32(0, false);
+  const metaLen = new DataView(
+    plainBytes.buffer,
+    plainBytes.byteOffset,
+    4,
+  ).getUint32(0, false);
   if (metaLen > plainBytes.byteLength - 4 || metaLen > 64 * 1024) {
     throw new Error('Corrupted encrypted metadata length');
   }
@@ -337,7 +370,9 @@ export async function decryptBufferAesGcm(
   let parsedName = fallbackName.replace(/\.abenc$/i, '') || 'decrypted-file';
   let parsedMime = 'application/octet-stream';
   try {
-    const metaStr = new TextDecoder().decode(plainBytes.subarray(4, 4 + metaLen));
+    const metaStr = new TextDecoder().decode(
+      plainBytes.subarray(4, 4 + metaLen),
+    );
     const meta = JSON.parse(metaStr);
     if (typeof meta?.name === 'string' && meta.name.trim()) {
       parsedName = meta.name.trim();

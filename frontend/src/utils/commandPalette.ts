@@ -27,7 +27,9 @@ export function shouldOpenVaultSubmenu(file: PaletteVaultFile): boolean {
   return isPreviewableFile(file.name);
 }
 
-export function getVaultItemActionKinds(file: PaletteVaultFile): VaultItemActionKind[] {
+export function getVaultItemActionKinds(
+  file: PaletteVaultFile,
+): VaultItemActionKind[] {
   if (file.isDirectory) {
     return ['browse-folder', 'download-zip'];
   }
@@ -42,11 +44,13 @@ export function getVaultItemActionKinds(file: PaletteVaultFile): VaultItemAction
 
 export function shouldPopPaletteView(
   view: CommandPaletteView,
-  query: string
+  query: string,
 ): boolean {
   return view.kind !== 'root' && query === '';
 }
 
-export function getVaultDownloadFilename(file: Pick<PaletteVaultFile, 'name' | 'isDirectory'>): string {
+export function getVaultDownloadFilename(
+  file: Pick<PaletteVaultFile, 'name' | 'isDirectory'>,
+): string {
   return file.isDirectory ? `${file.name}.zip` : file.name;
 }

@@ -27,12 +27,15 @@ export interface TransferManagerContextValue extends TransferManagerSnapshot {
   getActiveDownloadForKey: (trackingKey: string) => TransferJob | undefined;
 }
 
-export const TransferManagerContext = createContext<TransferManagerContextValue | null>(null);
+export const TransferManagerContext =
+  createContext<TransferManagerContextValue | null>(null);
 
 export function useTransferManager(): TransferManagerContextValue {
   const ctx = useContext(TransferManagerContext);
   if (!ctx) {
-    throw new Error('useTransferManager must be used within a TransferManagerProvider');
+    throw new Error(
+      'useTransferManager must be used within a TransferManagerProvider',
+    );
   }
   return ctx;
 }

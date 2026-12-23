@@ -8,25 +8,14 @@ export const IMAGE_EXTENSIONS = new Set([
   'svg',
 ]);
 
-export const VIDEO_EXTENSIONS = new Set([
-  'mp4',
-  'mov',
-  'mkv',
-  'webm',
-  'avi',
-]);
+export const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'mkv', 'webm', 'avi']);
 
-export const AUDIO_EXTENSIONS = new Set([
-  'mp3',
-  'm4a',
-  'wav',
-  'flac',
-  'aac',
-]);
+export const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'wav', 'flac', 'aac']);
 
 export const PACKAGE_EXTENSIONS = new Set(['apk']);
 
-export type VaultFileKind = 'folder' | 'image' | 'video' | 'audio' | 'package' | 'file';
+export type VaultFileKind =
+  'folder' | 'image' | 'video' | 'audio' | 'package' | 'file';
 export type VaultFileCategory = 'folder' | 'media' | 'docs';
 
 export interface VaultFileClassification {
@@ -41,7 +30,7 @@ export interface VaultFileClassification {
  */
 export function classifyVaultFile(
   name: string,
-  isDirectory?: boolean
+  isDirectory?: boolean,
 ): VaultFileClassification {
   if (isDirectory) {
     return { kind: 'folder', label: 'FOLDER', type: 'folder' };
@@ -54,7 +43,11 @@ export function classifyVaultFile(
     return { kind: 'video', label: ext.toUpperCase() || 'VID', type: 'media' };
   }
   if (AUDIO_EXTENSIONS.has(ext)) {
-    return { kind: 'audio', label: ext.toUpperCase() || 'AUDIO', type: 'media' };
+    return {
+      kind: 'audio',
+      label: ext.toUpperCase() || 'AUDIO',
+      type: 'media',
+    };
   }
   if (PACKAGE_EXTENSIONS.has(ext)) {
     return { kind: 'package', label: 'APK', type: 'docs' };

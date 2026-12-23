@@ -83,10 +83,16 @@ function beginTransferGuard(): void {
   activeTransferCount += 1;
   if (activeTransferCount !== 1) return;
 
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
     window.addEventListener('beforeunload', handleBeforeUnload);
   }
-  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function'
+  ) {
     document.addEventListener('visibilitychange', handleVisibilityChange);
   }
   void acquireWakeLock();
@@ -97,10 +103,16 @@ function endTransferGuard(): void {
   activeTransferCount -= 1;
   if (activeTransferCount !== 0) return;
 
-  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.removeEventListener === 'function'
+  ) {
     window.removeEventListener('beforeunload', handleBeforeUnload);
   }
-  if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.removeEventListener === 'function'
+  ) {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
   releaseWakeLock();

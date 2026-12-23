@@ -29,7 +29,11 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
   children,
 }) => {
   const isActive =
-    active ?? (children !== null && children !== undefined && children !== false && children !== '');
+    active ??
+    (children !== null &&
+      children !== undefined &&
+      children !== false &&
+      children !== '');
   const isHidden = visuallyHidden || !isActive;
   const resolvedClassName = isHidden ? 'sr-only' : className || undefined;
 

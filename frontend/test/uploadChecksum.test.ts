@@ -18,7 +18,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
   const originalXHR = (globalThis as any).XMLHttpRequest;
   const originalWorker = (globalThis as any).Worker;
   const originalFetch = globalThis.fetch;
-  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'crypto',
+  );
 
   before(async () => {
     vite = await createServer({
@@ -27,8 +30,12 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       appType: 'custom',
       logLevel: 'error',
     });
-    shaMod = (await vite.ssrLoadModule('/src/utils/sha256.ts')) as typeof import('../src/utils/sha256.ts');
-    uploadMod = (await vite.ssrLoadModule('/src/utils/chunkedUpload.ts')) as typeof import('../src/utils/chunkedUpload.ts');
+    shaMod = (await vite.ssrLoadModule(
+      '/src/utils/sha256.ts',
+    )) as typeof import('../src/utils/sha256.ts');
+    uploadMod = (await vite.ssrLoadModule(
+      '/src/utils/chunkedUpload.ts',
+    )) as typeof import('../src/utils/chunkedUpload.ts');
   });
 
   after(async () => {
@@ -38,7 +45,8 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
   beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -116,7 +124,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     const encoder = new TextEncoder();
     const vectors: Array<[string, string]> = [
       ['', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
-      ['abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+      [
+        'abc',
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      ],
       [
         'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
         '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
@@ -141,7 +152,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
   it('computes synchronous SHA-256 hex digests via sha256HexSync across NIST vectors, UTF-8 text, and 56-byte boundaries', () => {
     const vectors: Array<[string, string]> = [
       ['', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
-      ['abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+      [
+        'abc',
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      ],
       [
         'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
         '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
@@ -251,7 +265,14 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
           lastModified: 1000,
           chunkSize: 4096,
         },
-        expectedPayload: ['ab-v1', 'dev1|s', 'a'.repeat(28), '1024', '1000', '4096'].join('\u001f'),
+        expectedPayload: [
+          'ab-v1',
+          'dev1|s',
+          'a'.repeat(28),
+          '1024',
+          '1000',
+          '4096',
+        ].join('\u001f'),
       },
     ];
 
@@ -263,7 +284,11 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
 
     for (const { label, params, expectedPayload } of cases) {
       const expected = `chunk_${nodeSha256(expectedPayload).slice(0, 32)}`;
-      assert.equal(uploadMod.generateTransferFileId(params), expected, `Mismatch for ${label}`);
+      assert.equal(
+        uploadMod.generateTransferFileId(params),
+        expected,
+        `Mismatch for ${label}`,
+      );
     }
   });
 
@@ -278,7 +303,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
 
     const payload = crypto.randomBytes(200_000);
     const blob = new Blob([payload]);
-    const digest = await shaMod.computeFileSha256(blob, { chunkSize: 64 * 1024 });
+    const digest = await shaMod.computeFileSha256(blob, {
+      chunkSize: 64 * 1024,
+    });
     assert.equal(digest, nodeSha256(payload));
   });
 
@@ -313,10 +340,18 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     } as unknown as Blob;
 
     await assert.rejects(
-      () => shaMod.computeFileSha256(fakeBlob, { signal: controller.signal, chunkSize }),
+      () =>
+        shaMod.computeFileSha256(fakeBlob, {
+          signal: controller.signal,
+          chunkSize,
+        }),
       (err: any) => err?.name === 'AbortError',
     );
-    assert.equal(sliceCalls, 2, 'Should stop reading further slices after abort');
+    assert.equal(
+      sliceCalls,
+      2,
+      'Should stop reading further slices after abort',
+    );
 
     await assert.rejects(
       () => shaMod.computeFileSha256(new Blob(['abc']), controller.signal),
@@ -325,8 +360,13 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
   });
 
   it('attaches expectedSha256 to chunked upload FormData before finalization and expectedSha256s to small batches', async () => {
-    const chunkRequests: Array<{ chunkIndex: number; totalChunks: number; expectedSha256: string | null }> = [];
-    const batchRequests: Array<{ paths: string[]; expectedSha256s: string[] }> = [];
+    const chunkRequests: Array<{
+      chunkIndex: number;
+      totalChunks: number;
+      expectedSha256: string | null;
+    }> = [];
+    const batchRequests: Array<{ paths: string[]; expectedSha256s: string[] }> =
+      [];
 
     class RecordingXHR {
       upload: Record<string, any> = {};
@@ -352,14 +392,17 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
           chunkRequests.push({
             chunkIndex,
             totalChunks,
-            expectedSha256: typeof expectedSha256 === 'string' ? expectedSha256 : null,
+            expectedSha256:
+              typeof expectedSha256 === 'string' ? expectedSha256 : null,
           });
           queueMicrotask(() => {
             this.status = 200;
             this.responseText = JSON.stringify({
               success: true,
               completed: chunkIndex === totalChunks - 1,
-              ...(chunkIndex === totalChunks - 1 ? { file: { size: fileSize } } : {}),
+              ...(chunkIndex === totalChunks - 1
+                ? { file: { size: fileSize } }
+                : {}),
             });
             this.onload?.();
           });
@@ -367,7 +410,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
         }
 
         const paths = JSON.parse(String(body.get('paths') || '[]')) as string[];
-        const expectedSha256s = JSON.parse(String(body.get('expectedSha256s') || '[]')) as string[];
+        const expectedSha256s = JSON.parse(
+          String(body.get('expectedSha256s') || '[]'),
+        ) as string[];
         batchRequests.push({ paths, expectedSha256s });
         queueMicrotask(() => {
           this.status = 200;
@@ -412,7 +457,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     );
     assert.equal(largeRes.ok, true);
     assert.equal(chunkRequests.length, 4);
-    const finalChunkReq = chunkRequests.find((r) => r.chunkIndex === r.totalChunks - 1);
+    const finalChunkReq = chunkRequests.find(
+      (r) => r.chunkIndex === r.totalChunks - 1,
+    );
     assert.ok(finalChunkReq, 'Final chunk should be sent');
     assert.equal(finalChunkReq.expectedSha256, expectedLargeHash);
   });
@@ -446,7 +493,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
             });
           } else {
             this.status = 200;
-            this.responseText = JSON.stringify({ success: true, completed: false });
+            this.responseText = JSON.stringify({
+              success: true,
+              completed: false,
+            });
           }
           this.onload?.();
         });
@@ -458,12 +508,19 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     (globalThis as any).XMLHttpRequest = MismatchChunkXHR;
 
     const largeBytes = new Uint8Array(16 * 1024 * 1024);
-    const largeItem = { file: new File([largeBytes], 'corrupt.bin'), relativePath: 'corrupt.bin' };
+    const largeItem = {
+      file: new File([largeBytes], 'corrupt.bin'),
+      relativePath: 'corrupt.bin',
+    };
     const result = await uploadMod.uploadFilesSmartly([largeItem], 'TestMac');
 
     assert.equal(result.ok, false);
     assert.equal(result.status, 'failed');
-    assert.equal(chunkAttempts, 1, 'HTTP 400 checksum mismatch must not retry the chunk');
+    assert.equal(
+      chunkAttempts,
+      1,
+      'HTTP 400 checksum mismatch must not retry the chunk',
+    );
     assert.equal(result.failedItems.length, 1);
     assert.equal(result.failedItems[0].relativePath, 'corrupt.bin');
     assert.match(result.failures[0].error, /integrity check failed/i);
@@ -510,7 +567,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     const result = await uploadMod.uploadFilesSmartly(
       [
         { file: new File(['ok-1'], 'ok1.txt'), relativePath: 'ok1.txt' },
-        { file: new File(['bad'], 'corrupted.txt'), relativePath: 'corrupted.txt' },
+        {
+          file: new File(['bad'], 'corrupted.txt'),
+          relativePath: 'corrupted.txt',
+        },
         { file: new File(['ok-2'], 'ok2.txt'), relativePath: 'ok2.txt' },
       ],
       'TestMac',
@@ -519,7 +579,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     assert.equal(result.status, 'partial');
     assert.equal(result.uploadedCount, 2);
     assert.deepEqual(uploadedPaths.sort(), ['ok1.txt', 'ok2.txt']);
-    assert.deepEqual(result.failedItems.map((i) => i.relativePath), ['corrupted.txt']);
+    assert.deepEqual(
+      result.failedItems.map((i) => i.relativePath),
+      ['corrupted.txt'],
+    );
     assert.match(result.failures[0].error, /integrity check failed/i);
     assert.match(result.failures[0].error, /retry/i);
   });
@@ -570,7 +633,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
           inFlight--;
           if (this.terminated) return;
           for (const fn of this.listeners.get('message') || []) {
-            fn({ data: { type: 'result', id: msg.id, digest: hasher.digestHex() } });
+            fn({
+              data: { type: 'result', id: msg.id, digest: hasher.digestHex() },
+            });
           }
         })();
       }
@@ -583,14 +648,31 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     (globalThis as any).Worker = MockSha256Worker;
 
     // Desktop: up to 2 concurrent workers
-    const payloads = Array.from({ length: 6 }, (_, i) => crypto.randomBytes(1024 + i * 137));
-    const desktopDigests = await Promise.all(
-      payloads.map((buf) => shaMod.computeFileSha256(new Blob([buf])))
+    const payloads = Array.from({ length: 6 }, (_, i) =>
+      crypto.randomBytes(1024 + i * 137),
     );
-    assert.deepEqual(desktopDigests, payloads.map((buf) => nodeSha256(buf)));
-    assert.equal(spawnedCount, 2, 'Desktop should cap worker pool at 2 workers');
-    assert.equal(maxInFlight, 2, 'Desktop should run up to 2 worker tasks concurrently');
-    assert.equal(receivedBlobHandles, 6, 'Workers should receive Blob handles directly via structured clone');
+    const desktopDigests = await Promise.all(
+      payloads.map((buf) => shaMod.computeFileSha256(new Blob([buf]))),
+    );
+    assert.deepEqual(
+      desktopDigests,
+      payloads.map((buf) => nodeSha256(buf)),
+    );
+    assert.equal(
+      spawnedCount,
+      2,
+      'Desktop should cap worker pool at 2 workers',
+    );
+    assert.equal(
+      maxInFlight,
+      2,
+      'Desktop should run up to 2 worker tasks concurrently',
+    );
+    assert.equal(
+      receivedBlobHandles,
+      6,
+      'Workers should receive Blob handles directly via structured clone',
+    );
 
     // Mobile: cap at 1 worker
     shaMod.terminateSha256WorkerPool();
@@ -599,7 +681,8 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     maxInFlight = 0;
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
         platform: 'iPhone',
         maxTouchPoints: 5,
       },
@@ -607,13 +690,22 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       writable: true,
     });
 
-    const mobilePayloads = Array.from({ length: 4 }, (_, i) => crypto.randomBytes(1024 + i * 97));
-    const mobileDigests = await Promise.all(
-      mobilePayloads.map((buf) => shaMod.computeFileSha256(new Blob([buf])))
+    const mobilePayloads = Array.from({ length: 4 }, (_, i) =>
+      crypto.randomBytes(1024 + i * 97),
     );
-    assert.deepEqual(mobileDigests, mobilePayloads.map((buf) => nodeSha256(buf)));
+    const mobileDigests = await Promise.all(
+      mobilePayloads.map((buf) => shaMod.computeFileSha256(new Blob([buf]))),
+    );
+    assert.deepEqual(
+      mobileDigests,
+      mobilePayloads.map((buf) => nodeSha256(buf)),
+    );
     assert.equal(spawnedCount, 1, 'Mobile should cap worker pool at 1 worker');
-    assert.equal(maxInFlight, 1, 'Mobile should run at most 1 worker task at a time');
+    assert.equal(
+      maxInFlight,
+      1,
+      'Mobile should run at most 1 worker task at a time',
+    );
   });
 
   it('forwards AbortSignal to active worker, stops further slice reads, and aborts queued tasks immediately', async () => {
@@ -654,15 +746,32 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
           for (let offset = 0; offset < file.size; offset += chunkSize) {
             if (this.abortedIds.has(id)) {
               for (const fn of this.listeners.get('message') || []) {
-                fn({ data: { type: 'error', id, name: 'AbortError', message: 'Transfer aborted' } });
+                fn({
+                  data: {
+                    type: 'error',
+                    id,
+                    name: 'AbortError',
+                    message: 'Transfer aborted',
+                  },
+                });
               }
               return;
             }
-            const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
+            const slice = file.slice(
+              offset,
+              Math.min(file.size, offset + chunkSize),
+            );
             const buf = await slice.arrayBuffer();
             if (this.abortedIds.has(id)) {
               for (const fn of this.listeners.get('message') || []) {
-                fn({ data: { type: 'error', id, name: 'AbortError', message: 'Transfer aborted' } });
+                fn({
+                  data: {
+                    type: 'error',
+                    id,
+                    name: 'AbortError',
+                    message: 'Transfer aborted',
+                  },
+                });
               }
               return;
             }
@@ -700,12 +809,24 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     } as unknown as Blob;
 
     await assert.rejects(
-      () => shaMod.computeFileSha256(fakeBlob, { signal: controller.signal, chunkSize }),
-      (err: any) => err?.name === 'AbortError'
+      () =>
+        shaMod.computeFileSha256(fakeBlob, {
+          signal: controller.signal,
+          chunkSize,
+        }),
+      (err: any) => err?.name === 'AbortError',
     );
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(abortMessages.length, 1, 'Should forward abort message to active worker');
-    assert.equal(sliceCalls, 2, 'Worker should stop reading slices after receiving abort');
+    assert.equal(
+      abortMessages.length,
+      1,
+      'Should forward abort message to active worker',
+    );
+    assert.equal(
+      sliceCalls,
+      2,
+      'Worker should stop reading slices after receiving abort',
+    );
   });
 
   it('falls back to main-thread Sha256Hasher when Worker constructor throws or worker initialization errors', async () => {
@@ -726,7 +847,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
         throw new Error('Worker blocked by CSP');
       }
     };
-    const digestAfterThrow = await shaMod.computeFileSha256(new Blob([payload]), { chunkSize: 64 * 1024 });
+    const digestAfterThrow = await shaMod.computeFileSha256(
+      new Blob([payload]),
+      { chunkSize: 64 * 1024 },
+    );
     assert.equal(digestAfterThrow, expected);
 
     // Case 2: Worker emits an error event during initialization
@@ -746,7 +870,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       }
       terminate() {}
     };
-    const digestAfterError = await shaMod.computeFileSha256(new Blob([payload]), { chunkSize: 64 * 1024 });
+    const digestAfterError = await shaMod.computeFileSha256(
+      new Blob([payload]),
+      { chunkSize: 64 * 1024 },
+    );
     assert.equal(digestAfterError, expected);
   });
 
@@ -781,7 +908,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
           hasher.update(new Uint8Array(buf));
           inFlight--;
           for (const fn of this.listeners.get('message') || []) {
-            fn({ data: { type: 'result', id: msg.id, digest: hasher.digestHex() } });
+            fn({
+              data: { type: 'result', id: msg.id, digest: hasher.digestHex() },
+            });
           }
         })();
       }
@@ -807,20 +936,28 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       setRequestHeader() {}
       send(body: FormData) {
         const paths = JSON.parse(String(body.get('paths') || '[]')) as string[];
-        const expectedSha256s = JSON.parse(String(body.get('expectedSha256s') || '[]')) as string[];
-        paths.forEach((p, idx) => seenDigestsByPath.set(p, expectedSha256s[idx]));
+        const expectedSha256s = JSON.parse(
+          String(body.get('expectedSha256s') || '[]'),
+        ) as string[];
+        paths.forEach((p, idx) =>
+          seenDigestsByPath.set(p, expectedSha256s[idx]),
+        );
 
         queueMicrotask(() => {
           if (paths.length === 6 && firstBatchAttempts === 0) {
             firstBatchAttempts++;
             this.status = 500;
-            this.responseText = JSON.stringify({ error: 'Transient server error' });
+            this.responseText = JSON.stringify({
+              error: 'Transient server error',
+            });
             this.onload?.();
             return;
           }
           if (paths.includes('file-3.txt')) {
             this.status = 400;
-            this.responseText = JSON.stringify({ error: 'Checksum mismatch: file corrupted in transit' });
+            this.responseText = JSON.stringify({
+              error: 'Checksum mismatch: file corrupted in transit',
+            });
           } else {
             this.status = 200;
             this.responseText = JSON.stringify({ success: true, files: paths });
@@ -836,7 +973,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     (globalThis as any).XMLHttpRequest = RetryAndBisectXHR;
 
     const items = Array.from({ length: 6 }, (_, i) => ({
-      file: new File([`batch-file-content-${i}`], `file-${i}.txt`, { lastModified: 1700000000000 + i }),
+      file: new File([`batch-file-content-${i}`], `file-${i}.txt`, {
+        lastModified: 1700000000000 + i,
+      }),
       relativePath: `file-${i}.txt`,
     }));
 
@@ -844,11 +983,25 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
 
     assert.equal(result.status, 'partial');
     assert.equal(result.uploadedCount, 5);
-    assert.deepEqual(result.failedItems.map((i) => i.relativePath), ['file-3.txt']);
-    assert.equal(maxInFlight, 2, 'Small batch should hash files concurrently across the worker pool');
-    assert.equal(workerHashCalls, 6, 'Each file must be hashed only once across retry and bisection');
+    assert.deepEqual(
+      result.failedItems.map((i) => i.relativePath),
+      ['file-3.txt'],
+    );
+    assert.equal(
+      maxInFlight,
+      2,
+      'Small batch should hash files concurrently across the worker pool',
+    );
+    assert.equal(
+      workerHashCalls,
+      6,
+      'Each file must be hashed only once across retry and bisection',
+    );
     for (let i = 0; i < 6; i++) {
-      assert.equal(seenDigestsByPath.get(`file-${i}.txt`), nodeSha256(`batch-file-content-${i}`));
+      assert.equal(
+        seenDigestsByPath.get(`file-${i}.txt`),
+        nodeSha256(`batch-file-content-${i}`),
+      );
     }
   });
 
@@ -918,7 +1071,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
           this.responseText = JSON.stringify({
             success: true,
             completed: chunkIndex === totalChunks - 1,
-            ...(chunkIndex === totalChunks - 1 ? { file: { size: fileSize } } : {}),
+            ...(chunkIndex === totalChunks - 1
+              ? { file: { size: fileSize } }
+              : {}),
           });
           this.onload?.();
         });
@@ -934,7 +1089,9 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       payload[i] = (i >>> 12) & 0xff;
     }
     const expectedHash = nodeSha256(payload);
-    const largeFile = new File([payload], 'resume-cache.bin', { lastModified: 1700000009000 });
+    const largeFile = new File([payload], 'resume-cache.bin', {
+      lastModified: 1700000009000,
+    });
     const digestCache = new Map<string, string>();
 
     // Attempt 1: hash completes, then pause before chunks finish
@@ -943,7 +1100,7 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       [{ file: largeFile, relativePath: 'resume-cache.bin' }],
       'TestMac',
       undefined,
-      { signal: pauseController.signal, digestCache }
+      { signal: pauseController.signal, digestCache },
     );
     await hashCompleted;
     await new Promise((r) => setTimeout(r, 10));
@@ -951,7 +1108,11 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
     const pausedResult = await pausedPromise;
     assert.equal(pausedResult.status, 'paused');
     assert.equal(workerHashCalls, 1);
-    assert.equal(digestCache.size, 1, 'Completed digest should remain cached after pause');
+    assert.equal(
+      digestCache.size,
+      1,
+      'Completed digest should remain cached after pause',
+    );
 
     // Attempt 2: resume with same digestCache -> must NOT re-hash
     shouldPauseHang = false;
@@ -959,10 +1120,14 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       [{ file: largeFile, relativePath: 'resume-cache.bin' }],
       'TestMac',
       undefined,
-      { digestCache }
+      { digestCache },
     );
     assert.equal(resumedResult.ok, true);
-    assert.equal(workerHashCalls, 1, 'Resumed upload must reuse cached digest without re-hashing');
+    assert.equal(
+      workerHashCalls,
+      1,
+      'Resumed upload must reuse cached digest without re-hashing',
+    );
     assert.deepEqual(finalChunkDigests, [expectedHash]);
   });
 });

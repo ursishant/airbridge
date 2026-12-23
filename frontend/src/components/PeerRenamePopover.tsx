@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
-import { MAX_PEER_NICKNAME_LENGTH, sanitizePeerNickname } from '../utils/peerPreferences';
+import {
+  MAX_PEER_NICKNAME_LENGTH,
+  sanitizePeerNickname,
+} from '../utils/peerPreferences';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
 
@@ -32,7 +35,10 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
         onCancel();
       }
     };
@@ -101,7 +107,10 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
           placeholder={t('peerPrefs.nicknamePlaceholder')}
           className="ab-input w-full h-8 px-2.5 text-xs"
         />
-        <p className="text-[11px] mt-1.5 mb-3" style={{ color: 'var(--text-secondary)' }}>
+        <p
+          className="text-[11px] mt-1.5 mb-3"
+          style={{ color: 'var(--text-secondary)' }}
+        >
           {t('peerPrefs.originalNameHint', { name: rawName })}
         </p>
         <div className="flex items-center justify-between gap-2">

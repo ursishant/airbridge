@@ -7,14 +7,20 @@ export interface VaultRenameResult {
   error?: string;
 }
 
-export async function renameVaultItem(path: string, newName: string): Promise<VaultRenameResult> {
+export async function renameVaultItem(
+  path: string,
+  newName: string,
+): Promise<VaultRenameResult> {
   try {
     const res = await fetch(serverUrl('/api/files/rename'), {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ path, newName }),
     });
-    const data = (await res.json().catch(() => ({}))) as { newName?: unknown; error?: unknown };
+    const data = (await res.json().catch(() => ({}))) as {
+      newName?: unknown;
+      error?: unknown;
+    };
     if (res.ok) {
       return {
         ok: true,
@@ -23,7 +29,8 @@ export async function renameVaultItem(path: string, newName: string): Promise<Va
     }
     return {
       ok: false,
-      error: typeof data.error === 'string' && data.error ? data.error : undefined,
+      error:
+        typeof data.error === 'string' && data.error ? data.error : undefined,
     };
   } catch {
     return { ok: false };
@@ -33,7 +40,7 @@ export async function renameVaultItem(path: string, newName: string): Promise<Va
 export function selectRenameInput(
   input: HTMLInputElement | null,
   name: string,
-  isDirectory = false
+  isDirectory = false,
 ): void {
   if (!input) return;
   input.focus();

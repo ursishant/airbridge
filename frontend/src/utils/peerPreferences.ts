@@ -32,7 +32,11 @@ export const PEER_PREFERENCES_LIMIT = 200;
 export function sanitizePeerNickname(value: string): string {
   if (typeof value !== 'string') return '';
   let cleaned = '';
-  for (let i = 0; i < value.length && cleaned.length < MAX_PEER_NICKNAME_LENGTH; i++) {
+  for (
+    let i = 0;
+    i < value.length && cleaned.length < MAX_PEER_NICKNAME_LENGTH;
+    i++
+  ) {
     const code = value.charCodeAt(i);
     if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
       continue;
@@ -45,7 +49,9 @@ export function sanitizePeerNickname(value: string): string {
 /**
  * Sanitize and trim a nickname for storage. Returns null when empty.
  */
-export function normalizePeerNickname(value: string | null | undefined): string | null {
+export function normalizePeerNickname(
+  value: string | null | undefined,
+): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = sanitizePeerNickname(value).trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -65,21 +71,26 @@ export function sanitizePeerPreferences(items: unknown[]): PeerPreference[] {
     if (!isFavorite && !nickname) continue;
 
     const lastKnownName =
-      typeof candidate.lastKnownName === 'string' && candidate.lastKnownName.trim().length > 0
+      typeof candidate.lastKnownName === 'string' &&
+      candidate.lastKnownName.trim().length > 0
         ? candidate.lastKnownName.trim()
         : 'Device';
     const lastKnownOs =
-      typeof candidate.lastKnownOs === 'string' && candidate.lastKnownOs.trim().length > 0
+      typeof candidate.lastKnownOs === 'string' &&
+      candidate.lastKnownOs.trim().length > 0
         ? candidate.lastKnownOs.trim()
         : 'Browser';
     const pinnedAt =
-      isFavorite && typeof candidate.pinnedAt === 'number' && Number.isFinite(candidate.pinnedAt)
+      isFavorite &&
+      typeof candidate.pinnedAt === 'number' &&
+      Number.isFinite(candidate.pinnedAt)
         ? candidate.pinnedAt
         : isFavorite
           ? 0
           : null;
     const lastSeenAt =
-      typeof candidate.lastSeenAt === 'number' && Number.isFinite(candidate.lastSeenAt)
+      typeof candidate.lastSeenAt === 'number' &&
+      Number.isFinite(candidate.lastSeenAt)
         ? candidate.lastSeenAt
         : 0;
 
@@ -108,7 +119,7 @@ export function sanitizePeerPreferences(items: unknown[]): PeerPreference[] {
  */
 export function resolvePeerLabel(
   peer: PeerLabelInput,
-  pref?: PeerPreference | null
+  pref?: PeerPreference | null,
 ): ResolvedPeerLabel {
   const rawName =
     (typeof peer.name === 'string' && peer.name.trim()) ||
@@ -126,7 +137,8 @@ export function resolvePeerLabel(
     };
   }
 
-  const roomAlias = typeof peer.roomAlias === 'string' ? peer.roomAlias.trim() : '';
+  const roomAlias =
+    typeof peer.roomAlias === 'string' ? peer.roomAlias.trim() : '';
   if (roomAlias) {
     return {
       displayName: roomAlias,
@@ -153,7 +165,7 @@ function getPeerKey(peer: { id?: string; deviceId?: string }): string {
  * followed by host-pinned peers and remaining peers alphabetically.
  */
 export function sortPeersWithFavorites<
-  T extends PeerLabelInput & { isPinned?: boolean }
+  T extends PeerLabelInput & { isPinned?: boolean },
 >(peers: T[], prefsById: Record<string, PeerPreference>): T[] {
   return [...peers].sort((a, b) => {
     const aId = getPeerKey(a);
@@ -188,7 +200,7 @@ export function sortPeersWithFavorites<
 export function getOfflineFavorites(
   onlineDeviceIds: Set<string>,
   prefsById: Record<string, PeerPreference>,
-  excludeDeviceId?: string
+  excludeDeviceId?: string,
 ): PeerPreference[] {
   const excluded = (excludeDeviceId || '').trim();
   return Object.values(prefsById)
@@ -197,12 +209,14 @@ export function getOfflineFavorites(
         pref &&
         pref.isFavorite &&
         pref.deviceId !== excluded &&
-        !onlineDeviceIds.has(pref.deviceId)
+        !onlineDeviceIds.has(pref.deviceId),
     )
     .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
 }
 
-export function indexPeerPreferences(prefs: PeerPreference[]): Record<string, PeerPreference> {
+export function indexPeerPreferences(
+  prefs: PeerPreference[],
+): Record<string, PeerPreference> {
   const map: Record<string, PeerPreference> = {};
   for (const pref of prefs) {
     if (pref && pref.deviceId) {

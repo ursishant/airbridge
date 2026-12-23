@@ -1,5 +1,5 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -25,7 +25,10 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'vendor-react', test: /node_modules\/(react|react-dom|scheduler)\// },
+            {
+              name: 'vendor-react',
+              test: /node_modules\/(react|react-dom|scheduler)\//,
+            },
             { name: 'vendor-icons', test: /node_modules\/lucide-react/ },
             { name: 'vendor-qr', test: /node_modules\/(qrcode|qrcode\.react)/ },
           ],
@@ -33,4 +36,4 @@ export default defineConfig({
       },
     },
   },
-})
+});

@@ -1,6 +1,7 @@
 import type en from './locales/en.json';
 
-export type SupportedLocale = 'en' | 'es' | 'fr' | 'de' | 'zh-Hans' | 'ja' | 'hi' | 'ar';
+export type SupportedLocale =
+  'en' | 'es' | 'fr' | 'de' | 'zh-Hans' | 'ja' | 'hi' | 'ar';
 
 export type LanguagePreference = 'auto' | SupportedLocale;
 

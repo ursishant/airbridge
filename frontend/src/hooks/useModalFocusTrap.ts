@@ -15,7 +15,13 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
-const IGNORED_BODY_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'NOSCRIPT', 'TEMPLATE']);
+const IGNORED_BODY_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'LINK',
+  'NOSCRIPT',
+  'TEMPLATE',
+]);
 
 interface SavedInertState {
   hadInert: boolean;
@@ -83,7 +89,11 @@ function syncBodyInert() {
 }
 
 function isElementVisible(el: HTMLElement): boolean {
-  if (el.hasAttribute('disabled') || el.closest('[inert]') || el.closest('[hidden]')) {
+  if (
+    el.hasAttribute('disabled') ||
+    el.closest('[inert]') ||
+    el.closest('[hidden]')
+  ) {
     return false;
   }
   const style = window.getComputedStyle(el);
@@ -94,7 +104,9 @@ function isElementVisible(el: HTMLElement): boolean {
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  const candidates = Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  );
   return candidates.filter((el) => {
     const tabIndexAttr = el.getAttribute('tabindex');
     if (tabIndexAttr === '-1') return false;
@@ -104,7 +116,8 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 
 function focusFallbackElement() {
   const fallback =
-    document.querySelector<HTMLElement>('main, [role="main"], #root') || document.body;
+    document.querySelector<HTMLElement>('main, [role="main"], #root') ||
+    document.body;
   if (!fallback) return;
   if (!fallback.hasAttribute('tabindex')) {
     fallback.setAttribute('tabindex', '-1');
@@ -144,7 +157,9 @@ export function useModalFocusTrap({
 
     // Capture trigger element BEFORE marking #root inert, because inert blurs activeElement
     const previousActiveElement =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
 
     const modalId = Symbol('accessible-modal');
     const entry: ModalStackEntry = {
@@ -156,7 +171,8 @@ export function useModalFocusTrap({
     syncBodyInert();
 
     const isTopmost = () =>
-      activeModalStack.length > 0 && activeModalStack[activeModalStack.length - 1].id === modalId;
+      activeModalStack.length > 0 &&
+      activeModalStack[activeModalStack.length - 1].id === modalId;
 
     const focusInitialElement = () => {
       const container = containerRef.current;
@@ -187,7 +203,10 @@ export function useModalFocusTrap({
     const rafId = window.requestAnimationFrame(() => {
       const container = containerRef.current;
       if (!container || !isTopmost()) return;
-      if (!document.activeElement || !container.contains(document.activeElement)) {
+      if (
+        !document.activeElement ||
+        !container.contains(document.activeElement)
+      ) {
         focusInitialElement();
       }
     });
@@ -216,7 +235,10 @@ export function useModalFocusTrap({
 
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const active =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
 
         if (!active || !container.contains(active)) {
           e.preventDefault();
@@ -246,7 +268,8 @@ export function useModalFocusTrap({
       const target = e.target;
       if (
         (target instanceof Node && container.contains(target)) ||
-        (target instanceof HTMLElement && target.dataset.clipboardHelper === 'true')
+        (target instanceof HTMLElement &&
+          target.dataset.clipboardHelper === 'true')
       ) {
         return;
       }

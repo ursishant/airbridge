@@ -140,7 +140,8 @@ async function main() {
       {
         name: 'command-palette-flows-harness',
         resolveId(id) {
-          if (id === '/@command-palette-flows-harness') return '\0command-palette-flows-harness';
+          if (id === '/@command-palette-flows-harness')
+            return '\0command-palette-flows-harness';
           return null;
         },
         load(id) {
@@ -150,7 +151,10 @@ async function main() {
         configureServer(server) {
           server.middlewares.use(async (req, res, next) => {
             if (req.url && req.url.startsWith('/__harness')) {
-              const html = await server.transformIndexHtml(req.url, HARNESS_HTML);
+              const html = await server.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.statusCode = 200;
               res.setHeader('Content-Type', 'text/html');
               res.end(html);
@@ -173,11 +177,15 @@ async function main() {
   });
 
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
     const page = await context.newPage();
 
     // 1. Host Command Palette: .abenc sub-menu + Backspace + Decrypt action
-    await page.goto(`${baseUrl}?mode=palette&isHost=true`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}?mode=palette&isHost=true`, {
+      waitUntil: 'networkidle',
+    });
     const combobox = page.locator('input[role="combobox"]');
     await combobox.waitFor({ state: 'visible' });
     await combobox.fill('quarterly-report');
@@ -185,12 +193,18 @@ async function main() {
 
     const breadcrumb = page.getByTestId('command-palette-breadcrumb');
     await breadcrumb.waitFor({ state: 'visible' });
-    assert.ok((await breadcrumb.textContent()).includes('quarterly-report.pdf.abenc'));
+    assert.ok(
+      (await breadcrumb.textContent()).includes('quarterly-report.pdf.abenc'),
+    );
 
     const options = page.locator('[role="option"]');
     assert.equal(await options.count(), 2);
-    assert.ok((await options.nth(0).textContent()).includes('Decrypt and save'));
-    assert.ok((await options.nth(1).textContent()).includes('Download raw .abenc'));
+    assert.ok(
+      (await options.nth(0).textContent()).includes('Decrypt and save'),
+    );
+    assert.ok(
+      (await options.nth(1).textContent()).includes('Download raw .abenc'),
+    );
 
     // Screenshot: .abenc sub-menu
     await page.screenshot({ path: '/tmp/command-palette-abenc-submenu.png' });
@@ -211,7 +225,9 @@ async function main() {
     await breadcrumb.waitFor({ state: 'visible' });
     assert.equal(await options.count(), 2);
     assert.ok((await options.nth(0).textContent()).includes('Browse folder'));
-    assert.ok((await options.nth(1).textContent()).includes('Download as .zip'));
+    assert.ok(
+      (await options.nth(1).textContent()).includes('Download as .zip'),
+    );
     await page.screenshot({ path: '/tmp/command-palette-folder-submenu.png' });
 
     // Select "Browse folder"
@@ -233,7 +249,9 @@ async function main() {
     assert.ok((await options.nth(0).textContent()).includes('iOS'));
     assert.ok((await options.nth(1).textContent()).includes('Pixel 9'));
     assert.ok((await options.nth(1).textContent()).includes('Android'));
-    assert.ok((await options.nth(2).textContent()).includes('Ring all mobile devices'));
+    assert.ok(
+      (await options.nth(2).textContent()).includes('Ring all mobile devices'),
+    );
     await page.screenshot({ path: '/tmp/command-palette-ring-picker.png' });
 
     // Select iPhone 16 Pro
@@ -247,13 +265,17 @@ async function main() {
     });
 
     // 4. Non-host peer: Office Security command is hidden in Command Palette
-    await page.goto(`${baseUrl}?mode=palette&isHost=false`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}?mode=palette&isHost=false`, {
+      waitUntil: 'networkidle',
+    });
     await combobox.waitFor({ state: 'visible' });
     await combobox.fill('Office Security');
     assert.equal(await options.count(), 0);
 
     // 5. Non-host peer: OfficeSecuritySettingsModal has disabled controls + host-only notice
-    await page.goto(`${baseUrl}?mode=security&isHost=false`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}?mode=security&isHost=false`, {
+      waitUntil: 'networkidle',
+    });
     const notice = page.getByTestId('office-security-host-only-notice');
     await notice.waitFor({ state: 'visible' });
     const switches = page.locator('button[role="switch"]');
@@ -262,13 +284,20 @@ async function main() {
     const limitInput = page.locator('input[type="number"]');
     assert.equal(await limitInput.isDisabled(), true);
     for (const label of ['Unlimited', '2', '5', '10', '20']) {
-      assert.equal(await page.getByRole('button', { name: label, exact: true }).isDisabled(), true);
+      assert.equal(
+        await page
+          .getByRole('button', { name: label, exact: true })
+          .isDisabled(),
+        true,
+      );
     }
     const regenBtn = page.getByRole('button', { name: /New PIN/i });
     assert.equal(await regenBtn.isDisabled(), true);
     await page.screenshot({ path: '/tmp/office-security-non-host.png' });
 
-    console.log('PASS: All Command Palette sub-action, ring picker, and non-host security Playwright checks passed.');
+    console.log(
+      'PASS: All Command Palette sub-action, ring picker, and non-host security Playwright checks passed.',
+    );
   } finally {
     await browser.close();
     await vite.close();

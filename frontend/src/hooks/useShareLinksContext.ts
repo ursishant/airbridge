@@ -1,4 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   useShareLinks,
   type ShareLinkRecord,
@@ -9,7 +16,7 @@ import { useTranslation } from '../i18n';
 
 export type ShareToastFn = (
   msg: string,
-  type?: 'info' | 'success' | 'error' | 'warning'
+  type?: 'info' | 'success' | 'error' | 'warning',
 ) => void;
 
 export interface ShareMutationOptions {
@@ -23,13 +30,13 @@ export interface ShareLinksContextValue {
   refresh: () => Promise<void>;
   revokeShareLink: (
     id: string,
-    options?: ShareMutationOptions
+    options?: ShareMutationOptions,
   ) => Promise<ShareLinkRevokeResult>;
   decideShareRequest: (
     linkId: string,
     requestId: string,
     decision: 'accept' | 'decline',
-    options?: ShareMutationOptions
+    options?: ShareMutationOptions,
   ) => Promise<ShareRequestDecisionResult>;
   decidingShareRequestId: string | null;
   openShareModalLinkId: string | null;
@@ -39,7 +46,9 @@ export interface ShareLinksContextValue {
   isProvided: boolean;
 }
 
-export const ShareLinksContext = createContext<ShareLinksContextValue | null>(null);
+export const ShareLinksContext = createContext<ShareLinksContextValue | null>(
+  null,
+);
 
 export interface UseShareLinksContextOptions {
   /**
@@ -50,7 +59,7 @@ export interface UseShareLinksContextOptions {
 }
 
 export function useShareLinksContext(
-  options?: UseShareLinksContextOptions
+  options?: UseShareLinksContextOptions,
 ): ShareLinksContextValue {
   const ctx = useContext(ShareLinksContext);
   const shouldRunStandalone = !ctx && Boolean(options?.standaloneFetch);
@@ -64,11 +73,12 @@ export function useShareLinksContext(
     decideRequest,
   } = useShareLinks(shouldRunStandalone);
 
-  const [localDecidingShareRequestId, setLocalDecidingShareRequestId] = useState<string | null>(
-    null
-  );
+  const [localDecidingShareRequestId, setLocalDecidingShareRequestId] =
+    useState<string | null>(null);
   const localDecidingRef = useRef<string | null>(null);
-  const [localOpenShareModalLinkId, setLocalOpenShareModalLinkId] = useState<string | null>(null);
+  const [localOpenShareModalLinkId, setLocalOpenShareModalLinkId] = useState<
+    string | null
+  >(null);
   const localToastRef = useRef<ShareToastFn | undefined>(undefined);
 
   const setShowToast = useCallback((fn: ShareToastFn | undefined) => {
@@ -80,7 +90,10 @@ export function useShareLinksContext(
   }, []);
 
   const revokeShareLink = useCallback(
-    async (id: string, callOptions?: ShareMutationOptions): Promise<ShareLinkRevokeResult> => {
+    async (
+      id: string,
+      callOptions?: ShareMutationOptions,
+    ): Promise<ShareLinkRevokeResult> => {
       const result = await revokeLink(id);
       const toast = callOptions?.showToast ?? localToastRef.current;
       if (result.ok) {
@@ -90,7 +103,7 @@ export function useShareLinksContext(
       }
       return result;
     },
-    [revokeLink, t]
+    [revokeLink, t],
   );
 
   const decideShareRequest = useCallback(
@@ -98,7 +111,7 @@ export function useShareLinksContext(
       linkId: string,
       requestId: string,
       decision: 'accept' | 'decline',
-      callOptions?: ShareMutationOptions
+      callOptions?: ShareMutationOptions,
     ): Promise<ShareRequestDecisionResult> => {
       if (localDecidingRef.current) {
         return { ok: false };
@@ -109,7 +122,11 @@ export function useShareLinksContext(
         const result = await decideRequest(linkId, requestId, decision);
         const toast = callOptions?.showToast ?? localToastRef.current;
         if (result.ok) {
-          toast?.(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
+          toast?.(
+            decision === 'accept'
+              ? 'Guest request accepted'
+              : 'Guest request declined',
+          );
         } else {
           toast?.(result.error || 'Could not process guest request', 'error');
         }
@@ -118,10 +135,12 @@ export function useShareLinksContext(
         if (localDecidingRef.current === requestId) {
           localDecidingRef.current = null;
         }
-        setLocalDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
+        setLocalDecidingShareRequestId((curr) =>
+          curr === requestId ? null : curr,
+        );
       }
     },
-    [decideRequest]
+    [decideRequest],
   );
 
   const standaloneValue = useMemo<ShareLinksContextValue>(
@@ -150,7 +169,7 @@ export function useShareLinksContext(
       localOpenShareModalLinkId,
       setEnabled,
       setShowToast,
-    ]
+    ],
   );
 
   return ctx ?? standaloneValue;

@@ -42,7 +42,10 @@ export const RingingModal: React.FC<RingingModalProps> = ({
         <Volume2 className="w-10 h-10" />
       </m.div>
 
-      <h3 id={titleId} className="font-display text-2xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
+      <h3
+        id={titleId}
+        className="font-display text-2xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]"
+      >
         {t('ringing.title')}
       </h3>
       <p id={descriptionId} className="text-xs text-ab-textSecondary mt-1.5">

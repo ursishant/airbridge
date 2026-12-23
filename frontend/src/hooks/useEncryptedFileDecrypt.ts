@@ -37,7 +37,12 @@ export interface DecryptAndSaveOptions {
 }
 
 export type DecryptAndSaveResult =
-  | { status: 'success'; decrypted: DecryptedPayload; blobUrl: string; durationMs: number }
+  | {
+      status: 'success';
+      decrypted: DecryptedPayload;
+      blobUrl: string;
+      durationMs: number;
+    }
   | { status: 'aborted' }
   | { status: 'error'; error: string };
 
@@ -55,8 +60,10 @@ export interface ExecuteEncryptedFileDecryptOptions extends DecryptAndSaveOption
   passphrase: string;
 }
 
-const WEB_CRYPTO_REQUIRED_ERROR = 'Private decryption requires a secure HTTPS connection.';
-const DEFAULT_EMPTY_PASSPHRASE_ERROR = 'Enter the passphrase to unlock this file.';
+const WEB_CRYPTO_REQUIRED_ERROR =
+  'Private decryption requires a secure HTTPS connection.';
+const DEFAULT_EMPTY_PASSPHRASE_ERROR =
+  'Enter the passphrase to unlock this file.';
 const DEFAULT_FALLBACK_DECRYPT_ERROR = 'Decryption failed';
 
 function getNowMs(): number {
@@ -65,7 +72,7 @@ function getNowMs(): number {
 
 export async function executeEncryptedFileDecrypt(
   options: ExecuteEncryptedFileDecryptOptions,
-  callbacks: ExecuteEncryptedFileDecryptCallbacks
+  callbacks: ExecuteEncryptedFileDecryptCallbacks,
 ): Promise<DecryptAndSaveResult> {
   const {
     cacheKey,
@@ -98,7 +105,9 @@ export async function executeEncryptedFileDecrypt(
 
     if (!cipherBytes) {
       const totalBytes =
-        typeof fallbackTotalBytes === 'number' && fallbackTotalBytes > 0 ? fallbackTotalBytes : 0;
+        typeof fallbackTotalBytes === 'number' && fallbackTotalBytes > 0
+          ? fallbackTotalBytes
+          : 0;
       callbacks.setDecryptStage('downloading');
       callbacks.setDecryptProgress({
         loaded: 0,
@@ -111,16 +120,24 @@ export async function executeEncryptedFileDecrypt(
         return { status: 'aborted' };
       }
 
-      cipherBytes = await readResponseWithProgress(response, fallbackTotalBytes, (progress) => {
-        callbacks.setDecryptProgress(progress);
-      });
+      cipherBytes = await readResponseWithProgress(
+        response,
+        fallbackTotalBytes,
+        (progress) => {
+          callbacks.setDecryptProgress(progress);
+        },
+      );
       callbacks.setCache({ key: cacheKey, bytes: cipherBytes });
     }
 
     callbacks.setDecryptStage('decrypting');
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, fallbackName);
+    const decrypted = await decryptBufferAesGcm(
+      cipherBytes,
+      passphrase,
+      fallbackName,
+    );
     const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
     const blobUrl = URL.createObjectURL(blob);
 
@@ -170,7 +187,9 @@ export interface UseEncryptedFileDecryptResult {
   hasCachedCiphertext: (cacheKey: string) => boolean;
   clearCache: () => void;
   reset: () => void;
-  decryptAndSave: (options: DecryptAndSaveOptions) => Promise<DecryptAndSaveResult>;
+  decryptAndSave: (
+    options: DecryptAndSaveOptions,
+  ) => Promise<DecryptAndSaveResult>;
 }
 
 export function useEncryptedFileDecrypt({
@@ -180,7 +199,8 @@ export function useEncryptedFileDecrypt({
   const [passphrase, setPassphraseState] = useState('');
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [decryptStage, setDecryptStage] = useState<DecryptStage>('idle');
-  const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
+  const [decryptProgress, setDecryptProgress] =
+    useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
 
@@ -226,7 +246,9 @@ export function useEncryptedFileDecrypt({
 
   const decryptAndSave = useCallback((options: DecryptAndSaveOptions) => {
     const activePassphrase =
-      options.passphrase !== undefined ? options.passphrase : passphraseRef.current;
+      options.passphrase !== undefined
+        ? options.passphrase
+        : passphraseRef.current;
 
     return executeEncryptedFileDecrypt(
       {
@@ -246,7 +268,7 @@ export function useEncryptedFileDecrypt({
           passphraseRef.current = '';
           setPassphraseState('');
         },
-      }
+      },
     );
   }, []);
 

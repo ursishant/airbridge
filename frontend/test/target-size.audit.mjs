@@ -314,7 +314,11 @@ function resolveChromiumExecutable() {
   if (bundled && fs.existsSync(bundled)) {
     return undefined;
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -387,7 +391,10 @@ async function setupMockRoutes(page, options = {}) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+      body: JSON.stringify({
+        ticket: 'mock-ticket-123',
+        expiresAt: Date.now() + 300000,
+      }),
     });
   });
 
@@ -403,7 +410,10 @@ async function setupMockRoutes(page, options = {}) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ticket: 'mock-ticket-123', expiresAt: Date.now() + 300000 }),
+      body: JSON.stringify({
+        ticket: 'mock-ticket-123',
+        expiresAt: Date.now() + 300000,
+      }),
     });
   });
 
@@ -462,7 +472,9 @@ const VIEW_SPECS = [
       if (await networkTab.count()) {
         await networkTab.first().click();
       }
-      await page.locator('button[aria-label="Remove 172.17.*"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('button[aria-label="Remove 172.17.*"]')
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
       'button[role="switch"]',
@@ -474,7 +486,9 @@ const VIEW_SPECS = [
       // Verify filter chips do not overflow their wrapping container horizontally
       const overflowIssues = await page.evaluate(() => {
         const issues = [];
-        const removeButtons = document.querySelectorAll('button[aria-label^="Remove "]');
+        const removeButtons = document.querySelectorAll(
+          'button[aria-label^="Remove "]',
+        );
         for (const btn of removeButtons) {
           const chip = btn.closest('span');
           const container = chip?.parentElement;
@@ -483,7 +497,7 @@ const VIEW_SPECS = [
           const containerRect = container.getBoundingClientRect();
           if (chipRect.right > containerRect.right + 1.5) {
             issues.push(
-              `Chip "${chip.textContent?.trim()}" overflows container (${chipRect.right.toFixed(1)} > ${containerRect.right.toFixed(1)})`
+              `Chip "${chip.textContent?.trim()}" overflows container (${chipRect.right.toFixed(1)} > ${containerRect.right.toFixed(1)})`,
             );
           }
         }
@@ -504,7 +518,10 @@ const VIEW_SPECS = [
       const quickQrBtn = page.getByRole('button', { name: /Quick QR/i });
       await quickQrBtn.waitFor({ state: 'visible', timeout: 10000 });
       await quickQrBtn.click();
-      await page.locator('div[role="group"][aria-label="Quick QR protocol"] button').first().waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('div[role="group"][aria-label="Quick QR protocol"] button')
+        .first()
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
       'div[role="group"][aria-label="Quick QR protocol"] button:has-text("HTTPS")',
@@ -517,7 +534,7 @@ const VIEW_SPECS = [
       const gapIssues = await page.evaluate(() => {
         const issues = [];
         const groups = document.querySelectorAll(
-          'div[role="group"][aria-label="Quick QR protocol"], div[role="group"][aria-label="Quick QR address mode"]'
+          'div[role="group"][aria-label="Quick QR protocol"], div[role="group"][aria-label="Quick QR address mode"]',
         );
         for (const group of groups) {
           const buttons = Array.from(group.querySelectorAll('button'));
@@ -527,7 +544,7 @@ const VIEW_SPECS = [
             const gap = curr.left - prev.right;
             if (gap < 2) {
               issues.push(
-                `${group.getAttribute('aria-label')}: gap between "${buttons[i - 1].textContent?.trim()}" and "${buttons[i].textContent?.trim()}" is ${gap.toFixed(2)}px (< 2px)`
+                `${group.getAttribute('aria-label')}: gap between "${buttons[i - 1].textContent?.trim()}" and "${buttons[i].textContent?.trim()}" is ${gap.toFixed(2)}px (< 2px)`,
               );
             }
           }
@@ -543,18 +560,19 @@ const VIEW_SPECS = [
     view: 'peer-chat-host',
     name: 'PeerChat (Host URL preview Copy/Open)',
     async prepare(page) {
-      await page.getByRole('button', { name: /^Open$/i }).waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .getByRole('button', { name: /^Open$/i })
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
-    requiredSelectors: [
-      'button:has-text("Copy")',
-      'button:has-text("Open")',
-    ],
+    requiredSelectors: ['button:has-text("Copy")', 'button:has-text("Open")'],
   },
   {
     view: 'peer-chat-peer',
     name: 'PeerChat (Peer URL preview Copy/Open link)',
     async prepare(page) {
-      await page.locator('a[target="_blank"]:has-text("Open")').waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('a[target="_blank"]:has-text("Open")')
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
       'button:has-text("Copy")',
@@ -565,8 +583,12 @@ const VIEW_SPECS = [
     view: 'transfer-tray',
     name: 'TransferTray (Per-file failure Retry/Skip)',
     async prepare(page) {
-      await page.locator('button[aria-label="Retry quarterly-presentation.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
-      await page.locator('button[aria-label="Skip quarterly-presentation.pdf"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('button[aria-label="Retry quarterly-presentation.pdf"]')
+        .waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('button[aria-label="Skip quarterly-presentation.pdf"]')
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
       'button[aria-label="Retry quarterly-presentation.pdf"]',
@@ -577,8 +599,13 @@ const VIEW_SPECS = [
     view: 'share-link',
     name: 'ShareLinkModal (PIN enabled switches & Regenerate PIN)',
     async prepare(page) {
-      await page.locator('button[aria-label="Regenerate PIN"]').waitFor({ state: 'visible', timeout: 10000 });
-      await page.locator('button[role="switch"]').first().waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('button[aria-label="Regenerate PIN"]')
+        .waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('button[role="switch"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
       'button[role="switch"][aria-checked="true"]',
@@ -588,19 +615,29 @@ const VIEW_SPECS = [
     async extraChecks(page, label, failures) {
       const issues = await page.evaluate(() => {
         const problems = [];
-        const switches = Array.from(document.querySelectorAll('button[role="switch"]'));
+        const switches = Array.from(
+          document.querySelectorAll('button[role="switch"]'),
+        );
         if (switches.length < 3) {
-          problems.push(`Expected at least 3 switch controls in ShareLinkModal, found ${switches.length}`);
+          problems.push(
+            `Expected at least 3 switch controls in ShareLinkModal, found ${switches.length}`,
+          );
         }
-        const regenBtn = document.querySelector('button[aria-label="Regenerate PIN"]');
+        const regenBtn = document.querySelector(
+          'button[aria-label="Regenerate PIN"]',
+        );
         if (regenBtn) {
           const regenRect = regenBtn.getBoundingClientRect();
           for (const sw of switches) {
             const swRect = sw.getBoundingClientRect();
-            const overlapsX = regenRect.left < swRect.right && regenRect.right > swRect.left;
-            const overlapsY = regenRect.top < swRect.bottom && regenRect.bottom > swRect.top;
+            const overlapsX =
+              regenRect.left < swRect.right && regenRect.right > swRect.left;
+            const overlapsY =
+              regenRect.top < swRect.bottom && regenRect.bottom > swRect.top;
             if (overlapsX && overlapsY) {
-              problems.push(`Regenerate PIN overlaps switch "${sw.getAttribute('aria-label') || ''}"`);
+              problems.push(
+                `Regenerate PIN overlaps switch "${sw.getAttribute('aria-label') || ''}"`,
+              );
             }
           }
         }
@@ -615,11 +652,11 @@ const VIEW_SPECS = [
     view: 'first-run-pairing',
     name: 'FirstRunPairingStage (Pairing actions & Skip to dropzone)',
     async prepare(page) {
-      await page.locator('button:has-text("Skip to dropzone")').waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('button:has-text("Skip to dropzone")')
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
-    requiredSelectors: [
-      'button:has-text("Skip to dropzone")',
-    ],
+    requiredSelectors: ['button:has-text("Skip to dropzone")'],
   },
   {
     view: 'header-qr-error',
@@ -632,22 +669,29 @@ const VIEW_SPECS = [
       const quickQrBtn = page.getByRole('button', { name: /Quick QR/i });
       await quickQrBtn.waitFor({ state: 'visible', timeout: 10000 });
       await quickQrBtn.click();
-      await page.locator('[data-testid="quick-qr-error"] button').waitFor({ state: 'visible', timeout: 10000 });
+      await page
+        .locator('[data-testid="quick-qr-error"] button')
+        .waitFor({ state: 'visible', timeout: 10000 });
     },
-    requiredSelectors: [
-      '[data-testid="quick-qr-error"] button',
-    ],
+    requiredSelectors: ['[data-testid="quick-qr-error"] button'],
     async extraChecks(page, label, failures) {
       const clippingIssues = await page.evaluate(() => {
-        const container = document.querySelector('[data-testid="quick-qr-error"]');
+        const container = document.querySelector(
+          '[data-testid="quick-qr-error"]',
+        );
         const retryBtn = container?.querySelector('button');
         if (!container || !retryBtn) return [];
         const cRect = container.getBoundingClientRect();
         const bRect = retryBtn.getBoundingClientRect();
         const issues = [];
-        if (bRect.left < cRect.left - 1 || bRect.right > cRect.right + 1 || bRect.top < cRect.top - 1 || bRect.bottom > cRect.bottom + 1) {
+        if (
+          bRect.left < cRect.left - 1 ||
+          bRect.right > cRect.right + 1 ||
+          bRect.top < cRect.top - 1 ||
+          bRect.bottom > cRect.bottom + 1
+        ) {
           issues.push(
-            `Quick QR error Retry button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows container (${cRect.width.toFixed(1)}x${cRect.height.toFixed(1)}px)`
+            `Quick QR error Retry button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows container (${cRect.width.toFixed(1)}x${cRect.height.toFixed(1)}px)`,
           );
         }
         return issues;
@@ -661,13 +705,21 @@ const VIEW_SPECS = [
 
 async function measureInteractiveTargets(page) {
   return page.evaluate((minPx) => {
-    const elements = Array.from(document.querySelectorAll('button, a[href], [role="button"], [role="switch"]'));
+    const elements = Array.from(
+      document.querySelectorAll(
+        'button, a[href], [role="button"], [role="switch"]',
+      ),
+    );
     const checked = [];
     const violations = [];
 
     for (const el of elements) {
       const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        parseFloat(style.opacity) === 0
+      ) {
         continue;
       }
       const rect = el.getBoundingClientRect();
@@ -681,7 +733,15 @@ async function measureInteractiveTargets(page) {
         continue;
       }
 
-      const text = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      const text = (
+        el.getAttribute('aria-label') ||
+        el.textContent ||
+        el.getAttribute('title') ||
+        ''
+      )
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 60);
       const entry = {
         tag: el.tagName.toLowerCase(),
         text: text || '(unlabeled)',
@@ -700,7 +760,9 @@ async function measureInteractiveTargets(page) {
 }
 
 async function auditViewport(browser, baseUrl, viewport, failures) {
-  console.log(`\nAuditing pointer target sizes at ${viewport.name} (${viewport.width}x${viewport.height}):`);
+  console.log(
+    `\nAuditing pointer target sizes at ${viewport.name} (${viewport.width}x${viewport.height}):`,
+  );
   const screenshotDir = process.env.TARGET_SIZE_SCREENSHOT_DIR || '';
 
   for (const spec of VIEW_SPECS) {
@@ -718,9 +780,12 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
     try {
       const page = await context.newPage();
       await setupMockRoutes(page, spec.routeOptions);
-      await page.goto(`${baseUrl}/target-size-harness.html?view=${encodeURIComponent(spec.view)}`, {
-        waitUntil: 'domcontentloaded',
-      });
+      await page.goto(
+        `${baseUrl}/target-size-harness.html?view=${encodeURIComponent(spec.view)}`,
+        {
+          waitUntil: 'domcontentloaded',
+        },
+      );
       await spec.prepare(page);
       // Allow any layout/transition frames to settle
       await page.waitForTimeout(150);
@@ -729,15 +794,24 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
         const loc = page.locator(selector).first();
         const count = await loc.count();
         if (count === 0) {
-          failures.push({ label, reason: `Required target not found: ${selector}` });
+          failures.push({
+            label,
+            reason: `Required target not found: ${selector}`,
+          });
           continue;
         }
         const box = await loc.boundingBox();
         if (!box) {
-          failures.push({ label, reason: `Required target has no bounding box: ${selector}` });
+          failures.push({
+            label,
+            reason: `Required target has no bounding box: ${selector}`,
+          });
           continue;
         }
-        if (box.width < MIN_TARGET_PX - 0.05 || box.height < MIN_TARGET_PX - 0.05) {
+        if (
+          box.width < MIN_TARGET_PX - 0.05 ||
+          box.height < MIN_TARGET_PX - 0.05
+        ) {
           failures.push({
             label,
             reason: `Required target ${selector} measures ${box.width.toFixed(2)}x${box.height.toFixed(2)}px (< ${MIN_TARGET_PX}x${MIN_TARGET_PX}px)`,
@@ -747,7 +821,10 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
 
       const { checked, violations } = await measureInteractiveTargets(page);
       if (checked.length === 0) {
-        failures.push({ label, reason: 'No visible interactive controls were audited.' });
+        failures.push({
+          label,
+          reason: 'No visible interactive controls were audited.',
+        });
       }
       for (const v of violations) {
         failures.push({
@@ -763,16 +840,23 @@ async function auditViewport(browser, baseUrl, viewport, failures) {
       if (screenshotDir) {
         fs.mkdirSync(screenshotDir, { recursive: true });
         await page.screenshot({
-          path: path.join(screenshotDir, `target-size-${viewport.name}-${spec.view}.png`),
+          path: path.join(
+            screenshotDir,
+            `target-size-${viewport.name}-${spec.view}.png`,
+          ),
           fullPage: false,
         });
       }
 
       const viewFailures = failures.filter((f) => f.label === label).length;
       if (viewFailures === 0) {
-        console.log(`  PASS ${spec.name}: ${checked.length} interactive target(s) >= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px`);
+        console.log(
+          `  PASS ${spec.name}: ${checked.length} interactive target(s) >= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px`,
+        );
       } else {
-        console.error(`  FAIL ${spec.name}: ${viewFailures} violation(s) out of ${checked.length} target(s)`);
+        console.error(
+          `  FAIL ${spec.name}: ${viewFailures} violation(s) out of ${checked.length} target(s)`,
+        );
       }
     } finally {
       await context.close();
@@ -794,8 +878,14 @@ async function main() {
         name: 'airbridge-target-size-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/target-size-harness.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+            if (
+              req.url &&
+              req.url.split('?')[0] === '/target-size-harness.html'
+            ) {
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -838,14 +928,18 @@ async function main() {
   }
 
   if (failures.length > 0) {
-    console.error(`\nTarget-size audit failed with ${failures.length} issue(s):`);
+    console.error(
+      `\nTarget-size audit failed with ${failures.length} issue(s):`,
+    );
     for (const f of failures) {
       console.error(`- [${f.label}] ${f.reason}`);
     }
     process.exit(1);
   }
 
-  console.log(`\nAll desktop and mobile WCAG 2.2 SC 2.5.8 target-size checks (>= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px) passed.`);
+  console.log(
+    `\nAll desktop and mobile WCAG 2.2 SC 2.5.8 target-size checks (>= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px) passed.`,
+  );
 }
 
 main().catch((err) => {

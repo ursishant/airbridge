@@ -1,5 +1,13 @@
 import React, { useState, useId, useRef, useEffect } from 'react';
-import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
+import {
+  X,
+  Folder,
+  Image as ImageIcon,
+  FileText,
+  Pencil,
+  Check,
+  AlertTriangle,
+} from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -19,12 +27,17 @@ interface IncomingTransferModalProps {
   queueCount?: number;
   onPreview: (
     sessionId: string,
-    payload: TransferReviewPreviewPayload
+    payload: TransferReviewPreviewPayload,
   ) => Promise<TransferReviewPreviewResult>;
   onRespond: (
     sessionId: string,
-    decision: TransferReviewDecisionPayload
-  ) => Promise<{ ok: boolean; status?: string; error?: string; errorCode?: string }>;
+    decision: TransferReviewDecisionPayload,
+  ) => Promise<{
+    ok: boolean;
+    status?: string;
+    error?: string;
+    errorCode?: string;
+  }>;
 }
 
 function isImagePath(filePath: string): boolean {
@@ -39,18 +52,31 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
 }) => {
   const { t, translatePreflightError } = useTranslation();
   const titleId = useId();
-  const conflictOptions: Array<{ value: PreflightConflictAction; label: string }> = [
+  const conflictOptions: Array<{
+    value: PreflightConflictAction;
+    label: string;
+  }> = [
     { value: 'keep_both', label: t('incomingTransfer.keepBoth') },
     { value: 'replace', label: t('incomingTransfer.replace') },
     { value: 'skip', label: t('incomingTransfer.skip') },
   ];
-  const [files, setFiles] = useState<IncomingTransferReviewFile[]>(() => session.files);
-  const [collisionCount, setCollisionCount] = useState<number>(() => session.collisionCount);
+  const [files, setFiles] = useState<IncomingTransferReviewFile[]>(
+    () => session.files,
+  );
+  const [collisionCount, setCollisionCount] = useState<number>(
+    () => session.collisionCount,
+  );
   const [isRechecking, setIsRechecking] = useState(false);
   const [isEditingFolder, setIsEditingFolder] = useState(false);
-  const [folderOverrideInput, setFolderOverrideInput] = useState(session.defaultDestinationDisplay);
-  const [appliedFolderOverride, setAppliedFolderOverride] = useState<string | null>(null);
-  const [previewDestinationDisplay, setPreviewDestinationDisplay] = useState<string | null>(null);
+  const [folderOverrideInput, setFolderOverrideInput] = useState(
+    session.defaultDestinationDisplay,
+  );
+  const [appliedFolderOverride, setAppliedFolderOverride] = useState<
+    string | null
+  >(null);
+  const [previewDestinationDisplay, setPreviewDestinationDisplay] = useState<
+    string | null
+  >(null);
   const overrideFolderButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreFolderFocusRef = useRef(false);
 
@@ -72,7 +98,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     };
   }, []);
 
-  const [conflictActions, setConflictActions] = useState<Record<string, PreflightConflictAction>>(() => {
+  const [conflictActions, setConflictActions] = useState<
+    Record<string, PreflightConflictAction>
+  >(() => {
     const initial: Record<string, PreflightConflictAction> = {};
     for (const file of session.files) {
       if (file.hasCollision) {
@@ -86,14 +114,16 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
 
   const effectiveDisplayFolder =
-    previewDestinationDisplay || appliedFolderOverride || session.defaultDestinationDisplay;
+    previewDestinationDisplay ||
+    appliedFolderOverride ||
+    session.defaultDestinationDisplay;
   const acceptedCount = files.filter(
-    (f) => !(f.hasCollision && conflictActions[f.relativePath] === 'skip')
+    (f) => !(f.hasCollision && conflictActions[f.relativePath] === 'skip'),
   ).length;
 
   const runCollisionPreview = async (
     nextOverride: string | null,
-    nextRenames: Record<string, string>
+    nextRenames: Record<string, string>,
   ) => {
     const seq = ++previewSeqRef.current;
     setIsRechecking(true);
@@ -111,10 +141,10 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
       setCollisionCount(
         typeof result.collisionCount === 'number'
           ? result.collisionCount
-          : updatedFiles.filter((f) => f.hasCollision).length
+          : updatedFiles.filter((f) => f.hasCollision).length,
       );
       setPreviewDestinationDisplay(
-        nextOverride ? (result.destinationDisplay || nextOverride) : null
+        nextOverride ? result.destinationDisplay || nextOverride : null,
       );
       setConflictActions((prev) => {
         const next: Record<string, PreflightConflictAction> = {};
@@ -209,7 +239,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const handleApplyFolderOverride = () => {
     const trimmed = folderOverrideInput.trim();
     const nextOverride =
-      !trimmed || trimmed === session.defaultDestinationDisplay ? null : trimmed;
+      !trimmed || trimmed === session.defaultDestinationDisplay
+        ? null
+        : trimmed;
     setAppliedFolderOverride(nextOverride);
     if (!nextOverride) {
       setPreviewDestinationDisplay(null);
@@ -235,7 +267,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     try {
       const result = await onRespond(session.sessionId, { approved: false });
       if (!result.ok && (result.errorCode || result.error)) {
-        setErrorMessage(translatePreflightError(result.errorCode, result.error));
+        setErrorMessage(
+          translatePreflightError(result.errorCode, result.error),
+        );
       }
     } finally {
       setIsSubmitting(false);
@@ -248,9 +282,10 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     setErrorMessage('');
     try {
       const activeOverride = isEditingFolder
-        ? (folderOverrideInput.trim() && folderOverrideInput.trim() !== session.defaultDestinationDisplay
+        ? folderOverrideInput.trim() &&
+          folderOverrideInput.trim() !== session.defaultDestinationDisplay
           ? folderOverrideInput.trim()
-          : null)
+          : null
         : appliedFolderOverride;
 
       const finalRenames = { ...renames };
@@ -265,7 +300,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
         conflictActions,
       });
       if (!result.ok && (result.errorCode || result.error)) {
-        setErrorMessage(translatePreflightError(result.errorCode, result.error));
+        setErrorMessage(
+          translatePreflightError(result.errorCode, result.error),
+        );
       }
     } finally {
       setIsSubmitting(false);
@@ -298,13 +335,18 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               <span className="inline-flex shrink-0 items-center rounded-full bg-blue-500/10 border border-blue-500/25 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
                 <span aria-hidden="true">1 / {queueCount}</span>
                 <span className="sr-only">
-                  {t('incomingTransfer.queuedForReviewAria', { count: queueCount })}
+                  {t('incomingTransfer.queuedForReviewAria', {
+                    count: queueCount,
+                  })}
                 </span>
               </span>
             )}
           </div>
           <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
-            {t('incomingTransfer.fileCountSummary', { count: files.length, size: formatByteCount(session.totalBytes) })}
+            {t('incomingTransfer.fileCountSummary', {
+              count: files.length,
+              size: formatByteCount(session.totalBytes),
+            })}
             {isRechecking
               ? ' · Checking conflicts...'
               : collisionCount > 0
@@ -319,7 +361,10 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           aria-label={t('common.close')}
           className="group flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64748B] dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-zinc-800 hover:text-[#0F1115] dark:hover:text-zinc-200 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         >
-          <X className="h-4 w-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+          <X
+            className="h-4 w-4 transition-transform duration-200 group-hover:rotate-90"
+            aria-hidden="true"
+          />
         </button>
       </div>
 
@@ -426,7 +471,11 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       : 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400'
                   }`}
                 >
-                  {isImg ? <ImageIcon className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+                  {isImg ? (
+                    <ImageIcon className="h-4 w-4" />
+                  ) : (
+                    <FileText className="h-4 w-4" />
+                  )}
                 </div>
 
                 <div className="min-w-0 flex-1">
@@ -435,7 +484,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       <input
                         ref={renameInputRef}
                         type="text"
-                        aria-label={t('incomingTransfer.editFilenameAria', { path: file.relativePath })}
+                        aria-label={t('incomingTransfer.editFilenameAria', {
+                          path: file.relativePath,
+                        })}
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
                         onBlur={() => {
@@ -472,7 +523,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                   )}
 
                   <p className="mt-0.5 font-mono text-xs text-ab-textTertiary truncate">
-                    {renamedPath ? `${file.relativePath} · ${formatByteCount(file.size)}` : formatByteCount(file.size)}
+                    {renamedPath
+                      ? `${file.relativePath} · ${formatByteCount(file.size)}`
+                      : formatByteCount(file.size)}
                   </p>
                 </div>
               </div>

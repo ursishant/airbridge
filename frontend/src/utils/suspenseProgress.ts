@@ -36,7 +36,8 @@ function emitChange(): void {
 
 export function registerPendingLoadingShell(label?: string | null): () => void {
   const id = nextEntryId++;
-  const normalizedLabel = label && label.trim().length > 0 ? label.trim() : null;
+  const normalizedLabel =
+    label && label.trim().length > 0 ? label.trim() : null;
   pendingEntries.push({ id, label: normalizedLabel });
   emitChange();
 
@@ -67,7 +68,7 @@ export function useSuspenseLoadingState(): SuspenseLoadingSnapshot {
   return useSyncExternalStore(
     subscribeSuspenseLoading,
     getSuspenseLoadingSnapshot,
-    getSuspenseLoadingSnapshot
+    getSuspenseLoadingSnapshot,
   );
 }
 
