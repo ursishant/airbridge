@@ -11,9 +11,26 @@ const {
   cleanupOutputFileStream,
   extractZipStream,
 } = require('./zipExtract');
+const {
+  createTokenBucketLimiter,
+  createThrottledAsyncIterable,
+} = require('./throttle');
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function createAbortError(message = 'Download cancelled.') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  return err;
+}
+
+function isAbortError(err, signal) {
+  if (signal && signal.aborted) return true;
+  if (!err) return false;
+  return err.name === 'AbortError' || err.code === 'ABORT_ERR';
+}
 
 function normalizeSha256Header(value) {
   if (typeof value !== 'string') return null;
@@ -68,10 +85,11 @@ async function ensureDirCached(
   }
 }
 
-async function runWithConcurrency(items, concurrency, worker) {
+async function runWithConcurrency(items, concurrency, worker, options = {}) {
   if (!Array.isArray(items) || items.length === 0) {
     return [];
   }
+  const { signal = null, onError = null } = options || {};
   const limit = Math.min(normalizeConcurrency(concurrency), items.length);
   const results = Array.from({ length: items.length });
   let nextIndex = 0;
@@ -79,7 +97,7 @@ async function runWithConcurrency(items, concurrency, worker) {
 
   async function runWorker() {
     while (true) {
-      if (firstError) return;
+      if (firstError || (signal && signal.aborted)) return;
       const idx = nextIndex;
       if (idx >= items.length) return;
       nextIndex += 1;
@@ -87,7 +105,13 @@ async function runWithConcurrency(items, concurrency, worker) {
         results[idx] = await worker(items[idx], idx);
       } catch (err) {
         if (!firstError) {
-          firstError = err;
+          firstError =
+            err && (err.name === 'AbortError' || err.code === 'ABORT_ERR')
+              ? createAbortError('Download cancelled.')
+              : err;
+          if (typeof onError === 'function') {
+            onError(firstError);
+          }
         }
         return;
       }
@@ -102,6 +126,9 @@ async function runWithConcurrency(items, concurrency, worker) {
 
   if (firstError) {
     throw firstError;
+  }
+  if (signal && signal.aborted) {
+    throw createAbortError('Download cancelled.');
   }
   return results;
 }
@@ -238,19 +265,61 @@ async function pipeResponseBodyToStream(
   response,
   destinationStream,
   onBytes = null,
+  options = {},
 ) {
+  const { throttle = null, signal = null } = options || {};
   let bytesWritten = 0;
+
+  if (signal && signal.aborted) {
+    if (response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+    throw createAbortError('Download cancelled.');
+  }
+
+  async function writeBuffer(buf) {
+    if (buf.length === 0) return;
+    if (!throttle) {
+      if (signal && signal.aborted) {
+        throw createAbortError('Download cancelled.');
+      }
+      await writeChunkWithBackpressure(destinationStream, buf);
+      bytesWritten += buf.length;
+      if (typeof onBytes === 'function') {
+        onBytes(buf.length);
+      }
+      return;
+    }
+
+    const sliceSize = throttle.chunkBytes;
+    if (buf.length <= sliceSize) {
+      await throttle.consume(buf.length, signal);
+      await writeChunkWithBackpressure(destinationStream, buf);
+      bytesWritten += buf.length;
+      if (typeof onBytes === 'function') {
+        onBytes(buf.length);
+      }
+      return;
+    }
+
+    for (let offset = 0; offset < buf.length; offset += sliceSize) {
+      const slice = buf.subarray(
+        offset,
+        Math.min(buf.length, offset + sliceSize),
+      );
+      await throttle.consume(slice.length, signal);
+      await writeChunkWithBackpressure(destinationStream, slice);
+      bytesWritten += slice.length;
+      if (typeof onBytes === 'function') {
+        onBytes(slice.length);
+      }
+    }
+  }
 
   if (!response.body) {
     if (typeof response.arrayBuffer === 'function') {
       const buf = Buffer.from(await response.arrayBuffer());
-      if (buf.length > 0) {
-        await writeChunkWithBackpressure(destinationStream, buf);
-        bytesWritten += buf.length;
-        if (typeof onBytes === 'function') {
-          onBytes(buf.length);
-        }
-      }
+      await writeBuffer(buf);
     }
     return bytesWritten;
   }
@@ -260,14 +329,34 @@ async function pipeResponseBodyToStream(
       ? Readable.fromWeb(response.body)
       : response.body;
 
-  for await (const chunk of iterable) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if (buf.length > 0) {
-      await writeChunkWithBackpressure(destinationStream, buf);
-      bytesWritten += buf.length;
-      if (typeof onBytes === 'function') {
-        onBytes(buf.length);
-      }
+  const onAbort = () => {
+    if (response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+    if (iterable && typeof iterable.destroy === 'function') {
+      iterable.destroy(createAbortError('Download cancelled.'));
+    }
+  };
+  if (signal) {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    for await (const chunk of iterable) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      await writeBuffer(buf);
+    }
+  } catch (err) {
+    if (response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Download cancelled.');
+    }
+    throw err;
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -275,11 +364,12 @@ async function pipeResponseBodyToStream(
 }
 
 async function listRemoteFiles(options) {
-  const { baseUrl, pin = null, fetchImpl = fetch } = options;
+  const { baseUrl, pin = null, fetchImpl = fetch, signal = null } = options;
 
   const response = await fetchImpl(`${baseUrl}/api/files`, {
     method: 'GET',
     headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
@@ -298,7 +388,13 @@ async function listRemoteFiles(options) {
 }
 
 async function fetchFolderManifest(options) {
-  const { baseUrl, remotePath, pin = null, fetchImpl = fetch } = options;
+  const {
+    baseUrl,
+    remotePath,
+    pin = null,
+    fetchImpl = fetch,
+    signal = null,
+  } = options;
 
   const encoded = encodeRemotePath(remotePath);
   const response = await fetchImpl(
@@ -306,6 +402,7 @@ async function fetchFolderManifest(options) {
     {
       method: 'GET',
       headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
+      ...(signal ? { signal } : {}),
     },
   );
 
@@ -343,12 +440,23 @@ async function downloadUrlToStream(options) {
     fetchImpl = fetch,
     progress = null,
     label = '',
+    throttle = null,
+    signal = null,
   } = options;
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    headers: buildAuthHeaders(pin),
-  });
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      headers: buildAuthHeaders(pin),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Download cancelled.');
+    }
+    throw err;
+  }
 
   if (!response.ok) {
     throw await parseErrorResponse(response, 'Download failed');
@@ -363,6 +471,7 @@ async function downloadUrlToStream(options) {
     response,
     destinationStream,
     progress ? (delta) => progress.addBytes(delta, label) : null,
+    { throttle, signal },
   );
   return { bytesWritten, contentLength };
 }
@@ -381,6 +490,8 @@ async function downloadUrlToFile(options) {
     progress = null,
     label = '',
     addTotalFromHeader = false,
+    throttle = null,
+    signal = null,
   } = options;
 
   let existingSize = 0;
@@ -408,10 +519,19 @@ async function downloadUrlToFile(options) {
     }
   }
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    headers: buildAuthHeaders(pin, extraHeaders),
-  });
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      headers: buildAuthHeaders(pin, extraHeaders),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Download cancelled.');
+    }
+    throw err;
+  }
 
   const getHeader = (name) =>
     response.headers && typeof response.headers.get === 'function'
@@ -493,6 +613,7 @@ async function downloadUrlToFile(options) {
       response,
       fileStream,
       progress ? (delta) => progress.addBytes(delta, label) : null,
+      { throttle, signal },
     );
     await closeOutputFileStream(fileStream);
 
@@ -544,12 +665,23 @@ async function downloadArchiveToDir(options) {
     inFlightDirs = null,
     fetchImpl = fetch,
     progress = null,
+    throttle = null,
+    signal = null,
   } = options;
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    headers: buildAuthHeaders(pin),
-  });
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      headers: buildAuthHeaders(pin),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Download cancelled.');
+    }
+    throw err;
+  }
 
   if (!response.ok) {
     const err = await parseErrorResponse(response, 'Archive download failed');
@@ -598,6 +730,10 @@ async function downloadArchiveToDir(options) {
     }
   }
 
+  if (throttle) {
+    stream = createThrottledAsyncIterable(stream, throttle, signal);
+  }
+
   try {
     return await extractZipStream({
       stream,
@@ -616,6 +752,9 @@ async function downloadArchiveToDir(options) {
     if (response.body && typeof response.body.cancel === 'function') {
       response.body.cancel().catch(() => {});
     }
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Download cancelled.');
+    }
     throw err;
   }
 }
@@ -633,6 +772,9 @@ async function downloadFolderViaManifest(options) {
     inFlightDirs = new Map(),
     fetchImpl = fetch,
     progress = null,
+    throttle = null,
+    signal = null,
+    onWorkerError = null,
   } = options;
 
   const manifest = await fetchFolderManifest({
@@ -640,6 +782,7 @@ async function downloadFolderViaManifest(options) {
     remotePath,
     pin,
     fetchImpl,
+    signal,
   });
 
   if (progress) {
@@ -686,6 +829,8 @@ async function downloadFolderViaManifest(options) {
         progress,
         label: combinedRel,
         addTotalFromHeader: manifest.totalBytes <= 0,
+        throttle,
+        signal,
       });
       return {
         remotePath: combinedRel,
@@ -693,6 +838,7 @@ async function downloadFolderViaManifest(options) {
         size: res.bytesWritten,
       };
     },
+    { signal, onError: onWorkerError },
   );
 
   return downloaded;
@@ -712,6 +858,9 @@ async function downloadFolder(options) {
     inFlightDirs = new Map(),
     fetchImpl = fetch,
     progress = null,
+    throttle = null,
+    signal = null,
+    onWorkerError = null,
   } = options;
 
   if (archiveStream && !resume) {
@@ -726,6 +875,8 @@ async function downloadFolder(options) {
         inFlightDirs,
         fetchImpl,
         progress,
+        throttle,
+        signal,
       });
     } catch (err) {
       if (!err || !err.archiveStreamUnsupported) {
@@ -746,6 +897,9 @@ async function downloadFolder(options) {
     inFlightDirs,
     fetchImpl,
     progress,
+    throttle,
+    signal,
+    onWorkerError,
   });
 }
 
@@ -765,6 +919,9 @@ async function downloadTargets(options) {
     stdout = process.stdout,
     fetchImpl = fetch,
     progress = null,
+    throttle = null,
+    throttleBytesPerSec = null,
+    signal = null,
   } = options;
 
   if (all && targets.length > 0) {
@@ -794,6 +951,29 @@ async function downloadTargets(options) {
     });
   }
 
+  const ownsThrottle = !throttle && Boolean(throttleBytesPerSec);
+  const activeThrottle =
+    throttle ||
+    (throttleBytesPerSec
+      ? createTokenBucketLimiter(throttleBytesPerSec)
+      : null);
+
+  const downloadAbortController = new AbortController();
+  const onExternalAbort = () => {
+    downloadAbortController.abort();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      downloadAbortController.abort();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const activeSignal = downloadAbortController.signal;
+  const abortOnWorkerError = () => {
+    downloadAbortController.abort();
+  };
+
   const createdDirs = new Set();
   const inFlightDirs = new Map();
   const downloaded = [];
@@ -812,9 +992,16 @@ async function downloadTargets(options) {
       inFlightDirs,
       fetchImpl,
       progress: activeProgress,
+      throttle: activeThrottle,
+      signal: activeSignal,
+      onWorkerError: abortOnWorkerError,
     });
 
   try {
+    if (activeSignal.aborted) {
+      throw createAbortError('Download cancelled.');
+    }
+
     if (all) {
       if (zip) {
         const url = `${baseUrl}/api/download-zip`;
@@ -824,6 +1011,8 @@ async function downloadTargets(options) {
             pin,
             destinationStream: stdout,
             fetchImpl,
+            throttle: activeThrottle,
+            signal: activeSignal,
           });
           return {
             mode: 'stdout',
@@ -853,6 +1042,8 @@ async function downloadTargets(options) {
           progress: activeProgress,
           label: 'AirBridge_Files.zip',
           addTotalFromHeader: true,
+          throttle: activeThrottle,
+          signal: activeSignal,
         });
         downloaded.push({
           remotePath: 'AirBridge_Files.zip',
@@ -878,6 +1069,8 @@ async function downloadTargets(options) {
             inFlightDirs,
             fetchImpl,
             progress: activeProgress,
+            throttle: activeThrottle,
+            signal: activeSignal,
           });
           const totalBytes = extracted.reduce(
             (sum, f) => sum + (Number(f.size) || 0),
@@ -896,7 +1089,12 @@ async function downloadTargets(options) {
         }
       }
 
-      const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
+      const { files } = await listRemoteFiles({
+        baseUrl,
+        pin,
+        fetchImpl,
+        signal: activeSignal,
+      });
       const perItemResults = await runWithConcurrency(
         files,
         concurrency,
@@ -919,6 +1117,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: safeName,
             addTotalFromHeader: true,
+            throttle: activeThrottle,
+            signal: activeSignal,
           });
           return [
             {
@@ -928,6 +1128,7 @@ async function downloadTargets(options) {
             },
           ];
         },
+        { signal: activeSignal, onError: abortOnWorkerError },
       );
 
       for (const batch of perItemResults) {
@@ -949,9 +1150,17 @@ async function downloadTargets(options) {
     // Fetch top-level listing to detect top-level directories cleanly before downloading
     let topLevelMap = null;
     try {
-      const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
+      const { files } = await listRemoteFiles({
+        baseUrl,
+        pin,
+        fetchImpl,
+        signal: activeSignal,
+      });
       topLevelMap = new Map(files.map((item) => [item.name, item]));
-    } catch {
+    } catch (err) {
+      if (isAbortError(err, activeSignal)) {
+        throw createAbortError('Download cancelled.');
+      }
       topLevelMap = null;
     }
 
@@ -971,6 +1180,8 @@ async function downloadTargets(options) {
           pin,
           destinationStream: stdout,
           fetchImpl,
+          throttle: activeThrottle,
+          signal: activeSignal,
         });
         return {
           mode: 'stdout',
@@ -993,6 +1204,8 @@ async function downloadTargets(options) {
           pin,
           destinationStream: stdout,
           fetchImpl,
+          throttle: activeThrottle,
+          signal: activeSignal,
         });
         return {
           mode: 'stdout',
@@ -1034,6 +1247,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: zipName,
             addTotalFromHeader: true,
+            throttle: activeThrottle,
+            signal: activeSignal,
           });
           return [
             {
@@ -1071,6 +1286,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: safeTarget,
             addTotalFromHeader: true,
+            throttle: activeThrottle,
+            signal: activeSignal,
           });
           return [
             {
@@ -1090,6 +1307,7 @@ async function downloadTargets(options) {
           throw err;
         }
       },
+      { signal: activeSignal, onError: abortOnWorkerError },
     );
 
     for (const batch of perTargetResults) {
@@ -1107,6 +1325,12 @@ async function downloadTargets(options) {
       totalBytes,
     };
   } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+    if (ownsThrottle && activeThrottle) {
+      activeThrottle.destroy();
+    }
     if (activeProgress) {
       activeProgress.finish();
     }

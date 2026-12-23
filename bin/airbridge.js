@@ -24,6 +24,7 @@ const {
 } = require('./lib/upload');
 const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
 const { createProgressReporter, formatBytes } = require('./lib/progress');
+const { createTokenBucketLimiter } = require('./lib/throttle');
 const { createShareLinkForUpload } = require('./lib/qr');
 const {
   validateExcludePatterns,
@@ -367,22 +368,57 @@ async function runCli(argv, io = {}) {
         enabled: parsed.progress && !parsed.json && !parsed.stdout,
         ...io.progressOptions,
       });
-      const result = await downloadTargets({
-        baseUrl: parsed.baseUrl,
-        targets: parsed.paths,
-        outDir,
-        toStdout: parsed.stdout,
-        zip: parsed.zip,
-        all: parsed.all,
-        overwrite: parsed.overwrite,
-        resume: parsed.resume,
-        concurrency: parsed.concurrency,
-        archiveStream: parsed.archiveStream,
-        pin: parsed.pin,
-        stdout,
-        fetchImpl: io.fetchImpl || undefined,
-        progress,
-      });
+
+      const throttle = parsed.throttleBytesPerSec
+        ? createTokenBucketLimiter(parsed.throttleBytesPerSec)
+        : null;
+
+      const abortController = new AbortController();
+      const onSigInt = () => {
+        abortController.abort();
+      };
+      const onExternalAbort = () => {
+        abortController.abort();
+      };
+      if (io.signal) {
+        if (io.signal.aborted) {
+          abortController.abort();
+        } else {
+          io.signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      process.on('SIGINT', onSigInt);
+
+      let result;
+      try {
+        result = await downloadTargets({
+          baseUrl: parsed.baseUrl,
+          targets: parsed.paths,
+          outDir,
+          toStdout: parsed.stdout,
+          zip: parsed.zip,
+          all: parsed.all,
+          overwrite: parsed.overwrite,
+          resume: parsed.resume,
+          concurrency: parsed.concurrency,
+          archiveStream: parsed.archiveStream,
+          pin: parsed.pin,
+          stdout,
+          fetchImpl: io.fetchImpl || undefined,
+          progress,
+          throttle,
+          signal: abortController.signal,
+        });
+      } finally {
+        process.off('SIGINT', onSigInt);
+        if (io.signal) {
+          io.signal.removeEventListener('abort', onExternalAbort);
+        }
+        if (throttle) {
+          throttle.destroy();
+        }
+        progress.finish();
+      }
 
       if (parsed.stdout) {
         return 0;
@@ -616,6 +652,10 @@ async function runCli(argv, io = {}) {
         ...io.progressOptions,
       });
 
+      const throttle = parsed.throttleBytesPerSec
+        ? createTokenBucketLimiter(parsed.throttleBytesPerSec)
+        : null;
+
       const abortController = new AbortController();
       const onSigInt = () => {
         abortController.abort();
@@ -650,13 +690,14 @@ async function runCli(argv, io = {}) {
             parallelThresholdBytes: io.parallelThresholdBytes,
             chunkSizeBytes: io.chunkSizeBytes,
             concurrency: parsed.concurrency,
+            throttle,
           });
         } else {
           const resolvedPaths = parsed.paths.map((rawPath) =>
             path.resolve(cwd, rawPath),
           );
           const hostToken =
-            !io.disableLocalStage && isLoopbackHost(parsed.host)
+            !throttle && !io.disableLocalStage && isLoopbackHost(parsed.host)
               ? readHostRuntimeToken(parsed.port, env)
               : null;
 
@@ -707,6 +748,7 @@ async function runCli(argv, io = {}) {
               parallelThresholdBytes: io.parallelThresholdBytes,
               chunkSizeBytes: io.chunkSizeBytes,
               concurrency: parsed.concurrency,
+              throttle,
             });
           }
         }
@@ -714,6 +756,9 @@ async function runCli(argv, io = {}) {
         process.off('SIGINT', onSigInt);
         if (io.signal) {
           io.signal.removeEventListener('abort', onExternalAbort);
+        }
+        if (throttle) {
+          throttle.destroy();
         }
         progress.finish();
       }
