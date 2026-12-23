@@ -189,6 +189,7 @@ export const Header: React.FC<HeaderProps> = ({
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const renameTriggerRef = useRef<HTMLButtonElement | null>(null);
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
   const { isLoading: isChunkLoading, label: chunkLoadingLabel } = useSuspenseLoadingState();
@@ -1026,9 +1027,10 @@ export const Header: React.FC<HeaderProps> = ({
                                       {onSetPeerNickname && (
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            setRenamingPeerId((curr) => (curr === dev.id ? null : dev.id))
-                                          }
+                                          onClick={(e) => {
+                                            renameTriggerRef.current = e.currentTarget;
+                                            setRenamingPeerId((curr) => (curr === dev.id ? null : dev.id));
+                                          }}
                                           aria-expanded={isRenaming}
                                           title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
                                           aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
@@ -1054,6 +1056,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     <PeerRenamePopover
                                       rawName={resolved.rawName}
                                       currentNickname={pref?.nickname ?? null}
+                                      triggerRef={renameTriggerRef}
                                       onSave={async (nextNickname) => {
                                         await onSetPeerNickname(
                                           {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Check, MessageSquare, Pencil, Pin, Star, WifiOff, X } from 'lucide-react';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
@@ -73,6 +73,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const { t, locale } = useTranslation();
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [renamingLocalDeviceId, setRenamingLocalDeviceId] = useState<string | null>(null);
+  const renameTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
@@ -339,7 +340,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {isRemotePeer && onSetPeerNickname && (
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  renameTriggerRef.current = e.currentTarget;
                   setEditingDeviceId(null);
                   setRenamingLocalDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId));
                 }}
@@ -455,6 +457,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           <PeerRenamePopover
             rawName={resolved.rawName}
             currentNickname={pref?.nickname ?? null}
+            triggerRef={renameTriggerRef}
             onSave={async (nextNickname) => {
               await onSetPeerNickname(
                 {

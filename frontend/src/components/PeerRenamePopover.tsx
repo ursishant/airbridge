@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef, useId } from 'react';
+import React, { useState, useRef, useId } from 'react';
 import { MAX_PEER_NICKNAME_LENGTH, sanitizePeerNickname } from '../utils/peerPreferences';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { usePopoverDismissal } from '../hooks/usePopoverDismissal';
 import { useTranslation } from '../i18n';
 
 export interface PeerRenamePopoverProps {
@@ -8,6 +9,7 @@ export interface PeerRenamePopoverProps {
   currentNickname: string | null;
   onSave: (nickname: string | null) => Promise<void> | void;
   onCancel: () => void;
+  triggerRef?: React.RefObject<HTMLElement | null>;
   className?: string;
 }
 
@@ -16,6 +18,7 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
   currentNickname,
   onSave,
   onCancel,
+  triggerRef,
   className = '',
 }) => {
   const { t } = useTranslation();
@@ -25,20 +28,13 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, []);
-
-  useEffect(() => {
-    const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        onCancel();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [onCancel]);
+  usePopoverDismissal({
+    containerRef,
+    triggerRef,
+    initialFocusRef: inputRef,
+    selectInitialFocus: true,
+    onDismiss: onCancel,
+  });
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -90,13 +86,6 @@ export const PeerRenamePopover: React.FC<PeerRenamePopoverProps> = ({
           type="text"
           value={draft}
           onChange={(e) => setDraft(sanitizePeerNickname(e.target.value))}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              e.stopPropagation();
-              onCancel();
-            }
-          }}
           maxLength={MAX_PEER_NICKNAME_LENGTH}
           placeholder={t('peerPrefs.nicknamePlaceholder')}
           className="ab-input w-full h-8 px-2.5 text-xs"

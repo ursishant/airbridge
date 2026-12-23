@@ -25,6 +25,7 @@ interface SavedInertState {
 interface ModalStackEntry {
   id: symbol;
   portalElement: HTMLElement | null;
+  getContainer: () => HTMLElement | null;
 }
 
 const activeModalStack: ModalStackEntry[] = [];
@@ -150,6 +151,7 @@ export function useModalFocusTrap({
     const entry: ModalStackEntry = {
       id: modalId,
       portalElement: portalRef?.current ?? null,
+      getContainer: () => containerRef.current,
     };
 
     activeModalStack.push(entry);
@@ -268,6 +270,7 @@ export function useModalFocusTrap({
       document.removeEventListener('focusin', handleFocusIn);
 
       const idx = activeModalStack.findIndex((item) => item.id === modalId);
+      const wasTopmost = idx !== -1 && idx === activeModalStack.length - 1;
       if (idx !== -1) {
         activeModalStack.splice(idx, 1);
       }
@@ -275,14 +278,30 @@ export function useModalFocusTrap({
       // Restore inert state BEFORE restoring focus so the trigger is focusable again
       syncBodyInert();
 
-      if (restoreFocus && activeModalStack.length === 0) {
+      if (restoreFocus && wasTopmost) {
+        const remainingTopModal = activeModalStack[activeModalStack.length - 1];
+        const parentContainer = remainingTopModal?.getContainer() ?? null;
+
         if (
           previousActiveElement &&
           previousActiveElement.isConnected &&
           !previousActiveElement.hasAttribute('disabled') &&
-          !previousActiveElement.closest('[inert]')
+          !previousActiveElement.closest('[inert]') &&
+          !previousActiveElement.closest('[hidden]') &&
+          (!parentContainer || parentContainer.contains(previousActiveElement))
         ) {
           previousActiveElement.focus({ preventScroll: true });
+        } else if (
+          parentContainer &&
+          parentContainer.isConnected &&
+          !parentContainer.closest('[inert]')
+        ) {
+          const parentFocusables = getFocusableElements(parentContainer);
+          if (parentFocusables.length > 0) {
+            parentFocusables[0].focus({ preventScroll: true });
+          } else {
+            parentContainer.focus({ preventScroll: true });
+          }
         } else {
           focusFallbackElement();
         }
