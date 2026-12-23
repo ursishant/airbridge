@@ -17,6 +17,7 @@ body {
 }
 
 .panel {
+  position: relative;
   padding: 16px;
 }
 
@@ -142,11 +143,11 @@ body {
   transition: background 140ms ease, transform 100ms ease, opacity 140ms ease;
 }
 
-.primary-btn:hover:not(:disabled) {
+.primary-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background: #34d399;
 }
 
-.primary-btn:active:not(:disabled) {
+.primary-btn:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.985);
 }
 
@@ -155,9 +156,14 @@ body {
   outline-offset: 2px;
 }
 
-.primary-btn:disabled {
+.primary-btn:disabled,
+.primary-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.primary-btn[aria-busy="true"] {
+  cursor: wait;
 }
 
 .btn-icon {
@@ -204,6 +210,8 @@ body {
 
 .composer-box:focus-within {
   border-color: #10b981;
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
 }
 
 .composer-input {
@@ -218,7 +226,16 @@ body {
   font-size: 12.5px;
   line-height: 1.45;
   resize: none;
+}
+
+.composer-input:focus:not(:focus-visible) {
   outline: none;
+}
+
+.composer-input:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .composer-input::placeholder {
@@ -245,12 +262,12 @@ body {
   transition: background 140ms ease, border-color 140ms ease, transform 100ms ease, opacity 140ms ease;
 }
 
-.send-btn:hover:not(:disabled) {
+.send-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background: #333539;
   border-color: #8ea397;
 }
 
-.send-btn:active:not(:disabled) {
+.send-btn:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.98);
 }
 
@@ -259,9 +276,14 @@ body {
   outline-offset: 2px;
 }
 
-.send-btn:disabled {
+.send-btn:disabled,
+.send-btn[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.send-btn[aria-busy="true"] {
+  cursor: wait;
 }
 
 .quick-send-status {
@@ -273,7 +295,10 @@ body {
   line-height: 1.35;
 }
 
-.quick-send-status.is-empty {
+.sr-only,
+.quick-send-status.is-empty,
+.message.is-empty,
+.message:empty {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -355,7 +380,7 @@ body {
   transition: background 160ms ease, border-color 160ms ease, opacity 120ms ease;
 }
 
-.power-switch:active:not(:disabled) {
+.power-switch:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.97);
 }
 
@@ -364,7 +389,8 @@ body {
   outline-offset: 2px;
 }
 
-.power-switch:disabled {
+.power-switch:disabled,
+.power-switch[aria-disabled="true"] {
   cursor: wait;
   opacity: 0.55;
 }
@@ -394,10 +420,6 @@ body {
   color: #ffb4ab;
   font-size: 11px;
   line-height: 1.4;
-}
-
-.message:empty {
-  display: none;
 }
 
 .panel-footer {
@@ -443,4 +465,33 @@ body {
   font-size: 11px;
   line-height: 1.4;
   text-align: center;
+}
+
+@media (forced-colors: active) {
+  .composer-box:focus-within,
+  .composer-input:focus-visible,
+  .primary-btn:focus-visible,
+  .send-btn:focus-visible,
+  .power-switch:focus-visible,
+  .secondary:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-btn,
+  .composer-box,
+  .send-btn,
+  .power-switch,
+  .switch-thumb,
+  .secondary {
+    transition-duration: 0.01ms !important;
+  }
+
+  .primary-btn:active:not(:disabled):not([aria-disabled="true"]),
+  .send-btn:active:not(:disabled):not([aria-disabled="true"]),
+  .power-switch:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: none;
+  }
 }

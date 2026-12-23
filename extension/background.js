@@ -125,7 +125,7 @@ function flashBadge(
   if (!chromeApi || !chromeApi.action) return;
   const isSuccess = kind === 'success';
   const text = isSuccess ? '✓' : '!';
-  const color = isSuccess ? '#10b981' : '#ef4444';
+  const color = isSuccess ? '#047857' : '#b91c1c';
 
   if (badgeClearTimer !== null) {
     clearTimeout(badgeClearTimer);

@@ -227,6 +227,24 @@ function initPopup(options = {}) {
     quickSendStatusText.textContent = text;
   }
 
+  function setMessage(text) {
+    if (!message) return;
+    const nextText = typeof text === 'string' ? text : '';
+    message.textContent = nextText;
+    message.classList.toggle('is-empty', nextText.trim().length === 0);
+  }
+
+  function setControlBusy(element, isBusy) {
+    if (!element) return;
+    if (isBusy) {
+      element.setAttribute('aria-disabled', 'true');
+      element.setAttribute('aria-busy', 'true');
+    } else {
+      element.removeAttribute?.('aria-disabled');
+      element.removeAttribute?.('aria-busy');
+    }
+  }
+
   function setStatusDetail(text, isMono = false) {
     statusDetail.textContent = text;
     statusDetail.classList.toggle('is-mono', Boolean(isMono));
@@ -235,13 +253,15 @@ function initPopup(options = {}) {
 
   function updateQuickSendControls() {
     if (sendTabButton) {
-      sendTabButton.disabled = sending || !activeTabUrl;
+      sendTabButton.disabled = !activeTabUrl;
+      setControlBusy(sendTabButton, sending);
     }
     if (sendNoteButton) {
       const hasNoteText = Boolean(
         quickSendInput && quickSendInput.value.trim().length > 0,
       );
-      sendNoteButton.disabled = sending || !hasNoteText;
+      sendNoteButton.disabled = !hasNoteText;
+      setControlBusy(sendNoteButton, sending);
     }
   }
 
@@ -259,7 +279,8 @@ function initPopup(options = {}) {
     switchState.classList.toggle('is-on', value);
     toggleButton.setAttribute('aria-checked', String(value));
     toggleButton.classList.toggle('is-on', value);
-    toggleButton.disabled = busy;
+    toggleButton.disabled = false;
+    setControlBusy(toggleButton, busy);
     openButton.hidden = !value;
   }
 
@@ -368,7 +389,7 @@ function initPopup(options = {}) {
         const formatted = formatPeerStatus(info);
         lastConnectedCount = formatted.connectedCount;
         setStatusDetail(formatted.text, formatted.isMono);
-        message.textContent = '';
+        setMessage('');
         return;
       }
       statusTitle.textContent = 'AirBridge status unavailable';
@@ -379,8 +400,9 @@ function initPopup(options = {}) {
       toggleButton.setAttribute('aria-checked', 'false');
       toggleButton.classList.remove('is-on');
       toggleButton.disabled = false;
+      setControlBusy(toggleButton, busy);
       openButton.hidden = true;
-      message.textContent = error.message;
+      setMessage(error.message);
     }
   }
 
@@ -435,11 +457,11 @@ function initPopup(options = {}) {
   }
 
   toggleButton.addEventListener('click', async () => {
-    if (busy) return;
+    if (busy || toggleButton.getAttribute('aria-disabled') === 'true') return;
     busy = true;
-    toggleButton.disabled = true;
+    setControlBusy(toggleButton, true);
     switchState.textContent = running ? 'TURNING OFF' : 'STARTING';
-    message.textContent = '';
+    setMessage('');
 
     try {
       if (running) {
@@ -454,11 +476,11 @@ function initPopup(options = {}) {
         await openOrFocusDashboard(chromeApi);
       }
     } catch (error) {
-      message.textContent = error.message;
+      setMessage(error.message);
       setRunning(running);
     } finally {
       busy = false;
-      toggleButton.disabled = false;
+      setControlBusy(toggleButton, false);
     }
   });
 
@@ -468,6 +490,9 @@ function initPopup(options = {}) {
 
   if (sendTabButton) {
     sendTabButton.addEventListener('click', () => {
+      if (sending || sendTabButton.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
       if (!activeTabUrl) {
         setQuickSendFeedback('error', 'No active webpage URL to send.');
         return;
@@ -482,13 +507,16 @@ function initPopup(options = {}) {
     });
 
     sendNoteButton.addEventListener('click', () => {
+      if (sending || sendNoteButton.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
       void handleQuickSend(quickSendInput.value, { clearInput: true });
     });
 
     quickSendInput.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault();
-        if (quickSendInput.value.trim().length === 0) {
+        if (sending || quickSendInput.value.trim().length === 0) {
           return;
         }
         void handleQuickSend(quickSendInput.value, { clearInput: true });

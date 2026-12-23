@@ -71,6 +71,7 @@ function createMockChrome({
   let removeAllCalls = 0;
   const badgeTexts = [];
   const badgeColors = [];
+  const badgeTextColors = [];
   const actionTitles = [];
   const nativeCalls = [];
   const createdTabs = [];
@@ -116,7 +117,9 @@ function createMockChrome({
       setBadgeBackgroundColor: async ({ color }) => {
         badgeColors.push(color);
       },
-      setBadgeTextColor: async () => {},
+      setBadgeTextColor: async ({ color }) => {
+        badgeTextColors.push(color);
+      },
       setTitle: async ({ title }) => {
         actionTitles.push(title);
       },
@@ -168,6 +171,7 @@ function createMockChrome({
     getRemoveAllCalls: () => removeAllCalls,
     badgeTexts,
     badgeColors,
+    badgeTextColors,
     actionTitles,
     nativeCalls,
     createdTabs,
@@ -180,7 +184,9 @@ function createMockChrome({
 
 function createMockElement(id, initial = {}) {
   const listeners = new Map();
-  const classes = new Set();
+  const classes = new Set(
+    (initial.className ?? '').split(/\s+/).filter(Boolean),
+  );
   const attributes = new Map();
   return {
     id,
@@ -209,6 +215,9 @@ function createMockElement(id, initial = {}) {
     setAttribute: (name, value) => {
       attributes.set(name, String(value));
     },
+    removeAttribute: (name) => {
+      attributes.delete(name);
+    },
     getAttribute: (name) => attributes.get(name) ?? null,
     addEventListener: (eventName, handler) => {
       const list = listeners.get(eventName) || [];
@@ -234,7 +243,7 @@ function createMockPopupDocument() {
     'switch-state': createMockElement('switch-state', {
       textContent: 'CHECKING',
     }),
-    message: createMockElement('message'),
+    message: createMockElement('message', { className: 'message is-empty' }),
     'send-tab-btn': createMockElement('send-tab-btn', { disabled: true }),
     'current-tab-url': createMockElement('current-tab-url'),
     'quick-send-input': createMockElement('quick-send-input', { value: '' }),
@@ -443,7 +452,8 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       assert.equal(linkRes.ok, true);
       await linkBroadcast;
       assert.equal(mockLink.badgeTexts[0], '✓');
-      assert.equal(mockLink.badgeColors[0], '#10b981');
+      assert.equal(mockLink.badgeColors[0], '#047857');
+      assert.equal(mockLink.badgeTextColors[0], '#ffffff');
       await new Promise((r) => setTimeout(r, 50));
       assert.equal(mockLink.badgeTexts[mockLink.badgeTexts.length - 1], '');
 
@@ -512,7 +522,8 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       );
       assert.equal(bigRes.ok, false);
       assert.equal(mockBig.badgeTexts[0], '!');
-      assert.equal(mockBig.badgeColors[0], '#ef4444');
+      assert.equal(mockBig.badgeColors[0], '#b91c1c');
+      assert.equal(mockBig.badgeTextColors[0], '#ffffff');
 
       // 6. Context menu offline -> triggers ensureServer and retries once
       let attempts = 0;
@@ -911,5 +922,172 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+
+  it('uses aria-disabled and aria-busy instead of native disabled during async toggle and quick-send requests', async () => {
+    // 1. Toggle keeps native disabled=false while busy and blocks duplicate activations
+    let resolveToggle;
+    let toggleCalls = 0;
+    const toggleDom = createMockPopupDocument();
+    const toggleMock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') return { ok: true, running: false };
+        if (msg.action === 'ensureServer') {
+          toggleCalls += 1;
+          await new Promise((resolve) => {
+            resolveToggle = resolve;
+          });
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+    popup.initPopup({
+      doc: toggleDom.doc,
+      chromeApi: toggleMock.chromeApi,
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          connectedCount: 1,
+          url: 'http://192.168.1.10:5050',
+        }),
+      }),
+    });
+    await flushMicrotasks();
+
+    const firstToggle = toggleDom.elements.toggle.dispatch('click');
+    await flushMicrotasks();
+
+    assert.equal(toggleDom.elements.toggle.disabled, false);
+    assert.equal(
+      toggleDom.elements.toggle.getAttribute('aria-disabled'),
+      'true',
+    );
+    assert.equal(toggleDom.elements.toggle.getAttribute('aria-busy'), 'true');
+
+    // Duplicate click while busy is ignored
+    await toggleDom.elements.toggle.dispatch('click');
+    assert.equal(toggleCalls, 1);
+
+    resolveToggle();
+    await firstToggle;
+
+    assert.equal(toggleDom.elements.toggle.disabled, false);
+    assert.equal(toggleDom.elements.toggle.getAttribute('aria-disabled'), null);
+    assert.equal(toggleDom.elements.toggle.getAttribute('aria-busy'), null);
+
+    // 2. Quick-send buttons keep native disabled=false during in-flight sends and block duplicates
+    let resolveSend;
+    let postCalls = 0;
+    const sendDom = createMockPopupDocument();
+    const sendMock = createMockChrome({
+      activeTabs: [{ url: 'https://airbridge.local/article' }],
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') return { ok: true, running: true };
+        return { ok: true };
+      },
+    });
+    popup.initPopup({
+      doc: sendDom.doc,
+      chromeApi: sendMock.chromeApi,
+      fetchImpl: async (url, init = {}) => {
+        if (init.method === 'POST') {
+          postCalls += 1;
+          await new Promise((resolve) => {
+            resolveSend = resolve;
+          });
+          return { ok: true, json: async () => ({ ok: true }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            connectedCount: 2,
+            url: 'http://192.168.1.10:5050',
+          }),
+        };
+      },
+    });
+    await flushMicrotasks();
+
+    sendDom.elements['quick-send-input'].value = 'Share this note';
+    await sendDom.elements['quick-send-input'].dispatch('input');
+    assert.equal(sendDom.elements['send-tab-btn'].disabled, false);
+    assert.equal(sendDom.elements['send-note-btn'].disabled, false);
+
+    // Trigger #send-note-btn
+    const noteClick = sendDom.elements['send-note-btn'].dispatch('click');
+    await flushMicrotasks();
+
+    assert.equal(sendDom.elements['send-note-btn'].disabled, false);
+    assert.equal(
+      sendDom.elements['send-note-btn'].getAttribute('aria-disabled'),
+      'true',
+    );
+    assert.equal(
+      sendDom.elements['send-note-btn'].getAttribute('aria-busy'),
+      'true',
+    );
+    assert.equal(sendDom.elements['send-tab-btn'].disabled, false);
+    assert.equal(
+      sendDom.elements['send-tab-btn'].getAttribute('aria-disabled'),
+      'true',
+    );
+    assert.equal(
+      sendDom.elements['send-tab-btn'].getAttribute('aria-busy'),
+      'true',
+    );
+
+    // Duplicate activations on either button are ignored while busy
+    await sendDom.elements['send-note-btn'].dispatch('click');
+    await sendDom.elements['send-tab-btn'].dispatch('click');
+    assert.equal(postCalls, 1);
+
+    resolveSend();
+    await noteClick;
+    await flushMicrotasks();
+
+    assert.equal(
+      sendDom.elements['send-tab-btn'].getAttribute('aria-disabled'),
+      null,
+    );
+    assert.equal(
+      sendDom.elements['send-tab-btn'].getAttribute('aria-busy'),
+      null,
+    );
+    assert.equal(
+      sendDom.elements['send-note-btn'].getAttribute('aria-disabled'),
+      null,
+    );
+    assert.equal(
+      sendDom.elements['send-note-btn'].getAttribute('aria-busy'),
+      null,
+    );
+  });
+
+  it('keeps #message mounted as a polite atomic live region and toggles .is-empty on errors', async () => {
+    const popupHtmlPath = path.resolve(__dirname, '../../extension/popup.html');
+    const popupHtml = fs.readFileSync(popupHtmlPath, 'utf8');
+    assert.match(
+      popupHtml,
+      /<p[^>]*id="message"[^>]*class="message is-empty"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*><\/p>/s,
+    );
+
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Host missing');
+      },
+    });
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async () => {
+        throw new Error('offline');
+      },
+    });
+    await flushMicrotasks();
+
+    assert.match(elements.message.textContent, /Host setup required/);
+    assert.equal(elements.message.classList.contains('is-empty'), false);
   });
 });
