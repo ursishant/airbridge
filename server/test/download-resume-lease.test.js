@@ -168,4 +168,166 @@ describe('Targeted download resume lease token renewal', () => {
       );
     });
   });
+
+  it('allows adjacent and out-of-order non-overlapping ranges while rejecting overlapping ranges', async () => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const filename = 'quota-out-of-order.bin';
+    const filePath = path.join(UPLOADS_DIR, filename);
+    fs.writeFileSync(filePath, 'AAAABBBBCCCCDDDD', 'utf8');
+
+    stateStore.setTargetedFile(filename, {
+      recipientIds: ['dev_bob'],
+      maxDownloads: 1,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const bobToken = issueDeviceToken('dev_bob');
+
+    await withServer(async (baseUrl) => {
+      const headers = (range) => ({
+        'x-airbridge-device-token': bobToken,
+        'x-airbridge-simulated-peer': 'true',
+        Range: range,
+      });
+
+      // Out-of-order: third chunk, then first chunk, then bridging second chunk, then fourth chunk
+      const r3 = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers('bytes=8-11'),
+      });
+      assert.equal(r3.status, 206);
+      assert.equal(await r3.text(), 'CCCC');
+
+      const r1 = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers('bytes=0-3'),
+      });
+      assert.equal(r1.status, 206);
+      assert.equal(await r1.text(), 'AAAA');
+
+      const r2 = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers('bytes=4-7'),
+      });
+      assert.equal(r2.status, 206);
+      assert.equal(await r2.text(), 'BBBB');
+
+      const r4 = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers('bytes=12-15'),
+      });
+      assert.equal(r4.status, 206);
+      assert.equal(await r4.text(), 'DDDD');
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      // Any overlapping range (including across former interval boundaries) is rejected with 403
+      const rOverlap = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers('bytes=3-8'),
+      });
+      assert.equal(rOverlap.status, 403);
+    });
+  });
+
+  it('rolls back only an aborted Range stream from a coalesced lease without unblocking adjacent completed bytes', async () => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const filename = 'quota-abort-rollback.bin';
+    const filePath = path.join(UPLOADS_DIR, filename);
+    const prefixSize = 1024;
+    const middleSize = 16 * 1024 * 1024;
+    const suffixSize = 1024;
+    const totalSize = prefixSize + middleSize + suffixSize;
+    const buf = Buffer.alloc(totalSize, 0x42);
+    buf.fill(0x41, 0, prefixSize);
+    buf.fill(0x43, prefixSize + middleSize, totalSize);
+    fs.writeFileSync(filePath, buf);
+
+    stateStore.setTargetedFile(filename, {
+      recipientIds: ['dev_carol'],
+      maxDownloads: 1,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const carolToken = issueDeviceToken('dev_carol');
+
+    await withServer(async (baseUrl) => {
+      const headers = (range) => ({
+        'x-airbridge-device-token': carolToken,
+        'x-airbridge-simulated-peer': 'true',
+        Range: range,
+      });
+
+      // 1. Complete prefix [0, 1023]
+      const rPrefix = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers(`bytes=0-${prefixSize - 1}`),
+      });
+      assert.equal(rPrefix.status, 206);
+      const prefixBytes = Buffer.from(await rPrefix.arrayBuffer());
+      assert.equal(prefixBytes.length, prefixSize);
+      assert.equal(prefixBytes[0], 0x41);
+
+      // 2. Complete suffix [prefixSize + middleSize, totalSize - 1]
+      const suffixStart = prefixSize + middleSize;
+      const rSuffix = await fetch(`${baseUrl}/api/files-ranged/${filename}`, {
+        headers: headers(`bytes=${suffixStart}-${totalSize - 1}`),
+      });
+      assert.equal(rSuffix.status, 206);
+      const suffixBytes = Buffer.from(await rSuffix.arrayBuffer());
+      assert.equal(suffixBytes.length, suffixSize);
+      assert.equal(suffixBytes[0], 0x43);
+
+      // 3. Request middle range [1024, suffixStart - 1] (bridges prefix + suffix into one coalesced interval),
+      //    then abort the client socket immediately upon receiving 206 headers before reading the body.
+      const middleEnd = suffixStart - 1;
+      await new Promise((resolve, reject) => {
+        const req = http.get(
+          `${baseUrl}/api/files-ranged/${filename}`,
+          { headers: headers(`bytes=${prefixSize}-${middleEnd}`) },
+          (res) => {
+            try {
+              assert.equal(res.statusCode, 206);
+              res.destroy();
+              req.destroy();
+              resolve();
+            } catch (err) {
+              reject(err);
+            }
+          },
+        );
+        req.on('error', () => {
+          // Expected ECONNRESET/aborted when destroying client socket
+        });
+      });
+
+      // Give server close event loop a brief moment to run destroyPipeline rollback
+      await sleep(25);
+
+      // 4. Retrying the aborted middle range succeeds with 206 (proving middle-split subtraction rollback worked)
+      const rRetryMiddle = await fetch(
+        `${baseUrl}/api/files-ranged/${filename}`,
+        {
+          headers: headers(`bytes=${prefixSize}-${middleEnd}`),
+        },
+      );
+      assert.equal(rRetryMiddle.status, 206);
+      const middleBytes = Buffer.from(await rRetryMiddle.arrayBuffer());
+      assert.equal(middleBytes.length, middleSize);
+      assert.equal(middleBytes[0], 0x42);
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      // 5. Already-completed adjacent prefix and suffix ranges remain blocked with 403
+      const rDupPrefix = await fetch(
+        `${baseUrl}/api/files-ranged/${filename}`,
+        {
+          headers: headers(`bytes=0-${prefixSize - 1}`),
+        },
+      );
+      assert.equal(rDupPrefix.status, 403);
+
+      const rDupSuffix = await fetch(
+        `${baseUrl}/api/files-ranged/${filename}`,
+        {
+          headers: headers(`bytes=${suffixStart}-${totalSize - 1}`),
+        },
+      );
+      assert.equal(rDupSuffix.status, 403);
+    });
+  });
 });

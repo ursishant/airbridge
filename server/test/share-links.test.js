@@ -437,6 +437,60 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         },
       );
       assert.equal(fullRetry.status, 410);
+
+      // Out-of-order non-overlapping ranges coalesce cleanly on single-use share links
+      const createOutOfOrder = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'OneTime.bin',
+          expiresIn: '1h',
+          singleUse: true,
+        }),
+      });
+      assert.equal(createOutOfOrder.status, 201);
+      const outOfOrder = await createOutOfOrder.json();
+      const dlUrl = `${url}/api/share/${encodeURIComponent(outOfOrder.token)}/download`;
+
+      const o1 = await fetch(dlUrl, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          Range: 'bytes=20-35',
+        },
+      });
+      assert.equal(o1.status, 206);
+      assert.equal(await o1.text(), 'KLMNOPQRSTUVWXYZ');
+
+      const o2 = await fetch(dlUrl, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          Range: 'bytes=0-9',
+        },
+      });
+      assert.equal(o2.status, 206);
+      assert.equal(await o2.text(), '0123456789');
+
+      // Bridging range fills the exact gap between [0,9] and [20,35]
+      const o3 = await fetch(dlUrl, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          Range: 'bytes=10-19',
+        },
+      });
+      assert.equal(o3.status, 206);
+      assert.equal(await o3.text(), 'ABCDEFGHIJ');
+
+      // Overlapping range spanning the coalesced boundary is rejected with 410 Gone
+      const oOverlap = await fetch(dlUrl, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          Range: 'bytes=9-20',
+        },
+      });
+      assert.equal(oOverlap.status, 410);
     });
   });
 

@@ -8,6 +8,10 @@ const { execFile } = require('child_process');
 const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
+const {
+  insertRangeInterval,
+  subtractRangeInterval,
+} = require('../lib/rangeIntervals');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { FileDigestCache } = require('../lib/digestCache');
 const {
@@ -663,9 +667,6 @@ function createFilesRouter(options) {
       typeof rawResumeHeader === 'string' ? rawResumeHeader.trim() : '';
 
     if (range && grant) {
-      const overlaps = grant.ranges.some(
-        ([start, end]) => range.start <= end && range.end >= start,
-      );
       const withinActiveLease = grant.expiresAt > now;
       const validResumeLease =
         !withinActiveLease &&
@@ -675,9 +676,10 @@ function createFilesRouter(options) {
           grant.sha256 && contentSha256 && grant.sha256 === contentSha256,
         );
 
-      if ((withinActiveLease || validResumeLease) && !overlaps) {
-        const rangeTuple = [range.start, range.end];
-        grant.ranges.push(rangeTuple);
+      if (
+        (withinActiveLease || validResumeLease) &&
+        insertRangeInterval(grant.ranges, range.start, range.end)
+      ) {
         grant.expiresAt = now + grantTtlMs;
         grant.resumeExpiresAt = now + resumeLeaseTtlMs;
         if (!grant.sha256 && contentSha256) {
@@ -686,7 +688,7 @@ function createFilesRouter(options) {
         if (resumeOptions && typeof resumeOptions === 'object') {
           resumeOptions.resumeToken = grant.resumeToken;
           resumeOptions.grant = grant;
-          resumeOptions.rangeTuple = rangeTuple;
+          resumeOptions.rangeTuple = [range.start, range.end];
         }
         return true;
       }
@@ -699,19 +701,18 @@ function createFilesRouter(options) {
     targetInfo.downloadCount = (targetInfo.downloadCount || 0) + 1;
     if (range) {
       const resumeToken = crypto.randomBytes(24).toString('hex');
-      const rangeTuple = [range.start, range.end];
       const nextGrant = {
         expiresAt: now + grantTtlMs,
         resumeExpiresAt: now + resumeLeaseTtlMs,
         resumeToken,
         sha256: contentSha256,
-        ranges: [rangeTuple],
+        ranges: [[range.start, range.end]],
       };
       activeDownloadGrants.set(grantKey, nextGrant);
       if (resumeOptions && typeof resumeOptions === 'object') {
         resumeOptions.resumeToken = resumeToken;
         resumeOptions.grant = nextGrant;
-        resumeOptions.rangeTuple = rangeTuple;
+        resumeOptions.rangeTuple = [range.start, range.end];
       }
     }
     if (typeof stateStore.recordTargetedDownload === 'function') {
@@ -4225,22 +4226,24 @@ function createFilesRouter(options) {
       }
 
       let rangeStreamEnded = false;
+      let rangeRolledBack = false;
       stream.on('end', () => {
         rangeStreamEnded = true;
       });
       const destroyPipeline = () => {
         if (
           !rangeStreamEnded &&
+          !rangeRolledBack &&
           targetedResumeMeta &&
           targetedResumeMeta.grant &&
           targetedResumeMeta.rangeTuple
         ) {
-          const idx = targetedResumeMeta.grant.ranges.indexOf(
-            targetedResumeMeta.rangeTuple,
+          rangeRolledBack = true;
+          subtractRangeInterval(
+            targetedResumeMeta.grant.ranges,
+            targetedResumeMeta.rangeTuple[0],
+            targetedResumeMeta.rangeTuple[1],
           );
-          if (idx !== -1) {
-            targetedResumeMeta.grant.ranges.splice(idx, 1);
-          }
         }
         if (stream && !stream.destroyed) stream.destroy();
         if (compressor && !compressor.destroyed) compressor.destroy();

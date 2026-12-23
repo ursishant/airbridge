@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { verifyPinTimingSafe } = require('./session');
 const { getNormalizedRemoteAddress } = require('./networkOrigin');
 const { normalizeManifestRelativePath } = require('./vaultPaths');
+const { insertRangeInterval } = require('../lib/rangeIntervals');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
 // tokens and PIN access grants can never be verified as office_user sessions.
@@ -1016,17 +1017,15 @@ function consumeShareDownload(req, link, range = null) {
 
   const leaseKey = getShareDownloadLeaseKey(req, link.id);
   const grant = activeShareDownloadGrants.get(leaseKey);
+  const now = Date.now();
 
   if (
     range &&
     grant &&
-    grant.expiresAt > Date.now() &&
-    !grant.ranges.some(
-      ([start, end]) => range.start <= end && range.end >= start,
-    )
+    grant.expiresAt > now &&
+    insertRangeInterval(grant.ranges, range.start, range.end)
   ) {
-    grant.ranges.push([range.start, range.end]);
-    grant.expiresAt = Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS;
+    grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
     return true;
   }
 
@@ -1037,7 +1036,7 @@ function consumeShareDownload(req, link, range = null) {
   link.downloadCount = (link.downloadCount || 0) + 1;
   if (range) {
     activeShareDownloadGrants.set(leaseKey, {
-      expiresAt: Date.now() + SHARE_DOWNLOAD_LEASE_TTL_MS,
+      expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
       ranges: [[range.start, range.end]],
     });
   }
