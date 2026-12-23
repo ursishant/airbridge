@@ -556,4 +556,118 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       await closeServer(httpServer);
     }
   });
+
+  it('respawn() drains WebSockets, closes listeners, flushes stateStore, spawns detached execPath, and exits', async () => {
+    const app = express();
+    const httpServer = http.createServer(app);
+    const port = await getFreePort();
+    await new Promise((resolve) =>
+      httpServer.listen(port, '127.0.0.1', resolve),
+    );
+
+    const events = [];
+    let activeHttpPort = port;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let writtenTokenPort = port;
+    let unrefCalled = false;
+    let spawnedCall = null;
+    let exitCode = null;
+
+    const fakeWsClient = {
+      close: (code, reason) => {
+        events.push(`ws.close:${code}:${reason}`);
+      },
+      terminate: () => {
+        events.push('ws.terminate');
+      },
+    };
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      getWrittenRuntimeTokenPort: () => writtenTokenPort,
+      setWrittenRuntimeTokenPort: (next) => {
+        writtenTokenPort = next;
+      },
+      wss: { clients: new Set([fakeWsClient]) },
+      broadcast: (msg) => {
+        events.push(`broadcast:${msg.type}:${msg.reason || ''}`);
+      },
+      mdnsResponder: {
+        stop: () => {
+          events.push('mdns.stop');
+        },
+      },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken: () => {},
+      removeHostRuntimeToken: () => {
+        events.push('token.remove');
+      },
+      stateStore: {
+        appDataDir: '/tmp/airbridge-respawn-test',
+        flush: async () => {
+          events.push('stateStore.flush');
+        },
+      },
+      BOOT_HOST_SECRET: 'deadbeef',
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => null,
+      wsDrainDelayMs: 5,
+      onBeforeRespawn: async () => {
+        events.push('onBeforeRespawn');
+      },
+      execPath: '/usr/local/bin/AirBridge',
+      argv: ['/usr/local/bin/AirBridge', '--port', '5050'],
+      spawnImpl: (cmd, args, opts) => {
+        events.push('spawn');
+        spawnedCall = { cmd, args, opts };
+        return {
+          pid: 42424,
+          unref: () => {
+            unrefCalled = true;
+          },
+        };
+      },
+      exitImpl: (code) => {
+        events.push(`exit:${code}`);
+        exitCode = code;
+      },
+    });
+
+    try {
+      const result = await lifecycle.respawn();
+      assert.equal(result.ok, true);
+      assert.equal(result.respawned, true);
+      assert.equal(result.pid, 42424);
+      assert.equal(httpServer.listening, false);
+      assert.equal(unrefCalled, true);
+      assert.equal(exitCode, 0);
+      assert.equal(spawnedCall.cmd, '/usr/local/bin/AirBridge');
+      assert.deepEqual(spawnedCall.args, ['--port', '5050']);
+      assert.equal(spawnedCall.opts.detached, true);
+      assert.equal(spawnedCall.opts.stdio, 'ignore');
+      assert.equal(spawnedCall.opts.env.AUTO_OPEN, 'false');
+      assert.ok(events.includes('broadcast:server_restarting:update_apply'));
+      assert.ok(events.includes('mdns.stop'));
+      assert.ok(events.includes('stateStore.flush'));
+      assert.ok(events.includes('onBeforeRespawn'));
+      assert.ok(events.indexOf('stateStore.flush') < events.indexOf('spawn'));
+      assert.ok(events.indexOf('spawn') < events.indexOf('exit:0'));
+    } finally {
+      await closeServer(httpServer);
+    }
+  });
 });

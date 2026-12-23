@@ -19,6 +19,7 @@ const COMMAND_ALIASES = new Map([
   ['stop', 'stop'],
   ['restart', 'restart'],
   ['status', 'status'],
+  ['update', 'update'],
   ['autostart', 'autostart'],
   ['context-menu', 'context-menu'],
   ['install-context-menu', 'install-context-menu'],
@@ -99,6 +100,7 @@ function getHelpText() {
     '  airbridge stop [options]',
     '  airbridge restart [options]',
     '  airbridge status [options]',
+    '  airbridge update [--check|--apply] [--json] [options]',
     '  airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
@@ -131,6 +133,8 @@ function getHelpText() {
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
+    '  --check                     Check for available AirBridge updates (with "update")',
+    '  --apply                     Apply a staged update and respawn standalone binary (with "update")',
     '  --json                      Print JSON output',
     '  --platform <os>             Override platform for context-menu commands (darwin|win32|linux)',
     '  -h, --help                  Show this help message',
@@ -182,6 +186,8 @@ function parseArgs(argv, env = process.env) {
     sender: null,
     notify: false,
     autoStart: true,
+    check: false,
+    apply: false,
     json: false,
     platform: null,
     help: false,
@@ -225,6 +231,16 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--json') {
       parsed.json = true;
+      continue;
+    }
+
+    if (arg === '--check') {
+      parsed.check = true;
+      continue;
+    }
+
+    if (arg === '--apply') {
+      parsed.apply = true;
       continue;
     }
 
@@ -641,6 +657,10 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
     throw new Error('Cannot combine --stdout with --json.');
+  }
+
+  if (parsed.check && parsed.apply) {
+    throw new Error('Cannot combine --check with --apply.');
   }
 
   if (parsed.url) {

@@ -13,9 +13,11 @@ const ALLOWED_UPDATE_HOSTS = new Set([
 ]);
 const MAX_METADATA_BYTES = 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_RELEASE_NOTES_CHARS = 16 * 1024;
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 10000;
 const METADATA_TIMEOUT_MS = 5000;
+const NOTIFIABLE_STATUSES = new Set(['available', 'ready', 'error']);
 
 const TARGET_MAP = {
   'darwin-arm64': { ext: '.tar.xz', binName: 'AirBridge-macos-arm64' },
@@ -207,6 +209,28 @@ function runExecFile(cmd, args, options, execFileImpl) {
   });
 }
 
+function sanitizeReleaseUrl(rawUrl, repo, rawTag) {
+  if (typeof rawUrl === 'string' && isAllowedDownloadUrl(rawUrl.trim())) {
+    return rawUrl.trim();
+  }
+  const cleanTag = typeof rawTag === 'string' ? rawTag.trim() : '';
+  if (cleanTag && /^[0-9A-Za-z._-]+$/.test(cleanTag)) {
+    const fallback = `https://github.com/${repo}/releases/tag/${cleanTag}`;
+    if (isAllowedDownloadUrl(fallback)) {
+      return fallback;
+    }
+  }
+  return null;
+}
+
+function normalizeReleaseNotes(rawBody) {
+  if (typeof rawBody !== 'string') return null;
+  const trimmed = rawBody.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= MAX_RELEASE_NOTES_CHARS) return trimmed;
+  return `${trimmed.slice(0, MAX_RELEASE_NOTES_CHARS)}\n...`;
+}
+
 function createAutoUpdater(options = {}) {
   const currentVersion = String(options.currentVersion || '1.0.0')
     .trim()
@@ -219,6 +243,10 @@ function createAutoUpdater(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const execFileImpl = options.execFileImpl || execFile;
   const logger = options.logger || console;
+  const onStatusChange =
+    typeof options.onStatusChange === 'function'
+      ? options.onStatusChange
+      : null;
   const isStandalone =
     typeof options.isStandalone === 'boolean'
       ? options.isStandalone
@@ -227,7 +255,8 @@ function createAutoUpdater(options = {}) {
   const disabled =
     env.AIRBRIDGE_DISABLE_AUTO_UPDATE === '1' ||
     env.AIRBRIDGE_AUTO_UPDATE === '0';
-  const enabled = Boolean(isStandalone && !disabled);
+  const mode = isStandalone ? 'auto_stage' : 'check_only';
+  const enabled = !disabled;
 
   const state = {
     currentVersion,
@@ -236,7 +265,12 @@ function createAutoUpdater(options = {}) {
     assetName: resolvePlatformAssetName(currentVersion, platform, arch),
     status: enabled ? 'idle' : 'disabled',
     enabled,
+    isStandalone,
+    mode,
     checkedAt: null,
+    releaseUrl: null,
+    releaseNotes: null,
+    error: null,
   };
 
   let inFlight = null;
@@ -245,17 +279,21 @@ function createAutoUpdater(options = {}) {
     return { ...state };
   }
 
+  function notifyIfNeeded(nextStatus) {
+    if (!onStatusChange || !NOTIFIABLE_STATUSES.has(nextStatus)) return;
+    try {
+      onStatusChange(getStatus());
+    } catch {}
+  }
+
   async function performCheckAndUpdate() {
     if (!enabled || typeof fetchImpl !== 'function') {
       return getStatus();
     }
-    const target = resolvePlatformTarget(platform, arch);
-    if (!target) {
-      state.status = 'unsupported';
-      return getStatus();
-    }
 
+    const target = resolvePlatformTarget(platform, arch);
     state.status = 'checking';
+    state.error = null;
     state.checkedAt = new Date().toISOString();
 
     let tempDir = null;
@@ -272,7 +310,9 @@ function createAutoUpdater(options = {}) {
         fetchImpl,
       );
       if (!releaseRes.ok) {
-        state.status = 'idle';
+        state.status = 'error';
+        state.error = `Update check failed (HTTP ${releaseRes.status})`;
+        notifyIfNeeded(state.status);
         return getStatus();
       }
       const releaseData = JSON.parse(
@@ -288,9 +328,27 @@ function createAutoUpdater(options = {}) {
         return getStatus();
       }
       state.latestVersion = latestVersion;
+      state.releaseUrl = sanitizeReleaseUrl(
+        releaseData?.html_url,
+        repo,
+        rawTag,
+      );
+      state.releaseNotes = normalizeReleaseNotes(releaseData?.body);
 
       if (compareSemver(latestVersion, currentVersion) <= 0) {
         state.status = 'up_to_date';
+        return getStatus();
+      }
+
+      if (mode === 'check_only') {
+        state.status = 'available';
+        notifyIfNeeded(state.status);
+        return getStatus();
+      }
+
+      if (!target) {
+        state.status = 'available';
+        notifyIfNeeded(state.status);
         return getStatus();
       }
 
@@ -305,6 +363,7 @@ function createAutoUpdater(options = {}) {
       );
       if (!archiveAsset || !sumsAsset) {
         state.status = 'available';
+        notifyIfNeeded(state.status);
         return getStatus();
       }
 
@@ -407,18 +466,22 @@ function createAutoUpdater(options = {}) {
 
       state.downloadedVersion = latestVersion;
       state.status = 'ready';
+      state.error = null;
       logger.log(
         `[AirBridge Update] Installed v${latestVersion}. Restart AirBridge to use the new version.`,
       );
+      notifyIfNeeded(state.status);
       return getStatus();
     } catch (err) {
       state.status = 'error';
+      state.error =
+        err && typeof err.message === 'string' && err.message
+          ? err.message
+          : 'Update check failed';
       if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
-        logger.warn(
-          '[AirBridge Update] Update check skipped:',
-          err && err.message ? err.message : err,
-        );
+        logger.warn('[AirBridge Update] Update check skipped:', state.error);
       }
+      notifyIfNeeded(state.status);
       return getStatus();
     } finally {
       if (tempDir) {
@@ -427,6 +490,10 @@ function createAutoUpdater(options = {}) {
         } catch {}
       }
     }
+  }
+
+  function isChecking() {
+    return Boolean(inFlight);
   }
 
   function checkAndUpdate() {
@@ -441,6 +508,7 @@ function createAutoUpdater(options = {}) {
   return {
     getStatus,
     checkAndUpdate,
+    isChecking,
   };
 }
 

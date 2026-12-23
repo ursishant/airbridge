@@ -75,11 +75,62 @@ describe('autoUpdater helpers', () => {
     assert.equal(sums.get('AirBridge-v1.0.1-macos-arm64.tar.xz'), hash);
   });
 
-  it('stays disabled when not running as a standalone SEA binary', async () => {
-    let called = false;
+  it('runs in check_only mode on non-standalone installs without downloading binaries', async () => {
+    const events = [];
+    let fetchCount = 0;
     const updater = createAutoUpdater({
       currentVersion: '1.0.0',
       isStandalone: false,
+      env: {},
+      onStatusChange: (status) => events.push(status),
+      fetchImpl: async (url) => {
+        fetchCount += 1;
+        assert.ok(url.includes('/releases/latest'));
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.2.0',
+            html_url:
+              'https://github.com/ursishant/airbridge/releases/tag/v1.2.0',
+            body: '- Faster transfers\n- Improved mDNS fallback',
+            assets: [
+              {
+                name: 'AirBridge-v1.2.0-macos-arm64.tar.xz',
+                browser_download_url:
+                  'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-arm64.tar.xz',
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      },
+    });
+    const status = await updater.checkAndUpdate();
+    assert.equal(fetchCount, 1);
+    assert.equal(status.status, 'available');
+    assert.equal(status.enabled, true);
+    assert.equal(status.isStandalone, false);
+    assert.equal(status.mode, 'check_only');
+    assert.equal(status.latestVersion, '1.2.0');
+    assert.equal(status.downloadedVersion, null);
+    assert.equal(
+      status.releaseUrl,
+      'https://github.com/ursishant/airbridge/releases/tag/v1.2.0',
+    );
+    assert.ok(status.releaseNotes.includes('Faster transfers'));
+    assert.equal(status.error, null);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].status, 'available');
+  });
+
+  it('stays disabled when AIRBRIDGE_DISABLE_AUTO_UPDATE=1 is set', async () => {
+    let called = false;
+    const updater = createAutoUpdater({
+      currentVersion: '1.0.0',
+      isStandalone: true,
+      env: { AIRBRIDGE_DISABLE_AUTO_UPDATE: '1' },
       fetchImpl: async () => {
         called = true;
         throw new Error('should not fetch');
@@ -89,6 +140,7 @@ describe('autoUpdater helpers', () => {
     assert.equal(called, false);
     assert.equal(status.status, 'disabled');
     assert.equal(status.enabled, false);
+    assert.equal(status.mode, 'auto_stage');
   });
 
   it('reports up_to_date when remote version matches current', async () => {
@@ -106,10 +158,13 @@ describe('autoUpdater helpers', () => {
     });
     const status = await updater.checkAndUpdate();
     assert.equal(status.status, 'up_to_date');
+    assert.equal(status.mode, 'auto_stage');
     assert.equal(status.latestVersion, '1.0.0');
+    assert.equal(status.error, null);
   });
 
   it('rejects archive when SHA-256 checksum mismatches', async () => {
+    const events = [];
     const assetName = 'AirBridge-v1.1.0-macos-arm64.tar.xz';
     const updater = createAutoUpdater({
       currentVersion: '1.0.0',
@@ -117,11 +172,15 @@ describe('autoUpdater helpers', () => {
       platform: 'darwin',
       arch: 'arm64',
       env: {},
+      onStatusChange: (status) => events.push(status),
       fetchImpl: async (url) => {
         if (url.includes('/releases/latest')) {
           return new Response(
             JSON.stringify({
               tag_name: 'v1.1.0',
+              html_url:
+                'https://github.com/ursishant/airbridge/releases/tag/v1.1.0',
+              body: 'Security fixes',
               assets: [
                 {
                   name: assetName,
@@ -148,5 +207,8 @@ describe('autoUpdater helpers', () => {
     const status = await updater.checkAndUpdate();
     assert.equal(status.status, 'error');
     assert.equal(status.downloadedVersion, null);
+    assert.ok(status.error.includes('SHA-256'));
+    assert.equal(events.length, 1);
+    assert.equal(events[0].status, 'error');
   });
 });

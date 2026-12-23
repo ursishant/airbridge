@@ -259,9 +259,17 @@ function createInfoRouter(options) {
     stateStore,
     getHostBattery,
     getUpdateStatus,
+    checkForUpdates,
+    applyUpdate,
+    isLifecycleBusy,
+    updateCooldownMs = 60 * 1000,
+    now = () => Date.now(),
     getDiskSpaceInfo,
     execFileImpl = execFile,
   } = options;
+
+  let inFlightUpdateCheck = null;
+  let lastManualUpdateCheckAt = null;
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
@@ -464,6 +472,130 @@ function createInfoRouter(options) {
         ? getUpdateStatus()
         : { status: 'disabled', enabled: false };
     res.json(status);
+  });
+
+  router.post('/update/check', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can check for updates' });
+    }
+
+    if (typeof checkForUpdates !== 'function') {
+      return res
+        .status(503)
+        .json({ error: 'Update checker is unavailable on this server' });
+    }
+
+    if (inFlightUpdateCheck) {
+      try {
+        const status = await inFlightUpdateCheck;
+        return res.json(status);
+      } catch {
+        return res.status(500).json({ error: 'Failed to check for updates' });
+      }
+    }
+
+    const currentStatus =
+      typeof getUpdateStatus === 'function'
+        ? getUpdateStatus()
+        : { status: 'disabled', enabled: false };
+
+    const currentMs = now();
+    if (
+      lastManualUpdateCheckAt !== null &&
+      updateCooldownMs > 0 &&
+      currentMs - lastManualUpdateCheckAt < updateCooldownMs
+    ) {
+      const remainingMs =
+        updateCooldownMs - (currentMs - lastManualUpdateCheckAt);
+      const retryAfterSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({
+        ...currentStatus,
+        error: `Please wait ${retryAfterSeconds}s before checking for updates again.`,
+        retryAfterSeconds,
+      });
+    }
+
+    lastManualUpdateCheckAt = currentMs;
+    const pending = Promise.resolve()
+      .then(() => checkForUpdates())
+      .finally(() => {
+        if (inFlightUpdateCheck === pending) {
+          inFlightUpdateCheck = null;
+        }
+      });
+    inFlightUpdateCheck = pending;
+
+    try {
+      const status = await pending;
+      return res.json(status);
+    } catch {
+      return res.status(500).json({ error: 'Failed to check for updates' });
+    }
+  });
+
+  router.post('/update/apply', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can apply updates' });
+    }
+
+    const currentStatus =
+      typeof getUpdateStatus === 'function'
+        ? getUpdateStatus()
+        : {
+            status: 'disabled',
+            enabled: false,
+            isStandalone: false,
+            mode: 'check_only',
+          };
+
+    if (!currentStatus.isStandalone || currentStatus.mode !== 'auto_stage') {
+      return res.status(409).json({
+        error:
+          'In-app binary respawn is only supported for standalone AirBridge installations.',
+        status: currentStatus.status,
+        mode: currentStatus.mode || 'check_only',
+      });
+    }
+
+    if (currentStatus.status !== 'ready') {
+      return res.status(409).json({
+        error: 'No staged update is ready to apply.',
+        status: currentStatus.status,
+        mode: currentStatus.mode,
+      });
+    }
+
+    if (typeof applyUpdate !== 'function') {
+      return res
+        .status(503)
+        .json({ error: 'Update apply handler is unavailable on this server' });
+    }
+
+    if (typeof isLifecycleBusy === 'function' && isLifecycleBusy()) {
+      return res.status(409).json({
+        error: 'Server is already restarting or stopping.',
+      });
+    }
+
+    res.once('finish', () => {
+      const timer = setTimeout(() => {
+        Promise.resolve(applyUpdate()).catch(() => {});
+      }, 25);
+      timer.unref?.();
+    });
+
+    return res.json({
+      success: true,
+      restarting: true,
+      currentVersion: currentStatus.currentVersion || null,
+      targetVersion:
+        currentStatus.downloadedVersion || currentStatus.latestVersion || null,
+    });
   });
 
   return router;

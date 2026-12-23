@@ -1,4 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
+import type { UpdateStatus } from '../utils/updateHelpers';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -359,6 +360,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const toastIdRef = useRef(0);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
 
   // Persistent Clipboard history hydrated asynchronously from IndexedDB
   const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
@@ -954,6 +956,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 translate(activeLocale, 'networkSettings.wsServerStopping'),
                 'warning'
               );
+              break;
+            }
+
+            case 'update_status_changed': {
+              if (data.update && typeof data.update === 'object') {
+                setUpdateStatus(data.update as UpdateStatus);
+              }
               break;
             }
 
@@ -2726,6 +2735,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     updateDeviceName,
     serverInfo,
     refreshInfo,
+    updateStatus,
+    setUpdateStatus,
     roomSettings,
     roomFullInfo,
     updateRoomSettings,

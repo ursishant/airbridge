@@ -133,9 +133,15 @@ function readAppVersion() {
 }
 
 const APP_VERSION = readAppVersion();
+let broadcastUpdateStatus = null;
 const autoUpdater = createAutoUpdater({
   currentVersion: APP_VERSION,
   isStandalone: isStandaloneSea(),
+  onStatusChange: (status) => {
+    if (typeof broadcastUpdateStatus === 'function') {
+      broadcastUpdateStatus(status);
+    }
+  },
 });
 
 // Host OS detection
@@ -2314,21 +2320,27 @@ const sharedInfoOptions = {
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
 
-// Wire modular routes
-app.use(
-  '/api',
-  createInfoRouter({
-    ...sharedInfoOptions,
-    getWsClientCount: () => wss.clients.size,
-    maxWsClients: MAX_WS_CLIENTS,
-    stateStore,
-    getHostBattery,
-    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
-    getUpdateStatus: () => autoUpdater.getStatus(),
-  }),
-);
+broadcastUpdateStatus = (status) => {
+  broadcast({
+    type: 'update_status_changed',
+    update: status,
+  });
+};
 
 let writtenRuntimeTokenPort = null;
+
+async function cleanupBeforeProcessExit() {
+  if (osClipboardPoller) {
+    try {
+      osClipboardPoller.stop();
+    } catch {}
+  }
+  try {
+    if (typeof filesRouter?.flushDigestCache === 'function') {
+      await filesRouter.flushDigestCache();
+    }
+  } catch {}
+}
 
 const serverLifecycle = createServerLifecycleManager({
   app,
@@ -2360,22 +2372,34 @@ const serverLifecycle = createServerLifecycleManager({
   getNetworkIps,
   ensureSelfSignedCert,
   handleUpgradeRequest,
+  onBeforeRespawn: cleanupBeforeProcessExit,
   onStop: async () => {
-    if (osClipboardPoller) {
-      try {
-        osClipboardPoller.stop();
-      } catch {}
-    }
-    try {
-      if (typeof filesRouter?.flushDigestCache === 'function') {
-        await filesRouter.flushDigestCache();
-      }
-    } catch {}
+    await cleanupBeforeProcessExit();
     if (require.main === module) {
       setImmediate(() => process.exit(0));
     }
   },
 });
+
+// Wire modular routes
+app.use(
+  '/api',
+  createInfoRouter({
+    ...sharedInfoOptions,
+    getWsClientCount: () => wss.clients.size,
+    maxWsClients: MAX_WS_CLIENTS,
+    stateStore,
+    getHostBattery,
+    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
+    getUpdateStatus: () => autoUpdater.getStatus(),
+    checkForUpdates: () => autoUpdater.checkAndUpdate(),
+    applyUpdate: () => serverLifecycle.respawn(),
+    isLifecycleBusy: () =>
+      serverLifecycle.isRebinding() ||
+      serverLifecycle.isStopping() ||
+      serverLifecycle.isRespawning(),
+  }),
+);
 
 app.use(
   '/api',

@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawn } = require('child_process');
 const https = require('https');
 const net = require('net');
 const { normalizeNetworkSettings } = require('./networkSettings');
@@ -115,12 +116,20 @@ function createServerLifecycleManager(deps) {
     ensureSelfSignedCert,
     handleUpgradeRequest,
     onStop,
+    onBeforeRespawn,
     httpsModule = https,
     wsDrainDelayMs = 40,
+    spawnImpl = spawn,
+    execPath = process.execPath,
+    argv = process.argv,
+    exitImpl = (code) => {
+      setImmediate(() => process.exit(code));
+    },
   } = deps;
 
   let rebinding = false;
   let stopping = false;
+  let respawning = false;
 
   function getActiveRuntime() {
     const httpPort = Number(getActiveHttpPort()) || 5050;
@@ -269,7 +278,7 @@ function createServerLifecycleManager(deps) {
   }
 
   async function rebind(rawSettings) {
-    if (rebinding || stopping) {
+    if (rebinding || stopping || respawning) {
       return {
         ok: false,
         statusCode: 409,
@@ -492,13 +501,131 @@ function createServerLifecycleManager(deps) {
     }
   }
 
+  async function respawn(options = {}) {
+    if (rebinding || stopping || respawning) {
+      return {
+        ok: false,
+        statusCode: 409,
+        code: 'BUSY',
+        error: 'Server is already restarting or stopping.',
+        activeRuntime: getActiveRuntime(),
+      };
+    }
+
+    respawning = true;
+    try {
+      const runtime = getActiveRuntime();
+      if (typeof broadcast === 'function') {
+        try {
+          broadcast({
+            type: 'server_restarting',
+            reason: 'update_apply',
+            httpPort: runtime.httpPort,
+            httpsPort: runtime.httpsPort,
+            httpsEnabled: runtime.httpsEnabled,
+          });
+        } catch {}
+      }
+
+      if (wsDrainDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, wsDrainDelayMs));
+      }
+
+      closeAllWebSockets('Server updating');
+
+      if (mdnsResponder && typeof mdnsResponder.stop === 'function') {
+        await Promise.resolve(mdnsResponder.stop()).catch(() => {});
+      }
+
+      const currentHttps =
+        typeof getHttpsServer === 'function' ? getHttpsServer() : null;
+      if (currentHttps) {
+        await closeHttpServer(currentHttps);
+        setHttpsServer(null);
+      }
+      setActiveHttpsPort(null);
+
+      const tokenPort =
+        typeof getWrittenRuntimeTokenPort === 'function'
+          ? getWrittenRuntimeTokenPort()
+          : getActiveHttpPort();
+
+      await closeHttpServer(server);
+
+      if (tokenPort && typeof removeHostRuntimeToken === 'function') {
+        try {
+          removeHostRuntimeToken({
+            appDataDir: stateStore.appDataDir,
+            port: tokenPort,
+            pid: process.pid,
+          });
+          if (typeof setWrittenRuntimeTokenPort === 'function') {
+            setWrittenRuntimeTokenPort(null);
+          }
+        } catch {}
+      }
+
+      if (stateStore && typeof stateStore.flush === 'function') {
+        await Promise.resolve(stateStore.flush()).catch(() => {});
+      }
+
+      if (typeof onBeforeRespawn === 'function') {
+        await Promise.resolve(onBeforeRespawn()).catch(() => {});
+      }
+
+      const targetExecPath = options.execPath || execPath;
+      const rawArgv = Array.isArray(options.argv) ? options.argv : argv;
+      const spawnArgs = Array.isArray(options.args)
+        ? options.args
+        : rawArgv.length > 1 && rawArgv[1] === targetExecPath
+          ? rawArgv.slice(2)
+          : rawArgv.slice(1);
+      const spawnEnv = {
+        ...(options.env || process.env),
+        AUTO_OPEN: 'false',
+      };
+
+      const child = spawnImpl(targetExecPath, spawnArgs, {
+        detached: true,
+        stdio: 'ignore',
+        env: spawnEnv,
+        windowsHide: true,
+      });
+      if (child && typeof child.unref === 'function') {
+        child.unref();
+      }
+
+      if (typeof exitImpl === 'function') {
+        exitImpl(0);
+      }
+
+      return {
+        ok: true,
+        respawned: true,
+        pid: child && typeof child.pid === 'number' ? child.pid : null,
+      };
+    } catch (err) {
+      respawning = false;
+      return {
+        ok: false,
+        statusCode: 500,
+        code: 'RESPAWN_FAILED',
+        error:
+          err && err.message ? err.message : 'Failed to respawn updated binary',
+        activeRuntime: getActiveRuntime(),
+      };
+    }
+  }
+
   return {
     isRebinding: () => rebinding,
     isStopping: () => stopping,
+    isRespawning: () => respawning,
     getActiveRuntime,
     checkPortsAvailable,
     rebind,
     stop,
+    respawn,
   };
 }
 

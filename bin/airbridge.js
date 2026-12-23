@@ -11,6 +11,9 @@ const {
   startServer,
   stopServer,
   restartServer,
+  getServerUpdateStatus,
+  checkServerUpdate,
+  applyServerUpdate,
 } = require('./lib/serverControl');
 const {
   enableAutostart,
@@ -230,6 +233,68 @@ async function runCli(argv, io = {}) {
           `  HTTPS Port: ${result.httpsPort ? result.httpsPort : 'disabled'}\n`,
         );
         stdout.write(`  LAN URL:    ${result.url}\n`);
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'update') {
+      const updateOptions = {
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        portExplicit: parsed.portExplicit,
+        url: parsed.url,
+        env,
+        currentVersion: pkg.version,
+        isStandalone:
+          typeof io.isStandalone === 'boolean' ? io.isStandalone : undefined,
+        appDataDir: io.appDataDir || undefined,
+        homeDir: io.homeDir || undefined,
+        fetchImpl: io.fetchImpl || undefined,
+        waitForRestart: io.waitForRestart,
+      };
+
+      if (parsed.apply) {
+        const result = await applyServerUpdate(updateOptions);
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+          const targetLabel = result.targetVersion
+            ? `v${result.targetVersion}`
+            : 'the staged version';
+          stdout.write(
+            `Applied AirBridge update (${targetLabel}) and restarted host server at ${result.baseUrl}.\n`,
+          );
+        }
+        return 0;
+      }
+
+      const status = parsed.check
+        ? await checkServerUpdate(updateOptions)
+        : await getServerUpdateStatus(updateOptions);
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+      } else {
+        stdout.write(
+          `AirBridge version: v${status.currentVersion || pkg.version}\n`,
+        );
+        stdout.write(
+          `  Mode:    ${status.mode === 'auto_stage' ? 'Standalone Binary' : 'Node.js (Check Only)'}\n`,
+        );
+        stdout.write(`  Status:  ${status.status || 'unknown'}\n`);
+        if (status.latestVersion) {
+          stdout.write(`  Latest:  v${status.latestVersion}\n`);
+        }
+        if (status.downloadedVersion) {
+          stdout.write(`  Staged:  v${status.downloadedVersion}\n`);
+        }
+        if (status.releaseUrl) {
+          stdout.write(`  Release: ${status.releaseUrl}\n`);
+        }
+        if (status.error) {
+          stdout.write(`  Error:   ${status.error}\n`);
+        }
       }
       return 0;
     }

@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2 } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, X } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
+import type { HostSettingsTabId } from './components/OfficeSecuritySettingsModal';
+import { useHostUpdates } from './hooks/useHostUpdates';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -180,6 +182,8 @@ const RoomDashboardContent: React.FC = () => {
     updateDeviceName,
     serverInfo,
     refreshInfo,
+    updateStatus,
+    setUpdateStatus,
     roomSettings,
     roomFullInfo,
     updateRoomSettings,
@@ -257,6 +261,30 @@ const RoomDashboardContent: React.FC = () => {
   const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab>('install');
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
+  const [hostSettingsInitialTab, setHostSettingsInitialTab] = useState<HostSettingsTabId>('security');
+
+  const openHostSettings = (tab: HostSettingsTabId = 'security') => {
+    setHostSettingsInitialTab(tab);
+    setIsOfficeSecurityOpen(true);
+  };
+
+  const {
+    isCheckingUpdates,
+    isApplyingUpdate,
+    updateError,
+    showUpdateBanner,
+    bannerTargetVersion,
+    bannerCanRestart,
+    dismissUpdateBanner,
+    handleCheckForUpdates,
+    handleApplyUpdate,
+  } = useHostUpdates({
+    isHost: Boolean(serverInfo?.isHost),
+    updateStatus,
+    setUpdateStatus,
+    showToast,
+    t,
+  });
 
   const openOnTheGo = (tab: OnTheGoTab = 'install') => {
     setOnTheGoTab(tab);
@@ -1066,7 +1094,7 @@ const RoomDashboardContent: React.FC = () => {
         onOpenOnTheGo={() => openOnTheGo('install')}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
         onReconnect={retryConnection}
-        onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+        onOpenSecuritySettings={() => openHostSettings('security')}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
         onRingPhone={() => ringDevice('mobile')}
@@ -1074,11 +1102,74 @@ const RoomDashboardContent: React.FC = () => {
         onShowToast={showToast}
       />
 
+      {/* Host-only Dismissible Update Banner directly below Header */}
+      {showUpdateBanner && bannerTargetVersion && (
+        <div
+          role="region"
+          aria-label={t('updates.bannerAria')}
+          className="relative z-20 w-full mt-16 sm:mt-20 bg-[#DBE1FF]/70 dark:bg-blue-950/60 border-b border-[#B4C5FF]/80 dark:border-blue-800/70 backdrop-blur-md"
+        >
+          <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-2 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+              <span
+                aria-hidden="true"
+                className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#0051D5]/12 dark:bg-blue-400/15 text-[#0051D5] dark:text-blue-300 shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </span>
+              <p className="text-xs sm:text-[13px] font-medium text-[#00174B] dark:text-blue-100">
+                {isApplyingUpdate
+                  ? t('updates.bannerRestarting', { version: bannerTargetVersion })
+                  : bannerCanRestart
+                    ? t('updates.bannerReady', { version: bannerTargetVersion })
+                    : t('updates.bannerAvailable', { version: bannerTargetVersion })}
+              </p>
+              <button
+                type="button"
+                onClick={() => openHostSettings('about')}
+                className="text-xs font-semibold text-[#0051D5] dark:text-blue-300 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] rounded"
+              >
+                {t('updates.viewReleaseNotes')}
+              </button>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {bannerCanRestart && (
+                <button
+                  type="button"
+                  disabled={isApplyingUpdate}
+                  onClick={() => {
+                    void handleApplyUpdate();
+                  }}
+                  className="apple-press inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#111827] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                >
+                  {isApplyingUpdate && (
+                    <RefreshCw className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isApplyingUpdate ? t('updates.restarting') : t('updates.restartToUpdate')}
+                  </span>
+                </button>
+              )}
+              {!isApplyingUpdate && (
+                <button
+                  type="button"
+                  aria-label={t('updates.dismissBannerAria')}
+                  onClick={dismissUpdateBanner}
+                  className="p-1 rounded-full text-[#334155] dark:text-blue-200 hover:bg-black/[0.08] dark:hover:bg-white/[0.12] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Centered Single-Focus Content */}
       <main
         id="main-content"
         tabIndex={-1}
-        className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
+        className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 ${showUpdateBanner ? 'pt-4 sm:pt-6' : 'pt-16 sm:pt-24'} ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
@@ -1870,6 +1961,7 @@ const RoomDashboardContent: React.FC = () => {
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
+            initialHostTab={hostSettingsInitialTab}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
             serverUrl={serverInfo?.url}
@@ -1879,6 +1971,12 @@ const RoomDashboardContent: React.FC = () => {
             onUpdateVaultDestination={updateVaultDestination}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
+            updateStatus={updateStatus}
+            isCheckingUpdates={isCheckingUpdates}
+            isApplyingUpdate={isApplyingUpdate}
+            updateError={updateError}
+            onCheckForUpdates={handleCheckForUpdates}
+            onApplyUpdate={handleApplyUpdate}
             showToast={showToast}
           />
         </Suspense>
@@ -1994,7 +2092,7 @@ const RoomDashboardContent: React.FC = () => {
             onNavigate={handleTabChange}
             onToggleTheme={toggleTheme}
             onOpenQR={() => setIsQrOpen(true)}
-            onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+            onOpenSecurity={() => openHostSettings('security')}
             onRingDevice={ringDevice}
             onPingMac={pingMac}
             onDownloadFile={(f) => {

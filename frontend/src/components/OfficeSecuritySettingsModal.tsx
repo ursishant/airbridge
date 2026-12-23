@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power, ExternalLink } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -31,13 +31,22 @@ import {
   securityAuditReducer,
   toggleExpandedAuditId,
 } from '../utils/securityAuditHelpers';
+import {
+  canRestartToApplyUpdate,
+  formatLastCheckedLabel,
+  getUpdateTargetVersion,
+  isSafeReleaseUrl,
+  sanitizeReleaseNotesToLines,
+  type UpdateStatus,
+} from '../utils/updateHelpers';
 
-type HostSettingsTabId = 'security' | 'network';
-const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network'];
+export type HostSettingsTabId = 'security' | 'network' | 'about';
+const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network', 'about'];
 
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialHostTab?: HostSettingsTabId;
   officeSecurityEnabled: boolean;
   officePin: string;
   serverUrl?: string;
@@ -47,12 +56,19 @@ interface OfficeSecuritySettingsModalProps {
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
+  updateStatus?: UpdateStatus | null;
+  isCheckingUpdates?: boolean;
+  isApplyingUpdate?: boolean;
+  updateError?: string | null;
+  onCheckForUpdates?: () => Promise<void>;
+  onApplyUpdate?: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
 export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
   isOpen,
   onClose,
+  initialHostTab = 'security',
   officeSecurityEnabled,
   officePin,
   serverUrl = '',
@@ -62,6 +78,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   onUpdateVaultDestination,
   onConfigureSecurity,
   onApproveDevice,
+  updateStatus = null,
+  isCheckingUpdates = false,
+  isApplyingUpdate = false,
+  updateError = null,
+  onCheckForUpdates,
+  onApplyUpdate,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -86,8 +108,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   );
   const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(() => new Set());
 
-  // Host Settings tab state (Security & Room vs Network & Interfaces)
-  const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>('security');
+  // Host Settings tab state (Security & Room vs Network & Interfaces vs About & Updates)
+  const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>(initialHostTab);
+  const [releaseNotesExpanded, setReleaseNotesExpanded] = useState<boolean>(true);
+  const [prevOpenTabKey, setPrevOpenTabKey] = useState<string>(`${isOpen}:${initialHostTab}`);
+  const openTabKey = `${isOpen}:${initialHostTab}`;
+  if (openTabKey !== prevOpenTabKey) {
+    setPrevOpenTabKey(openTabKey);
+    if (isOpen) {
+      setActiveHostTab(initialHostTab);
+    }
+  }
   const [netHttpPort, setNetHttpPort] = useState<string>(String(serverInfo?.port || 5050));
   const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(
     Boolean(typeof serverInfo?.httpsPort === 'number' ? serverInfo.httpsPort : null)
@@ -866,7 +897,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       role="dialog"
       ariaLabelledBy={titleId}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
-      className="max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-7"
+      className="max-w-lg sm:max-w-[580px] max-h-[90vh] overflow-y-auto p-6 sm:p-7"
     >
       {/* Close Button */}
       <button
@@ -893,11 +924,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         </div>
       </div>
 
-      {/* Host-only Two-Tab Segmented Switcher */}
+      {/* Host-only Three-Tab Segmented Switcher */}
       {isHost && (
         <div
           {...getHostTabListProps()}
-          className="relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-2 gap-1 mb-4"
+          className="relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-3 gap-1 mb-4"
         >
           <SlidingIndicator
             activeKey={effectiveHostTab}
@@ -909,6 +940,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             [
               { id: 'security' as const, label: t('hostSettings.tabSecurity') },
               { id: 'network' as const, label: t('hostSettings.tabNetwork') },
+              { id: 'about' as const, label: t('hostSettings.tabAbout') },
             ]
           ).map((tab) => {
             const selected = effectiveHostTab === tab.id;
@@ -917,7 +949,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 key={tab.id}
                 {...getHostTabProps(tab.id)}
                 data-sliding-active={selected ? 'true' : undefined}
-                className={`apple-press relative z-10 py-1.5 px-3 rounded-full text-xs text-center transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press relative z-10 py-1.5 px-2.5 rounded-full text-xs text-center truncate transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
                   selected
                     ? 'text-white dark:text-zinc-950 font-semibold'
                     : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
@@ -930,7 +962,236 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         </div>
       )}
 
-      {effectiveHostTab === 'network' && isHost ? (
+      {effectiveHostTab === 'about' && isHost ? (() => {
+        const currentVer = updateStatus?.currentVersion || '1.0.0';
+        const targetVer = getUpdateTargetVersion(updateStatus);
+        const isStandaloneMode = updateStatus?.mode === 'auto_stage';
+        const checkingNow = isCheckingUpdates || updateStatus?.status === 'checking';
+        const canRestart = canRestartToApplyUpdate(updateStatus);
+        const releaseNoteLines = sanitizeReleaseNotesToLines(updateStatus?.releaseNotes);
+        const safeReleaseUrl = isSafeReleaseUrl(updateStatus?.releaseUrl)
+          ? updateStatus.releaseUrl
+          : null;
+        const effectiveUpdateError =
+          updateError || (updateStatus?.status === 'error' ? updateStatus.error : null);
+        const showReleaseNotesCard = Boolean(
+          targetVer && (releaseNoteLines.length > 0 || safeReleaseUrl || updateStatus?.status === 'ready' || updateStatus?.status === 'available')
+        );
+
+        return (
+          <m.div
+            key="host-tab-about"
+            {...getHostTabPanelProps('about')}
+            initial={shouldReduceMotion ? false : { opacity: 0, x: 14 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-3.5"
+          >
+            {/* 1. Version Summary Card */}
+            <section className="ab-card rounded-2xl p-4 border border-black/[0.08] dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-sm font-semibold text-[#0F1115] dark:text-white">
+                    {t('updates.versionHeading', { version: currentVer })}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-black/[0.05] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.08] text-[#475569] dark:text-zinc-300">
+                    {isStandaloneMode ? t('updates.modeStandalone') : t('updates.modeCheckOnly')}
+                  </span>
+                </div>
+                <p className="text-xs text-[#64748B] dark:text-zinc-400">
+                  {formatLastCheckedLabel(updateStatus?.checkedAt, t)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingNow || isApplyingUpdate || updateStatus?.status === 'disabled'}
+                onClick={() => {
+                  if (onCheckForUpdates) {
+                    void onCheckForUpdates();
+                  }
+                }}
+                className="apple-press inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-full bg-white dark:bg-zinc-900 border border-black/[0.12] dark:border-white/[0.14] text-xs font-medium text-[#0F1115] dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.08] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${checkingNow ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{checkingNow ? t('updates.checking') : t('updates.checkForUpdates')}</span>
+              </button>
+            </section>
+
+            {/* 2. Status / Staged Update Callout Card */}
+            {canRestart && targetVer && (
+              <section className="rounded-2xl p-4 bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-600/25 dark:border-emerald-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className="mt-1.5 w-2.5 h-2.5 rounded-full bg-[#059669] dark:bg-emerald-400 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#0F1115] dark:text-white">
+                      {t('updates.stagedReadyTitle', { version: targetVer })}
+                    </p>
+                    <p className="text-xs text-[#475569] dark:text-zinc-300 mt-0.5">
+                      {t('updates.stagedReadyDesc')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isApplyingUpdate}
+                  onClick={() => {
+                    if (onApplyUpdate) {
+                      void onApplyUpdate();
+                    }
+                  }}
+                  className="apple-press inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-[#111827] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed transition-opacity cursor-pointer shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                >
+                  {isApplyingUpdate && (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isApplyingUpdate ? t('updates.restarting') : t('updates.restartToUpdate')}
+                  </span>
+                </button>
+              </section>
+            )}
+
+            {updateStatus?.status === 'downloading' && targetVer && (
+              <section className="rounded-2xl p-4 bg-blue-500/10 dark:bg-blue-500/15 border border-blue-600/25 dark:border-blue-400/30 flex items-start gap-2.5">
+                <RefreshCw
+                  className="w-4 h-4 mt-0.5 text-[#0051D5] dark:text-blue-400 animate-spin shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#0F1115] dark:text-white">
+                    {t('updates.downloadingTitle', { version: targetVer })}
+                  </p>
+                  <p className="text-xs text-[#475569] dark:text-zinc-300 mt-0.5">
+                    {t('updates.downloadingDesc')}
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {updateStatus?.status === 'available' && targetVer && (
+              <section className="rounded-2xl p-4 bg-blue-500/10 dark:bg-blue-500/15 border border-blue-600/25 dark:border-blue-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className="mt-1.5 w-2.5 h-2.5 rounded-full bg-[#0051D5] dark:bg-blue-400 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#0F1115] dark:text-white">
+                      {t('updates.availableTitle', { version: targetVer })}
+                    </p>
+                    <p className="text-xs text-[#475569] dark:text-zinc-300 mt-0.5">
+                      {isStandaloneMode
+                        ? t('updates.availableStandaloneDesc')
+                        : t('updates.availableCheckOnlyDesc')}
+                    </p>
+                  </div>
+                </div>
+                {safeReleaseUrl && (
+                  <a
+                    href={safeReleaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="apple-press inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#111827] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold hover:opacity-90 transition-opacity shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                  >
+                    <span>{t('updates.viewFullRelease')}</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                )}
+              </section>
+            )}
+
+            {updateStatus?.status === 'up_to_date' && (
+              <section className="rounded-2xl p-3.5 bg-emerald-500/[0.08] dark:bg-emerald-500/10 border border-emerald-600/20 dark:border-emerald-400/25 flex items-start gap-2.5">
+                <Check className="w-4 h-4 mt-0.5 text-[#059669] dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#0F1115] dark:text-white">
+                    {t('updates.upToDateTitle')}
+                  </p>
+                  <p className="text-xs text-[#475569] dark:text-zinc-400 mt-0.5">
+                    {t('updates.upToDateDesc')}
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {updateStatus?.status === 'disabled' && (
+              <section className="ab-card rounded-2xl p-3.5 border border-black/[0.08] dark:border-white/[0.08]">
+                <p className="text-xs font-semibold text-[#0F1115] dark:text-white">
+                  {t('updates.disabledTitle')}
+                </p>
+                <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5">
+                  {t('updates.disabledDesc')}
+                </p>
+              </section>
+            )}
+
+            {effectiveUpdateError && (
+              <div
+                role="alert"
+                className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/30 flex items-start gap-2 text-xs text-rose-700 dark:text-rose-300"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{effectiveUpdateError}</span>
+              </div>
+            )}
+
+            {/* 3. Collapsible What's New Release Notes Card */}
+            {showReleaseNotesCard && targetVer && (
+              <section className="ab-card rounded-2xl border border-black/[0.08] dark:border-white/[0.08] overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={releaseNotesExpanded}
+                  onClick={() => setReleaseNotesExpanded((prev) => !prev)}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0071E3]"
+                >
+                  <span className="text-sm font-semibold text-[#0F1115] dark:text-white">
+                    {t('updates.whatsNewTitle', { version: targetVer })}
+                  </span>
+                  {releaseNotesExpanded ? (
+                    <ChevronUp className="w-4 h-4 text-[#64748B] dark:text-zinc-400 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[#64748B] dark:text-zinc-400 shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+                {releaseNotesExpanded && (
+                  <div className="px-4 pb-4 pt-2 border-t border-black/[0.06] dark:border-white/[0.06]">
+                    {releaseNoteLines.length > 0 ? (
+                      <ul className="space-y-1.5 text-xs text-[#475569] dark:text-zinc-300 list-disc ps-5 leading-relaxed">
+                        {releaseNoteLines.map((line, idx) => (
+                          <li key={`${idx}-${line.slice(0, 24)}`}>{line}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-[#64748B] dark:text-zinc-400">
+                        {t('updates.noReleaseNotes')}
+                      </p>
+                    )}
+                    {safeReleaseUrl && (
+                      <div className="mt-3 pt-3 border-t border-black/[0.06] dark:border-white/[0.06]">
+                        <a
+                          href={safeReleaseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#0051D5] dark:text-blue-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] rounded"
+                        >
+                          <span>{t('updates.viewFullRelease')}</span>
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+          </m.div>
+        );
+      })() : effectiveHostTab === 'network' && isHost ? (
         <m.div
           key="host-tab-network"
           {...getHostTabPanelProps('network')}

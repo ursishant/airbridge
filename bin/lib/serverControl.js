@@ -14,6 +14,10 @@ const {
 const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
+const {
+  createAutoUpdater,
+  isStandaloneSea,
+} = require('../../server/lib/autoUpdater');
 
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
@@ -637,6 +641,157 @@ async function restartServer(options = {}) {
   };
 }
 
+async function getServerUpdateStatus(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const fetchImpl = options.fetchImpl || fetch;
+  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+
+  if (probe.status === 'ready') {
+    const res = await fetchImpl(
+      new URL('/api/update/status', resolved.baseUrl).toString(),
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+    );
+    const payload = await res.json().catch(() => null);
+    if (!res.ok || !payload) {
+      throw new Error(
+        (payload && payload.error) ||
+          `Failed to read update status (HTTP ${res.status})`,
+      );
+    }
+    return payload;
+  }
+
+  const updater = createAutoUpdater({
+    currentVersion: options.currentVersion || '1.0.0',
+    isStandalone:
+      typeof options.isStandalone === 'boolean'
+        ? options.isStandalone
+        : isStandaloneSea(),
+    env: options.env || process.env,
+    fetchImpl,
+  });
+  return updater.getStatus();
+}
+
+async function checkServerUpdate(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const fetchImpl = options.fetchImpl || fetch;
+  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+
+  if (probe.status === 'ready') {
+    if (!isLoopbackHost(resolved.host)) {
+      throw new Error(
+        'Checking for updates on a remote AirBridge server is only supported from the host machine.',
+      );
+    }
+    const runtime =
+      resolved.runtime ||
+      findRuntimeTokenMetadata({
+        ...options,
+        port: resolved.port,
+        portExplicit: true,
+      });
+    if (runtime && runtime.token) {
+      const apiRes = await callHostLifecycleEndpoint(
+        resolved.baseUrl,
+        '/api/update/check',
+        runtime.token,
+        fetchImpl,
+      );
+      if (!apiRes.ok) {
+        const reason =
+          (apiRes.payload && apiRes.payload.error) ||
+          `Update check failed with HTTP ${apiRes.status}`;
+        throw new Error(reason);
+      }
+      return apiRes.payload;
+    }
+  }
+
+  const updater = createAutoUpdater({
+    currentVersion: options.currentVersion || '1.0.0',
+    isStandalone:
+      typeof options.isStandalone === 'boolean'
+        ? options.isStandalone
+        : isStandaloneSea(),
+    env: options.env || process.env,
+    fetchImpl,
+  });
+  return updater.checkAndUpdate();
+}
+
+async function applyServerUpdate(options = {}) {
+  const resolved = resolveTargetServerEndpoint(options);
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
+  const probe = await probeAirBridge(resolved.baseUrl, 1200);
+
+  if (probe.status === 'absent') {
+    throw new Error(
+      `AirBridge server is not running at ${resolved.baseUrl}. Start AirBridge before applying a staged update.`,
+    );
+  }
+
+  if (!isLoopbackHost(resolved.host)) {
+    throw new Error(
+      'Applying updates on a remote AirBridge server is only supported from the host machine.',
+    );
+  }
+
+  const runtime =
+    resolved.runtime ||
+    findRuntimeTokenMetadata({
+      ...options,
+      port: resolved.port,
+      portExplicit: true,
+    });
+
+  if (!runtime || !runtime.token) {
+    throw new Error(
+      `Host runtime token was unavailable for ${resolved.baseUrl}. Cannot authenticate update apply request.`,
+    );
+  }
+
+  const apiRes = await callHostLifecycleEndpoint(
+    resolved.baseUrl,
+    '/api/update/apply',
+    runtime.token,
+    fetchImpl,
+  );
+  if (!apiRes.ok) {
+    const reason =
+      (apiRes.payload && apiRes.payload.error) ||
+      `Update apply failed with HTTP ${apiRes.status}`;
+    throw new Error(reason);
+  }
+
+  if (options.waitForRestart !== false) {
+    const deadline = Date.now() + timeoutMs;
+    await delay(150);
+    while (Date.now() < deadline) {
+      const nextProbe = await probeAirBridge(
+        resolved.baseUrl,
+        Math.min(1000, Math.max(100, deadline - Date.now())),
+      );
+      if (nextProbe.status === 'ready') {
+        break;
+      }
+      await delay(PROBE_INTERVAL_MS);
+    }
+  }
+
+  return {
+    applied: true,
+    restarting: true,
+    currentVersion: apiRes.payload?.currentVersion || null,
+    targetVersion: apiRes.payload?.targetVersion || null,
+    baseUrl: resolved.baseUrl,
+  };
+}
+
 module.exports = {
   isLoopbackHost,
   ensureServerRunning,
@@ -647,4 +802,7 @@ module.exports = {
   startServer,
   stopServer,
   restartServer,
+  getServerUpdateStatus,
+  checkServerUpdate,
+  applyServerUpdate,
 };
