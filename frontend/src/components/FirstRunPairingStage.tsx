@@ -471,12 +471,12 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               )}
             </button>
 
-            {isRecoveryOpen && (
-              <div
-                id={recoveryPanelId}
-                data-testid="first-run-recovery-grid"
-                className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
-              >
+            <div id={recoveryPanelId} hidden={!isRecoveryOpen}>
+              {isRecoveryOpen && (
+                <div
+                  data-testid="first-run-recovery-grid"
+                  className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                >
                 {/* Tile 1: Run Diagnostics */}
                 <button
                   type="button"
@@ -607,8 +607,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     </p>
                   </div>
                 </a>
-              </div>
-            )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

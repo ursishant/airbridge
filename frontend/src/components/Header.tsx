@@ -697,21 +697,13 @@ export const Header: React.FC<HeaderProps> = ({
           </AnimatePresence>
 
           {/* ─── Expanded Dynamic Island Panel ─── */}
-          <AnimatePresence initial={false}>
+          <div
+            id={islandPanelId}
+            hidden={!isExpanded}
+            className={`overflow-hidden border-t ${islandBorder}`}
+          >
             {isExpanded && (
-              <m.div
-                id={islandPanelId}
-                key="island-expanded-panel"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{
-                  height: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
-                  opacity: { duration: 0.16, ease: 'easeOut' },
-                }}
-                className={`overflow-hidden border-t ${islandBorder}`}
-              >
-                <div className="p-4 space-y-4">
+              <div className="p-4 space-y-4">
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
@@ -1094,17 +1086,9 @@ export const Header: React.FC<HeaderProps> = ({
                           </div>
                         )}
 
-                        <AnimatePresence>
+                        <div id={islandQrPanelId} hidden={!showIslandQr} className="overflow-hidden">
                           {showIslandQr && (
-                            <m.div
-                              id={islandQrPanelId}
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: 'auto' }}
-                              exit={{ opacity: 0, height: 0 }}
-                              transition={{ duration: 0.16 }}
-                              className="overflow-hidden"
-                            >
-                              <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
+                            <div className={`pt-2 border-t flex flex-col sm:flex-row items-center gap-3.5 ${islandBorder}`}>
                                 <PairingQrFrame
                                   variant="island"
                                   isPending={shouldFetchIslandTicket && !hasValidIslandTicket}
@@ -1218,9 +1202,8 @@ export const Header: React.FC<HeaderProps> = ({
                                   </div>
                                 </div>
                               </div>
-                            </m.div>
                           )}
-                        </AnimatePresence>
+                        </div>
                       </div>
 
                       {/* Latest Clipboard */}
@@ -1707,9 +1690,8 @@ export const Header: React.FC<HeaderProps> = ({
                     </m.div>
                   )}
                 </div>
-              </m.div>
             )}
-          </AnimatePresence>
+          </div>
 
           {isChunkLoading && (
             <div

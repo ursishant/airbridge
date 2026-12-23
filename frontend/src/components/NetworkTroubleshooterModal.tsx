@@ -827,8 +827,9 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           </button>
         </div>
 
-        {logsExpanded && (
-          <div id={logsPanelId} className="space-y-2">
+        <div id={logsPanelId} hidden={!logsExpanded} className="space-y-2">
+          {logsExpanded && (
+            <>
             {isHostSession && isLoadingAuditLogs && (
               <p className="text-[11px] font-mono flex items-center gap-1.5" style={{ color: 'var(--text-tertiary)' }}>
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -883,8 +884,9 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                 {t('troubleshooter.hostLogsUnavailable')}
               </p>
             )}
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </section>
 
       {/* Fallback Connection Modes -> OnTheGoModal */}

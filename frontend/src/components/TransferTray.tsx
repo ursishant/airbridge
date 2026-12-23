@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { m, AnimatePresence } from 'framer-motion';
 import {
   AlertCircle,
   AlertTriangle,
@@ -331,16 +330,8 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
         </div>
 
         {/* Tray Body */}
-        <AnimatePresence initial={false}>
+        <div id="transfer-tray-list" hidden={isCollapsed} className="overflow-hidden">
           {!isCollapsed && (
-            <m.div
-              id="transfer-tray-list"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
-              className="overflow-hidden"
-            >
               <ul
                 className="max-h-[60vh] md:max-h-[30rem] overflow-y-auto divide-y"
                 style={{ borderColor: 'var(--border)' }}
@@ -750,17 +741,10 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                       )}
 
                       {/* Expandable per-file drawer for multi-file upload jobs */}
-                      <AnimatePresence initial={false}>
-                        {hasPerFileDrawer && isJobExpanded && job.files && (
-                          <m.div
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: 'auto', opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            transition={{ duration: 0.16, ease: 'easeOut' }}
-                            className="overflow-hidden"
-                          >
+                      {hasPerFileDrawer && (
+                        <div id={drawerId} hidden={!isJobExpanded} className="overflow-hidden">
+                          {isJobExpanded && job.files && (
                             <div
-                              id={drawerId}
                               role="region"
                               aria-label={t('transferTray.filesInJob', { label: job.label })}
                               tabIndex={0}
@@ -965,16 +949,15 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 })}
                               </ul>
                             </div>
-                          </m.div>
-                        )}
-                      </AnimatePresence>
+                          )}
+                        </div>
+                      )}
                     </li>
                   );
                 })}
               </ul>
-            </m.div>
           )}
-        </AnimatePresence>
+        </div>
       </div>
     </aside>
   );
