@@ -128,10 +128,10 @@ jobs:
           BIN_PATH="${PWD}/dist/standalone/work-${TARGET}/${BIN_NAME}"
           TEST_DIR="${RUNNER_TEMP}/airbridge-smoke"
           mkdir -p "${TEST_DIR}/uploads" "${TEST_DIR}/data"
-          PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
+          PORT=5059 DISABLE_HTTPS=1 AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
             AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
             AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
-            "$BIN_PATH" > "${TEST_DIR}/server.log" 2>&1 &
+            "$BIN_PATH" --hidden --no-tray > "${TEST_DIR}/server.log" 2>&1 &
           PID=$!
           cleanup() {
             kill "$PID" >/dev/null 2>&1 || true

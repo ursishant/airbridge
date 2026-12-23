@@ -116,6 +116,13 @@ const {
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
 const { createAutoUpdater, isStandaloneSea } = require('./lib/autoUpdater');
+const {
+  parseStartupFlags,
+  createTrayController,
+  openDashboardUrl,
+} = require('./lib/trayController');
+
+const STARTUP_FLAGS = parseStartupFlags(process.argv.slice(2), process.env);
 
 function readAppVersion() {
   if (process.env.AIRBRIDGE_BUILD_VERSION) {
@@ -2329,6 +2336,7 @@ app.use(
 );
 
 let writtenRuntimeTokenPort = null;
+let trayController = null;
 
 const serverLifecycle = createServerLifecycleManager({
   app,
@@ -2361,6 +2369,11 @@ const serverLifecycle = createServerLifecycleManager({
   ensureSelfSignedCert,
   handleUpgradeRequest,
   onStop: async () => {
+    if (trayController) {
+      try {
+        trayController.stop();
+      } catch {}
+    }
     if (osClipboardPoller) {
       try {
         osClipboardPoller.stop();
@@ -2371,7 +2384,7 @@ const serverLifecycle = createServerLifecycleManager({
         await filesRouter.flushDigestCache();
       }
     } catch {}
-    if (require.main === module) {
+    if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       setImmediate(() => process.exit(0));
     }
   },
@@ -2969,6 +2982,11 @@ function gracefulShutdown(exitCode = 1) {
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.log('[AirBridge Server] Initiating clean shutdown...');
+  if (trayController) {
+    try {
+      trayController.stop();
+    } catch {}
+  }
   // Force exit if close or flush hangs
   setTimeout(() => {
     process.exit(exitCode);
@@ -3062,21 +3080,19 @@ function failToStart(err) {
           console.log(
             `  Save Directory:          ${info.downloadsDir || '~/Downloads/AirBridge'}\n`,
           );
-          console.log('  Opening AirBridge in your browser now...\n');
+          if (STARTUP_FLAGS.autoOpen) {
+            console.log('  Opening AirBridge in your browser now...\n');
+          } else {
+            console.log(
+              '  Already running in background (--hidden / AUTO_OPEN=false).\n',
+            );
+          }
           console.log(
             '============================================================\n',
           );
 
-          if (isMac) {
-            execFile('open', ['--', defaultUrl], () => {});
-          } else if (isWindows) {
-            execFile(
-              'rundll32.exe',
-              ['url.dll,FileProtocolHandler', defaultUrl],
-              () => {},
-            );
-          } else if (isLinux) {
-            execFile('xdg-open', [defaultUrl], () => {});
+          if (STARTUP_FLAGS.autoOpen) {
+            openDashboardUrl(localUrl);
           }
           process.exit(0);
         } catch {
@@ -3120,6 +3136,9 @@ server.on('listening', () => {
       });
       writtenRuntimeTokenPort = activeHttpPort;
     } catch {}
+    if (trayController) {
+      trayController.scheduleRefresh(200);
+    }
   }
 });
 
@@ -3148,6 +3167,11 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (trayController) {
+      try {
+        trayController.stop();
+      } catch {}
+    }
     if (osClipboardPoller) {
       osClipboardPoller.stop();
     }
@@ -3215,6 +3239,7 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
               httpsPort: activeHttpsPort,
             });
             mdnsResponder.refresh();
+            trayController?.scheduleRefresh(150);
             console.log(
               `  Secure HTTPS URL:        https://${net.primaryIp}:${activeHttpsPort}`,
             );
@@ -3260,18 +3285,15 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         '\n============================================================\n',
       );
 
-      if (process.env.AUTO_OPEN !== 'false') {
-        if (isWindows) {
-          execFile(
-            'rundll32.exe',
-            ['url.dll,FileProtocolHandler', defaultUrl],
-            () => {},
-          );
-        } else if (isMac) {
-          execFile('open', ['--', defaultUrl], () => {});
-        } else if (isLinux) {
-          execFile('xdg-open', [defaultUrl], () => {});
-        }
+      trayController = createTrayController({
+        getHttpPort: () => activeHttpPort,
+        appDataDir: stateStore.appDataDir,
+        noTray: STARTUP_FLAGS.noTray,
+      });
+      trayController.start();
+
+      if (STARTUP_FLAGS.autoOpen) {
+        openDashboardUrl(defaultUrl);
       }
 
       if (isStandaloneSea()) {

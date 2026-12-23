@@ -84,6 +84,10 @@ function resolveAutostartTarget(options = {}) {
   const homeDir = options.homeDir || os.homedir();
   const projectRoot = options.projectRoot || path.resolve(__dirname, '../..');
   const nodePath = options.nodePath || process.execPath;
+  const isStandalone =
+    typeof options.isStandalone === 'boolean'
+      ? options.isStandalone
+      : process.env.AIRBRIDGE_STANDALONE === '1';
   const serverPath =
     options.serverPath || path.join(projectRoot, 'server', 'index.js');
 
@@ -104,6 +108,7 @@ function resolveAutostartTarget(options = {}) {
       logPath,
       nodePath,
       serverPath,
+      isStandalone,
       projectRoot,
     };
   }
@@ -129,6 +134,7 @@ function resolveAutostartTarget(options = {}) {
       targetPath: vbsPath,
       nodePath,
       serverPath,
+      isStandalone,
       projectRoot,
     };
   }
@@ -154,11 +160,18 @@ function resolveAutostartTarget(options = {}) {
     desktopEntryPath,
     nodePath,
     serverPath,
+    isStandalone,
     projectRoot,
   };
 }
 
 function buildMacLaunchAgentPlist(target) {
+  const programArgs = target.isStandalone
+    ? [target.nodePath, '--hidden']
+    : [target.nodePath, target.serverPath, '--hidden'];
+  const programArgLines = programArgs.map(
+    (arg) => `    <string>${escapeXml(arg)}</string>`,
+  );
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -168,8 +181,7 @@ function buildMacLaunchAgentPlist(target) {
     `  <string>${escapeXml(MAC_LAUNCH_AGENT_LABEL)}</string>`,
     '  <key>ProgramArguments</key>',
     '  <array>',
-    `    <string>${escapeXml(target.nodePath)}</string>`,
-    `    <string>${escapeXml(target.serverPath)}</string>`,
+    ...programArgLines,
     '  </array>',
     '  <key>WorkingDirectory</key>',
     `  <string>${escapeXml(target.projectRoot)}</string>`,
@@ -198,6 +210,9 @@ function buildWindowsStartupVbs(target) {
   const escapedRoot = escapeVbsString(target.projectRoot);
   const escapedNode = escapeVbsString(target.nodePath);
   const escapedServer = escapeVbsString(target.serverPath);
+  const cmdValue = target.isStandalone
+    ? `"""${escapedNode}"" --hidden"`
+    : `"""${escapedNode}"" ""${escapedServer}"" --hidden"`;
   return [
     'Option Explicit',
     'Dim WshShell, procEnv, cmd',
@@ -205,14 +220,16 @@ function buildWindowsStartupVbs(target) {
     `WshShell.CurrentDirectory = "${escapedRoot}"`,
     'Set procEnv = WshShell.Environment("Process")',
     'procEnv("AUTO_OPEN") = "false"',
-    `cmd = """${escapedNode}"" ""${escapedServer}"""`,
+    `cmd = ${cmdValue}`,
     'WshShell.Run cmd, 0, False',
     '',
   ].join('\r\n');
 }
 
 function buildLinuxSystemdUnit(target) {
-  const execStart = `${escapeSystemdArg(target.nodePath)} ${escapeSystemdArg(target.serverPath)}`;
+  const execStart = target.isStandalone
+    ? `${escapeSystemdArg(target.nodePath)} --hidden`
+    : `${escapeSystemdArg(target.nodePath)} ${escapeSystemdArg(target.serverPath)} --hidden`;
   return [
     '[Unit]',
     'Description=AirBridge Local Network File Transfer Server',
@@ -233,7 +250,9 @@ function buildLinuxSystemdUnit(target) {
 }
 
 function buildLinuxAutostartDesktop(target) {
-  const execLine = `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} ${escapeDesktopExecArg(target.serverPath)}`;
+  const execLine = target.isStandalone
+    ? `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} --hidden`
+    : `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} ${escapeDesktopExecArg(target.serverPath)} --hidden`;
   return [
     '[Desktop Entry]',
     'Type=Application',

@@ -93,11 +93,44 @@ function writeOsClipboard(
           '-Command',
           '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
         ],
-        { env },
+        { env, windowsHide: true },
       );
       p.on?.('error', () => {});
       p.stdin?.on?.('error', () => {});
       p.stdin?.end(text, 'utf8');
+    } else if (platform === 'linux') {
+      if (!env?.DISPLAY && !env?.WAYLAND_DISPLAY) {
+        return;
+      }
+      const candidates = env?.WAYLAND_DISPLAY
+        ? [
+            ['wl-copy', []],
+            ['xclip', ['-selection', 'clipboard']],
+            ['xsel', ['--clipboard', '--input']],
+          ]
+        : [
+            ['xclip', ['-selection', 'clipboard']],
+            ['xsel', ['--clipboard', '--input']],
+            ['wl-copy', []],
+          ];
+      const tryNext = (index) => {
+        if (index >= candidates.length) return;
+        const [cmd, args] = candidates[index];
+        const p = spawn(cmd, args, {
+          env,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        p.unref?.();
+        let failed = false;
+        p.on?.('error', () => {
+          if (failed) return;
+          failed = true;
+          tryNext(index + 1);
+        });
+        p.stdin?.on?.('error', () => {});
+        p.stdin?.end(text, 'utf8');
+      };
+      tryNext(0);
     }
   } catch {}
 }

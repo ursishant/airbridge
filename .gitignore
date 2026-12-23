@@ -8,6 +8,7 @@ dist/
 frontend/dist/
 frontend/dist-ssr/
 server/public/
+native-tray/bin/
 
 # User uploads & downloads
 uploads/*

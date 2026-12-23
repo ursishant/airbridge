@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TRAY_TARGETS, buildTrayHelper } from './build-tray-helper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -42,6 +43,8 @@ function parseArgs(argv) {
     version: pkg.version,
     esbuildBin: '',
     postjectBin: '',
+    trayBin: '',
+    skipTray: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -58,9 +61,13 @@ function parseArgs(argv) {
       options.esbuildBin = path.resolve(argv[++i]);
     } else if (arg === '--postject' && i + 1 < argv.length) {
       options.postjectBin = path.resolve(argv[++i]);
+    } else if (arg === '--tray-bin' && i + 1 < argv.length) {
+      options.trayBin = path.resolve(argv[++i]);
+    } else if (arg === '--skip-tray') {
+      options.skipTray = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/build-standalone.mjs --target <macos-arm64|macos-x64|linux-x64|windows-x64> [--node-bin <path>] [--out-dir <dir>] [--version <X.Y.Z>] [--esbuild <path>] [--postject <path>]',
+        'Usage: node scripts/build-standalone.mjs --target <macos-arm64|macos-x64|linux-x64|windows-x64> [--node-bin <path>] [--out-dir <dir>] [--version <X.Y.Z>] [--esbuild <path>] [--postject <path>] [--tray-bin <path>] [--skip-tray]',
       );
       process.exit(0);
     } else {
@@ -172,13 +179,35 @@ function main() {
     `--outfile=${bundlePath}`,
   ]);
 
-  console.log('[2/5] Generating Node SEA blob with embedded public assets');
+  console.log(
+    '[2/5] Generating Node SEA blob with embedded public assets and tray helper',
+  );
   const assets = collectPublicAssets(publicDir);
+
+  if (!options.skipTray) {
+    const traySpec = TRAY_TARGETS[options.target];
+    let resolvedTrayBin = options.trayBin;
+    if (!resolvedTrayBin) {
+      const trayOut = path.join(workDir, traySpec.binName);
+      resolvedTrayBin = buildTrayHelper({
+        target: options.target,
+        outPath: trayOut,
+      });
+    }
+    if (!fs.existsSync(resolvedTrayBin)) {
+      throw new Error(`Tray helper binary not found: ${resolvedTrayBin}`);
+    }
+    const trayKey = `tray/${traySpec.binName}`;
+    assets[trayKey] = resolvedTrayBin;
+    const traySizeKb = (fs.statSync(resolvedTrayBin).size / 1024).toFixed(1);
+    console.log(`Embedding native tray helper: ${trayKey} (${traySizeKb} KB)`);
+  }
+
   const assetKeys = Object.keys(assets).sort();
   const manifestPath = path.join(workDir, 'asset-manifest.json');
   fs.writeFileSync(manifestPath, JSON.stringify(assetKeys));
   assets['asset-manifest.json'] = manifestPath;
-  console.log(`Embedding ${assetKeys.length} frontend assets`);
+  console.log(`Embedding ${assetKeys.length} assets in SEA blob`);
   fs.writeFileSync(
     seaConfigPath,
     JSON.stringify(
