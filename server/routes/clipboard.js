@@ -442,6 +442,4 @@ function createClipboardRouter(options) {
 
 module.exports = {
   createClipboardRouter,
-  MAX_CLIPBOARD_BYTES,
-  MAX_CLIPBOARD_IMAGE_BYTES,
 };

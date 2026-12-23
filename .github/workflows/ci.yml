@@ -37,6 +37,9 @@ jobs:
       - name: Check non-frontend syntax
         run: npm run check:syntax
 
+      - name: Check server module exports
+        run: npm run check:exports
+
       - name: Lint non-frontend JavaScript
         run: npm run lint:non-frontend
 
@@ -190,6 +193,9 @@ jobs:
 
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
+
+      - name: Run export checker tests
+        run: node --test scripts/check-exports.test.mjs
 
       - name: Run release script tests
         run: node --test scripts/release-scripts.test.mjs

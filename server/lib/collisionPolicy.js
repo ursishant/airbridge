@@ -455,11 +455,8 @@ async function findAvailableSuffixedNameAsync(
 }
 
 module.exports = {
-  VALID_COLLISION_POLICIES,
-  DEFAULT_COLLISION_POLICY,
   normalizeCollisionPolicy,
   isValidCollisionPolicy,
-  formatSuffixedFileName,
   createDirectoryNameAllocator,
   findAvailableSuffixedNameAsync,
   placeParallelFileWithPolicy,
