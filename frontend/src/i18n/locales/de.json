@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge-Server gestoppt",
   "networkSettings.stopFailed": "Server konnte nicht gestoppt werden",
   "networkSettings.wsServerRestarting": "Host-Server startet auf HTTP {httpPort} neu...",
-  "networkSettings.wsServerStopping": "Host-Server wird beendet"
+  "networkSettings.wsServerStopping": "Host-Server wird beendet",
+  "common.stopped": "Gestoppt",
+  "app.serverStoppedTitle": "Server gestoppt",
+  "app.serverStoppedDesc": "Der AirBridge-Hostserver wurde beendet. Starte AirBridge auf dem Host-Computer neu und klicke dann auf Erneut verbinden.",
+  "app.serverStoppedAria": "AirBridge-Server gestoppt",
+  "app.serverRestartingTitle": "Hostserver wird neu gestartet",
+  "app.serverRestartingDesc": "Warte darauf, dass AirBridge unter {origin} erreichbar ist...",
+  "app.serverMovedTitle": "Server unter neuer Adresse verfügbar",
+  "app.serverMovedDesc": "Die automatische Prüfung ist abgelaufen oder erfordert eine Zertifikatsbestätigung. Öffne {origin} direkt, um dich neu zu verbinden.",
+  "app.serverMigrationAria": "Server-Adressmigration",
+  "app.openNewAddress": "Neue Adresse öffnen",
+  "app.copyAddress": "Adresse kopieren",
+  "app.addressCopied": "Adresse kopiert",
+  "networkSettings.restartRolledBackTitle": "Portänderung zurückgesetzt",
+  "networkSettings.restartRolledBackDesc": "AirBridge konnte {origin} nicht erreichen und blieb auf der vorherigen Adresse. Prüfe, ob der Port belegt ist, und versuche es erneut.",
+  "networkSettings.restartUnreachableTitle": "Neue Adresse noch nicht erreichbar",
+  "networkSettings.restartUnreachableDesc": "{origin} konnte nicht automatisch geprüft werden. Öffne die Adresse manuell oder versuche es erneut.",
+  "networkSettings.openTargetUrl": "{origin} öffnen"
 }

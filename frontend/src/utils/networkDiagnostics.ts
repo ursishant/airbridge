@@ -598,6 +598,13 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
         summary: 'Room capacity reached (Code 4003)',
         detail: lastCloseEvent?.reason || 'The room reached its maximum participant limit.',
       });
+    } else if (connectionState === 'server_stopped') {
+      setProbe('websocket', {
+        status: 'fail',
+        summary: 'Host server stopped',
+        detail: lastCloseEvent?.reason || 'The host shut down the AirBridge server.',
+        hint: 'Restart AirBridge on the host computer, then click Reconnect.',
+      });
     } else {
       setProbe('websocket', {
         status: 'fail',
@@ -685,6 +692,16 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
       summary: 'Room capacity reached (Code 4003)',
       detail: lastCloseEvent?.reason || 'The room has reached its maximum participant limit.',
       hint: 'Ask the host to increase the participant limit in Dynamic Island, then click Retry.',
+    });
+    return { probes, serverDiagnostics, aborted: false, durationMs: Date.now() - startedAt };
+  }
+
+  if (connectionState === 'server_stopped') {
+    setProbe('websocket', {
+      status: 'warn',
+      summary: 'Server is reachable again',
+      detail: lastCloseEvent?.reason || 'The session was paused after the host stopped the server.',
+      hint: 'Click Reconnect below to restore the live room connection.',
     });
     return { probes, serverDiagnostics, aborted: false, durationMs: Date.now() - startedAt };
   }

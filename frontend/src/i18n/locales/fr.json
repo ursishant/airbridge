@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "Serveur AirBridge arrêté",
   "networkSettings.stopFailed": "Échec de l’arrêt du serveur",
   "networkSettings.wsServerRestarting": "Le serveur hôte redémarre sur HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt"
+  "networkSettings.wsServerStopping": "Le serveur hôte est en cours d’arrêt",
+  "common.stopped": "Arrêté",
+  "app.serverStoppedTitle": "Serveur arrêté",
+  "app.serverStoppedDesc": "Le serveur hôte AirBridge a été arrêté. Redémarrez AirBridge sur l’ordinateur hôte, puis cliquez sur Reconnecter.",
+  "app.serverStoppedAria": "Serveur AirBridge arrêté",
+  "app.serverRestartingTitle": "Redémarrage du serveur hôte",
+  "app.serverRestartingDesc": "En attente de la disponibilité d’AirBridge sur {origin}...",
+  "app.serverMovedTitle": "Serveur déplacé vers une nouvelle adresse",
+  "app.serverMovedDesc": "La vérification automatique a expiré ou nécessite d’accepter le certificat. Ouvrez {origin} directement pour vous reconnecter.",
+  "app.serverMigrationAria": "Migration de l’adresse du serveur",
+  "app.openNewAddress": "Ouvrir la nouvelle adresse",
+  "app.copyAddress": "Copier l’adresse",
+  "app.addressCopied": "Adresse copiée",
+  "networkSettings.restartRolledBackTitle": "Changement de port annulé",
+  "networkSettings.restartRolledBackDesc": "AirBridge n’a pas pu joindre {origin} et est resté sur l’adresse précédente. Vérifiez si le port est utilisé puis réessayez.",
+  "networkSettings.restartUnreachableTitle": "Nouvelle adresse pas encore joignable",
+  "networkSettings.restartUnreachableDesc": "Impossible de vérifier {origin} automatiquement. Ouvrez l’adresse manuellement ou réessayez.",
+  "networkSettings.openTargetUrl": "Ouvrir {origin}"
 }

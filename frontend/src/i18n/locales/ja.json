@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "common.stopped": "停止済み",
+  "app.serverStoppedTitle": "サーバーが停止しました",
+  "app.serverStoppedDesc": "AirBridge ホストサーバーが終了されました。ホストPCで AirBridge を再起動してから、再接続をクリックしてください。",
+  "app.serverStoppedAria": "AirBridge サーバーが停止しました",
+  "app.serverRestartingTitle": "ホストサーバーを再起動中",
+  "app.serverRestartingDesc": "{origin} で AirBridge が応答するのを待っています...",
+  "app.serverMovedTitle": "サーバーが新しいアドレスに移動しました",
+  "app.serverMovedDesc": "自動確認がタイムアウトしたか、証明書の信頼が必要です。{origin} を直接開いて再接続してください。",
+  "app.serverMigrationAria": "サーバーアドレス移行",
+  "app.openNewAddress": "新しいアドレスを開く",
+  "app.copyAddress": "アドレスをコピー",
+  "app.addressCopied": "アドレスをコピーしました",
+  "networkSettings.restartRolledBackTitle": "ポート変更をロールバックしました",
+  "networkSettings.restartRolledBackDesc": "AirBridge は {origin} に接続できず、以前のアドレスを維持しました。ポートが使用中でないか確認して再試行してください。",
+  "networkSettings.restartUnreachableTitle": "新しいアドレスにまだ接続できません",
+  "networkSettings.restartUnreachableDesc": "{origin} を自動確認できませんでした。手動でアドレスを開くか再試行してください。",
+  "networkSettings.openTargetUrl": "{origin} を開く"
 }

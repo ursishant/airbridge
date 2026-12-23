@@ -1,7 +1,7 @@
 import { serverOrigin, serverUrl as buildServerUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power } from 'lucide-react';
+import { X, Copy, Check, RefreshCw, ShieldCheck, ShieldAlert, UserCheck, UserX, Users, Activity, FolderOpen, Inbox, AlertCircle, ChevronDown, ChevronUp, Power, ExternalLink } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
@@ -16,6 +16,7 @@ import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import {
   evaluateAdapterPreview,
+  flushPendingInterfacePattern,
   formatRestartSummary,
   isPortRestartRequired,
   isValidInterfacePattern,
@@ -24,6 +25,10 @@ import {
   type NetworkAdapterEntry,
   type NetworkRuntimeInfo,
 } from '../utils/networkInterfaceFilter';
+import {
+  buildServerRedirectTarget,
+  verifyHostRestartTransition,
+} from '../utils/serverLifecycleClient';
 import {
   createInitialSecurityAuditState,
   getAuditLogViewState,
@@ -47,6 +52,8 @@ interface OfficeSecuritySettingsModalProps {
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
+  onServerStopped?: () => void;
+  onRestartRolledBack?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -62,6 +69,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   onUpdateVaultDestination,
   onConfigureSecurity,
   onApproveDevice,
+  onServerStopped,
+  onRestartRolledBack,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -113,6 +122,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
   const [isRestartingServer, setIsRestartingServer] = useState<boolean>(false);
+  const [restartOutcome, setRestartOutcome] = useState<{
+    kind: 'rolled_back' | 'unreachable';
+    targetUrl: string;
+    targetOrigin: string;
+  } | null>(null);
   const [isStoppingServer, setIsStoppingServer] = useState<boolean>(false);
   const [confirmingStop, setConfirmingStop] = useState<boolean>(false);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
@@ -122,6 +136,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [loadingNetwork, setLoadingNetwork] = useState<boolean>(() => Boolean(isOpen && serverInfo?.isHost));
   const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
   const networkAbortRef = useRef<AbortController | null>(null);
+  const restartAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
   const tRef = useRef(t);
   useEffect(() => {
@@ -392,6 +407,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       networkRequestIdRef.current += 1;
       networkAbortRef.current?.abort();
       networkAbortRef.current = null;
+      restartAbortRef.current?.abort();
+      restartAbortRef.current = null;
     };
   }, [shouldLoadAudit, executeNetworkSettingsFetch]);
 
@@ -451,21 +468,25 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (netError) setNetError('');
   };
 
-  const handleSaveNetworkSettings = async () => {
-    if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
-    let patternsToSave = netPatterns;
-    const pendingInput = netPatternInput.trim();
-    if (pendingInput) {
-      if (!isValidInterfacePattern(pendingInput)) {
-        setNetError(t('networkSettings.invalidPatternHint'));
-        return;
-      }
-      if (!patternsToSave.some((p) => p.toLowerCase() === pendingInput.toLowerCase())) {
-        patternsToSave = [...patternsToSave, pendingInput];
-        setNetPatterns(patternsToSave);
-      }
+  const flushPendingPatternInput = (): string[] | null => {
+    const flushed = flushPendingInterfacePattern(netPatterns, netPatternInput);
+    if (!flushed.ok) {
+      setNetError(t(flushed.errorKey));
+      return null;
+    }
+    if (flushed.added) {
+      setNetPatterns(flushed.patterns);
+    }
+    if (flushed.flushed) {
       setNetPatternInput('');
     }
+    return flushed.patterns;
+  };
+
+  const handleSaveNetworkSettings = async () => {
+    if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
+    const patternsToSave = flushPendingPatternInput();
+    if (!patternsToSave) return;
 
     const validation = validateNetworkSettingsDraft(
       {
@@ -484,6 +505,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
     setIsSavingNetwork(true);
     setNetError('');
+    setRestartOutcome(null);
     try {
       const res = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -532,13 +554,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isRestartingServer || isSavingNetwork || isStoppingServer || loadingNetwork || netLoadFailed) {
       return;
     }
+    const patternsToSave = flushPendingPatternInput();
+    if (!patternsToSave) return;
+
     const validation = validateNetworkSettingsDraft(
       {
         httpPort: netHttpPort,
         httpsEnabled: netHttpsEnabled,
         httpsPort: netHttpsPort,
         interfaceFilterMode: netFilterMode,
-        interfacePatterns: netPatterns,
+        interfacePatterns: patternsToSave,
       },
       t
     );
@@ -547,8 +572,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       return;
     }
 
+    restartAbortRef.current?.abort();
+    const controller = new AbortController();
+    restartAbortRef.current = controller;
+
     setIsRestartingServer(true);
     setNetError('');
+    setRestartOutcome(null);
     try {
       const saveRes = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -557,6 +587,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           ...getAuthHeaders(),
         },
         body: JSON.stringify(validation.settings),
+        signal: controller.signal,
       });
       const saveData = await saveRes.json().catch(() => null);
       if (!saveRes.ok) {
@@ -571,6 +602,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           ...getAuthHeaders(),
         },
         body: '{}',
+        signal: controller.signal,
       });
       const restartData = await restartRes.json().catch(() => null);
       if (!restartRes.ok) {
@@ -591,30 +623,49 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       );
 
       if (typeof window !== 'undefined') {
-        const isCurrentHttps = window.location.protocol === 'https:';
-        const useHttps = Boolean(isCurrentHttps && targetRuntime.httpsEnabled && targetRuntime.httpsPort);
-        const nextProtocol = useHttps ? 'https:' : 'http:';
-        const nextPort = useHttps ? targetRuntime.httpsPort : targetRuntime.httpPort;
-        const rawHost = window.location.hostname || 'localhost';
-        const formattedHost = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
-        const nextOrigin = `${nextProtocol}//${formattedHost}:${nextPort}`;
-        const nextUrl = `${nextOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
+        const target = buildServerRedirectTarget(targetRuntime);
+        const verification = await verifyHostRestartTransition(target, {
+          maxDurationMs: 4500,
+          probeTimeoutMs: 1200,
+          rollbackProbeTimeoutMs: 1500,
+          signal: controller.signal,
+        });
 
-        const deadline = Date.now() + 4500;
-        await new Promise((resolve) => setTimeout(resolve, 180));
-        while (Date.now() < deadline) {
-          try {
-            await fetch(`${nextOrigin}/api/info`, { mode: 'no-cors', cache: 'no-store' });
-            break;
-          } catch {
-            await new Promise((resolve) => setTimeout(resolve, 180));
-          }
+        if (verification.status === 'aborted' || restartAbortRef.current !== controller) {
+          return;
         }
-        window.location.assign(nextUrl);
+
+        if (verification.status === 'target_reachable') {
+          window.location.assign(target.nextUrl);
+          return;
+        }
+
+        if (verification.status === 'rolled_back') {
+          setRestartOutcome({
+            kind: 'rolled_back',
+            targetUrl: target.nextUrl,
+            targetOrigin: target.nextOrigin,
+          });
+          void executeNetworkSettingsFetch(false);
+          onRestartRolledBack?.();
+          return;
+        }
+
+        setRestartOutcome({
+          kind: 'unreachable',
+          targetUrl: target.nextUrl,
+          targetOrigin: target.nextOrigin,
+        });
       }
-    } catch {
+    } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        return;
+      }
       setNetError(t('networkSettings.restartFailed'));
     } finally {
+      if (restartAbortRef.current === controller) {
+        restartAbortRef.current = null;
+      }
       setIsRestartingServer(false);
     }
   };
@@ -674,6 +725,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
       setConfirmingStop(false);
+      onServerStopped?.();
       showToast(t('networkSettings.serverStopped'));
       onClose();
     } catch {
@@ -1217,6 +1269,52 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       : t('networkSettings.applyAndRestart')}
                   </span>
                 </button>
+              </section>
+            )}
+          </LiveStatusRegion>
+
+          <LiveStatusRegion
+            politeness="assertive"
+            active={Boolean(restartOutcome)}
+            data-testid="network-restart-outcome"
+          >
+            {restartOutcome && (
+              <section className="rounded-2xl p-3.5 border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-950/35 space-y-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-semibold text-red-800 dark:text-red-200">
+                      {restartOutcome.kind === 'rolled_back'
+                        ? t('networkSettings.restartRolledBackTitle')
+                        : t('networkSettings.restartUnreachableTitle')}
+                    </h4>
+                    <p className="text-xs text-red-700 dark:text-red-300 mt-0.5 leading-relaxed">
+                      {restartOutcome.kind === 'rolled_back'
+                        ? t('networkSettings.restartRolledBackDesc', { origin: restartOutcome.targetOrigin })
+                        : t('networkSettings.restartUnreachableDesc', { origin: restartOutcome.targetOrigin })}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 ps-6">
+                  {restartOutcome.kind === 'unreachable' && (
+                    <a
+                      href={restartOutcome.targetUrl}
+                      className="apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('networkSettings.openTargetUrl', { origin: restartOutcome.targetOrigin })}</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyAndRestart()}
+                    disabled={isRestartingServer || isSavingNetwork || isStoppingServer}
+                    className="apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-red-700 hover:bg-red-800 dark:bg-red-500 dark:hover:bg-red-400 text-white dark:text-zinc-950 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{t('common.retry')}</span>
+                  </button>
+                </div>
               </section>
             )}
           </LiveStatusRegion>

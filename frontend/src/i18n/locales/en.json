@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "common.stopped": "Stopped",
+  "app.serverStoppedTitle": "Server Stopped",
+  "app.serverStoppedDesc": "The AirBridge host server was shut down. Restart AirBridge on the host computer, then click Reconnect.",
+  "app.serverStoppedAria": "AirBridge server stopped",
+  "app.serverRestartingTitle": "Host Server Restarting",
+  "app.serverRestartingDesc": "Waiting for AirBridge to become reachable at {origin}...",
+  "app.serverMovedTitle": "Server Moved to a New Address",
+  "app.serverMovedDesc": "Automatic verification timed out or requires trusting the new address. Open {origin} directly to reconnect.",
+  "app.serverMigrationAria": "Server address migration",
+  "app.openNewAddress": "Open New Address",
+  "app.copyAddress": "Copy Address",
+  "app.addressCopied": "Address copied",
+  "networkSettings.restartRolledBackTitle": "Port Change Rolled Back",
+  "networkSettings.restartRolledBackDesc": "AirBridge could not reach {origin} and stayed on the previous address. Check if the port is in use and try again.",
+  "networkSettings.restartUnreachableTitle": "New Address Not Yet Reachable",
+  "networkSettings.restartUnreachableDesc": "Could not verify {origin} automatically. Open the address manually or retry.",
+  "networkSettings.openTargetUrl": "Open {origin}"
 }

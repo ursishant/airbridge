@@ -5,6 +5,7 @@ import {
   buildFallbackFirewallCommands,
   buildProbeLogEntries,
   formatDiagnosticLogs,
+  runNetworkDiagnostics,
   sanitizeDiagnosticText,
   type DiagnosticProbeResult,
   type ServerDiagnosticsPayload,
@@ -214,5 +215,48 @@ describe('buildDiagnosticReport & sanitization', () => {
     assert.ok(report.includes('lsof -nP -iUDP:5353'));
     assert.ok(!report.includes('4821'));
     assert.ok(!report.includes('host_secret_abc123'));
+  });
+});
+
+describe('runNetworkDiagnostics server_stopped handling', () => {
+  it('reports Host server stopped when HTTP is unreachable in server_stopped state', async () => {
+    const controller = new AbortController();
+    const res = await runNetworkDiagnostics({
+      isConnected: false,
+      connectionState: 'server_stopped',
+      lastCloseEvent: { code: null, reason: 'Host server is shutting down', timestamp: Date.now() },
+      signal: controller.signal,
+      isBrowserOnline: () => true,
+      resolveUrl: (p) => `http://localhost:5050${p}`,
+      getHeaders: () => ({}),
+      fetchImpl: async () => {
+        throw new TypeError('ECONNREFUSED');
+      },
+    });
+    const wsProbe = res.probes.find((p) => p.id === 'websocket');
+    assert.equal(wsProbe?.status, 'fail');
+    assert.equal(wsProbe?.summary, 'Host server stopped');
+  });
+
+  it('reports Server is reachable again when HTTP answers in server_stopped state', async () => {
+    const controller = new AbortController();
+    const res = await runNetworkDiagnostics({
+      isConnected: false,
+      connectionState: 'server_stopped',
+      lastCloseEvent: { code: null, reason: 'Host server is shutting down', timestamp: Date.now() },
+      signal: controller.signal,
+      isBrowserOnline: () => true,
+      resolveUrl: (p) => `http://localhost:5050${p}`,
+      getHeaders: () => ({}),
+      fetchImpl: async (input) => {
+        if (String(input).endsWith('/api/info')) {
+          return new Response(JSON.stringify({ primaryIp: '127.0.0.1', port: 5050 }), { status: 200 });
+        }
+        return new Response('{}', { status: 401 });
+      },
+    });
+    const wsProbe = res.probes.find((p) => p.id === 'websocket');
+    assert.equal(wsProbe?.status, 'warn');
+    assert.equal(wsProbe?.summary, 'Server is reachable again');
   });
 });

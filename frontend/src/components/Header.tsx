@@ -378,6 +378,8 @@ export const Header: React.FC<HeaderProps> = ({
       ? t('common.disconnected')
       : effectiveConnectionState === 'room_full'
       ? t('app.roomFullTitle')
+      : effectiveConnectionState === 'server_stopped'
+      ? t('common.stopped')
       : t('common.offline')
     : maxLimit > 0
     ? `${totalOnline}/${maxLimit}`

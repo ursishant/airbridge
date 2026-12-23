@@ -57,13 +57,27 @@ import {
   shouldRingCurrentDevice,
   type RingTarget,
 } from '../utils/ringDevice';
+import {
+  PEER_MIGRATION_PROBE_BACKOFF_MS,
+  buildServerRedirectTarget,
+  probeServerOrigin,
+  waitForServerOrigin,
+  type ServerMigrationState,
+  type ServerRuntimeTarget,
+} from '../utils/serverLifecycleClient';
 
-export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
+export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget, ServerMigrationState };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
 
-export type ConnectionState = 'connected' | 'reconnecting' | 'offline' | 'kicked' | 'room_full';
+export type ConnectionState =
+  | 'connected'
+  | 'reconnecting'
+  | 'offline'
+  | 'kicked'
+  | 'room_full'
+  | 'server_stopped';
 
 export interface ToastInfo {
   message: string;
@@ -391,7 +405,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
-  const lockoutStateRef = useRef<'kicked' | 'room_full' | null>(null);
+  const lockoutStateRef = useRef<'kicked' | 'room_full' | 'server_stopped' | null>(null);
+  const [serverMigration, setServerMigration] = useState<ServerMigrationState | null>(null);
+  const serverMigrationRef = useRef<ServerMigrationState | null>(null);
+  const migrationAbortRef = useRef<AbortController | null>(null);
   const isManualDisconnectRef = useRef(false);
   const hasLoadedInfoRef = useRef(false);
   const infoInFlightRef = useRef<Promise<void> | null>(null);
@@ -736,6 +753,127 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return req;
   }, [applyServerInfo]);
 
+  const cancelServerMigration = useCallback(() => {
+    migrationAbortRef.current?.abort();
+    migrationAbortRef.current = null;
+    serverMigrationRef.current = null;
+    setServerMigration(null);
+  }, []);
+
+  const markServerStopped = useCallback((reason?: string) => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    cancelServerMigration();
+    lockoutStateRef.current = 'server_stopped';
+    reconnectAttemptRef.current = 0;
+    setReconnectAttempt(0);
+    setIsConnected(false);
+    setConnectionState('server_stopped');
+    devicesRef.current = [];
+    setDevices([]);
+    prevOnlinePeerIdsRef.current.clear();
+    markDirectoryOffline();
+    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+    setLastCloseEvent({
+      code: null,
+      reason: reason || translate(activeLocale, 'networkSettings.wsServerStopping'),
+      timestamp: Date.now(),
+    });
+    if (
+      wsRef.current &&
+      (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
+    ) {
+      isManualDisconnectRef.current = true;
+      try {
+        wsRef.current.close();
+      } catch {}
+      wsRef.current = null;
+    }
+  }, [cancelServerMigration, markDirectoryOffline]);
+
+  const startServerMigration = useCallback((targetRuntime: ServerRuntimeTarget) => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    migrationAbortRef.current?.abort();
+
+    const target = buildServerRedirectTarget(targetRuntime);
+    const nextMigration: ServerMigrationState = {
+      status: 'probing',
+      targetOrigin: target.nextOrigin,
+      targetUrl: target.nextUrl,
+      httpPort: targetRuntime.httpPort,
+      httpsPort: targetRuntime.httpsPort,
+      httpsEnabled: targetRuntime.httpsEnabled,
+    };
+    serverMigrationRef.current = nextMigration;
+    setServerMigration(nextMigration);
+
+    const controller = new AbortController();
+    migrationAbortRef.current = controller;
+
+    void (async () => {
+      const result = await waitForServerOrigin(target.nextOrigin, {
+        isSameOrigin: target.isSameOrigin,
+        initialDelayMs: 250,
+        backoffMs: PEER_MIGRATION_PROBE_BACKOFF_MS,
+        maxDurationMs: 7500,
+        probeTimeoutMs: 1500,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || migrationAbortRef.current !== controller) {
+        return;
+      }
+
+      if (result.reachable) {
+        if (target.isSameOrigin) {
+          cancelServerMigration();
+          connectRef.current();
+        } else if (typeof window !== 'undefined') {
+          window.location.assign(target.nextUrl);
+        }
+        return;
+      }
+
+      if (!target.isSameOrigin) {
+        const currentReachable = await probeServerOrigin(target.currentOrigin, {
+          isSameOrigin: true,
+          timeoutMs: 1500,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || migrationAbortRef.current !== controller) {
+          return;
+        }
+        if (currentReachable) {
+          cancelServerMigration();
+          void refreshInfo();
+          connectRef.current();
+          return;
+        }
+      }
+
+      const manualState: ServerMigrationState = {
+        ...nextMigration,
+        status: 'manual_required',
+      };
+      serverMigrationRef.current = manualState;
+      setServerMigration(manualState);
+    })();
+  }, [cancelServerMigration, refreshInfo]);
+
+  const retryServerMigration = useCallback(() => {
+    const current = serverMigrationRef.current;
+    if (!current) return;
+    startServerMigration({
+      httpPort: current.httpPort,
+      httpsPort: current.httpsPort,
+      httpsEnabled: current.httpsEnabled,
+    });
+  }, [startServerMigration]);
+
   const connect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -792,6 +930,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
         lockoutStateRef.current = null;
+        cancelServerMigration();
         isManualDisconnectRef.current = false;
         setIsConnected(true);
         setConnectionState('connected');
@@ -939,21 +1078,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'server_restarting': {
-              const nextPort = Number(data.httpPort) || 5050;
+              const nextHttpPort = Number(data.httpPort) || 5050;
+              const nextHttpsEnabled = Boolean(data.httpsEnabled);
+              const nextHttpsPort =
+                nextHttpsEnabled && Number(data.httpsPort) ? Number(data.httpsPort) : null;
               const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
               showToast(
-                translate(activeLocale, 'networkSettings.wsServerRestarting', { httpPort: nextPort }),
+                translate(activeLocale, 'networkSettings.wsServerRestarting', { httpPort: nextHttpPort }),
                 'warning'
               );
+              startServerMigration({
+                httpPort: nextHttpPort,
+                httpsPort: nextHttpsPort,
+                httpsEnabled: nextHttpsEnabled,
+              });
               break;
             }
 
             case 'server_stopping': {
               const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
-              showToast(
-                translate(activeLocale, 'networkSettings.wsServerStopping'),
-                'warning'
-              );
+              const stopMessage = translate(activeLocale, 'networkSettings.wsServerStopping');
+              showToast(stopMessage, 'warning');
+              markServerStopped(stopMessage);
               break;
             }
 
@@ -1600,6 +1746,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           isManualDisconnectRef.current = false;
           return;
         }
+        if (lockoutStateRef.current === 'server_stopped') {
+          setConnectionState('server_stopped');
+          devicesRef.current = [];
+          setDevices([]);
+          return;
+        }
+        if (serverMigrationRef.current) {
+          setConnectionState('reconnecting');
+          return;
+        }
         if (ev?.code === 4003 || lockoutStateRef.current === 'room_full') {
           const reason = ev?.reason || 'Room is full';
           lockoutStateRef.current = 'room_full';
@@ -1651,6 +1807,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ws.close();
       };
     } catch {
+      if (lockoutStateRef.current === 'server_stopped' || serverMigrationRef.current) {
+        return;
+      }
       const attempt = reconnectAttemptRef.current;
       const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
       reconnectAttemptRef.current = attempt + 1;
@@ -1668,7 +1827,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, markDirectoryOffline, flushOutboxForDevices]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, markDirectoryOffline, flushOutboxForDevices, cancelServerMigration, markServerStopped, startServerMigration]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -1753,6 +1912,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     // Auto-refresh IPs and manage reconnects when network availability changes
     const onOnline = () => {
+      if (lockoutStateRef.current === 'server_stopped' || serverMigrationRef.current) {
+        return;
+      }
       void refreshInfo();
       if (!lockoutStateRef.current && !isWsOpen()) {
         reconnectAttemptRef.current = 0;
@@ -1785,7 +1947,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
     };
     const onFocus = () => {
-      if (!isWsOpen() && !lockoutStateRef.current && navigator.onLine !== false) {
+      if (!isWsOpen() && !lockoutStateRef.current && !serverMigrationRef.current && navigator.onLine !== false) {
         void refreshInfo();
       }
     };
@@ -1797,7 +1959,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
     const infoPoll = setInterval(() => {
-      if (document.visibilityState === 'visible' && !isWsOpen() && navigator.onLine !== false) {
+      if (
+        document.visibilityState === 'visible' &&
+        !isWsOpen() &&
+        lockoutStateRef.current !== 'server_stopped' &&
+        !serverMigrationRef.current &&
+        navigator.onLine !== false
+      ) {
         void refreshInfo();
       }
     }, 10000);
@@ -1809,6 +1977,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('pagehide', onPageHide);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      migrationAbortRef.current?.abort();
+      migrationAbortRef.current = null;
       if (toastTimeoutRef.current) {
         clearTimeout(toastTimeoutRef.current);
         toastTimeoutRef.current = null;
@@ -2682,6 +2852,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
     }
+    cancelServerMigration();
     lockoutStateRef.current = null;
     reconnectAttemptRef.current = 0;
     setReconnectAttempt(0);
@@ -2710,14 +2881,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     setConnectionState('reconnecting');
+    void refreshInfo();
     connect();
-  }, [connect, markDirectoryOffline]);
+  }, [cancelServerMigration, connect, markDirectoryOffline, refreshInfo]);
 
   return {
     isConnected,
     connectionState,
     lastCloseEvent,
     kickedInfo,
+    serverMigration,
     reconnectAttempt,
     devices,
     roomDirectory,
@@ -2734,6 +2907,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
     retryConnection,
+    markServerStopped,
+    retryServerMigration,
     isAndroid,
     isMac,
     isWindows,

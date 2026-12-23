@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "Servidor AirBridge detenido",
   "networkSettings.stopFailed": "No se pudo detener el servidor",
   "networkSettings.wsServerRestarting": "El servidor host se está reiniciando en HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "El servidor host se está apagando"
+  "networkSettings.wsServerStopping": "El servidor host se está apagando",
+  "common.stopped": "Detenido",
+  "app.serverStoppedTitle": "Servidor detenido",
+  "app.serverStoppedDesc": "El servidor anfitrión de AirBridge se apagó. Reinicia AirBridge en el equipo anfitrión y haz clic en Reconectar.",
+  "app.serverStoppedAria": "Servidor de AirBridge detenido",
+  "app.serverRestartingTitle": "Reiniciando servidor anfitrión",
+  "app.serverRestartingDesc": "Esperando a que AirBridge responda en {origin}...",
+  "app.serverMovedTitle": "El servidor se movió a una nueva dirección",
+  "app.serverMovedDesc": "La verificación automática agotó el tiempo o requiere confiar en el certificado. Abre {origin} directamente para reconectar.",
+  "app.serverMigrationAria": "Migración de dirección del servidor",
+  "app.openNewAddress": "Abrir nueva dirección",
+  "app.copyAddress": "Copiar dirección",
+  "app.addressCopied": "Dirección copiada",
+  "networkSettings.restartRolledBackTitle": "Cambio de puerto revertido",
+  "networkSettings.restartRolledBackDesc": "AirBridge no pudo alcanzar {origin} y se mantuvo en la dirección anterior. Comprueba si el puerto está en uso e inténtalo de nuevo.",
+  "networkSettings.restartUnreachableTitle": "Nueva dirección aún no disponible",
+  "networkSettings.restartUnreachableDesc": "No se pudo verificar {origin} automáticamente. Abre la dirección manualmente o reintenta.",
+  "networkSettings.openTargetUrl": "Abrir {origin}"
 }

@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "تم إيقاف خادم AirBridge",
   "networkSettings.stopFailed": "فشل إيقاف الخادم",
   "networkSettings.wsServerRestarting": "يعيد خادم المضيف التشغيل على HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف"
+  "networkSettings.wsServerStopping": "جارٍ إيقاف تشغيل خادم المضيف",
+  "common.stopped": "متوقف",
+  "app.serverStoppedTitle": "تم إيقاف الخادم",
+  "app.serverStoppedDesc": "تم إيقاف تشغيل خادم AirBridge المضيف. أعد تشغيل AirBridge على جهاز المضيف ثم انقر على إعادة الاتصال.",
+  "app.serverStoppedAria": "تم إيقاف خادم AirBridge",
+  "app.serverRestartingTitle": "جارٍ إعادة تشغيل الخادم المضيف",
+  "app.serverRestartingDesc": "بانتظار استجابة AirBridge على {origin}...",
+  "app.serverMovedTitle": "انتقل الخادم إلى عنوان جديد",
+  "app.serverMovedDesc": "انتهت مهلة التحقق التلقائي أو يتطلب العنوان الجديد الوثوق بالشهادة. افتح {origin} مباشرة لإعادة الاتصال.",
+  "app.serverMigrationAria": "الانتقال إلى عنوان الخادم الجديد",
+  "app.openNewAddress": "فتح العنوان الجديد",
+  "app.copyAddress": "نسخ العنوان",
+  "app.addressCopied": "تم نسخ العنوان",
+  "networkSettings.restartRolledBackTitle": "تم التراجع عن تغيير المنفذ",
+  "networkSettings.restartRolledBackDesc": "تعذر على AirBridge الوصول إلى {origin} وبقي على العنوان السابق. تحقق مما إذا كان المنفذ قيد الاستخدام وحاول مرة أخرى.",
+  "networkSettings.restartUnreachableTitle": "العنوان الجديد غير متاح بعد",
+  "networkSettings.restartUnreachableDesc": "تعذر التحقق من {origin} تلقائياً. افتح العنوان يدوياً أو أعد المحاولة.",
+  "networkSettings.openTargetUrl": "فتح {origin}"
 }

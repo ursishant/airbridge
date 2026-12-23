@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "common.stopped": "已停止",
+  "app.serverStoppedTitle": "服务器已停止",
+  "app.serverStoppedDesc": "AirBridge 主机服务器已关闭。请在主机电脑上重新启动 AirBridge，然后点击重新连接。",
+  "app.serverStoppedAria": "AirBridge 服务器已停止",
+  "app.serverRestartingTitle": "主机服务器正在重启",
+  "app.serverRestartingDesc": "正在等待 AirBridge 在 {origin} 上就绪...",
+  "app.serverMovedTitle": "服务器已切换至新地址",
+  "app.serverMovedDesc": "自动检测超时或需要信任新地址证书。请直接打开 {origin} 以重新连接。",
+  "app.serverMigrationAria": "服务器地址迁移",
+  "app.openNewAddress": "打开新地址",
+  "app.copyAddress": "复制地址",
+  "app.addressCopied": "已复制地址",
+  "networkSettings.restartRolledBackTitle": "端口更改已回滚",
+  "networkSettings.restartRolledBackDesc": "AirBridge 无法连接到 {origin}，已保留在原地址。请检查端口是否被占用后重试。",
+  "networkSettings.restartUnreachableTitle": "新地址暂不可访问",
+  "networkSettings.restartUnreachableDesc": "无法自动验证 {origin}。请手动打开该地址或重试。",
+  "networkSettings.openTargetUrl": "打开 {origin}"
 }

@@ -768,5 +768,22 @@
   "networkSettings.serverStopped": "AirBridge सर्वर बंद हो गया",
   "networkSettings.stopFailed": "सर्वर रोकने में विफल",
   "networkSettings.wsServerRestarting": "होस्ट सर्वर HTTP {httpPort} पर रीस्टार्ट हो रहा है...",
-  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है"
+  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है",
+  "common.stopped": "बंद",
+  "app.serverStoppedTitle": "सर्वर बंद हो गया",
+  "app.serverStoppedDesc": "AirBridge होस्ट सर्वर बंद कर दिया गया है। होस्ट कंप्यूटर पर AirBridge फिर से शुरू करें, फिर पुनः कनेक्ट करें पर क्लिक करें।",
+  "app.serverStoppedAria": "AirBridge सर्वर बंद हो गया",
+  "app.serverRestartingTitle": "होस्ट सर्वर रीस्टार्ट हो रहा है",
+  "app.serverRestartingDesc": "{origin} पर AirBridge के उपलब्ध होने की प्रतीक्षा की जा रही है...",
+  "app.serverMovedTitle": "सर्वर नए पते पर चला गया है",
+  "app.serverMovedDesc": "स्वचालित जांच का समय समाप्त हो गया या नए पते के प्रमाणपत्र की पुष्टि आवश्यक है। पुनः कनेक्ट करने के लिए सीधे {origin} खोलें।",
+  "app.serverMigrationAria": "सर्वर पता स्थानांतरण",
+  "app.openNewAddress": "नया पता खोलें",
+  "app.copyAddress": "पता कॉपी करें",
+  "app.addressCopied": "पता कॉपी किया गया",
+  "networkSettings.restartRolledBackTitle": "पोर्ट परिवर्तन वापस लिया गया",
+  "networkSettings.restartRolledBackDesc": "AirBridge {origin} तक नहीं पहुंच सका और पिछले पते पर ही रहा। जांचें कि पोर्ट उपयोग में तो नहीं है और फिर से प्रयास करें।",
+  "networkSettings.restartUnreachableTitle": "नया पता अभी उपलब्ध नहीं है",
+  "networkSettings.restartUnreachableDesc": "{origin} को स्वचालित रूप से सत्यापित नहीं किया जा सका। पता मैन्युअल रूप से खोलें या पुनः प्रयास करें।",
+  "networkSettings.openTargetUrl": "{origin} खोलें"
 }

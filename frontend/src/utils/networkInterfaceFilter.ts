@@ -65,6 +65,48 @@ export function isValidInterfacePattern(pattern: string): boolean {
   return true;
 }
 
+export type FlushInterfacePatternResult =
+  | { ok: true; patterns: string[]; flushed: boolean; added: boolean }
+  | { ok: false; errorKey: 'networkSettings.invalidPatternHint' };
+
+export function flushPendingInterfacePattern(
+  existingPatterns: readonly string[],
+  pendingInput: string
+): FlushInterfacePatternResult {
+  const trimmed = String(pendingInput ?? '').trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      patterns: [...existingPatterns],
+      flushed: false,
+      added: false,
+    };
+  }
+  if (!isValidInterfacePattern(trimmed)) {
+    return {
+      ok: false,
+      errorKey: 'networkSettings.invalidPatternHint',
+    };
+  }
+  const alreadyPresent = existingPatterns.some(
+    (p) => p.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (alreadyPresent) {
+    return {
+      ok: true,
+      patterns: [...existingPatterns],
+      flushed: true,
+      added: false,
+    };
+  }
+  return {
+    ok: true,
+    patterns: [...existingPatterns, trimmed],
+    flushed: true,
+    added: true,
+  };
+}
+
 export function matchWildcard(text: string, pattern: string): boolean {
   const s = String(text || '').toLowerCase();
   const p = String(pattern || '').trim().toLowerCase();
