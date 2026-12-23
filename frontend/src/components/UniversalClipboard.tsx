@@ -22,6 +22,7 @@ import { requestHostAction } from '../utils/hostActions';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
+import { usePeerIdentity } from '../hooks/usePeerIdentity';
 
 interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
@@ -215,6 +216,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
 
 interface ClipboardHistoryCardProps {
   item: ClipboardItem;
+  senderLabel: string;
   isCopied: boolean;
   isHost: boolean;
   canDelete: boolean;
@@ -228,6 +230,7 @@ interface ClipboardHistoryCardProps {
 
 const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   item,
+  senderLabel,
   isCopied,
   isHost,
   canDelete,
@@ -265,7 +268,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
         <div className="flex items-center gap-2 min-w-0">
           <DeviceOsIcon os={item.from} className="w-3.5 h-3.5 shrink-0" active />
           <span className="font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-            {item.from}
+            {senderLabel}
           </span>
         </div>
 
@@ -306,7 +309,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
       ) : (
         <ScrollableRegion
           role="group"
-          aria-label={t('clipboard.entryFrom', { from: item.from })}
+          aria-label={t('clipboard.entryFrom', { from: senderLabel })}
           className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
           style={{
             background: 'var(--surface-alt)',
@@ -426,6 +429,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   onConsumeDraft,
 }) => {
   const { t } = useTranslation();
+  const { resolvePeerById, roomDirectoryById } = usePeerIdentity();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
@@ -435,8 +439,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
   const canClearClipboard = Boolean(isHost);
   const filteredItems = useMemo(
-    () => filterClipboardItems(items, searchQuery),
-    [items, searchQuery],
+    () =>
+      filterClipboardItems(items, searchQuery, (item) => {
+        const resolved = resolvePeerById(item.fromId, item.from);
+        const roomAlias = item.fromId ? roomDirectoryById.get(item.fromId)?.roomAlias : null;
+        return [resolved.displayName, resolved.rawName, roomAlias];
+      }),
+    [items, searchQuery, resolvePeerById, roomDirectoryById],
   );
   const isSearching = searchQuery.trim().length > 0;
 
@@ -639,6 +648,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 <ClipboardHistoryCard
                   key={item.id}
                   item={item}
+                  senderLabel={resolvePeerById(item.fromId, item.from).displayName}
                   isCopied={copiedId === item.id}
                   isHost={isHost}
                   canDelete={Boolean(

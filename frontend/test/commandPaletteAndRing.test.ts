@@ -9,9 +9,13 @@ import {
 import {
   getVaultDownloadFilename,
   getVaultItemActionKinds,
+  matchesPaletteSearch,
   shouldOpenVaultSubmenu,
   shouldPopPaletteView,
+  shouldShowPingHostAction,
+  shouldShowRingAllMobileAction,
 } from '../src/utils/commandPalette.ts';
+import { createPeerIdentityResolver } from '../src/hooks/usePeerIdentity.ts';
 
 describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
   it('classifies Android, iOS, macOS, and browser correctly', () => {
@@ -162,6 +166,69 @@ describe('Command Palette sub-action & navigation helpers', () => {
         ''
       ),
       true
+    );
+  });
+
+  it('guards Ping Host for host sessions and Ring all mobile devices when no mobile peers are online', () => {
+    assert.equal(shouldShowPingHostAction(true), false);
+    assert.equal(shouldShowPingHostAction(false), true);
+
+    assert.equal(shouldShowRingAllMobileAction(0), false);
+    assert.equal(shouldShowRingAllMobileAction(1), true);
+    assert.equal(shouldShowRingAllMobileAction(3), true);
+  });
+
+  it('matches command palette queries across nicknames, room aliases, and raw device names', () => {
+    assert.equal(matchesPaletteSearch('', ['iPhone']), true);
+    assert.equal(matchesPaletteSearch('maya', ["Maya's iPhone", 'iPhone', 'Studio Phone']), true);
+    assert.equal(matchesPaletteSearch('studio', ["Maya's iPhone", 'iPhone', 'Studio Phone']), true);
+    assert.equal(matchesPaletteSearch('iphone', ["Maya's iPhone", 'iPhone', 'Studio Phone']), true);
+    assert.equal(matchesPaletteSearch('pixel', ["Maya's iPhone", 'iPhone', 'Studio Phone']), false);
+  });
+
+  it('resolves peer labels and favorite ordering via createPeerIdentityResolver with legacy fallback', () => {
+    const resolver = createPeerIdentityResolver({
+      peerPreferences: {
+        'dev-ios': {
+          deviceId: 'dev-ios',
+          isFavorite: true,
+          nickname: "Maya's Phone",
+          lastKnownName: 'iPhone',
+          lastKnownOs: 'iOS',
+          pinnedAt: 100,
+          lastSeenAt: 2000,
+        },
+      },
+      roomDirectory: [
+        {
+          deviceId: 'dev-android',
+          lastKnownName: 'Pixel 9',
+          roomAlias: 'QA Android',
+          os: 'Android',
+          isOnline: true,
+          isPinned: false,
+          lastSeenAt: 1500,
+        },
+      ],
+      devices: [
+        { id: 'dev-android', name: 'Pixel 9' },
+        { id: 'dev-ios', name: 'iPhone' },
+      ],
+    });
+
+    assert.equal(resolver.resolvePeerById('dev-ios', 'iPhone').displayName, "Maya's Phone");
+    assert.equal(resolver.resolvePeerById('dev-android', 'Pixel 9').displayName, 'QA Android');
+    // Legacy record without deviceId falls back cleanly to raw from string
+    assert.equal(resolver.resolvePeerById(undefined, 'Legacy Mac').displayName, 'Legacy Mac');
+    assert.equal(resolver.resolvePeerById('', 'Legacy Mac').displayName, 'Legacy Mac');
+
+    const sorted = resolver.sortPeers([
+      { id: 'dev-android', name: 'Pixel 9' },
+      { id: 'dev-ios', name: 'iPhone' },
+    ]);
+    assert.deepEqual(
+      sorted.map((d) => d.id),
+      ['dev-ios', 'dev-android']
     );
   });
 });

@@ -50,3 +50,22 @@ export function shouldPopPaletteView(
 export function getVaultDownloadFilename(file: Pick<PaletteVaultFile, 'name' | 'isDirectory'>): string {
   return file.isDirectory ? `${file.name}.zip` : file.name;
 }
+
+export function shouldShowPingHostAction(isHost: boolean): boolean {
+  return !isHost;
+}
+
+export function shouldShowRingAllMobileAction(mobileDeviceCount: number): boolean {
+  return mobileDeviceCount > 0;
+}
+
+export function matchesPaletteSearch(
+  query: string,
+  fields: readonly (string | null | undefined)[]
+): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  return fields.some(
+    (field) => typeof field === 'string' && field.toLowerCase().includes(normalized)
+  );
+}

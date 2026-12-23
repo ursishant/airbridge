@@ -246,4 +246,72 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(peerBItems[0].status, 'rejected');
     assert.equal(peerBItems[0].errorReason, 'peer_offline');
   });
+
+  it('resolves local nicknames and room aliases in buildDmChannelList and sorts favorited online peers first', () => {
+    const onlineDevices: ConnectedDevice[] = [
+      { id: 'peer-z', name: 'Zebra Laptop', os: 'Linux', ip: '192.168.1.10', connectedAt: 100 },
+      { id: 'peer-a', name: 'iPhone', os: 'iOS', ip: '192.168.1.11', connectedAt: 200 },
+      { id: 'peer-b', name: 'Pixel 9', os: 'Android', ip: '192.168.1.12', connectedAt: 300, isPinned: true },
+    ];
+
+    const channels = buildDmChannelList({
+      otherDevices: onlineDevices,
+      chatMessages: [
+        {
+          id: 'm-offline',
+          text: 'Ping me later',
+          from: 'iPhone',
+          fromId: 'peer-offline-nick',
+          targetId: myId,
+          targetName: 'Me',
+          timestamp: 4000,
+        },
+      ],
+      unreadByChannel: {},
+      outboxMessages: [],
+      myDeviceId: myId,
+      roomDirectory: [
+        {
+          deviceId: 'peer-z',
+          lastKnownName: 'Zebra Laptop',
+          roomAlias: 'Studio Linux',
+          os: 'Linux',
+          isOnline: true,
+          isPinned: false,
+          lastSeenAt: 1000,
+        },
+      ],
+      peerPreferences: {
+        'peer-a': {
+          deviceId: 'peer-a',
+          isFavorite: true,
+          nickname: "Maya's Phone",
+          lastKnownName: 'iPhone',
+          lastKnownOs: 'iOS',
+          pinnedAt: 100,
+          lastSeenAt: 2000,
+        },
+        'peer-offline-nick': {
+          deviceId: 'peer-offline-nick',
+          isFavorite: false,
+          nickname: 'Travel iPhone',
+          lastKnownName: 'iPhone',
+          lastKnownOs: 'iOS',
+          pinnedAt: null,
+          lastSeenAt: 1500,
+        },
+      },
+    });
+
+    // Favorited online peer first, then host-pinned peer, then room-aliased peer, then offline channel with nickname
+    assert.deepEqual(
+      channels.map((c) => ({ id: c.id, name: c.name, isOnline: c.isOnline })),
+      [
+        { id: 'peer-a', name: "Maya's Phone", isOnline: true },
+        { id: 'peer-b', name: 'Pixel 9', isOnline: true },
+        { id: 'peer-z', name: 'Studio Linux', isOnline: true },
+        { id: 'peer-offline-nick', name: 'Travel iPhone', isOnline: false },
+      ]
+    );
+  });
 });

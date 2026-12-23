@@ -22,6 +22,7 @@ import { getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
+import { usePeerIdentity } from '../hooks/usePeerIdentity';
 import {
   ROOM_BROADCAST_CHANNEL,
   buildDmChannelList,
@@ -86,6 +87,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   unreadByChannel = {},
 }) => {
   const { t, locale } = useTranslation();
+  const { peerPreferences, resolvePeerById } = usePeerIdentity();
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
@@ -168,6 +170,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         myDeviceId,
         activeChannelId,
         roomDirectory,
+        peerPreferences,
         dismissedChannelIds,
       }),
     [
@@ -178,6 +181,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       myDeviceId,
       activeChannelId,
       roomDirectory,
+      peerPreferences,
       dismissedChannelIds,
     ]
   );
@@ -628,6 +632,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             <AnimatePresence initial={false}>
               {visibleMessages.map((msg, idx) => {
                 const isMine = isOwnChatMessage(msg, myDeviceId, deviceName);
+                const senderLabel = isMine
+                  ? msg.from
+                  : resolvePeerById(msg.fromId, msg.from).displayName;
                 const detectedUrl = extractFirstSafeUrl(msg.text);
                 const isCopied = copiedId === msg.id;
 
@@ -651,7 +658,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
                       {!isMine && (
                         <span className="text-[10px] font-medium mb-1 ps-1" style={{ color: 'var(--text-tertiary)' }}>
-                          {msg.from}
+                          {senderLabel}
                         </span>
                       )}
 

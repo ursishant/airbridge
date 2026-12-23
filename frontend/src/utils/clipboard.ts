@@ -153,12 +153,18 @@ export function canDeleteClipboardItem(
   return Boolean(normalizedMyId && normalizedFromId && normalizedMyId === normalizedFromId);
 }
 
+export type ClipboardSenderNameResolver<T extends ClipboardItemLike> = (
+  item: T
+) => string | readonly (string | null | undefined)[] | null | undefined;
+
 /**
- * Filters clipboard items client-side by text snippet, sender name, or image filename.
+ * Filters clipboard items client-side by text snippet, sender name (raw and optional resolved labels),
+ * or image filename.
  */
 export function filterClipboardItems<T extends ClipboardItemLike>(
   items: readonly T[],
-  query: string
+  query: string,
+  resolveSenderNames?: ClipboardSenderNameResolver<T>
 ): T[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...items];
@@ -167,7 +173,23 @@ export function filterClipboardItems<T extends ClipboardItemLike>(
     const fromMatch = typeof item.from === 'string' && item.from.toLowerCase().includes(normalized);
     const filenameMatch =
       typeof item.filename === 'string' && item.filename.toLowerCase().includes(normalized);
-    return textMatch || fromMatch || filenameMatch;
+    if (textMatch || fromMatch || filenameMatch) {
+      return true;
+    }
+    if (!resolveSenderNames) {
+      return false;
+    }
+    const resolved = resolveSenderNames(item);
+    if (typeof resolved === 'string') {
+      return resolved.toLowerCase().includes(normalized);
+    }
+    if (Array.isArray(resolved)) {
+      return resolved.some(
+        (candidate) =>
+          typeof candidate === 'string' && candidate.toLowerCase().includes(normalized)
+      );
+    }
+    return false;
   });
 }
 

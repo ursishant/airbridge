@@ -26,6 +26,7 @@ import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
+import { PeerIdentityProvider } from '/src/contexts/PeerIdentityContext.tsx';
 import { CommandPaletteModal } from '/src/components/CommandPaletteModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 
@@ -44,6 +45,8 @@ function HarnessApp() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'palette';
   const isHost = params.get('isHost') !== 'false';
+  const emptyMobile = params.get('emptyMobile') === 'true';
+  const withNicknames = params.get('withNicknames') === 'true';
   const [isOpen, setIsOpen] = useState(true);
 
   useEffect(() => {
@@ -96,34 +99,68 @@ function HarnessApp() {
     );
   }
 
+  const paletteModal = React.createElement(CommandPaletteModal, {
+    isOpen,
+    onClose: () => {
+      record({ type: 'close' });
+      setIsOpen(false);
+    },
+    theme: 'dark',
+    isHost,
+    files: MOCK_FILES,
+    mobileDevices: emptyMobile ? [] : MOCK_MOBILE_DEVICES,
+    onNavigate: (tab) => record({ type: 'navigate', tab }),
+    onToggleTheme: () => record({ type: 'toggle-theme' }),
+    onOpenQR: () => record({ type: 'open-qr' }),
+    onOpenSecurity: () => record({ type: 'open-security' }),
+    onRingDevice: (target, targetDeviceId, targetLabel) =>
+      record({ type: 'ring', target, targetDeviceId, targetLabel }),
+    onPingMac: () => record({ type: 'ping-mac' }),
+    onDownloadFile: (file) => record({ type: 'download', name: file.name, isDirectory: Boolean(file.isDirectory) }),
+    onDecryptFile: (file) => record({ type: 'decrypt', name: file.name }),
+    onOpenFolder: (file) => record({ type: 'open-folder', name: file.name }),
+    onPreviewFile: (file) => record({ type: 'preview', name: file.name }),
+  });
+
+  const wrappedPalette = withNicknames
+    ? React.createElement(
+        PeerIdentityProvider,
+        {
+          peerPreferences: {
+            'dev-pixel': {
+              deviceId: 'dev-pixel',
+              isFavorite: true,
+              nickname: "Maya's Work Phone",
+              lastKnownName: 'Pixel 9',
+              lastKnownOs: 'Android',
+              pinnedAt: 100,
+              lastSeenAt: Date.now(),
+            },
+          },
+          roomDirectory: [
+            {
+              deviceId: 'dev-iphone',
+              lastKnownName: 'iPhone 16 Pro',
+              roomAlias: 'Studio iPhone',
+              os: 'iOS',
+              isOnline: true,
+              isPinned: false,
+              lastSeenAt: Date.now(),
+            },
+          ],
+          devices: emptyMobile ? [] : MOCK_MOBILE_DEVICES,
+        },
+        paletteModal
+      )
+    : paletteModal;
+
   return React.createElement(
     LazyMotion,
     { features: domAnimation, strict: true },
     React.createElement(
       I18nProvider,
       null,
-      React.createElement(CommandPaletteModal, {
-        isOpen,
-        onClose: () => {
-          record({ type: 'close' });
-          setIsOpen(false);
-        },
-        theme: 'dark',
-        isHost,
-        files: MOCK_FILES,
-        mobileDevices: MOCK_MOBILE_DEVICES,
-        onNavigate: (tab) => record({ type: 'navigate', tab }),
-        onToggleTheme: () => record({ type: 'toggle-theme' }),
-        onOpenQR: () => record({ type: 'open-qr' }),
-        onOpenSecurity: () => record({ type: 'open-security' }),
-        onRingDevice: (target, targetDeviceId, targetLabel) =>
-          record({ type: 'ring', target, targetDeviceId, targetLabel }),
-        onPingMac: () => record({ type: 'ping-mac' }),
-        onDownloadFile: (file) => record({ type: 'download', name: file.name, isDirectory: Boolean(file.isDirectory) }),
-        onDecryptFile: (file) => record({ type: 'decrypt', name: file.name }),
-        onOpenFolder: (file) => record({ type: 'open-folder', name: file.name }),
-        onPreviewFile: (file) => record({ type: 'preview', name: file.name }),
-      })
+      wrappedPalette
     )
   );
 }
@@ -246,13 +283,55 @@ async function main() {
       targetLabel: 'iPhone 16 Pro',
     });
 
-    // 4. Non-host peer: Office Security command is hidden in Command Palette
+    // 4. Host session: Ping Host is hidden in Command Palette
+    await page.goto(`${baseUrl}?mode=palette&isHost=true`, { waitUntil: 'networkidle' });
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('Ping Host');
+    assert.equal(await options.count(), 0);
+
+    // 5. Empty mobileDevices: Ring all mobile devices is omitted in ring picker
+    await page.goto(`${baseUrl}?mode=palette&isHost=true&emptyMobile=true`, { waitUntil: 'networkidle' });
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('Find My Phone');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    assert.equal(await options.count(), 0);
+
+    // 6. PeerIdentityProvider: Favorited nicknamed mobile peer sorts first, searches by raw name & nickname, and rings with resolved label
+    await page.goto(`${baseUrl}?mode=palette&isHost=true&withNicknames=true`, { waitUntil: 'networkidle' });
+    await combobox.waitFor({ state: 'visible' });
+    await combobox.fill('Find My Phone');
+    await page.keyboard.press('Enter');
+    await breadcrumb.waitFor({ state: 'visible' });
+    assert.equal(await options.count(), 3);
+    assert.ok((await options.nth(0).textContent()).includes("Maya's Work Phone"));
+    assert.ok((await options.nth(1).textContent()).includes('Studio iPhone'));
+    assert.ok((await options.nth(2).textContent()).includes('Ring all mobile devices'));
+    await page.screenshot({ path: '/tmp/command-palette-nicknamed-ring-picker.png' });
+
+    // Search by raw device name ("Pixel 9") still matches nicknamed peer
+    await combobox.fill('Pixel 9');
+    assert.equal(await options.count(), 1);
+    assert.ok((await options.nth(0).textContent()).includes("Maya's Work Phone"));
+    await page.keyboard.press('Enter');
+    events = await page.evaluate(() => window.__EVENTS__);
+    assert.deepEqual(events[0], {
+      type: 'ring',
+      target: 'android',
+      targetDeviceId: 'dev-pixel',
+      targetLabel: "Maya's Work Phone",
+    });
+
+    // 7. Non-host peer: Office Security is hidden and Ping Host is visible in Command Palette
     await page.goto(`${baseUrl}?mode=palette&isHost=false`, { waitUntil: 'networkidle' });
     await combobox.waitFor({ state: 'visible' });
     await combobox.fill('Office Security');
     assert.equal(await options.count(), 0);
+    await combobox.fill('Ping Host');
+    assert.equal(await options.count(), 1);
+    assert.ok((await options.nth(0).textContent()).includes('Ping Host'));
 
-    // 5. Non-host peer: OfficeSecuritySettingsModal has disabled controls + host-only notice
+    // 8. Non-host peer: OfficeSecuritySettingsModal has disabled controls + host-only notice
     await page.goto(`${baseUrl}?mode=security&isHost=false`, { waitUntil: 'networkidle' });
     const notice = page.getByTestId('office-security-host-only-notice');
     await notice.waitFor({ state: 'visible' });

@@ -180,6 +180,46 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
       );
       assert.deepEqual(clipboardMod.filterClipboardItems(sampleItems, 'nonexistent'), []);
     });
+
+    it('matches resolved local nicknames, room aliases, and raw names while preserving legacy fallback', () => {
+      const itemsWithLegacy: Array<{
+        id: string;
+        text: string;
+        from: string;
+        fromId?: string;
+        filename?: string;
+      }> = [
+        ...sampleItems,
+        { id: '4', text: 'legacy note', from: 'Old iPad' },
+      ];
+      const aliasesById: Record<string, string[]> = {
+        'dev-1': ['Work Pixel', 'QA Phone'],
+        'dev-3': ["Maya's iPhone"],
+      };
+      const resolveNames = (item: { fromId?: string }) =>
+        item.fromId ? aliasesById[item.fromId] : undefined;
+
+      // Matches local nickname
+      assert.deepEqual(
+        clipboardMod.filterClipboardItems(itemsWithLegacy, 'maya', resolveNames).map((i) => i.id),
+        ['3']
+      );
+      // Matches shared room alias
+      assert.deepEqual(
+        clipboardMod.filterClipboardItems(itemsWithLegacy, 'qa phone', resolveNames).map((i) => i.id),
+        ['1']
+      );
+      // Still matches raw device name
+      assert.deepEqual(
+        clipboardMod.filterClipboardItems(itemsWithLegacy, 'iphone', resolveNames).map((i) => i.id),
+        ['3']
+      );
+      // Legacy record without fromId still matches raw `from`
+      assert.deepEqual(
+        clipboardMod.filterClipboardItems(itemsWithLegacy, 'old ipad', resolveNames).map((i) => i.id),
+        ['4']
+      );
+    });
   });
 
   describe('sanitizeClipboardItems', () => {

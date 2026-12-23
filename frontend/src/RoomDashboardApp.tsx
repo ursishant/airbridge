@@ -88,6 +88,8 @@ import {
 } from './utils/folderUpload';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
+import { PeerIdentityProvider } from './contexts/PeerIdentityContext';
+import { createPeerIdentityResolver } from './hooks/usePeerIdentity';
 import type { TransferEncryptedSource } from './utils/transferManager';
 import { TransferTray } from './components/TransferTray';
 import { isWebCryptoAvailable } from './utils/e2ee';
@@ -858,9 +860,21 @@ const RoomDashboardContent: React.FC = () => {
     }
   };
 
-  const cleanDevices = deduplicateDevices(devices);
+  const cleanDevices = useMemo(() => deduplicateDevices(devices), [devices]);
   const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(cleanDevices);
-  const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
+  const peerIdentity = useMemo(
+    () =>
+      createPeerIdentityResolver({
+        peerPreferences,
+        roomDirectory,
+        devices: cleanDevices,
+      }),
+    [peerPreferences, roomDirectory, cleanDevices]
+  );
+  const remoteDevices = useMemo(
+    () => cleanDevices.filter((d) => d.id !== myDeviceId),
+    [cleanDevices, myDeviceId]
+  );
   const offlineFavorites = getOfflineFavorites(
     new Set(remoteDevices.map((d) => d.id)),
     peerPreferences,
@@ -885,13 +899,14 @@ const RoomDashboardContent: React.FC = () => {
     if (remoteDevices.length > 0 && wasWaitingForFirstPeerRef.current) {
       wasWaitingForFirstPeerRef.current = false;
       const joinedPeer = remoteDevices[0];
+      const joinedPeerLabel = joinedPeer ? peerIdentity.resolvePeer(joinedPeer).displayName : '';
       const msg =
-        remoteDevices.length === 1 && joinedPeer?.name
-          ? `${joinedPeer.name} connected, ready to transfer`
+        remoteDevices.length === 1 && joinedPeerLabel
+          ? `${joinedPeerLabel} connected, ready to transfer`
           : `${remoteDevices.length} devices connected, ready to transfer`;
       showToast(msg, 'success');
     }
-  }, [isConnected, remoteDevices, showToast]);
+  }, [isConnected, remoteDevices, peerIdentity, showToast]);
 
   const handleReopenPairingStage = () => {
     setPairingStageDismissed(false);
@@ -1019,9 +1034,18 @@ const RoomDashboardContent: React.FC = () => {
     transferJobs.find((job) => job.status === 'queued') ||
     null;
 
+  const latestClipboardSender = clipboardItems[0]
+    ? peerIdentity.resolvePeerById(clipboardItems[0].fromId, clipboardItems[0].from).displayName
+    : '';
+
   return (
     <MotionConfig reducedMotion="user">
     <LazyMotion features={loadMotionFeatures} strict>
+    <PeerIdentityProvider
+      peerPreferences={peerPreferences}
+      roomDirectory={roomDirectory}
+      devices={cleanDevices}
+    >
     <div
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
       style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
@@ -1556,8 +1580,8 @@ const RoomDashboardContent: React.FC = () => {
                     placeholder={
                       clipboardItems[0]
                         ? clipboardItems[0].kind === 'image'
-                          ? `Latest image (${clipboardItems[0].from}): ${clipboardItems[0].filename || 'clipboard.png'}`
-                          : `Latest (${clipboardItems[0].from}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
+                          ? `Latest image (${latestClipboardSender}): ${clipboardItems[0].filename || 'clipboard.png'}`
+                          : `Latest (${latestClipboardSender}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`
                         : t('app.quickPastePlaceholder')
                     }
                     className="ab-input h-9 text-xs flex-1 min-w-0"
@@ -1586,7 +1610,7 @@ const RoomDashboardContent: React.FC = () => {
                         }
                       }}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${clipboardItems[0].from}`}
+                      title={`Copy latest from ${latestClipboardSender}`}
                     >
                       {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
@@ -2027,6 +2051,7 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
     </div>
+    </PeerIdentityProvider>
     </LazyMotion>
     </MotionConfig>
   );

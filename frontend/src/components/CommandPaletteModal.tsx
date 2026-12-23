@@ -27,10 +27,14 @@ import type { TabType } from '../utils/uiPreferences';
 import { AccessibleModal } from './AccessibleModal';
 import { useTranslation } from '../i18n';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { usePeerIdentity } from '../hooks/usePeerIdentity';
 import {
   getVaultItemActionKinds,
+  matchesPaletteSearch,
   shouldOpenVaultSubmenu,
   shouldPopPaletteView,
+  shouldShowPingHostAction,
+  shouldShowRingAllMobileAction,
   type CommandPaletteView,
 } from '../utils/commandPalette';
 
@@ -40,6 +44,7 @@ interface CommandItem {
   subtitle: string;
   category: string;
   badge?: string;
+  searchKeywords?: readonly (string | null | undefined)[];
   icon: React.ReactNode;
   nextView?: CommandPaletteView;
   onSelect?: () => void;
@@ -83,6 +88,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onPreviewFile,
 }) => {
   const { t } = useTranslation();
+  const { resolvePeer, sortPeers, roomDirectoryById } = usePeerIdentity();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [view, setView] = useState<CommandPaletteView>({ kind: 'root' });
@@ -185,37 +191,49 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     if (view.kind === 'ring-picker') {
-      const peerItems: CommandItem[] = mobileDevices.map((device) => ({
-        id: `ring-peer-${device.id}`,
-        label: device.name,
-        subtitle: t('commandPalette.ringDeviceSubtitle'),
-        category: t('tools.findPhone'),
-        badge: device.os,
-        icon: <Smartphone className="w-4 h-4 text-[#10B981]" />,
-        onSelect: () =>
-          onRingDevice(
-            device.os === 'iOS' ? 'ios' : 'android',
-            device.id,
-            device.name
-          ),
-      }));
+      const sortedMobileDevices = sortPeers(mobileDevices);
+      const peerItems: CommandItem[] = sortedMobileDevices.map((device) => {
+        const resolved = resolvePeer(device);
+        const roomAlias = device.roomAlias ?? roomDirectoryById.get(device.id)?.roomAlias ?? null;
+        return {
+          id: `ring-peer-${device.id}`,
+          label: resolved.displayName,
+          subtitle: t('commandPalette.ringDeviceSubtitle'),
+          category: t('tools.findPhone'),
+          badge: device.os,
+          searchKeywords: [resolved.rawName, roomAlias, device.name],
+          icon: <Smartphone className="w-4 h-4 text-[#10B981]" />,
+          onSelect: () =>
+            onRingDevice(
+              device.os === 'iOS' ? 'ios' : 'android',
+              device.id,
+              resolved.displayName
+            ),
+        };
+      });
 
-      const ringAllItem: CommandItem = {
-        id: 'ring-all-mobile',
-        label: t('commandPalette.ringAllMobile'),
-        subtitle: t('commandPalette.ringAllMobileDesc'),
-        category: t('tools.findPhone'),
-        icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
-        onSelect: () => onRingDevice('mobile'),
-      };
+      const allRingItems: CommandItem[] = shouldShowRingAllMobileAction(sortedMobileDevices.length)
+        ? [
+            ...peerItems,
+            {
+              id: 'ring-all-mobile',
+              label: t('commandPalette.ringAllMobile'),
+              subtitle: t('commandPalette.ringAllMobileDesc'),
+              category: t('tools.findPhone'),
+              icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
+              onSelect: () => onRingDevice('mobile'),
+            },
+          ]
+        : peerItems;
 
-      const allRingItems = [...peerItems, ringAllItem];
       if (!q) return allRingItems;
-      return allRingItems.filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          item.subtitle.toLowerCase().includes(q) ||
-          (item.badge && item.badge.toLowerCase().includes(q))
+      return allRingItems.filter((item) =>
+        matchesPaletteSearch(q, [
+          item.label,
+          item.subtitle,
+          item.badge,
+          ...(item.searchKeywords ?? []),
+        ])
       );
     }
 
@@ -293,14 +311,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <Volume2 className="w-4 h-4 text-[#10B981]" />,
         nextView: { kind: 'ring-picker' },
       },
-      {
-        id: 'act-ping',
-        label: t('tools.pingHost'),
-        subtitle: t('tools.pingHostDesc'),
-        category: actCat,
-        icon: <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
-        onSelect: onPingMac,
-      },
+      ...(shouldShowPingHostAction(isHost)
+        ? [
+            {
+              id: 'act-ping',
+              label: t('tools.pingHost'),
+              subtitle: t('tools.pingHostDesc'),
+              category: actCat,
+              icon: <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+              onSelect: onPingMac,
+            },
+          ]
+        : []),
     ];
 
     const fileCommands: CommandItem[] = files.slice(0, 12).map((f) => {
@@ -346,6 +368,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onRingDevice,
     onToggleTheme,
     query,
+    resolvePeer,
+    roomDirectoryById,
+    sortPeers,
     t,
     theme,
     view,

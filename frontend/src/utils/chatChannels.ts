@@ -1,5 +1,10 @@
 import type { ChatMessage, ConnectedDevice } from '../hooks/useWebSocket';
 import type { RoomDirectoryEntry } from './roomDirectory';
+import {
+  resolvePeerLabel,
+  sortPeersWithFavorites,
+  type PeerPreference,
+} from './peerPreferences.ts';
 
 export const ROOM_BROADCAST_CHANNEL = 'broadcast';
 
@@ -125,6 +130,7 @@ export interface BuildDmChannelListParams {
   myDeviceId: string;
   activeChannelId?: string;
   roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   dismissedChannelIds?: ReadonlySet<string>;
 }
 
@@ -137,6 +143,7 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     myDeviceId,
     activeChannelId,
     roomDirectory = [],
+    peerPreferences = {},
     dismissedChannelIds,
   } = params;
 
@@ -204,12 +211,20 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     candidateIds.add(activeChannelId);
   }
 
-  const onlineChannels: DmChannelItem[] = [];
+  const onlineChannels: Array<{
+    channel: DmChannelItem;
+    id: string;
+    name?: string | null;
+    roomAlias?: string | null;
+    lastKnownName?: string | null;
+    isPinned?: boolean;
+  }> = [];
   const offlineChannels: DmChannelItem[] = [];
 
   for (const id of candidateIds) {
     const onlineDev = onlineById.get(id);
     const dirEntry = directoryById.get(id);
+    const pref = peerPreferences[id];
     const hist = historyMeta.get(id);
     const outbox = outboxMeta.get(id);
     const unreadCount = unreadByChannel[id] || 0;
@@ -220,8 +235,30 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
       continue;
     }
 
-    const dirName = dirEntry?.roomAlias?.trim() || dirEntry?.lastKnownName?.trim() || '';
-    const resolvedName = onlineDev?.name || dirName || hist?.name || outbox?.name || id;
+    const rawCandidateName =
+      onlineDev?.name?.trim() ||
+      dirEntry?.lastKnownName?.trim() ||
+      hist?.name?.trim() ||
+      outbox?.name?.trim() ||
+      '';
+    const roomAlias = onlineDev?.roomAlias ?? dirEntry?.roomAlias ?? null;
+    const hasResolvableIdentity = Boolean(
+      rawCandidateName ||
+        (typeof roomAlias === 'string' && roomAlias.trim()) ||
+        pref?.nickname?.trim() ||
+        pref?.lastKnownName?.trim()
+    );
+    const resolvedName = hasResolvableIdentity
+      ? resolvePeerLabel(
+          {
+            id,
+            name: rawCandidateName || null,
+            roomAlias,
+            lastKnownName: dirEntry?.lastKnownName || null,
+          },
+          pref
+        ).displayName
+      : id;
     const resolvedOs = onlineDev?.os || dirEntry?.os;
     const lastActivityAt = Math.max(
       hist?.lastActivityAt || 0,
@@ -241,13 +278,24 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     };
 
     if (isOnline) {
-      onlineChannels.push(item);
+      onlineChannels.push({
+        channel: item,
+        id,
+        name: rawCandidateName || null,
+        roomAlias,
+        lastKnownName: dirEntry?.lastKnownName || null,
+        isPinned: Boolean(onlineDev?.isPinned ?? dirEntry?.isPinned),
+      });
     } else {
       offlineChannels.push(item);
     }
   }
 
-  // Keep online devices in their original order; sort offline channels by most recent activity / unread / queued
+  const sortedOnlineChannels = sortPeersWithFavorites(onlineChannels, peerPreferences).map(
+    (entry) => entry.channel
+  );
+
+  // Sort offline channels by active / queued / unread / most recent activity
   offlineChannels.sort((a, b) => {
     if (a.id === activeChannelId && b.id !== activeChannelId) return -1;
     if (b.id === activeChannelId && a.id !== activeChannelId) return 1;
@@ -257,5 +305,5 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     return a.name.localeCompare(b.name);
   });
 
-  return [...onlineChannels, ...offlineChannels];
+  return [...sortedOnlineChannels, ...offlineChannels];
 }
