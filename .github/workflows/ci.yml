@@ -40,7 +40,7 @@ jobs:
       - name: Lint non-frontend JavaScript
         run: npm run lint:non-frontend
 
-      - name: Check non-frontend formatting
+      - name: Check repository formatting
         run: npm run format:check
 
       - name: Audit root dependencies

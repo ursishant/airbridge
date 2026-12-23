@@ -437,9 +437,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
           i = j;
         } else if (ch === '"' || ch === "'") {
           // Allow string literals that are arguments to t(...) calls or equality comparison operands
-          const before = expr.slice(Math.max(0, i - 10), i);
-          const isTranslationKeyArg = /\bt\(\s*$/.test(before);
-          const isComparisonOperand = /[!=]==?\s*$/.test(before);
+          const beforeTrimmed = expr.slice(0, i).trimEnd();
+          const isTranslationKeyArg = /\bt\($/.test(beforeTrimmed);
+          const isComparisonOperand = /[!=]==?$/.test(beforeTrimmed);
           let j = i + 1;
           while (j < expr.length) {
             if (expr[j] === '\\') {

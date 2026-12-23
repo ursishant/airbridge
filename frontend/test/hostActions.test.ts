@@ -147,13 +147,13 @@ describe('hostActions shared helper and host-only Finder gating', () => {
       'FileTransfer must gate Finder/Explorer controls behind serverInfo?.isHost',
     );
     assert.ok(
-      fileTransferSrc.includes(
-        "requestHostAction(\n      '/api/open-in-finder'",
+      /requestHostAction\(\s*['"]\/api\/open-in-finder['"]/.test(
+        fileTransferSrc,
       ),
       'FileTransfer must route /api/open-in-finder through requestHostAction',
     );
     assert.ok(
-      clipboardSrc.includes("requestHostAction(\n      '/api/open-url'"),
+      /requestHostAction\(\s*['"]\/api\/open-url['"]/.test(clipboardSrc),
       'UniversalClipboard must route /api/open-url through requestHostAction',
     );
     // Guardrail: PR #171 Grid View thumbnail logic must remain intact

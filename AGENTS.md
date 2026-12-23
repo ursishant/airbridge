@@ -23,13 +23,14 @@ node --test scripts/check-syntax.test.mjs
 - `npm ci --ignore-scripts`: Installs root `devDependencies` (`oxlint` and `prettier`) from `package-lock.json`.
 - `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/` with `node --check`, validates `extension/manifest.json` with `JSON.parse`, and skips generated outputs (`extension/assets/`, `frontend/dist/`, `server/public/`, `node_modules/`).
 - `npm run lint:non-frontend`: Runs `oxlint --deny-warnings` across `bin/`, `server/`, `extension/`, `native-host/`, and `scripts/` using root `.oxlintrc.json`; must exit 0 with 0 warnings and 0 errors.
-- `npm run format:check`: Runs Prettier (`--check`) across non-frontend `.js`, `.cjs`, and `.mjs` files using `.prettierrc.json` and `.prettierignore` (run `npm run format` to auto-format).
+- `npm run format:check`: Runs Prettier (`--check`) across non-frontend `.js`, `.cjs`, and `.mjs` files as well as frontend source (`frontend/src/**/*.{ts,tsx,css}`), test (`frontend/test/**/*.{ts,mjs}`), and config (`frontend/*.{ts,js}`) files using `.prettierrc.json` and `.prettierignore` (run `npm run format` from the repository root to auto-format).
 - `npm audit --audit-level=high`: Audits root dependencies for high or critical vulnerabilities (`non-frontend-lint` job in CI).
 - `node --test scripts/check-syntax.test.mjs`: Runs the syntax checker unit tests.
 
 ### Frontend (`frontend/`)
 
 ```bash
+npm run format:check # run from the repository root (auto-format with: npm run format)
 cd frontend
 npm run typecheck
 npm run lint
@@ -42,6 +43,7 @@ npm run test:a11y-flows
 npm run test:incoming-modal
 ```
 
+- `npm run format:check`: Runs root Prettier (`--check`) across `frontend/src/**/*.{ts,tsx,css}`, `frontend/test/**/*.{ts,mjs}`, and `frontend/*.{ts,js}` (alongside non-frontend files) using root `.prettierrc.json`; run `npm run format` from the repository root to auto-format.
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
 - `npm run lint`: Runs `oxlint --deny-warnings` with strict React correctness rules (`react/rules-of-hooks`, `react/refs`, `react/immutability`, `react/purity`, `react-hooks/exhaustive-deps`, `react/set-state-in-effect` at `error` level); must exit 0 with 0 warnings and 0 errors.
 - `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
@@ -119,7 +121,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` on staged non-frontend `.js`/`.cjs`/`.mjs` files, runs root `prettier --check` on staged non-dist frontend `.ts`/`.tsx`/`.css`/`.js`/`.mjs` files (requiring root `node_modules`; install with `npm ci --ignore-scripts`), validates `extension/manifest.json` when staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 
