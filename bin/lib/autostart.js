@@ -5,72 +5,24 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 
-const SUPPORTED_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+const {
+  SUPPORTED_PLATFORMS,
+  escapeXml,
+  escapeVbsString,
+  escapeDesktopExecArg,
+  runExecFile,
+  pathExists,
+  removeIfExists,
+} = require('./osIntegration');
+
 const MAC_LAUNCH_AGENT_LABEL = 'com.airbridge.server';
 const LINUX_SYSTEMD_UNIT_NAME = 'airbridge.service';
 const LINUX_DESKTOP_ENTRY_NAME = 'airbridge.desktop';
 const WINDOWS_STARTUP_SCRIPT_NAME = 'AirBridge.vbs';
 
-function escapeXml(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function escapeVbsString(value) {
-  return String(value).replace(/"/g, '""');
-}
-
-function escapeDesktopExecArg(value) {
-  const escaped = String(value).replace(/([\\"`$])/g, '\\$1');
-  return `"${escaped}"`;
-}
-
 function escapeSystemdArg(value) {
   const escaped = String(value).replace(/([\\"])/g, '\\$1');
   return `"${escaped}"`;
-}
-
-function runExecFile(execFileImpl, command, args) {
-  return new Promise((resolve, reject) => {
-    execFileImpl(
-      command,
-      args,
-      { windowsHide: true, timeout: 10000 },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stdout = stdout;
-          err.stderr = stderr;
-          reject(err);
-          return;
-        }
-        resolve({ stdout, stderr });
-      },
-    );
-  });
-}
-
-async function pathExists(filePath) {
-  try {
-    await fs.promises.lstat(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function removeIfExists(filePath) {
-  try {
-    await fs.promises.lstat(filePath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return false;
-    throw err;
-  }
-  await fs.promises.rm(filePath, { force: true });
-  return true;
 }
 
 function resolveAutostartTarget(options = {}) {
