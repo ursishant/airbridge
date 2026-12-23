@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ROOM_DIRECTORY_UNDO_WINDOW_MS,
+  buildRoomDirectorySections,
   createDeferredRemovalQueue,
   formatLastSeen,
   getResolvedDeviceName,
@@ -13,6 +14,7 @@ import {
   sanitizeAliasInput,
   type RoomDirectoryEntry,
 } from '../src/utils/roomDirectory.ts';
+import type { PeerPreference } from '../src/utils/peerPreferences.ts';
 import { loadLocaleCatalog } from '../src/i18n/locale.ts';
 
 describe('roomDirectory frontend utilities', () => {
@@ -241,5 +243,93 @@ describe('roomDirectory frontend utilities', () => {
       result.others.map((d) => d.deviceId),
       ['other_on', 'other_off']
     );
+  });
+
+  it('builds distinct Pinned, My Favorites, and Others sections with isServerBacked and pendingRemovalIds', () => {
+    const now = 1_700_000_000_000;
+    const serverEntries: RoomDirectoryEntry[] = [
+      {
+        deviceId: 'host_pin',
+        roomAlias: 'Conference MacBook Pro',
+        isPinned: true,
+        lastKnownName: 'MacBook-Pro-14',
+        os: 'macOS',
+        lastSeenAt: now,
+        isOnline: true,
+      },
+      {
+        deviceId: 'fav_server',
+        roomAlias: null,
+        isPinned: false,
+        lastKnownName: 'Studio iPad',
+        os: 'iOS',
+        lastSeenAt: now,
+        isOnline: true,
+      },
+      {
+        deviceId: 'other_server',
+        roomAlias: null,
+        isPinned: false,
+        lastKnownName: 'Design iPad Air',
+        os: 'iOS',
+        lastSeenAt: now,
+        isOnline: true,
+      },
+    ];
+
+    const peerPrefs: Record<string, PeerPreference> = {
+      fav_server: {
+        deviceId: 'fav_server',
+        isFavorite: true,
+        nickname: null,
+        lastKnownName: 'Studio iPad',
+        lastKnownOs: 'iOS',
+        pinnedAt: now - 10_000,
+        lastSeenAt: now,
+      },
+      local_only_fav: {
+        deviceId: 'local_only_fav',
+        isFavorite: true,
+        nickname: null,
+        lastKnownName: "Alex's iPhone",
+        lastKnownOs: 'iOS',
+        pinnedAt: now - 5_000,
+        lastSeenAt: now - 7_200_000,
+      },
+      pending_removed_fav: {
+        deviceId: 'pending_removed_fav',
+        isFavorite: true,
+        nickname: null,
+        lastKnownName: 'Pixel 8 Pro',
+        lastKnownOs: 'Android',
+        pinnedAt: now - 20_000,
+        lastSeenAt: now - 60_000,
+      },
+    };
+
+    const sections = buildRoomDirectorySections(serverEntries, peerPrefs, {
+      myDeviceId: 'self',
+      excludeDeviceId: 'self',
+      pendingRemovalIds: new Set(['pending_removed_fav']),
+    });
+
+    assert.deepEqual(
+      sections.pinned.map((d) => ({ id: d.deviceId, isServerBacked: d.isServerBacked })),
+      [{ id: 'host_pin', isServerBacked: true }]
+    );
+    assert.deepEqual(
+      sections.favorites.map((d) => ({ id: d.deviceId, isServerBacked: d.isServerBacked })),
+      [
+        { id: 'fav_server', isServerBacked: true },
+        { id: 'local_only_fav', isServerBacked: false },
+      ]
+    );
+    assert.deepEqual(
+      sections.others.map((d) => ({ id: d.deviceId, isServerBacked: d.isServerBacked })),
+      [{ id: 'other_server', isServerBacked: true }]
+    );
+    assert.equal(sections.onlineCount, 3);
+    assert.equal(sections.offlineCount, 1);
+    assert.equal(sections.totalCount, 4);
   });
 });

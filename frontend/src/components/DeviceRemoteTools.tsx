@@ -15,6 +15,7 @@ interface DeviceRemoteToolsProps {
   isConnected: boolean;
   devices: ConnectedDevice[];
   roomDirectory?: RoomDirectoryEntry[];
+  pendingRoomRemovalIds?: ReadonlySet<string>;
   myDeviceId?: string;
   serverInfo?: ServerInfo | null;
   onRingPhone: () => void;
@@ -36,6 +37,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   isConnected,
   devices,
   roomDirectory = [],
+  pendingRoomRemovalIds,
   myDeviceId,
   serverInfo,
   onRingPhone,
@@ -162,9 +164,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       )}
 
       {/* Room Directory */}
-      {effectiveDirectory.length > 0 || Object.values(peerPreferences).some((p) => p.isFavorite) ? (
+      {effectiveDirectory.length > 0 ||
+      Object.values(peerPreferences).some(
+        (p) => p.isFavorite && !pendingRoomRemovalIds?.has(p.deviceId)
+      ) ? (
         <RoomDirectoryCard
           entries={effectiveDirectory}
+          pendingRemovalIds={pendingRoomRemovalIds}
           isHost={isHost}
           myDeviceId={myDeviceId}
           isConnected={isConnected}

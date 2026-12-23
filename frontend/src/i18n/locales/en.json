@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge server stopped",
   "networkSettings.stopFailed": "Failed to stop server",
   "networkSettings.wsServerRestarting": "Host server is restarting on HTTP {httpPort}...",
-  "networkSettings.wsServerStopping": "Host server is shutting down"
+  "networkSettings.wsServerStopping": "Host server is shutting down",
+  "roomDirectory.favoritesSection": "My Favorites",
+  "roomDirectory.hostGroupLabel": "Host",
+  "roomDirectory.localOnlyBadge": "Local only",
+  "header.notificationsRegion": "Notifications"
 }

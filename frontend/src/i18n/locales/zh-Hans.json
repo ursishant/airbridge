@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge 服务器已停止",
   "networkSettings.stopFailed": "停止服务器失败",
   "networkSettings.wsServerRestarting": "主机服务器正在 HTTP {httpPort} 上重启...",
-  "networkSettings.wsServerStopping": "主机服务器正在关闭"
+  "networkSettings.wsServerStopping": "主机服务器正在关闭",
+  "roomDirectory.favoritesSection": "我的收藏",
+  "roomDirectory.hostGroupLabel": "主机",
+  "roomDirectory.localOnlyBadge": "仅本地",
+  "header.notificationsRegion": "通知"
 }

@@ -85,6 +85,7 @@ import {
 import { formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
+import { MAX_VISIBLE_TOASTS, isActionableToast, selectVisibleToasts } from '../utils/toastStack';
 
 interface HeaderProps {
   isConnected: boolean;
@@ -115,6 +116,7 @@ interface HeaderProps {
   transferSpeedMBs?: number;
   transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
+  activeToasts?: ToastInfo[];
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenOnTheGo: () => void;
@@ -160,6 +162,7 @@ export const Header: React.FC<HeaderProps> = ({
   transferSpeedMBs,
   transferElapsedSecs,
   activeToast = null,
+  activeToasts,
   onToggleTheme,
   onOpenQR,
   onOpenOnTheGo,
@@ -366,7 +369,19 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'tools', label: t('nav.tools'), icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
 
-  const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
+  const normalizedToasts: ToastInfo[] =
+    activeToasts && activeToasts.length > 0
+      ? activeToasts
+      : toast
+        ? [toast]
+        : [];
+  const visibleToasts = selectVisibleToasts(normalizedToasts, MAX_VISIBLE_TOASTS);
+  const hasActionableVisibleToast = visibleToasts.some(isActionableToast);
+  const useFloatingToastStack =
+    visibleToasts.length > 0 &&
+    (hasActionableVisibleToast || visibleToasts.length > 1 || isTransferring || isExpanded);
+  const inlineToast = !useFloatingToastStack && visibleToasts.length === 1 ? visibleToasts[0] : null;
+  const hasLiveActivity = isTransferring || (Boolean(inlineToast) && !isExpanded);
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : t('header.brand');
 
@@ -418,7 +433,7 @@ export const Header: React.FC<HeaderProps> = ({
       </AnimatePresence>
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
-      <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
+      <header className="fixed top-3 inset-x-0 z-40 flex flex-col items-center pointer-events-none px-3 sm:px-4">
         <m.div
           initial={false}
           animate={{
@@ -677,17 +692,17 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
                     </div>
                   </div>
-                ) : toast ? (
+                ) : inlineToast ? (
                   <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
-                    {toastIcon[toast.type]}
-                    <span className="font-medium truncate">{toast.message}</span>
-                    {toast.actionLabel && toast.onAction && (
+                    {toastIcon[inlineToast.type]}
+                    <span className="font-medium truncate">{inlineToast.message}</span>
+                    {inlineToast.actionLabel && inlineToast.onAction && (
                       <button
                         type="button"
-                        onClick={toast.onAction}
+                        onClick={inlineToast.onAction}
                         className={`apple-press ab-focus-inset shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
                       >
-                        {toast.actionLabel}
+                        {inlineToast.actionLabel}
                       </button>
                     )}
                   </div>
@@ -1726,6 +1741,47 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
         </m.div>
+
+        {/* Floating Multi-Toast Undo Stack anchored below Dynamic Island */}
+        {useFloatingToastStack && (
+          <div
+            role="region"
+            aria-label={t('header.notificationsRegion')}
+            data-testid="header-toast-stack"
+            className="mt-2 flex flex-col items-center gap-1.5 w-full max-w-md pointer-events-none"
+          >
+            <AnimatePresence initial={false}>
+              {visibleToasts.map((item, idx) => (
+                <m.div
+                  key={item.id ?? `${item.type}-${idx}-${item.message}`}
+                  layout
+                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  data-testid="toast-stack-pill"
+                  className={`pointer-events-auto max-w-full rounded-full px-3.5 py-1.5 shadow-lg flex items-center gap-2.5 text-xs border ${
+                    isDark
+                      ? 'bg-[#18181B]/95 text-[#FAFAFA] border-white/15'
+                      : 'bg-[#111827]/95 text-[#FAFAFA] border-black/15'
+                  }`}
+                >
+                  {toastIcon[item.type]}
+                  <span className="font-medium truncate min-w-0">{item.message}</span>
+                  {item.actionLabel && item.onAction && (
+                    <button
+                      type="button"
+                      onClick={item.onAction}
+                      className="apple-press ab-focus-inset shrink-0 min-h-[28px] px-3 py-1 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 bg-white text-[#111827]"
+                    >
+                      {item.actionLabel}
+                    </button>
+                  )}
+                </m.div>
+              ))}
+            </AnimatePresence>
+          </div>
+        )}
       </header>
     </>
   );

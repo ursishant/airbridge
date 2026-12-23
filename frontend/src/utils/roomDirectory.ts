@@ -1,5 +1,6 @@
 import { isLocaleCatalogLoaded, translate } from '../i18n/locale.ts';
 import type { SupportedLocale } from '../i18n/types.ts';
+import { sortPeersWithFavorites, type PeerPreference } from './peerPreferences.ts';
 
 export interface RoomDirectoryEntry {
   deviceId: string;
@@ -14,6 +15,19 @@ export interface RoomDirectoryEntry {
     charging: boolean;
   } | null;
   ip?: string;
+}
+
+export interface RoomDirectoryDisplayEntry extends RoomDirectoryEntry {
+  isServerBacked: boolean;
+}
+
+export interface RoomDirectorySections {
+  pinned: RoomDirectoryDisplayEntry[];
+  favorites: RoomDirectoryDisplayEntry[];
+  others: RoomDirectoryDisplayEntry[];
+  onlineCount: number;
+  offlineCount: number;
+  totalCount: number;
 }
 
 export const MAX_ROOM_ALIAS_LENGTH = 40;
@@ -258,5 +272,82 @@ export function partitionRoomDirectory(
     onlineCount,
     offlineCount,
     totalCount: filtered.length,
+  };
+}
+
+export function buildRoomDirectorySections(
+  entries: RoomDirectoryEntry[],
+  peerPreferences: Record<string, PeerPreference> = {},
+  options?: {
+    myDeviceId?: string;
+    excludeDeviceId?: string;
+    pendingRemovalIds?: ReadonlySet<string>;
+  }
+): RoomDirectorySections {
+  const myId = options?.myDeviceId?.trim() || '';
+  const excludeId = options?.excludeDeviceId?.trim() || '';
+  const pendingRemovalIds = options?.pendingRemovalIds;
+
+  const existingIds = new Set<string>();
+  const merged: RoomDirectoryDisplayEntry[] = [];
+
+  for (const entry of entries) {
+    if (!entry) continue;
+    existingIds.add(entry.deviceId);
+    if (excludeId && entry.deviceId === excludeId) continue;
+    if (pendingRemovalIds?.has(entry.deviceId)) continue;
+    merged.push({ ...entry, isServerBacked: true });
+  }
+
+  for (const pref of Object.values(peerPreferences)) {
+    if (
+      !pref ||
+      !pref.isFavorite ||
+      (myId && pref.deviceId === myId) ||
+      (excludeId && pref.deviceId === excludeId) ||
+      existingIds.has(pref.deviceId) ||
+      pendingRemovalIds?.has(pref.deviceId)
+    ) {
+      continue;
+    }
+    merged.push({
+      deviceId: pref.deviceId,
+      roomAlias: null,
+      isPinned: false,
+      lastKnownName: pref.lastKnownName,
+      os: pref.lastKnownOs,
+      lastSeenAt: pref.lastSeenAt,
+      isOnline: false,
+      battery: null,
+      isServerBacked: false,
+    });
+  }
+
+  const pinnedRaw: RoomDirectoryDisplayEntry[] = [];
+  const favoritesRaw: RoomDirectoryDisplayEntry[] = [];
+  const othersRaw: RoomDirectoryDisplayEntry[] = [];
+  let onlineCount = 0;
+  let offlineCount = 0;
+
+  for (const entry of merged) {
+    if (entry.isOnline) onlineCount++;
+    else offlineCount++;
+
+    if (entry.isPinned && entry.isServerBacked) {
+      pinnedRaw.push(entry);
+    } else if (peerPreferences[entry.deviceId]?.isFavorite) {
+      favoritesRaw.push(entry);
+    } else {
+      othersRaw.push(entry);
+    }
+  }
+
+  return {
+    pinned: sortPeersWithFavorites(sortEntries(pinnedRaw) as RoomDirectoryDisplayEntry[], peerPreferences),
+    favorites: sortPeersWithFavorites(sortEntries(favoritesRaw) as RoomDirectoryDisplayEntry[], peerPreferences),
+    others: sortPeersWithFavorites(sortEntries(othersRaw) as RoomDirectoryDisplayEntry[], peerPreferences),
+    onlineCount,
+    offlineCount,
+    totalCount: merged.length,
   };
 }

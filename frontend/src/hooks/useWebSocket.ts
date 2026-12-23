@@ -272,6 +272,7 @@ export function deduplicateDevices(list: ConnectedDevice[]): ConnectedDevice[] {
 export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
   onChatMessage?: (message: ChatMessage) => void;
+  onRoomDirectoryEntryRemoved?: (deviceId: string) => void;
   desktopNotificationsEnabled?: boolean;
 }
 
@@ -284,6 +285,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onChatMessageRef.current = options?.onChatMessage;
   }, [options?.onChatMessage]);
+  const onRoomDirectoryEntryRemovedRef = useRef(options?.onRoomDirectoryEntryRemoved);
+  useEffect(() => {
+    onRoomDirectoryEntryRemovedRef.current = options?.onRoomDirectoryEntryRemoved;
+  }, [options?.onRoomDirectoryEntryRemoved]);
   const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
@@ -354,8 +359,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
   const [roomDirectory, setRoomDirectory] = useState<RoomDirectoryEntry[]>([]);
   const roomDirectoryRef = useRef<RoomDirectoryEntry[]>([]);
+  const [pendingRoomRemovalIds, setPendingRoomRemovalIds] = useState<ReadonlySet<string>>(() => new Set());
   const deferredRemovalQueueRef = useRef<DeferredRemovalQueue | null>(null);
-  const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const toastIdRef = useRef(0);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
@@ -386,7 +392,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [ringSource, setRingSource] = useState<string>('');
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
   const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
-  const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
+  const [activeToasts, setActiveToasts] = useState<ToastInfo[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -590,6 +596,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     };
   }, [flushOutboxForDevices]);
 
+  const dismissToast = useCallback((toastId: number) => {
+    const timer = toastTimersRef.current.get(toastId);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(toastId);
+    }
+    setActiveToasts((prev) => {
+      if (!prev.some((t) => t.id === toastId)) return prev;
+      return prev.filter((t) => t.id !== toastId);
+    });
+  }, []);
+
   const showToast = useCallback(
     (
       msg: string,
@@ -617,28 +635,24 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ...(options?.onAction
           ? {
               onAction: () => {
-                setActiveToast((curr) =>
-                  typeof curr === 'object' && curr?.id === toastId ? null : curr
-                );
+                dismissToast(toastId);
                 options.onAction?.();
               },
             }
           : {}),
       };
-      if (toastTimeoutRef.current) {
-        clearTimeout(toastTimeoutRef.current);
-        toastTimeoutRef.current = null;
-      }
-      setActiveToast(toastObj);
+      setActiveToasts((prev) => [...prev, toastObj]);
       onToastRef.current?.(toastObj);
-      toastTimeoutRef.current = setTimeout(() => {
-        toastTimeoutRef.current = null;
-        setActiveToast((curr) =>
-          typeof curr === 'object' && curr?.id === toastId ? null : curr
-        );
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(toastId);
+        setActiveToasts((prev) => {
+          if (!prev.some((t) => t.id === toastId)) return prev;
+          return prev.filter((t) => t.id !== toastId);
+        });
       }, durationMs);
+      toastTimersRef.current.set(toastId, timer);
     },
-    []
+    [dismissToast]
   );
 
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
@@ -1802,6 +1816,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
     }, 10000);
 
+    const toastTimers = toastTimersRef.current;
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
@@ -1809,10 +1824,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('pagehide', onPageHide);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-      if (toastTimeoutRef.current) {
-        clearTimeout(toastTimeoutRef.current);
-        toastTimeoutRef.current = null;
+      for (const timer of toastTimers.values()) {
+        clearTimeout(timer);
       }
+      toastTimers.clear();
       deferredRemovalQueueRef.current?.flushAll();
       if (wsRef.current) {
         const activeWs = wsRef.current;
@@ -2582,11 +2597,24 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         );
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
+          onRoomDirectoryEntryRemovedRef.current?.(deviceId);
+          setPendingRoomRemovalIds((prev) => {
+            if (!prev.has(deviceId)) return prev;
+            const next = new Set(prev);
+            next.delete(deviceId);
+            return next;
+          });
           if (Array.isArray(data.roomDirectory)) {
             applyRoomDirectory(data.roomDirectory as RoomDirectoryEntry[]);
           }
           return true;
         }
+        setPendingRoomRemovalIds((prev) => {
+          if (!prev.has(deviceId)) return prev;
+          const next = new Set(prev);
+          next.delete(deviceId);
+          return next;
+        });
         if (removedEntry) {
           setRoomDirectory((prev) => {
             const next = restoreRemovedRoomDirectoryEntry(prev, removedEntry);
@@ -2597,6 +2625,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(data.error || translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
         return false;
       } catch {
+        setPendingRoomRemovalIds((prev) => {
+          if (!prev.has(deviceId)) return prev;
+          const next = new Set(prev);
+          next.delete(deviceId);
+          return next;
+        });
         if (removedEntry) {
           setRoomDirectory((prev) => {
             const next = restoreRemovedRoomDirectoryEntry(prev, removedEntry);
@@ -2619,6 +2653,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           void commitRoomDirectoryRemoval(deviceId, entry);
         },
         onFlush: (deviceId) => {
+          onRoomDirectoryEntryRemovedRef.current?.(deviceId);
           void fetch(
             serverUrl(`/api/office/room-directory/${encodeURIComponent(deviceId)}`),
             {
@@ -2647,6 +2682,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       }
 
+      setPendingRoomRemovalIds((prev) => {
+        if (prev.has(deviceId)) return prev;
+        const next = new Set(prev);
+        next.add(deviceId);
+        return next;
+      });
+
       setRoomDirectory((prev) => {
         const next = prev.filter((item) => item.deviceId !== deviceId);
         roomDirectoryRef.current = next;
@@ -2662,6 +2704,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
           onAction: () => {
             const restored = queue.cancel(deviceId);
+            setPendingRoomRemovalIds((prev) => {
+              if (!prev.has(deviceId)) return prev;
+              const next = new Set(prev);
+              next.delete(deviceId);
+              return next;
+            });
             if (!restored) return;
             setRoomDirectory((prev) => {
               const next = restoreRemovedRoomDirectoryEntry(prev, restored);
@@ -2721,6 +2769,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     reconnectAttempt,
     devices,
     roomDirectory,
+    pendingRoomRemovalIds,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -2752,7 +2801,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     pendingTransferReviews,
     previewTransferReview,
     respondToTransferReview,
-    activeToast,
+    activeToast: activeToasts.length > 0 ? activeToasts[activeToasts.length - 1] : null,
+    activeToasts,
+    dismissToast,
     sendClipboard,
     sendClipboardImage,
     deleteClipboardItem,

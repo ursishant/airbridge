@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge सर्वर बंद हो गया",
   "networkSettings.stopFailed": "सर्वर रोकने में विफल",
   "networkSettings.wsServerRestarting": "होस्ट सर्वर HTTP {httpPort} पर रीस्टार्ट हो रहा है...",
-  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है"
+  "networkSettings.wsServerStopping": "होस्ट सर्वर बंद हो रहा है",
+  "roomDirectory.favoritesSection": "मेरे पसंदीदा",
+  "roomDirectory.hostGroupLabel": "होस्ट",
+  "roomDirectory.localOnlyBadge": "केवल लोकल",
+  "header.notificationsRegion": "सूचनाएं"
 }

@@ -768,5 +768,9 @@
   "networkSettings.serverStopped": "AirBridge サーバーを停止しました",
   "networkSettings.stopFailed": "サーバーの停止に失敗しました",
   "networkSettings.wsServerRestarting": "ホストサーバーが HTTP {httpPort} で再起動しています...",
-  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています"
+  "networkSettings.wsServerStopping": "ホストサーバーがシャットダウンしています",
+  "roomDirectory.favoritesSection": "お気に入り",
+  "roomDirectory.hostGroupLabel": "ホスト",
+  "roomDirectory.localOnlyBadge": "ローカルのみ",
+  "header.notificationsRegion": "通知"
 }

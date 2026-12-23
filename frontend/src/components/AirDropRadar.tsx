@@ -33,6 +33,7 @@ interface AirDropRadarProps {
   isConnected?: boolean;
   devices: ConnectedDevice[];
   roomDirectory?: RoomDirectoryEntry[];
+  pendingRoomRemovalIds?: ReadonlySet<string>;
   myDeviceId: string;
   serverInfo: ServerInfo | null;
   lastUploadSummary?: {
@@ -79,6 +80,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   isConnected = true,
   devices,
   roomDirectory = [],
+  pendingRoomRemovalIds,
   myDeviceId,
   serverInfo,
   lastUploadSummary = null,
@@ -403,6 +405,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         <RoomDirectoryCard
           className="mt-4"
           entries={effectiveDirectory}
+          pendingRemovalIds={pendingRoomRemovalIds}
           isHost={isHost}
           myDeviceId={myDeviceId}
           isConnected={isConnected}

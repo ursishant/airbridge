@@ -167,6 +167,8 @@ const RoomDashboardContent: React.FC = () => {
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
   const myDeviceIdRef = useRef<string>('');
 
+  const clearFavoritePeerRef = useRef<((deviceId: string) => Promise<void>) | null>(null);
+
   const {
     isConnected,
     connectionState,
@@ -175,6 +177,7 @@ const RoomDashboardContent: React.FC = () => {
     reconnectAttempt,
     devices,
     roomDirectory,
+    pendingRoomRemovalIds,
     myDeviceId,
     deviceName,
     updateDeviceName,
@@ -208,6 +211,7 @@ const RoomDashboardContent: React.FC = () => {
     previewTransferReview,
     respondToTransferReview,
     activeToast,
+    activeToasts,
     sendClipboard,
     sendClipboardImage,
     deleteClipboardItem,
@@ -238,6 +242,9 @@ const RoomDashboardContent: React.FC = () => {
         ...prev,
         [channelId]: (prev[channelId] || 0) + 1,
       }));
+    },
+    onRoomDirectoryEntryRemoved: (deviceId) => {
+      void clearFavoritePeerRef.current?.(deviceId);
     },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
@@ -859,13 +866,16 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname } = usePeerPreferences(cleanDevices);
+  const { peerPreferences, toggleFavoritePeer, setPeerNickname, clearFavoritePeer } = usePeerPreferences(cleanDevices);
+  useEffect(() => {
+    clearFavoritePeerRef.current = clearFavoritePeer;
+  }, [clearFavoritePeer]);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set(remoteDevices.map((d) => d.id)),
     peerPreferences,
     myDeviceId
-  );
+  ).filter((pref) => !pendingRoomRemovalIds.has(pref.deviceId));
   const isUploading = transferJobs.some(
     (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
   );
@@ -1061,6 +1071,7 @@ const RoomDashboardContent: React.FC = () => {
         transferSpeedMBs={activeTransferJob?.speedMBs}
         transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
+        activeToasts={activeToasts}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
         onOpenOnTheGo={() => openOnTheGo('install')}
@@ -1415,6 +1426,7 @@ const RoomDashboardContent: React.FC = () => {
                 isConnected={isConnected}
                 devices={cleanDevices}
                 roomDirectory={roomDirectory}
+                pendingRoomRemovalIds={pendingRoomRemovalIds}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
                 lastUploadSummary={lastUploadSummary}
@@ -1730,6 +1742,7 @@ const RoomDashboardContent: React.FC = () => {
                 isConnected={isConnected}
                 devices={cleanDevices}
                 roomDirectory={roomDirectory}
+                pendingRoomRemovalIds={pendingRoomRemovalIds}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('mobile')}
