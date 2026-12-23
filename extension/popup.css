@@ -389,6 +389,145 @@ body {
   transform: translateX(20px);
 }
 
+.server-settings {
+  margin-top: 10px;
+  border: 1px solid #303935;
+  border-radius: 12px;
+  background: #1b1c1f;
+  overflow: hidden;
+}
+
+.server-settings-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e4e1e6;
+}
+
+.server-settings-summary::-webkit-details-marker {
+  display: none;
+}
+
+.server-settings-summary:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: -2px;
+  border-radius: 11px;
+}
+
+.server-settings-label {
+  color: #e4e1e6;
+  flex: none;
+}
+
+.server-summary-value {
+  color: #a8b5ac;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-settings-body {
+  padding: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid #2b302e;
+  padding-top: 10px;
+}
+
+.server-url-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 9px;
+  border: 1px solid #74857c;
+  border-radius: 8px;
+  background: #101013;
+  color: #e4e1e6;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 140ms ease;
+}
+
+.server-url-input::placeholder {
+  color: #8f9d95;
+}
+
+.server-url-input:focus {
+  border-color: #10b981;
+}
+
+.server-url-input:focus-visible {
+  outline: 2px solid #4edea3;
+  outline-offset: 1px;
+}
+
+.server-url-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.reset-btn {
+  min-height: 27px;
+  padding: 4px 10px;
+  border: 1px solid #596760;
+  border-radius: 7px;
+  background: transparent;
+  color: #c7d1cb;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.reset-btn:hover:not(:disabled) {
+  background: #27282b;
+  border-color: #7c8f84;
+}
+
+.reset-btn:focus-visible {
+  outline: 2px solid #4edea3;
+  outline-offset: 2px;
+}
+
+.reset-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.server-url-status {
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.server-url-status.is-empty {
+  display: none;
+}
+
+.server-url-status.is-success {
+  color: #4edea3;
+}
+
+.server-url-status.is-error {
+  color: #ffb4ab;
+}
+
+.server-url-status.is-pending {
+  color: #a8b5ac;
+}
+
 .message {
   margin: 8px 0 0;
   color: #ffb4ab;

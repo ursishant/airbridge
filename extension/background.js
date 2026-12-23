@@ -12,7 +12,7 @@ const clipboardClient =
     ? require('./clipboard-client.js')
     : globalThis.AirBridgeClipboardClient;
 
-const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
+const { API_BASE, MAX_CLIPBOARD_BYTES, getExtensionApi } = clipboardClient;
 const BADGE_DURATION_MS = 2500;
 const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
 const DEFAULT_ACTION_TITLE = 'AirBridge controls';
@@ -43,20 +43,51 @@ const CONTEXT_MENU_ITEMS = [
 
 let badgeClearTimer = null;
 
-async function openDashboard() {
-  const [dashboard] = await chrome.runtime.getContexts({
-    contextTypes: ['TAB'],
-  });
-  if (dashboard) {
+async function openDashboard(chromeApi = getExtensionApi()) {
+  if (!chromeApi || !chromeApi.runtime || !chromeApi.tabs) return null;
+  const dashboardUrl = chromeApi.runtime.getURL('index.html');
+  if (typeof chromeApi.runtime.getContexts === 'function') {
     try {
-      await chrome.tabs.update(dashboard.tabId, { active: true });
-      await chrome.windows.update(dashboard.windowId, { focused: true });
-      return;
+      const contexts = await chromeApi.runtime.getContexts({
+        contextTypes: ['TAB'],
+        documentUrls: [dashboardUrl],
+      });
+      const dashboard = Array.isArray(contexts) ? contexts[0] : null;
+      if (dashboard && typeof dashboard.tabId === 'number') {
+        await chromeApi.tabs.update(dashboard.tabId, { active: true });
+        if (
+          typeof dashboard.windowId === 'number' &&
+          chromeApi.windows &&
+          typeof chromeApi.windows.update === 'function'
+        ) {
+          await chromeApi.windows.update(dashboard.windowId, { focused: true });
+        }
+        return { reused: true, tabId: dashboard.tabId };
+      }
     } catch {
       // A tab or window can close between lookup and activation.
     }
+  } else if (typeof chromeApi.tabs.query === 'function') {
+    try {
+      const tabs = await chromeApi.tabs.query({ url: dashboardUrl });
+      const dashboard = Array.isArray(tabs) ? tabs[0] : null;
+      if (dashboard && typeof dashboard.id === 'number') {
+        await chromeApi.tabs.update(dashboard.id, { active: true });
+        if (
+          typeof dashboard.windowId === 'number' &&
+          chromeApi.windows &&
+          typeof chromeApi.windows.update === 'function'
+        ) {
+          await chromeApi.windows.update(dashboard.windowId, { focused: true });
+        }
+        return { reused: true, tabId: dashboard.id };
+      }
+    } catch {
+      // Fall through to creating a new tab.
+    }
   }
-  await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+  const tab = await chromeApi.tabs.create({ url: dashboardUrl });
+  return { reused: false, tab };
 }
 
 function extractContextMenuPayload(info, tab) {
@@ -159,10 +190,10 @@ function flashBadge(
 }
 
 async function sendTextToAirBridge(text, options = {}) {
-  const chromeApi =
-    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const chromeApi = getExtensionApi(options.chromeApi);
   const { data } = await clipboardClient.sendClipboardWithAutoStart(text, {
     ...options,
+    chromeApi,
     ensureServer:
       typeof options.ensureServer === 'function'
         ? options.ensureServer
@@ -264,23 +295,24 @@ async function handleContextMenuClick(info, tab, options = {}) {
   }
 }
 
-if (typeof chrome !== 'undefined' && chrome.runtime) {
-  chrome.runtime.onInstalled.addListener(({ reason }) => {
-    void registerContextMenus();
+const runtimeApi = getExtensionApi();
+if (runtimeApi && runtimeApi.runtime) {
+  runtimeApi.runtime.onInstalled.addListener(({ reason }) => {
+    void registerContextMenus(runtimeApi);
     if (reason === 'install') {
-      void openDashboard();
+      void openDashboard(runtimeApi);
     }
   });
 
-  if (chrome.runtime.onStartup) {
-    chrome.runtime.onStartup.addListener(() => {
-      void registerContextMenus();
+  if (runtimeApi.runtime.onStartup) {
+    runtimeApi.runtime.onStartup.addListener(() => {
+      void registerContextMenus(runtimeApi);
     });
   }
 
-  if (chrome.contextMenus && chrome.contextMenus.onClicked) {
-    chrome.contextMenus.onClicked.addListener((info, tab) => {
-      void handleContextMenuClick(info, tab);
+  if (runtimeApi.contextMenus && runtimeApi.contextMenus.onClicked) {
+    runtimeApi.contextMenus.onClicked.addListener((info, tab) => {
+      void handleContextMenuClick(info, tab, { chromeApi: runtimeApi });
     });
   }
 }
@@ -293,6 +325,7 @@ if (typeof module !== 'undefined' && module.exports) {
     DEFAULT_ACTION_TITLE,
     MENU_IDS,
     CONTEXT_MENU_ITEMS,
+    openDashboard,
     extractContextMenuPayload,
     registerContextMenus,
     flashBadge,

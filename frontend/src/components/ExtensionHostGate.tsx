@@ -14,7 +14,13 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { copyToClipboard } from '../utils/clipboard';
-import { serverUrl } from '../utils/serverUrl';
+import {
+  isLoopbackServer,
+  resolveServerOrigin,
+  serverOrigin,
+  serverUrl,
+  setResolvedServerOrigin,
+} from '../utils/serverUrl';
 import { useTranslation } from '../i18n';
 
 type NativeRuntime = {
@@ -32,6 +38,11 @@ type DesktopOs = 'macos' | 'windows' | 'linux';
 const SETUP_PATH_TABS: readonly SetupPath[] = ['host', 'join'];
 
 let startupPromise: Promise<StartupResult> | undefined;
+
+function getNativeExtensionApi(): NativeChrome | undefined {
+  const g = globalThis as typeof globalThis & { browser?: NativeChrome; chrome?: NativeChrome };
+  return g.browser?.runtime ? g.browser : g.chrome;
+}
 
 function detectDesktopOs(): DesktopOs {
   if (typeof navigator === 'undefined') return 'macos';
@@ -111,6 +122,7 @@ function getOsSetupSteps(os: DesktopOs, extensionId: string): {
 async function isHostReady(timeout = 1200): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), Math.max(1, timeout));
+  const requireLocalHost = isLoopbackServer();
   try {
     const response = await fetch(serverUrl('/api/info'), { signal: controller.signal, cache: 'no-store' });
     if (!response.ok) return false;
@@ -118,7 +130,7 @@ async function isHostReady(timeout = 1200): Promise<boolean> {
     if (!info || typeof info !== 'object') return false;
     const details = info as Record<string, unknown>;
     return typeof details.hostname === 'string' && typeof details.platform === 'string' &&
-      typeof details.downloadsDir === 'string' && details.isHost === true;
+      (!requireLocalHost || (typeof details.downloadsDir === 'string' && details.isHost === true));
   } catch {
     return false;
   } finally {
@@ -127,7 +139,7 @@ async function isHostReady(timeout = 1200): Promise<boolean> {
 }
 
 async function launchHost(deadline: number): Promise<StartupResult> {
-  const runtime = (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.runtime;
+  const runtime = getNativeExtensionApi()?.runtime;
   if (!runtime?.sendNativeMessage) return { ready: false, issue: 'setup' };
   const timedOut = Symbol('timeout');
   let timer: number | undefined;
@@ -139,9 +151,17 @@ async function launchHost(deadline: number): Promise<StartupResult> {
       }),
     ]);
     if (response === timedOut) return { ready: false, issue: 'timeout' };
-    const success = response && typeof response === 'object' && (response as Record<string, unknown>).ok === true;
-    const message = response && typeof response === 'object' && typeof (response as Record<string, unknown>).error === 'string'
-      ? String((response as Record<string, unknown>).error).slice(0, 300)
+    const record = response && typeof response === 'object' ? (response as Record<string, unknown>) : null;
+    const success = record?.ok === true;
+    if (success) {
+      if (typeof record.url === 'string') {
+        setResolvedServerOrigin(record.url);
+      } else if (typeof record.port === 'number' && Number.isInteger(record.port)) {
+        setResolvedServerOrigin(`http://localhost:${record.port}`);
+      }
+    }
+    const message = record && typeof record.error === 'string'
+      ? String(record.error).slice(0, 300)
       : undefined;
     return success ? { ready: true } : { ready: false, issue: 'start', message };
   } catch (err) {
@@ -161,7 +181,15 @@ async function launchHost(deadline: number): Promise<StartupResult> {
 
 async function startHost(): Promise<StartupResult> {
   const deadline = Date.now() + 25000;
+  await resolveServerOrigin();
   if (await isHostReady()) return { ready: true };
+  if (!isLoopbackServer()) {
+    return {
+      ready: false,
+      issue: 'start',
+      message: `Could not reach configured AirBridge server at ${serverOrigin()}.`,
+    };
+  }
   const result = await launchHost(deadline);
   if (!result.ready) return result;
   while (Date.now() < deadline) {
@@ -215,7 +243,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
   const needsSetup = state && !state.ready && state.issue === 'setup';
   const isDisabled = state && !state.ready && state.issue === 'disabled';
   const extensionId =
-    (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.runtime?.id || 'YOUR_EXTENSION_ID';
+    getNativeExtensionApi()?.runtime?.id || 'YOUR_EXTENSION_ID';
   const osGuide = getOsSetupSteps(selectedOs, extensionId);
 
   const retry = () => {
@@ -241,7 +269,7 @@ export function ExtensionHostGate({ children }: { children: ReactNode }) {
       return;
     }
     setLanHostError('');
-    const tabs = (globalThis as typeof globalThis & { chrome?: NativeChrome }).chrome?.tabs;
+    const tabs = getNativeExtensionApi()?.tabs;
     if (tabs?.create) {
       void tabs.create({ url: normalized.url });
     } else {

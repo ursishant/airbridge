@@ -17,6 +17,7 @@ const { server, stateStore } = require('../index');
 const { AIRBRIDGE_EXTENSION_ORIGIN } = require('../security/networkOrigin');
 const background = require('../../extension/background.js');
 const popup = require('../../extension/popup.js');
+const clipboardClient = require('../../extension/clipboard-client.js');
 
 after(async () => {
   try {
@@ -66,6 +67,9 @@ function createMockChrome({
   tabsUpdateImpl,
   windowsUpdateImpl,
   initialStorage = {},
+  omitGetContexts = false,
+  permissionsContainsImpl,
+  permissionsRequestImpl,
 } = {}) {
   const createdMenus = [];
   let removeAllCalls = 0;
@@ -77,24 +81,44 @@ function createMockChrome({
   const updatedTabs = [];
   const updatedWindows = [];
   const getContextsCalls = [];
+  const permissionRequests = [];
   const storageData = { ...initialStorage };
 
+  const runtime = {
+    id: 'mmcdohjcjbkehiabglfbjoppdlclnndc',
+    lastError: null,
+    getURL: (assetPath) =>
+      `chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/${assetPath}`,
+    sendNativeMessage: async (host, message) => {
+      nativeCalls.push({ host, message });
+      if (typeof ensureServerImpl === 'function') {
+        return ensureServerImpl(host, message);
+      }
+      return { ok: true };
+    },
+  };
+  if (!omitGetContexts) {
+    runtime.getContexts = async (filter) => {
+      getContextsCalls.push(filter);
+      return typeof contexts === 'function' ? contexts(filter) : contexts;
+    };
+  }
+
   const chromeApi = {
-    runtime: {
-      id: 'mmcdohjcjbkehiabglfbjoppdlclnndc',
-      lastError: null,
-      getURL: (assetPath) =>
-        `chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/${assetPath}`,
-      getContexts: async (filter) => {
-        getContextsCalls.push(filter);
-        return typeof contexts === 'function' ? contexts(filter) : contexts;
-      },
-      sendNativeMessage: async (host, message) => {
-        nativeCalls.push({ host, message });
-        if (typeof ensureServerImpl === 'function') {
-          return ensureServerImpl(host, message);
+    runtime,
+    permissions: {
+      contains: async (query) => {
+        if (typeof permissionsContainsImpl === 'function') {
+          return permissionsContainsImpl(query);
         }
-        return { ok: true };
+        return true;
+      },
+      request: async (query) => {
+        permissionRequests.push(query);
+        if (typeof permissionsRequestImpl === 'function') {
+          return permissionsRequestImpl(query);
+        }
+        return true;
       },
     },
     contextMenus: {
@@ -174,6 +198,7 @@ function createMockChrome({
     updatedTabs,
     updatedWindows,
     getContextsCalls,
+    permissionRequests,
     storageData,
   };
 }
@@ -243,6 +268,15 @@ function createMockPopupDocument() {
       className: 'quick-send-status is-empty',
     }),
     'quick-send-status-text': createMockElement('quick-send-status-text'),
+    'server-summary-value': createMockElement('server-summary-value', {
+      textContent: 'Auto (local)',
+    }),
+    'server-url-input': createMockElement('server-url-input', { value: '' }),
+    'save-server-url-btn': createMockElement('save-server-url-btn'),
+    'reset-server-url-btn': createMockElement('reset-server-url-btn'),
+    'server-url-status': createMockElement('server-url-status', {
+      className: 'server-url-status is-empty',
+    }),
   };
 
   return {
@@ -258,7 +292,7 @@ function flushMicrotasks() {
 }
 
 describe('Extension manifest and quick-send helpers', () => {
-  it('declares contextMenus and activeTab permissions while keeping loopback host permissions and CSP', () => {
+  it('declares contextMenus and activeTab permissions while keeping loopback host permissions, optional LAN host permissions, and dynamic CSP', () => {
     const manifestPath = path.resolve(
       __dirname,
       '../../extension/manifest.json',
@@ -272,11 +306,19 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.ok(manifest.permissions.includes('clipboardWrite'));
     assert.ok(manifest.permissions.includes('nativeMessaging'));
     assert.ok(manifest.host_permissions.includes('http://localhost/*'));
+    assert.ok(manifest.host_permissions.includes('http://127.0.0.1/*'));
+    assert.ok(!manifest.host_permissions.includes('<all_urls>'));
+    assert.ok(
+      Array.isArray(manifest.optional_host_permissions) &&
+        manifest.optional_host_permissions.includes('http://*/*') &&
+        manifest.optional_host_permissions.includes('https://*/*'),
+      'optional_host_permissions should declare http://*/* and https://*/*',
+    );
     assert.ok(
       manifest.content_security_policy.extension_pages.includes(
-        'http://localhost:5050',
+        "connect-src 'self' http: https: ws: wss:",
       ),
-      'CSP should preserve localhost:5050 connect-src',
+      'CSP should allow dynamic HTTP/HTTPS/WS/WSS connect-src for local and LAN hosts',
     );
   });
 
@@ -911,5 +953,188 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+
+  it('validates and normalizes custom server URLs while rejecting unsafe schemes and invalid ports', () => {
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('http://192.168.1.50:8080/').origin,
+      'http://192.168.1.50:8080',
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('https://airbridge.local:5443/app')
+        .origin,
+      'https://airbridge.local:5443',
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('192.168.1.50:5151').origin,
+      'http://192.168.1.50:5151',
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('javascript:alert(1)').valid,
+      false,
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('file:///etc/passwd').valid,
+      false,
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('http://localhost:0').valid,
+      false,
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin('http://localhost:70000').valid,
+      false,
+    );
+    assert.equal(
+      clipboardClient.normalizeServerOrigin(
+        'http://user:pass@192.168.1.50:5050',
+      ).valid,
+      false,
+    );
+  });
+
+  it('discovers a custom local port from native host status and routes clipboard requests to it', async () => {
+    const fetchUrls = [];
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: true,
+            port: 5151,
+            url: 'http://localhost:5151',
+          };
+        }
+        return {
+          ok: true,
+          running: true,
+          port: 5151,
+          url: 'http://localhost:5151',
+        };
+      },
+    });
+
+    const resolved = await clipboardClient.resolveServerOrigin({
+      chromeApi: mock.chromeApi,
+    });
+    assert.equal(resolved.origin, 'http://localhost:5151');
+    assert.equal(resolved.mode, 'local');
+    assert.equal(resolved.isLoopback, true);
+
+    const result = await clipboardClient.sendClipboardWithAutoStart(
+      'hello 5151',
+      {
+        chromeApi: mock.chromeApi,
+        fetchImpl: async (url) => {
+          fetchUrls.push(url);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, id: 'clip-5151' }),
+          };
+        },
+      },
+    );
+    assert.equal(result.startedServer, false);
+    assert.deepEqual(fetchUrls, ['http://localhost:5151/api/clipboard']);
+  });
+
+  it('saves a custom LAN server URL in the popup, requests host permission, and routes sends to it', async () => {
+    const fetchCalls = [];
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: false,
+            port: 5050,
+            url: 'http://localhost:5050',
+          };
+        }
+        return { ok: true };
+      },
+      permissionsContainsImpl: async () => false,
+      permissionsRequestImpl: async () => true,
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async (url, options = {}) => {
+        fetchCalls.push({ url, method: options.method || 'GET' });
+        if (url === 'http://192.168.1.50:8080/api/info') {
+          return {
+            ok: true,
+            json: async () => ({
+              connectedCount: 2,
+              url: 'http://192.168.1.50:8080',
+              isHost: false,
+            }),
+          };
+        }
+        if (url === 'http://192.168.1.50:8080/api/clipboard') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, id: 'lan-clip-1' }),
+          };
+        }
+        throw new Error('offline');
+      },
+    });
+    await flushMicrotasks();
+
+    elements['server-url-input'].value = 'http://192.168.1.50:8080';
+    await elements['save-server-url-btn'].dispatch('click');
+    await flushMicrotasks();
+
+    assert.deepEqual(mock.permissionRequests, [
+      { origins: ['http://192.168.1.50:8080/*'] },
+    ]);
+    assert.equal(
+      mock.storageData[clipboardClient.CUSTOM_SERVER_URL_KEY],
+      'http://192.168.1.50:8080',
+    );
+    assert.equal(
+      elements['server-summary-value'].textContent,
+      '192.168.1.50:8080',
+    );
+
+    elements['quick-send-input'].value = 'LAN clipboard note';
+    await elements['quick-send-input'].dispatch('input');
+    await elements['send-note-btn'].dispatch('click');
+    await flushMicrotasks();
+
+    assert.ok(
+      fetchCalls.some(
+        (call) =>
+          call.url === 'http://192.168.1.50:8080/api/clipboard' &&
+          call.method === 'POST',
+      ),
+      'Quick-send should POST to the saved custom LAN server URL',
+    );
+  });
+
+  it('falls back to tabs.query when runtime.getContexts is unavailable (Firefox MV3)', async () => {
+    const dashboardUrl =
+      'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/index.html';
+    const mock = createMockChrome({
+      omitGetContexts: true,
+      activeTabs: [{ id: 77, windowId: 12, url: dashboardUrl }],
+    });
+
+    await popup.openOrFocusDashboard(mock.chromeApi);
+    assert.deepEqual(mock.updatedTabs, [
+      { tabId: 77, props: { active: true } },
+    ]);
+    assert.deepEqual(mock.updatedWindows, [
+      { windowId: 12, props: { focused: true } },
+    ]);
+    assert.equal(mock.createdTabs.length, 0);
+
+    await background.openDashboard(mock.chromeApi);
+    assert.equal(mock.updatedTabs.length, 2);
+    assert.equal(mock.createdTabs.length, 0);
   });
 });

@@ -6,7 +6,17 @@ const clipboardClient =
     : globalThis.AirBridgeClipboardClient;
 
 const DISABLED_KEY = 'airbridge_server_enabled';
-const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
+const {
+  API_BASE,
+  MAX_CLIPBOARD_BYTES,
+  CUSTOM_SERVER_URL_KEY,
+  getExtensionApi,
+  normalizeServerOrigin,
+  getStoredServerUrl,
+  setStoredServerUrl,
+  requestHostPermission,
+  resolveServerOrigin,
+} = clipboardClient;
 const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
 const DEFAULT_ACTION_TITLE = 'AirBridge controls';
 
@@ -81,7 +91,8 @@ function formatSentConfirmation(connectedCount) {
 }
 
 async function fetchServerInfo(options = {}) {
-  const apiBase = options.apiBase || API_BASE;
+  const apiBase =
+    options.apiBase || (await resolveServerOrigin(options)).origin;
   const fetchImpl = options.fetchImpl || fetch;
   const response = await fetchImpl(`${apiBase}/api/info`, {
     method: 'GET',
@@ -111,11 +122,13 @@ function postClipboardWithAutoStart(text, options = {}) {
 }
 
 async function openOrFocusDashboard(
-  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+  chromeApi = getExtensionApi(),
+  targetUrl = null,
 ) {
   if (!chromeApi || !chromeApi.runtime || !chromeApi.tabs) return null;
-  const dashboardUrl = chromeApi.runtime.getURL('index.html');
-  if (typeof chromeApi.runtime.getContexts === 'function') {
+  const dashboardUrl = targetUrl || chromeApi.runtime.getURL('index.html');
+  const isExtensionPage = !targetUrl;
+  if (isExtensionPage && typeof chromeApi.runtime.getContexts === 'function') {
     try {
       const contexts = await chromeApi.runtime.getContexts({
         contextTypes: ['TAB'],
@@ -135,6 +148,27 @@ async function openOrFocusDashboard(
       }
     } catch {
       // A tab or window can close between lookup and activation.
+    }
+  } else if (typeof chromeApi.tabs.query === 'function') {
+    try {
+      const queryUrl = isExtensionPage
+        ? dashboardUrl
+        : `${dashboardUrl.replace(/\/+$/, '')}/*`;
+      const tabs = await chromeApi.tabs.query({ url: queryUrl });
+      const dashboard = Array.isArray(tabs) ? tabs[0] : null;
+      if (dashboard && typeof dashboard.id === 'number') {
+        await chromeApi.tabs.update(dashboard.id, { active: true });
+        if (
+          typeof dashboard.windowId === 'number' &&
+          chromeApi.windows &&
+          typeof chromeApi.windows.update === 'function'
+        ) {
+          await chromeApi.windows.update(dashboard.windowId, { focused: true });
+        }
+        return { reused: true, tabId: dashboard.id };
+      }
+    } catch {
+      // Fall through to creating a new tab.
     }
   }
   const tab = await chromeApi.tabs.create({ url: dashboardUrl });
@@ -168,11 +202,10 @@ async function clearContextMenuError(
 function initPopup(options = {}) {
   const doc =
     options.doc || (typeof document !== 'undefined' ? document : null);
-  const chromeApi =
-    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const chromeApi = getExtensionApi(options.chromeApi);
   const fetchImpl =
     options.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
-  const apiBase = options.apiBase || API_BASE;
+  const explicitApiBase = options.apiBase || '';
 
   if (!doc) return;
 
@@ -189,6 +222,11 @@ function initPopup(options = {}) {
   const sendNoteButton = doc.getElementById('send-note-btn');
   const quickSendStatus = doc.getElementById('quick-send-status');
   const quickSendStatusText = doc.getElementById('quick-send-status-text');
+  const serverSummaryValue = doc.getElementById('server-summary-value');
+  const serverUrlInput = doc.getElementById('server-url-input');
+  const saveServerUrlBtn = doc.getElementById('save-server-url-btn');
+  const resetServerUrlBtn = doc.getElementById('reset-server-url-btn');
+  const serverUrlStatus = doc.getElementById('server-url-status');
 
   if (!toggleButton || !openButton || !statusTitle || !statusDetail) {
     return;
@@ -199,8 +237,40 @@ function initPopup(options = {}) {
   let sending = false;
   let activeTabUrl = '';
   let lastConnectedCount = null;
+  let activeApiBase = explicitApiBase || API_BASE;
+  let customServerOrigin = '';
+  let isRemoteCustomServer = false;
 
   let feedbackAnnouncementFrame = 0;
+
+  function setServerUrlFeedback(kind, text) {
+    if (!serverUrlStatus) return;
+    if (!text) {
+      serverUrlStatus.className = 'server-url-status is-empty';
+      serverUrlStatus.textContent = '';
+      return;
+    }
+    serverUrlStatus.className = `server-url-status is-${kind}`;
+    serverUrlStatus.textContent = text;
+  }
+
+  function updateServerSummary() {
+    if (!serverSummaryValue) return;
+    if (customServerOrigin) {
+      serverSummaryValue.textContent = customServerOrigin.replace(
+        /^https?:\/\//i,
+        '',
+      );
+      serverSummaryValue.title = customServerOrigin;
+    } else {
+      const label =
+        activeApiBase && activeApiBase !== API_BASE
+          ? `Auto (${activeApiBase.replace(/^https?:\/\//i, '')})`
+          : 'Auto (local)';
+      serverSummaryValue.textContent = label;
+      serverSummaryValue.title = activeApiBase || API_BASE;
+    }
+  }
 
   function setQuickSendFeedback(kind, text) {
     if (!quickSendStatus || !quickSendStatusText) return;
@@ -264,9 +334,14 @@ function initPopup(options = {}) {
   }
 
   function sendNativeMessage(action) {
+    const extId = chromeApi && chromeApi.runtime ? chromeApi.runtime.id : '';
+    const isChromeId = /^[a-p]{32}$/.test(extId || '');
+    const setupCommand = isChromeId
+      ? `node native-host/install.cjs ${extId}`
+      : 'node native-host/install.cjs';
     const setupErrorMessage =
       chromeApi && chromeApi.runtime
-        ? `Host setup required. Run node native-host/install.cjs ${chromeApi.runtime.id || ''} from the AirBridge folder.`
+        ? `Host setup required. Run ${setupCommand} from the AirBridge folder.`
         : 'Native host unavailable.';
     return clipboardClient.sendNativeHostMessage(action, {
       chromeApi,
@@ -282,9 +357,9 @@ function initPopup(options = {}) {
     } catch {}
   }
 
-  async function refreshLiveInfo() {
+  async function refreshLiveInfo(targetBase = activeApiBase) {
     try {
-      const info = await fetchServerInfo({ apiBase, fetchImpl });
+      const info = await fetchServerInfo({ apiBase: targetBase, fetchImpl });
       const formatted = formatPeerStatus(info);
       lastConnectedCount = formatted.connectedCount;
       setStatusDetail(formatted.text, formatted.isMono);
@@ -352,17 +427,79 @@ function initPopup(options = {}) {
     updateQuickSendControls();
   }
 
+  async function loadServerPreference() {
+    if (explicitApiBase) {
+      activeApiBase = explicitApiBase;
+      customServerOrigin = '';
+      isRemoteCustomServer = false;
+      updateServerSummary();
+      return;
+    }
+    const stored = await getStoredServerUrl({ chromeApi });
+    if (stored) {
+      const parsed = normalizeServerOrigin(stored);
+      if (parsed.valid) {
+        customServerOrigin = parsed.origin;
+        activeApiBase = parsed.origin;
+        isRemoteCustomServer = !parsed.isLoopback;
+        if (serverUrlInput) {
+          serverUrlInput.value = parsed.origin;
+        }
+        updateServerSummary();
+        return;
+      }
+    }
+    customServerOrigin = '';
+    isRemoteCustomServer = false;
+    if (serverUrlInput) {
+      serverUrlInput.value = '';
+    }
+    updateServerSummary();
+  }
+
   async function refreshStatus() {
+    await loadServerPreference();
+
+    if (customServerOrigin && isRemoteCustomServer) {
+      const info = await refreshLiveInfo(customServerOrigin);
+      if (info) {
+        setRunning(true);
+        const formatted = formatPeerStatus(info);
+        lastConnectedCount = formatted.connectedCount;
+        setStatusDetail(formatted.text, formatted.isMono);
+        switchState.textContent = 'REMOTE';
+        toggleButton.disabled = true;
+        message.textContent = '';
+        return;
+      }
+      setRunning(false);
+      statusTitle.textContent = 'Remote server unreachable';
+      setStatusDetail(customServerOrigin.replace(/^https?:\/\//i, ''), true);
+      switchState.textContent = 'REMOTE';
+      toggleButton.disabled = true;
+      openButton.hidden = false;
+      message.textContent = `Could not reach ${customServerOrigin}.`;
+      return;
+    }
+
     try {
       const status = await sendNativeMessage('getStatus');
+      if (!explicitApiBase && !customServerOrigin) {
+        const discovered = clipboardClient.extractNativeStatusOrigin(status);
+        if (discovered) {
+          activeApiBase = discovered;
+          updateServerSummary();
+        }
+      }
       const isRunning = Boolean(status.running);
       setRunning(isRunning);
+      message.textContent = '';
       if (isRunning) {
-        await refreshLiveInfo();
+        await refreshLiveInfo(activeApiBase);
       }
     } catch (error) {
       // Fallback: if the server was started outside the native host, still show live peer info.
-      const info = await refreshLiveInfo();
+      const info = await refreshLiveInfo(activeApiBase);
       if (info) {
         setRunning(true);
         const formatted = formatPeerStatus(info);
@@ -384,6 +521,55 @@ function initPopup(options = {}) {
     }
   }
 
+  async function handleSaveServerUrl() {
+    if (!serverUrlInput) return;
+    const raw = serverUrlInput.value.trim();
+    if (!raw) {
+      await setStoredServerUrl('', { chromeApi });
+      customServerOrigin = '';
+      isRemoteCustomServer = false;
+      activeApiBase = explicitApiBase || API_BASE;
+      setServerUrlFeedback('success', 'Using local auto-discovery.');
+      await refreshStatus();
+      return;
+    }
+
+    const parsed = normalizeServerOrigin(raw);
+    if (!parsed.valid) {
+      setServerUrlFeedback('error', parsed.error);
+      return;
+    }
+
+    setServerUrlFeedback('pending', 'Requesting permission...');
+    const perm = await requestHostPermission(parsed.origin, { chromeApi });
+    if (!perm.granted) {
+      setServerUrlFeedback(
+        'error',
+        perm.error || `Permission denied for ${parsed.origin}.`,
+      );
+      return;
+    }
+
+    await setStoredServerUrl(parsed.origin, { chromeApi });
+    customServerOrigin = parsed.origin;
+    activeApiBase = parsed.origin;
+    isRemoteCustomServer = !parsed.isLoopback;
+    serverUrlInput.value = parsed.origin;
+    updateServerSummary();
+
+    setServerUrlFeedback('pending', 'Testing connection...');
+    const info = await refreshLiveInfo(parsed.origin);
+    if (info) {
+      setServerUrlFeedback('success', `Connected to ${parsed.origin}`);
+    } else {
+      setServerUrlFeedback(
+        'error',
+        `Saved ${parsed.origin}, but the server is currently unreachable.`,
+      );
+    }
+    await refreshStatus();
+  }
+
   async function handleQuickSend(text, { clearInput = false } = {}) {
     if (sending) return;
     const validation = validateClipboardText(text);
@@ -398,22 +584,35 @@ function initPopup(options = {}) {
     void clearContextMenuError(chromeApi);
 
     try {
-      const result = await postClipboardWithAutoStart(text, {
-        apiBase,
+      const sendOptions = {
+        chromeApi,
         fetchImpl,
         onStartingServer: () => {
           setQuickSendFeedback('pending', 'Starting AirBridge...');
         },
         ensureServer: async () => {
-          await sendNativeMessage('ensureServer');
+          const started = await sendNativeMessage('ensureServer');
+          const discovered = clipboardClient.extractNativeStatusOrigin(started);
+          if (discovered && !explicitApiBase && !customServerOrigin) {
+            activeApiBase = discovered;
+            updateServerSummary();
+          }
           setExtensionEnabled(true);
           setRunning(true);
+          return started;
         },
-      });
+      };
+      if (explicitApiBase) {
+        sendOptions.apiBase = explicitApiBase;
+      } else if (!customServerOrigin && activeApiBase) {
+        sendOptions.apiBase = activeApiBase;
+      }
+
+      const result = await postClipboardWithAutoStart(text, sendOptions);
 
       if (result.startedServer || !running || lastConnectedCount === null) {
         setRunning(true);
-        await refreshLiveInfo();
+        await refreshLiveInfo(activeApiBase);
       }
 
       if (clearInput && quickSendInput) {
@@ -435,7 +634,7 @@ function initPopup(options = {}) {
   }
 
   toggleButton.addEventListener('click', async () => {
-    if (busy) return;
+    if (busy || isRemoteCustomServer) return;
     busy = true;
     toggleButton.disabled = true;
     switchState.textContent = running ? 'TURNING OFF' : 'STARTING';
@@ -447,10 +646,15 @@ function initPopup(options = {}) {
         setExtensionEnabled(false);
         setRunning(false);
       } else {
-        await sendNativeMessage('ensureServer');
+        const started = await sendNativeMessage('ensureServer');
+        const discovered = clipboardClient.extractNativeStatusOrigin(started);
+        if (discovered && !explicitApiBase && !customServerOrigin) {
+          activeApiBase = discovered;
+          updateServerSummary();
+        }
         setExtensionEnabled(true);
         setRunning(true);
-        await refreshLiveInfo();
+        await refreshLiveInfo(activeApiBase);
         await openOrFocusDashboard(chromeApi);
       }
     } catch (error) {
@@ -463,8 +667,40 @@ function initPopup(options = {}) {
   });
 
   openButton.addEventListener('click', async () => {
-    await openOrFocusDashboard(chromeApi);
+    await openOrFocusDashboard(
+      chromeApi,
+      isRemoteCustomServer ? customServerOrigin : null,
+    );
   });
+
+  if (saveServerUrlBtn) {
+    saveServerUrlBtn.addEventListener('click', () => {
+      void handleSaveServerUrl();
+    });
+  }
+
+  if (resetServerUrlBtn) {
+    resetServerUrlBtn.addEventListener('click', async () => {
+      if (serverUrlInput) {
+        serverUrlInput.value = '';
+      }
+      await setStoredServerUrl('', { chromeApi });
+      customServerOrigin = '';
+      isRemoteCustomServer = false;
+      activeApiBase = explicitApiBase || API_BASE;
+      setServerUrlFeedback('success', 'Using local auto-discovery.');
+      await refreshStatus();
+    });
+  }
+
+  if (serverUrlInput) {
+    serverUrlInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void handleSaveServerUrl();
+      }
+    });
+  }
 
   if (sendTabButton) {
     sendTabButton.addEventListener('click', () => {
@@ -510,9 +746,11 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     API_BASE,
     MAX_CLIPBOARD_BYTES,
+    CUSTOM_SERVER_URL_KEY,
     LAST_CONTEXT_MENU_ERROR_KEY,
     DEFAULT_ACTION_TITLE,
     validateClipboardText,
+    normalizeServerOrigin,
     formatRoomAddress,
     formatPeerStatus,
     formatTabPreview,

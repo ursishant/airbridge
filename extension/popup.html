@@ -99,6 +99,37 @@
         </button>
       </div>
 
+      <details id="server-settings" class="server-settings">
+        <summary class="server-settings-summary">
+          <span class="server-settings-label">Server</span>
+          <span id="server-summary-value" class="server-summary-value">Auto (local)</span>
+        </summary>
+        <div class="server-settings-body">
+          <label for="server-url-input" class="composer-label">
+            Custom server URL (leave blank for local auto)
+          </label>
+          <input
+            id="server-url-input"
+            class="server-url-input"
+            type="text"
+            placeholder="http://192.168.1.42:5050"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div class="server-url-actions">
+            <button id="reset-server-url-btn" class="reset-btn" type="button">Use local</button>
+            <button id="save-server-url-btn" class="send-btn" type="button">Save</button>
+          </div>
+          <div
+            id="server-url-status"
+            class="server-url-status is-empty"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          ></div>
+        </div>
+      </details>
+
       <p id="message" class="message" role="status"></p>
 
       <footer class="panel-footer">

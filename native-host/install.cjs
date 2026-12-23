@@ -10,6 +10,9 @@ const { execFileSync } = require('node:child_process');
 const SERVICE_LABEL = 'com.airbridge.server';
 const HOST_NAME = 'com.airbridge.host';
 const DEFAULT_EXTENSION_ID = 'mmcdohjcjbkehiabglfbjoppdlclnndc';
+const DEFAULT_FIREFOX_EXTENSION_ID = 'airbridge@airbridge.local';
+const FIREFOX_EXTENSION_ID_RE =
+  /^(?:[a-z0-9._-]+@[a-z0-9._-]+|\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\})$/i;
 
 function xmlEscape(value) {
   return value.replace(
@@ -70,6 +73,17 @@ function buildNativeManifest(launcherPath, extensionOrigin) {
   };
 }
 
+function buildFirefoxNativeManifest(launcherPath, firefoxExtensionId) {
+  return {
+    name: HOST_NAME,
+    description:
+      'Starts the local AirBridge service for the AirBridge extension.',
+    path: launcherPath,
+    type: 'stdio',
+    allowed_extensions: [firefoxExtensionId],
+  };
+}
+
 function validateManifestFile(
   manifestPath,
   expectedLauncherPath,
@@ -97,12 +111,40 @@ function validateManifestFile(
   return parsed;
 }
 
+function validateFirefoxManifestFile(
+  manifestPath,
+  expectedLauncherPath,
+  expectedFirefoxId,
+) {
+  const raw = fs.readFileSync(manifestPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (
+    !parsed ||
+    parsed.name !== HOST_NAME ||
+    parsed.type !== 'stdio' ||
+    parsed.path !== expectedLauncherPath ||
+    !Array.isArray(parsed.allowed_extensions) ||
+    !parsed.allowed_extensions.includes(expectedFirefoxId)
+  ) {
+    throw new Error(
+      `Firefox native messaging manifest validation failed at ${manifestPath}`,
+    );
+  }
+  if (!fs.statSync(expectedLauncherPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(
+      `Native messaging launcher is missing at ${expectedLauncherPath}`,
+    );
+  }
+  return parsed;
+}
+
 function serviceIsCurrent(
   servicePlist,
   projectDir,
   nodePath,
   serverPath,
   extensionId,
+  firefoxExtensionId,
   execFileSyncFn,
 ) {
   if (!fs.existsSync(servicePlist)) return false;
@@ -124,9 +166,10 @@ function serviceIsCurrent(
       samePath(args[0], nodePath) &&
       typeof args[1] === 'string' &&
       samePath(path.resolve(projectDir, args[1]), serverPath) &&
-      environment?.PORT === '5050' &&
+      environment?.PORT === undefined &&
       environment?.AUTO_OPEN === 'false' &&
       environment?.AIRBRIDGE_EXTENSION_ID === extensionId &&
+      environment?.AIRBRIDGE_FIREFOX_EXTENSION_ID === firefoxExtensionId &&
       plist.RunAtLoad === true &&
       plist.KeepAlive === true
     );
@@ -141,6 +184,7 @@ function installMacOS({
   hostSource,
   nodePath,
   extensionId,
+  firefoxExtensionId,
   selectedOrigin,
   homeDir,
   execFileSyncFn,
@@ -174,6 +218,7 @@ function installMacOS({
         serviceLabel: SERVICE_LABEL,
         servicePlist,
         extensionOrigin: selectedOrigin,
+        firefoxExtensionId,
       },
       null,
       2,
@@ -193,6 +238,7 @@ function installMacOS({
       nodePath,
       serverPath,
       extensionId,
+      firefoxExtensionId,
       execFileSyncFn,
     )
   ) {
@@ -222,9 +268,9 @@ function installMacOS({
   <key>WorkingDirectory</key><string>${xmlEscape(projectDir)}</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PORT</key><string>5050</string>
     <key>AUTO_OPEN</key><string>false</string>
     <key>AIRBRIDGE_EXTENSION_ID</key><string>${extensionId}</string>
+    <key>AIRBRIDGE_FIREFOX_EXTENSION_ID</key><string>${xmlEscape(firefoxExtensionId)}</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
@@ -241,6 +287,12 @@ function installMacOS({
   const manifestJson =
     JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) +
     '\n';
+  const firefoxManifestJson =
+    JSON.stringify(
+      buildFirefoxNativeManifest(launcher, firefoxExtensionId),
+      null,
+      2,
+    ) + '\n';
   const browserDirectories = [
     { name: 'Chrome', directory: ['Google', 'Chrome'], required: true },
     { name: 'Chromium', directory: ['Chromium'], app: 'Chromium.app' },
@@ -253,6 +305,7 @@ function installMacOS({
   ];
   const registered = [];
   const manifestPaths = [];
+  const firefoxManifestPaths = [];
   const searchAppDirs = applicationsDirectories || [
     '/Applications',
     path.join(homeDir, 'Applications'),
@@ -288,9 +341,35 @@ function installMacOS({
     }
   }
 
+  try {
+    const mozillaDirectory = path.join(
+      supportDirectory,
+      'Mozilla',
+      'NativeMessagingHosts',
+    );
+    fs.mkdirSync(mozillaDirectory, { recursive: true });
+    const firefoxManifestPath = path.join(
+      mozillaDirectory,
+      `${HOST_NAME}.json`,
+    );
+    writeAtomic(firefoxManifestPath, firefoxManifestJson, 0o600);
+    validateFirefoxManifestFile(
+      firefoxManifestPath,
+      launcher,
+      firefoxExtensionId,
+    );
+    registered.push('Firefox');
+    firefoxManifestPaths.push(firefoxManifestPath);
+  } catch {
+    console.error(
+      'Optional Firefox setup was unavailable. AirBridge setup continues for Chrome.',
+    );
+  }
+
   return {
     registered,
     manifestPaths,
+    firefoxManifestPaths,
     launcher,
     nativeDirectory,
     serviceFile: servicePlist,
@@ -303,6 +382,7 @@ function installLinux({
   hostSource,
   nodePath,
   extensionId,
+  firefoxExtensionId,
   selectedOrigin,
   homeDir,
   env,
@@ -332,6 +412,7 @@ function installLinux({
         serviceUnit,
         pidFile,
         extensionOrigin: selectedOrigin,
+        firefoxExtensionId,
       },
       null,
       2,
@@ -354,9 +435,9 @@ After=network-online.target
 Type=simple
 WorkingDirectory=${systemdQuote(projectDir)}
 ExecStart=${systemdQuote(nodePath)} ${systemdQuote(serverPath)}
-Environment=PORT=5050
 Environment=AUTO_OPEN=false
 Environment=AIRBRIDGE_EXTENSION_ID=${extensionId}
+Environment=AIRBRIDGE_FIREFOX_EXTENSION_ID=${firefoxExtensionId}
 Restart=on-failure
 RestartSec=2
 
@@ -369,6 +450,12 @@ WantedBy=default.target
   const manifestJson =
     JSON.stringify(buildNativeManifest(launcher, selectedOrigin), null, 2) +
     '\n';
+  const firefoxManifestJson =
+    JSON.stringify(
+      buildFirefoxNativeManifest(launcher, firefoxExtensionId),
+      null,
+      2,
+    ) + '\n';
   const browserDirectories = [
     { name: 'Chrome', directory: ['google-chrome'], required: true },
     { name: 'Chromium', directory: ['chromium'], required: false },
@@ -381,6 +468,7 @@ WantedBy=default.target
   ];
   const registered = [];
   const manifestPaths = [];
+  const firefoxManifestPaths = [];
   for (const browser of browserDirectories) {
     const browserRoot = path.join(configHome, ...browser.directory);
     if (!browser.required && !fs.existsSync(browserRoot)) continue;
@@ -406,9 +494,35 @@ WantedBy=default.target
     }
   }
 
+  try {
+    const mozillaDirectory = path.join(
+      homeDir,
+      '.mozilla',
+      'native-messaging-hosts',
+    );
+    fs.mkdirSync(mozillaDirectory, { recursive: true });
+    const firefoxManifestPath = path.join(
+      mozillaDirectory,
+      `${HOST_NAME}.json`,
+    );
+    writeAtomic(firefoxManifestPath, firefoxManifestJson, 0o600);
+    validateFirefoxManifestFile(
+      firefoxManifestPath,
+      launcher,
+      firefoxExtensionId,
+    );
+    registered.push('Firefox');
+    firefoxManifestPaths.push(firefoxManifestPath);
+  } catch {
+    console.error(
+      'Optional Firefox setup was unavailable. AirBridge setup continues for Chrome.',
+    );
+  }
+
   return {
     registered,
     manifestPaths,
+    firefoxManifestPaths,
     launcher,
     nativeDirectory,
     serviceFile: serviceUnit,
@@ -421,6 +535,7 @@ function installWindows({
   hostSource,
   nodePath,
   extensionId,
+  firefoxExtensionId,
   selectedOrigin,
   homeDir,
   env,
@@ -436,6 +551,10 @@ function installWindows({
   const serverLauncher = path.join(nativeDirectory, 'start-server.cmd');
   const pidFile = path.join(nativeDirectory, 'server.pid');
   const manifestPath = path.join(nativeDirectory, `${HOST_NAME}.json`);
+  const firefoxManifestPath = path.join(
+    nativeDirectory,
+    `${HOST_NAME}.firefox.json`,
+  );
 
   writeAtomic(installedHost, fs.readFileSync(hostSource), 0o600);
   writeAtomic(
@@ -449,6 +568,7 @@ function installWindows({
         serverLauncher,
         pidFile,
         extensionOrigin: selectedOrigin,
+        firefoxExtensionId,
       },
       null,
       2,
@@ -462,7 +582,7 @@ function installWindows({
   );
   writeAtomic(
     serverLauncher,
-    `@echo off\r\nset PORT=5050\r\nset AUTO_OPEN=false\r\nset AIRBRIDGE_EXTENSION_ID=${extensionId}\r\ncd /d ${cmdQuote(projectDir)}\r\n${cmdQuote(nodePath)} ${cmdQuote(serverPath)}\r\n`,
+    `@echo off\r\nset AUTO_OPEN=false\r\nset AIRBRIDGE_EXTENSION_ID=${extensionId}\r\nset AIRBRIDGE_FIREFOX_EXTENSION_ID=${firefoxExtensionId}\r\ncd /d ${cmdQuote(projectDir)}\r\n${cmdQuote(nodePath)} ${cmdQuote(serverPath)}\r\n`,
     0o700,
   );
 
@@ -472,25 +592,48 @@ function installWindows({
   writeAtomic(manifestPath, manifestJson, 0o600);
   validateManifestFile(manifestPath, launcher, selectedOrigin);
 
+  const firefoxManifestJson =
+    JSON.stringify(
+      buildFirefoxNativeManifest(launcher, firefoxExtensionId),
+      null,
+      2,
+    ) + '\n';
+  writeAtomic(firefoxManifestPath, firefoxManifestJson, 0o600);
+  validateFirefoxManifestFile(
+    firefoxManifestPath,
+    launcher,
+    firefoxExtensionId,
+  );
+
   const registryTargets = [
     {
       name: 'Chrome',
       key: `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`,
+      manifest: manifestPath,
       required: true,
     },
     {
       name: 'Edge',
       key: `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${HOST_NAME}`,
+      manifest: manifestPath,
       required: false,
     },
     {
       name: 'Brave',
       key: `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${HOST_NAME}`,
+      manifest: manifestPath,
       required: false,
     },
     {
       name: 'Chromium',
       key: `HKCU\\Software\\Chromium\\NativeMessagingHosts\\${HOST_NAME}`,
+      manifest: manifestPath,
+      required: false,
+    },
+    {
+      name: 'Firefox',
+      key: `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`,
+      manifest: firefoxManifestPath,
       required: false,
     },
   ];
@@ -499,7 +642,7 @@ function installWindows({
     try {
       execFileSyncFn(
         'reg.exe',
-        ['add', target.key, '/ve', '/t', 'REG_SZ', '/d', manifestPath, '/f'],
+        ['add', target.key, '/ve', '/t', 'REG_SZ', '/d', target.manifest, '/f'],
         {
           stdio: 'ignore',
         },
@@ -516,18 +659,50 @@ function installWindows({
   return {
     registered,
     manifestPaths: [manifestPath],
+    firefoxManifestPaths: [firefoxManifestPath],
     launcher,
     nativeDirectory,
     serviceFile: serverLauncher,
   };
 }
 
+function parseCliArgs(argv) {
+  let extensionId;
+  let firefoxExtensionId;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--firefox-id') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --firefox-id');
+      }
+      firefoxExtensionId = argv[++i];
+    } else if (!arg.startsWith('-') && !extensionId) {
+      extensionId = arg;
+    }
+  }
+  return { extensionId, firefoxExtensionId };
+}
+
 function install(options = {}) {
+  const cliArgs =
+    options.extensionId === undefined &&
+    options.firefoxExtensionId === undefined
+      ? parseCliArgs(process.argv.slice(2))
+      : {};
   const extensionId =
-    options.extensionId || process.argv[2] || DEFAULT_EXTENSION_ID;
+    options.extensionId || cliArgs.extensionId || DEFAULT_EXTENSION_ID;
   if (!/^[a-p]{32}$/.test(extensionId)) {
     throw new Error(
       'Pass the 32-letter extension ID shown in the Chrome extensions page or Chrome Web Store dashboard.',
+    );
+  }
+  const firefoxExtensionId =
+    options.firefoxExtensionId ||
+    cliArgs.firefoxExtensionId ||
+    DEFAULT_FIREFOX_EXTENSION_ID;
+  if (!FIREFOX_EXTENSION_ID_RE.test(firefoxExtensionId)) {
+    throw new Error(
+      'Pass a valid Firefox add-on ID (such as airbridge@airbridge.local or a UUID in braces).',
     );
   }
   const selectedOrigin = `chrome-extension://${extensionId}/`;
@@ -583,6 +758,7 @@ function install(options = {}) {
     hostSource,
     nodePath,
     extensionId,
+    firefoxExtensionId,
     selectedOrigin,
     homeDir,
     env,
@@ -604,8 +780,9 @@ function install(options = {}) {
       `AirBridge host helper installed for ${result.registered.join(', ')} (${platform}).`,
     );
     console.log(`Authorized Chrome extension ID: ${extensionId}`);
+    console.log(`Authorized Firefox extension ID: ${firefoxExtensionId}`);
     console.log(
-      'Open or reload AirBridge in Chrome, then click its icon to connect.',
+      'Open or reload AirBridge in Chrome or Firefox, then click its icon to connect.',
     );
     console.log(
       'Other devices can join from their browsers using the pairing QR code.',
@@ -627,7 +804,11 @@ if (require.main === module) {
 module.exports = {
   HOST_NAME,
   SERVICE_LABEL,
+  DEFAULT_EXTENSION_ID,
+  DEFAULT_FIREFOX_EXTENSION_ID,
   buildNativeManifest,
+  buildFirefoxNativeManifest,
   validateManifestFile,
+  validateFirefoxManifestFile,
   install,
 };

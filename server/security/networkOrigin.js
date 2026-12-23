@@ -30,6 +30,45 @@ function isLoopbackAddress(ip) {
   return clean === '127.0.0.1' || clean === '::1';
 }
 
+/**
+ * Checks if an IP address is a private LAN or loopback address (RFC1918, IPv4 link-local, IPv6 ULA/link-local).
+ */
+function isPrivateLanAddress(ip) {
+  const clean = normalizeIpAddress(ip);
+  if (!clean) return false;
+  if (isLoopbackAddress(clean)) return true;
+
+  const ipv4Parts = clean.split('.');
+  if (ipv4Parts.length === 4) {
+    const octets = ipv4Parts.map((part) => Number(part));
+    if (
+      octets.every(
+        (num, idx) =>
+          /^\d{1,3}$/.test(ipv4Parts[idx]) && num >= 0 && num <= 255,
+      )
+    ) {
+      const [a, b] = octets;
+      if (a === 10) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 169 && b === 254) return true;
+      return false;
+    }
+  }
+
+  // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+  if (clean.includes(':')) {
+    const firstHextet = clean.split(':')[0];
+    if (/^[0-9a-f]{1,4}$/.test(firstHextet)) {
+      const val = Number.parseInt(firstHextet, 16);
+      if ((val & 0xfe00) === 0xfc00) return true;
+      if ((val & 0xffc0) === 0xfe80) return true;
+    }
+  }
+
+  return false;
+}
+
 // Short-TTL cache for local network interface IPs to avoid synchronous kernel syscalls on every chunk request
 let cachedHostIps = null;
 let cachedHostIpsAt = 0;
@@ -112,6 +151,54 @@ const AIRBRIDGE_EXTENSION_ORIGIN = `chrome-extension://${
     : 'mmcdohjcjbkehiabglfbjoppdlclnndc'
 }`;
 
+const VALID_CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
+const VALID_MOZ_EXTENSION_ORIGIN_RE =
+  /^moz-extension:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeExtensionOrigin(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  if (VALID_CHROME_EXTENSION_ORIGIN_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (VALID_MOZ_EXTENSION_ORIGIN_RE.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  return null;
+}
+
+function getAuthorizedExtensionOrigins(env = process.env) {
+  const origins = new Set([AIRBRIDGE_EXTENSION_ORIGIN]);
+  const rawSources = [
+    env?.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN,
+    env?.AIRBRIDGE_ALLOWED_EXTENSION_ORIGINS,
+  ];
+  for (const source of rawSources) {
+    if (typeof source !== 'string' || !source.trim()) continue;
+    for (const part of source.split(',')) {
+      const normalized = normalizeExtensionOrigin(part);
+      if (normalized) {
+        origins.add(normalized);
+      }
+    }
+  }
+  return origins;
+}
+
+function isAuthorizedExtensionOrigin(origin, env = process.env) {
+  const normalized = normalizeExtensionOrigin(origin);
+  if (!normalized) return false;
+  return getAuthorizedExtensionOrigins(env).has(normalized);
+}
+
+function isAuthorizedExtensionRequest(req, env = process.env) {
+  const origin = req && req.headers ? req.headers.origin : null;
+  if (!isAuthorizedExtensionOrigin(origin, env)) return false;
+  const remoteIp = getNormalizedRemoteAddress(req);
+  return isLoopbackAddress(remoteIp) || isPrivateLanAddress(remoteIp);
+}
+
 function normalizePort(port) {
   if (port === null || port === undefined || port === '') return null;
   const num = Number(port);
@@ -146,8 +233,11 @@ function getAllowedOriginPorts() {
 function isAllowedBrowserOrigin(req, ports = null) {
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
-  if (origin === AIRBRIDGE_EXTENSION_ORIGIN) {
-    return isLoopbackAddress(getNormalizedRemoteAddress(req));
+  if (
+    origin.startsWith('chrome-extension://') ||
+    origin.startsWith('moz-extension://')
+  ) {
+    return isAuthorizedExtensionRequest(req);
   }
 
   try {
@@ -191,10 +281,14 @@ module.exports = {
   normalizeIpAddress,
   getNormalizedRemoteAddress,
   isLoopbackAddress,
+  isPrivateLanAddress,
   isHostAddress,
   isHostRequest,
   getHostAddresses,
   AIRBRIDGE_EXTENSION_ORIGIN,
+  getAuthorizedExtensionOrigins,
+  isAuthorizedExtensionOrigin,
+  isAuthorizedExtensionRequest,
   setAllowedOriginPorts,
   getAllowedOriginPorts,
   isAllowedBrowserOrigin,

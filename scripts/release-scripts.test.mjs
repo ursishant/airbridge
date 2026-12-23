@@ -244,3 +244,111 @@ test('package-extension builds versioned ZIP without macOS helper and matching S
     fs.rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+test('package-extension --target all produces Chrome and Firefox MV3 ZIPs with matching SHA256SUMS.txt', () => {
+  const fixture = createFixtureRepo({
+    root: '1.4.0',
+    server: '1.4.0',
+    frontend: '1.4.0',
+    extension: '1.4.0',
+    plist: '1.4.0',
+  });
+  // Write a realistic Chrome manifest with Chrome-only keys to verify Firefox stripping
+  fs.writeFileSync(
+    path.join(fixture, 'extension', 'manifest.json'),
+    JSON.stringify(
+      {
+        manifest_version: 3,
+        name: 'AirBridge',
+        version: '1.4.0',
+        minimum_chrome_version: '116',
+        key: 'TEST_CHROME_PUBLIC_KEY',
+        background: { service_worker: 'background.js' },
+        host_permissions: ['http://localhost/*', 'http://127.0.0.1/*'],
+        optional_host_permissions: ['http://*/*', 'https://*/*'],
+      },
+      null,
+      2,
+    ),
+  );
+  const outDir = path.join(fixture, 'out');
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        PACKAGE_SCRIPT,
+        '--target',
+        'all',
+        '--version',
+        '1.4.0',
+        '--out-dir',
+        outDir,
+        '--root',
+        fixture,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+
+    const chromeZip = path.join(outDir, 'AirBridge-Extension-v1.4.0.zip');
+    const firefoxZip = path.join(
+      outDir,
+      'AirBridge-Extension-v1.4.0-firefox.zip',
+    );
+    const checksumsPath = path.join(outDir, 'SHA256SUMS.txt');
+
+    assert.ok(fs.existsSync(chromeZip), 'Chrome ZIP should exist');
+    assert.ok(fs.existsSync(firefoxZip), 'Firefox ZIP should exist');
+    assert.ok(fs.existsSync(checksumsPath), 'SHA256SUMS.txt should exist');
+
+    const firefoxManifestRaw = execFileSync(
+      'unzip',
+      ['-p', firefoxZip, 'AirBridge-Extension-v1.4.0-firefox/manifest.json'],
+      { encoding: 'utf8' },
+    );
+    const firefoxManifest = JSON.parse(firefoxManifestRaw);
+    assert.equal(firefoxManifest.manifest_version, 3);
+    assert.equal('key' in firefoxManifest, false);
+    assert.equal('minimum_chrome_version' in firefoxManifest, false);
+    assert.deepEqual(firefoxManifest.background, {
+      scripts: ['clipboard-client.js', 'background.js'],
+    });
+    assert.equal(
+      firefoxManifest.browser_specific_settings?.gecko?.id,
+      'airbridge@airbridge.local',
+    );
+
+    const chromeManifestRaw = execFileSync(
+      'unzip',
+      ['-p', chromeZip, 'AirBridge-Extension-v1.4.0/manifest.json'],
+      { encoding: 'utf8' },
+    );
+    const chromeManifest = JSON.parse(chromeManifestRaw);
+    assert.equal(chromeManifest.minimum_chrome_version, '116');
+    assert.equal(chromeManifest.key, 'TEST_CHROME_PUBLIC_KEY');
+
+    const checksumLines = fs
+      .readFileSync(checksumsPath, 'utf8')
+      .trim()
+      .split('\n');
+    assert.equal(checksumLines.length, 2);
+    assert.ok(
+      checksumLines.some((line) =>
+        line.endsWith('AirBridge-Extension-v1.4.0.zip'),
+      ),
+    );
+    assert.ok(
+      checksumLines.some((line) =>
+        line.endsWith('AirBridge-Extension-v1.4.0-firefox.zip'),
+      ),
+    );
+
+    const shaCheck = spawnSync('sha256sum', ['-c', 'SHA256SUMS.txt'], {
+      cwd: outDir,
+      encoding: 'utf8',
+    });
+    assert.equal(shaCheck.status, 0, shaCheck.stderr || shaCheck.stdout);
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});

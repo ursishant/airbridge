@@ -16,11 +16,16 @@ const EXCLUDED_NAMES = new Set([
   '.LSOverride',
 ]);
 
+const VALID_TARGETS = new Set(['chrome', 'firefox', 'all']);
+const FIREFOX_GECKO_ID = 'airbridge@airbridge.local';
+const FIREFOX_STRICT_MIN_VERSION = '109.0';
+
 function parseArgs(argv) {
   const options = {
     root: DEFAULT_ROOT,
     outDir: null,
     version: null,
+    target: 'chrome',
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -40,9 +45,14 @@ function parseArgs(argv) {
         throw new Error('Missing value for --root');
       }
       options.root = path.resolve(argv[++i]);
+    } else if (arg === '--target') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --target');
+      }
+      options.target = argv[++i].toLowerCase();
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/package-extension.mjs [--version X.Y.Z] [--out-dir <dir>] [--root <dir>]',
+        'Usage: node scripts/package-extension.mjs [--target chrome|firefox|all] [--version X.Y.Z] [--out-dir <dir>] [--root <dir>]',
       );
       process.exit(0);
     } else {
@@ -50,11 +60,33 @@ function parseArgs(argv) {
     }
   }
 
+  if (!VALID_TARGETS.has(options.target)) {
+    throw new Error(
+      `Invalid --target value "${options.target}". Expected chrome, firefox, or all.`,
+    );
+  }
+
   if (!options.outDir) {
     options.outDir = path.join(options.root, 'dist');
   }
 
   return options;
+}
+
+function buildFirefoxManifest(chromeManifest) {
+  const manifest = structuredClone(chromeManifest);
+  delete manifest.key;
+  delete manifest.minimum_chrome_version;
+  manifest.background = {
+    scripts: ['clipboard-client.js', 'background.js'],
+  };
+  manifest.browser_specific_settings = {
+    gecko: {
+      id: FIREFOX_GECKO_ID,
+      strict_min_version: FIREFOX_STRICT_MIN_VERSION,
+    },
+  };
+  return manifest;
 }
 
 function resolveVersion(options) {
@@ -95,39 +127,38 @@ function copyExtensionFiles(srcDir, destDir) {
   }
 }
 
-function main() {
-  const options = parseArgs(process.argv.slice(2));
-  const version = resolveVersion(options);
-
-  const extensionDir = path.join(options.root, 'extension');
-  const dashboardJs = path.join(extensionDir, 'assets', 'dashboard.js');
-  const dashboardCss = path.join(extensionDir, 'assets', 'dashboard.css');
-  const templatePath = path.join(
-    options.root,
-    'scripts',
-    'INSTALL.txt.template',
-  );
-
-  for (const requiredFile of [dashboardJs, dashboardCss, templatePath]) {
-    if (!fs.existsSync(requiredFile)) {
-      throw new Error(
-        `Required file not found: ${path.relative(options.root, requiredFile)}. Run "npm run build:extension" first.`,
-      );
-    }
-  }
-
-  const folderName = `AirBridge-Extension-v${version}`;
+function packageTarget({
+  target,
+  version,
+  extensionDir,
+  templatePath,
+  outDir,
+  chromeManifest,
+}) {
+  const folderName =
+    target === 'firefox'
+      ? `AirBridge-Extension-v${version}-firefox`
+      : `AirBridge-Extension-v${version}`;
   const archiveName = `${folderName}.zip`;
-  const zipPath = path.join(options.outDir, archiveName);
-  const checksumsPath = path.join(options.outDir, 'SHA256SUMS.txt');
+  const zipPath = path.join(outDir, archiveName);
 
-  fs.mkdirSync(options.outDir, { recursive: true });
   fs.rmSync(zipPath, { force: true });
 
-  const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-ext-'));
+  const stagingRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), `airbridge-ext-${target}-`),
+  );
   try {
     const stagedFolder = path.join(stagingRoot, folderName);
     copyExtensionFiles(extensionDir, stagedFolder);
+
+    if (target === 'firefox') {
+      const firefoxManifest = buildFirefoxManifest(chromeManifest);
+      fs.writeFileSync(
+        path.join(stagedFolder, 'manifest.json'),
+        JSON.stringify(firefoxManifest, null, 2) + '\n',
+        'utf8',
+      );
+    }
 
     const template = fs.readFileSync(templatePath, 'utf8');
     const installText = template.replaceAll('{{VERSION}}', version);
@@ -147,12 +178,63 @@ function main() {
 
   const zipBytes = fs.readFileSync(zipPath);
   const sha256 = crypto.createHash('sha256').update(zipBytes).digest('hex');
-  fs.writeFileSync(checksumsPath, `${sha256}  ${archiveName}\n`, 'utf8');
 
   console.log(`Packaged ${archiveName} (${zipBytes.length} bytes)`);
   console.log(`  Archive:   ${zipPath}`);
-  console.log(`  Checksums: ${checksumsPath}`);
   console.log(`  SHA-256:   ${sha256}`);
+
+  return { archiveName, zipPath, sha256 };
+}
+
+function main() {
+  const options = parseArgs(process.argv.slice(2));
+  const version = resolveVersion(options);
+
+  const extensionDir = path.join(options.root, 'extension');
+  const manifestPath = path.join(extensionDir, 'manifest.json');
+  const dashboardJs = path.join(extensionDir, 'assets', 'dashboard.js');
+  const dashboardCss = path.join(extensionDir, 'assets', 'dashboard.css');
+  const templatePath = path.join(
+    options.root,
+    'scripts',
+    'INSTALL.txt.template',
+  );
+
+  for (const requiredFile of [
+    manifestPath,
+    dashboardJs,
+    dashboardCss,
+    templatePath,
+  ]) {
+    if (!fs.existsSync(requiredFile)) {
+      throw new Error(
+        `Required file not found: ${path.relative(options.root, requiredFile)}. Run "npm run build:extension" first.`,
+      );
+    }
+  }
+
+  const chromeManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const targets =
+    options.target === 'all' ? ['chrome', 'firefox'] : [options.target];
+
+  fs.mkdirSync(options.outDir, { recursive: true });
+  const results = targets.map((target) =>
+    packageTarget({
+      target,
+      version,
+      extensionDir,
+      templatePath,
+      outDir: options.outDir,
+      chromeManifest,
+    }),
+  );
+
+  const checksumsPath = path.join(options.outDir, 'SHA256SUMS.txt');
+  const checksumLines = results
+    .map((entry) => `${entry.sha256}  ${entry.archiveName}\n`)
+    .join('');
+  fs.writeFileSync(checksumsPath, checksumLines, 'utf8');
+  console.log(`  Checksums: ${checksumsPath}`);
 }
 
 try {

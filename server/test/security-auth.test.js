@@ -199,17 +199,43 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(allowed('https://evil.example.com'), false);
     });
 
-    it('allows the packaged extension on loopback only', () => {
+    it('allows authorized Chrome and configured Firefox extensions on loopback and private LAN only', () => {
       assert.equal(
         allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'),
         true,
       );
       assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::1'), true);
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), false);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '10.0.0.15'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '203.0.113.23'), false);
       assert.equal(
         allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
         false,
       );
+
+      const mozOrigin = 'moz-extension://12345678-1234-4abc-8def-1234567890ab';
+      assert.equal(allowed(mozOrigin, '127.0.0.1'), false);
+
+      const prevMoz = process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN;
+      process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN = mozOrigin;
+      try {
+        assert.equal(allowed(mozOrigin, '127.0.0.1'), true);
+        assert.equal(allowed(mozOrigin, '192.168.1.50'), true);
+        assert.equal(allowed(mozOrigin, '198.51.100.10'), false);
+        assert.equal(
+          allowed(
+            'moz-extension://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+            '127.0.0.1',
+          ),
+          false,
+        );
+      } finally {
+        if (prevMoz === undefined) {
+          delete process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN;
+        } else {
+          process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN = prevMoz;
+        }
+      }
     });
   });
 
@@ -849,6 +875,38 @@ describe('Security & Auth Unit Tests', () => {
           },
         });
         assert.equal(extAllowed.status, 200);
+
+        // Configured moz-extension:// origin on loopback is also exempt
+        const mozOrigin =
+          'moz-extension://12345678-1234-4abc-8def-1234567890ab';
+        const prevMoz = process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN;
+        process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN = mozOrigin;
+        try {
+          const mozAllowed = await fetch(`http://127.0.0.1:${port}/api/ping`, {
+            headers: {
+              'Sec-Fetch-Site': 'cross-site',
+              Origin: mozOrigin,
+            },
+          });
+          assert.equal(mozAllowed.status, 200);
+
+          const unconfiguredMoz = await fetch(
+            `http://127.0.0.1:${port}/api/ping`,
+            {
+              headers: {
+                'Sec-Fetch-Site': 'cross-site',
+                Origin: 'moz-extension://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+              },
+            },
+          );
+          assert.equal(unconfiguredMoz.status, 403);
+        } finally {
+          if (prevMoz === undefined) {
+            delete process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN;
+          } else {
+            process.env.AIRBRIDGE_FIREFOX_EXTENSION_ORIGIN = prevMoz;
+          }
+        }
 
         // Non-host peer cannot mint QR join tickets or read audit log
         const peerMint = await fetch(

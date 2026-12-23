@@ -11,15 +11,90 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const runFile = promisify(execFile);
 const SERVICE_LABEL = 'com.airbridge.server';
+const DEFAULT_HTTP_PORT = 5050;
+const MIN_CONFIGURED_PORT = 1024;
+const MAX_PORT = 65535;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEADLINE_MS = 20000;
+const FIREFOX_EXTENSION_ID_RE =
+  /^(?:[a-z0-9._-]+@[a-z0-9._-]+|\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\})$/i;
 
-function isAirBridgeInfo(info) {
+function isValidConfiguredPort(value) {
+  if (
+    typeof value === 'boolean' ||
+    value === null ||
+    value === undefined ||
+    value === ''
+  ) {
+    return false;
+  }
+  const num = Number(value);
+  return Number.isInteger(num) && num >= MIN_CONFIGURED_PORT && num <= MAX_PORT;
+}
+
+function getAppDataDir(
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+) {
+  if (env && env.AIRBRIDGE_DATA_DIR) {
+    return path.resolve(env.AIRBRIDGE_DATA_DIR);
+  }
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'AirBridge');
+  }
+  if (platform === 'win32') {
+    const appData =
+      (env && env.APPDATA) || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(appData, 'AirBridge');
+  }
+  const xdgConfig =
+    (env && env.XDG_CONFIG_HOME) || path.join(homeDir, '.config');
+  return path.join(xdgConfig, 'airbridge');
+}
+
+function resolveConfiguredPort(options = {}) {
+  const env = options.env || process.env;
+  const envPortRaw =
+    env && env.PORT !== undefined ? String(env.PORT).trim() : '';
+  if (envPortRaw !== '') {
+    const parsedEnvPort = Number(envPortRaw);
+    if (
+      Number.isInteger(parsedEnvPort) &&
+      parsedEnvPort >= 1 &&
+      parsedEnvPort <= MAX_PORT
+    ) {
+      return parsedEnvPort;
+    }
+  }
+
+  const appDataDir =
+    options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
+  try {
+    const statePath = path.join(appDataDir, '.airbridge_state.json');
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    const persistedPort = raw?.networkSettings?.httpPort;
+    if (isValidConfiguredPort(persistedPort)) {
+      return Number(persistedPort);
+    }
+  } catch {
+    // Fall back to default port when state file is absent or unreadable.
+  }
+
+  return DEFAULT_HTTP_PORT;
+}
+
+function isAirBridgeInfo(info, expectedPort = null) {
+  const portNum = Number(info?.port);
+  const portMatches =
+    expectedPort === null || expectedPort === undefined
+      ? Number.isInteger(portNum) && portNum >= 1 && portNum <= MAX_PORT
+      : portNum === Number(expectedPort);
   return Boolean(
     info &&
     typeof info === 'object' &&
-    Number(info.port) === 5050 &&
+    portMatches &&
     info.isHost === true &&
     typeof info.hostname === 'string' &&
     info.hostname.length > 0 &&
@@ -43,7 +118,7 @@ function checkDeadline(deadline) {
     );
 }
 
-function probeAirBridge(deadline) {
+function probeAirBridge(deadline, port = resolveConfiguredPort()) {
   checkDeadline(deadline);
   return new Promise((resolve) => {
     let settled = false;
@@ -56,7 +131,7 @@ function probeAirBridge(deadline) {
     const request = http.get(
       {
         host: '127.0.0.1',
-        port: 5050,
+        port,
         path: '/api/info',
         agent: false,
         headers: { Accept: 'application/json' },
@@ -77,7 +152,7 @@ function probeAirBridge(deadline) {
           try {
             const info = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             finish(
-              response.statusCode === 200 && isAirBridgeInfo(info)
+              response.statusCode === 200 && isAirBridgeInfo(info, port)
                 ? 'ready'
                 : 'occupied',
             );
@@ -153,7 +228,10 @@ function readConfig() {
       (process.platform === 'darwin' &&
         config.servicePlist !== expectedPlist) ||
       typeof config.extensionOrigin !== 'string' ||
-      !/^chrome-extension:\/\/[a-p]{32}\/$/.test(config.extensionOrigin)
+      !/^chrome-extension:\/\/[a-p]{32}\/$/.test(config.extensionOrigin) ||
+      (config.firefoxExtensionId !== undefined &&
+        (typeof config.firefoxExtensionId !== 'string' ||
+          !FIREFOX_EXTENSION_ID_RE.test(config.firefoxExtensionId)))
     )
       throw new Error('Invalid config');
     fs.accessSync(
@@ -248,14 +326,22 @@ async function printService(target, deadline) {
   }
 }
 
-async function getServerStatus(deadline = Date.now() + DEADLINE_MS) {
-  const state = await probeAirBridge(deadline);
+async function getServerStatus(
+  deadline = Date.now() + DEADLINE_MS,
+  options = {},
+) {
+  const port = options.port || resolveConfiguredPort(options);
+  const state = await probeAirBridge(deadline, port);
   if (state === 'occupied') {
     throw new Error(
-      'Port 5050 is being used by another app or an unresponsive service.',
+      `Port ${port} is being used by another app or an unresponsive service.`,
     );
   }
-  return { running: state === 'ready' };
+  return {
+    running: state === 'ready',
+    port,
+    url: `http://localhost:${port}`,
+  };
 }
 
 function getPidFile(config) {
@@ -275,12 +361,14 @@ function readManagedPid(pidFile) {
 
 async function stopServer(deadline = Date.now() + DEADLINE_MS) {
   const config = readConfig();
+  const port = resolveConfiguredPort();
+  const url = `http://localhost:${port}`;
 
   if (process.platform !== 'darwin' || typeof process.getuid !== 'function') {
-    const state = await probeAirBridge(deadline);
+    const state = await probeAirBridge(deadline, port);
     if (state === 'occupied') {
       throw new Error(
-        'Port 5050 is being used by another app or an unresponsive service.',
+        `Port ${port} is being used by another app or an unresponsive service.`,
       );
     }
     const pidFile = getPidFile(config);
@@ -299,10 +387,10 @@ async function stopServer(deadline = Date.now() + DEADLINE_MS) {
       fs.rmSync(pidFile, { force: true });
     }
     while (Date.now() < deadline) {
-      const currentState = await probeAirBridge(deadline);
-      if (currentState === 'absent') return { running: false };
+      const currentState = await probeAirBridge(deadline, port);
+      if (currentState === 'absent') return { running: false, port, url };
       if (currentState === 'occupied') {
-        throw new Error('Port 5050 is now being used by another app.');
+        throw new Error(`Port ${port} is now being used by another app.`);
       }
       await delay(Math.min(200, Math.max(1, deadline - Date.now())));
     }
@@ -312,10 +400,10 @@ async function stopServer(deadline = Date.now() + DEADLINE_MS) {
   await validateService(config, deadline);
   const domain = `gui/${process.getuid()}`;
   const target = `${domain}/${SERVICE_LABEL}`;
-  const state = await probeAirBridge(deadline);
+  const state = await probeAirBridge(deadline, port);
   if (state === 'occupied') {
     throw new Error(
-      'Port 5050 is being used by another app or an unresponsive service.',
+      `Port ${port} is being used by another app or an unresponsive service.`,
     );
   }
 
@@ -331,17 +419,17 @@ async function stopServer(deadline = Date.now() + DEADLINE_MS) {
     try {
       await launchctl(['bootout', target], deadline);
     } catch {
-      if ((await probeAirBridge(deadline)) !== 'absent') {
+      if ((await probeAirBridge(deadline, port)) !== 'absent') {
         throw new Error('Unable to stop the AirBridge background service.');
       }
     }
   }
 
   while (Date.now() < deadline) {
-    const currentState = await probeAirBridge(deadline);
-    if (currentState === 'absent') return { running: false };
+    const currentState = await probeAirBridge(deadline, port);
+    if (currentState === 'absent') return { running: false, port, url };
     if (currentState === 'occupied') {
-      throw new Error('Port 5050 is now being used by another app.');
+      throw new Error(`Port ${port} is now being used by another app.`);
     }
     await delay(Math.min(200, Math.max(1, deadline - Date.now())));
   }
@@ -350,13 +438,15 @@ async function stopServer(deadline = Date.now() + DEADLINE_MS) {
 
 async function ensureServer(deadline = Date.now() + DEADLINE_MS) {
   const config = readConfig();
+  const port = resolveConfiguredPort();
+  const url = `http://localhost:${port}`;
 
   if (process.platform !== 'darwin' || typeof process.getuid !== 'function') {
-    const initialState = await probeAirBridge(deadline);
-    if (initialState === 'ready') return;
+    const initialState = await probeAirBridge(deadline, port);
+    if (initialState === 'ready') return { running: true, port, url };
     if (initialState === 'occupied') {
       throw new Error(
-        'Port 5050 is being used by another app or an unresponsive service. Close that app and try again.',
+        `Port ${port} is being used by another app or an unresponsive service. Close that app and try again.`,
       );
     }
     const extensionId = config.extensionOrigin.replace(
@@ -364,17 +454,21 @@ async function ensureServer(deadline = Date.now() + DEADLINE_MS) {
       '',
     );
     const serverPath = path.join(config.projectDir, 'server', 'index.js');
+    const childEnv = {
+      ...process.env,
+      AUTO_OPEN: 'false',
+      AIRBRIDGE_EXTENSION_ID: extensionId,
+    };
+    delete childEnv.PORT;
+    if (config.firefoxExtensionId) {
+      childEnv.AIRBRIDGE_FIREFOX_EXTENSION_ID = config.firefoxExtensionId;
+    }
     const child = spawn(config.nodePath, [serverPath], {
       cwd: config.projectDir,
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      env: {
-        ...process.env,
-        PORT: '5050',
-        AUTO_OPEN: 'false',
-        AIRBRIDGE_EXTENSION_ID: extensionId,
-      },
+      env: childEnv,
     });
     child.unref();
     if (child.pid) {
@@ -386,11 +480,11 @@ async function ensureServer(deadline = Date.now() + DEADLINE_MS) {
     }
     while (true) {
       checkDeadline(deadline);
-      const state = await probeAirBridge(deadline);
-      if (state === 'ready') return;
+      const state = await probeAirBridge(deadline, port);
+      if (state === 'ready') return { running: true, port, url };
       if (state === 'occupied') {
         throw new Error(
-          'Port 5050 is being used by another app or an unresponsive service. Close that app and try again.',
+          `Port ${port} is being used by another app or an unresponsive service. Close that app and try again.`,
         );
       }
       await delay(Math.min(200, Math.max(1, deadline - Date.now())));
@@ -401,11 +495,11 @@ async function ensureServer(deadline = Date.now() + DEADLINE_MS) {
   const domain = `gui/${process.getuid()}`;
   const target = `${domain}/${SERVICE_LABEL}`;
   await launchctl(['enable', target], deadline);
-  const initialState = await probeAirBridge(deadline);
-  if (initialState === 'ready') return;
+  const initialState = await probeAirBridge(deadline, port);
+  if (initialState === 'ready') return { running: true, port, url };
   if (initialState === 'occupied')
     throw new Error(
-      'Port 5050 is being used by another app or an unresponsive service. Close that app and try again.',
+      `Port ${port} is being used by another app or an unresponsive service. Close that app and try again.`,
     );
   let service = await printService(target, deadline);
   if (service === null) {
@@ -430,14 +524,42 @@ async function ensureServer(deadline = Date.now() + DEADLINE_MS) {
 
   while (true) {
     checkDeadline(deadline);
-    const state = await probeAirBridge(deadline);
-    if (state === 'ready') return;
+    const state = await probeAirBridge(deadline, port);
+    if (state === 'ready') return { running: true, port, url };
     if (state === 'occupied')
       throw new Error(
-        'Port 5050 is being used by another app or an unresponsive service. Close that app and try again.',
+        `Port ${port} is being used by another app or an unresponsive service. Close that app and try again.`,
       );
     await delay(Math.min(200, Math.max(1, deadline - Date.now())));
   }
+}
+
+function isAuthorizedCaller(argv, config) {
+  if (!Array.isArray(argv) || !config || typeof config !== 'object') {
+    return false;
+  }
+  const arg2 = typeof argv[2] === 'string' ? argv[2] : '';
+  const arg3 = typeof argv[3] === 'string' ? argv[3] : '';
+  if (typeof config.extensionOrigin === 'string' && config.extensionOrigin) {
+    if (
+      arg2 === config.extensionOrigin ||
+      arg2 === config.extensionOrigin.slice(0, -1)
+    ) {
+      return true;
+    }
+  }
+  if (
+    typeof config.firefoxExtensionId === 'string' &&
+    config.firefoxExtensionId
+  ) {
+    if (
+      arg3 === config.firefoxExtensionId ||
+      arg2 === config.firefoxExtensionId
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function runNativeHost() {
@@ -468,10 +590,9 @@ function runNativeHost() {
     DEADLINE_MS,
   );
   process.stdout.on('error', () => process.exit(1));
-  const origin = process.argv[2];
-  let authorizedOrigin;
+  let config;
   try {
-    authorizedOrigin = readConfig().extensionOrigin;
+    config = readConfig();
   } catch {
     answer({
       ok: false,
@@ -480,7 +601,7 @@ function runNativeHost() {
     });
     return;
   }
-  if (origin !== authorizedOrigin && origin !== authorizedOrigin.slice(0, -1)) {
+  if (!isAuthorizedCaller(process.argv, config)) {
     answer({
       ok: false,
       error: 'This extension is not authorized to control AirBridge.',
@@ -563,4 +684,11 @@ function runNativeHost() {
 
 if (require.main === module) runNativeHost();
 
-module.exports = { ensureServer, isAirBridgeInfo };
+module.exports = {
+  ensureServer,
+  getServerStatus,
+  isAirBridgeInfo,
+  isAuthorizedCaller,
+  probeAirBridge,
+  resolveConfiguredPort,
+};

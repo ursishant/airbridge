@@ -6,6 +6,7 @@ import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
 import { I18nProvider } from './i18n/I18nProvider.tsx'
 import { RouteLoadingShell } from './components/LoadingShells.tsx'
 import { LazyExtensionHostGate } from './utils/lazyRegistry.ts'
+import { isExtensionProtocol, resolveServerOrigin } from './utils/serverUrl.ts'
 import {
   getBrowserLanguages,
   getSavedLanguagePreference,
@@ -17,7 +18,7 @@ const BOOTSTRAP_CATALOG_TIMEOUT_MS = 5000
 
 const ExtensionHostGate = LazyExtensionHostGate.Component
 
-const dashboard = window.location.protocol === 'chrome-extension:'
+const dashboard = isExtensionProtocol()
   ? (
     <Suspense fallback={<RouteLoadingShell />}>
       <ExtensionHostGate><App /></ExtensionHostGate>
@@ -42,6 +43,13 @@ async function loadWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
 }
 
 async function bootstrap(): Promise<void> {
+  if (isExtensionProtocol()) {
+    try {
+      await loadWithTimeout(resolveServerOrigin(), 2000)
+    } catch {
+      // Proceed with default origin if resolution times out.
+    }
+  }
   const initialLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages())
   try {
     await loadWithTimeout(loadLocaleCatalog(initialLocale), BOOTSTRAP_CATALOG_TIMEOUT_MS)
