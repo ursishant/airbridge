@@ -105,6 +105,51 @@ body {
   font-size: 10.5px;
 }
 
+.segmented-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border: 1px solid #303935;
+  border-radius: 10px;
+  background: #101013;
+}
+
+.tab-btn {
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #a8b5ac;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.tab-btn:hover {
+  color: #e4e1e6;
+}
+
+.tab-btn.is-active {
+  background: #1b1c1f;
+  color: #4edea3;
+  border-color: rgba(78, 222, 163, 0.35);
+}
+
+.tab-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
+}
+
+.quick-send-card[hidden],
+.inbox-card[hidden] {
+  display: none;
+}
+
 .quick-send-card {
   position: relative;
   margin-bottom: 12px;
@@ -115,6 +160,415 @@ body {
   display: flex;
   flex-direction: column;
   gap: 11px;
+}
+
+.dropzone-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px dashed #607268;
+  border-radius: 9px;
+  background: #141618;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.dropzone-bar.is-dragover {
+  border-color: #4edea3;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.dropzone-copy-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dropzone-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: #4edea3;
+}
+
+.dropzone-copy {
+  color: #a8b5ac;
+  font-size: 11.5px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choose-files-btn {
+  flex: none;
+  min-height: 26px;
+  padding: 4px 9px;
+  border: 1px solid #7c8f84;
+  border-radius: 7px;
+  background: #27282b;
+  color: #e4e1e6;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 100ms ease, opacity 140ms ease;
+}
+
+.choose-files-btn:hover:not(:disabled) {
+  background: #333539;
+  border-color: #8ea397;
+}
+
+.choose-files-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.choose-files-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
+}
+
+.choose-files-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.upload-progress {
+  width: 100%;
+}
+
+.upload-progress[hidden] {
+  display: none;
+}
+
+.upload-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #272a29;
+  overflow: hidden;
+}
+
+.upload-progress-bar {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: #4edea3;
+  transition: width 120ms ease;
+}
+
+.inbox-card {
+  position: relative;
+  margin-bottom: 12px;
+  border: 1px solid #303935;
+  border-radius: 12px;
+  background: #1b1c1f;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #2b302e;
+  background: #16171a;
+}
+
+.inbox-heading {
+  color: #a8b5ac;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inbox-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #4edea3;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.inbox-upload-btn:hover:not(:disabled) {
+  background: rgba(78, 222, 163, 0.12);
+  color: #6ffbbe;
+}
+
+.inbox-upload-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
+}
+
+.inbox-upload-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.inbox-upload-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.inbox-list {
+  max-height: 230px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-list:empty {
+  display: none;
+}
+
+.inbox-empty {
+  padding: 20px 14px;
+  color: #a8b5ac;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.inbox-empty[hidden] {
+  display: none;
+}
+
+.clip-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #2b302e;
+  transition: background 120ms ease;
+}
+
+.clip-item:last-child {
+  border-bottom: 0;
+}
+
+.clip-item:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.clip-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #a8b5ac;
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.2;
+}
+
+.clip-kind-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: #4edea3;
+}
+
+.clip-kind-icon.is-muted {
+  color: #a8b5ac;
+}
+
+.clip-body-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.clip-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.clip-url-preview {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #303935;
+  border-radius: 7px;
+  background: #101013;
+  color: #e4e1e6;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.35;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.clip-text-preview {
+  margin: 0;
+  color: #e4e1e6;
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.clip-image-preview {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.clip-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid #303935;
+  background: #101013;
+  flex: none;
+}
+
+.clip-image-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.clip-image-name {
+  margin: 0;
+  color: #e4e1e6;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-image-size {
+  margin: 1px 0 0;
+  color: #a8b5ac;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.clip-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid #7c8f84;
+  border-radius: 6px;
+  background: #131316;
+  color: #e4e1e6;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.clip-action-btn:hover {
+  background: #27282b;
+  border-color: #4edea3;
+  color: #4edea3;
+}
+
+.clip-action-btn:active {
+  transform: scale(0.97);
+}
+
+.clip-action-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
+}
+
+.clip-action-btn.is-primary {
+  border-color: #10b981;
+  background: #10b981;
+  color: #032c1d;
+  font-weight: 650;
+}
+
+.clip-action-btn.is-primary:hover {
+  background: #34d399;
+  border-color: #34d399;
+  color: #032c1d;
+}
+
+.clip-action-btn.is-copied {
+  border-color: #4edea3;
+  background: #102a21;
+  color: #4edea3;
+}
+
+.inbox-status {
+  padding: 6px 12px;
+  border-top: 1px solid #2b302e;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.inbox-status.is-empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.inbox-status.is-success {
+  color: #4edea3;
+}
+
+.inbox-status.is-error {
+  color: #ffb4ab;
+}
+
+.inbox-status.is-pending {
+  color: #a8b5ac;
 }
 
 .tab-share-group {

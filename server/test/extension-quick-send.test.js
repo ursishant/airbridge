@@ -258,19 +258,21 @@ function flushMicrotasks() {
 }
 
 describe('Extension manifest and quick-send helpers', () => {
-  it('declares contextMenus and activeTab permissions while keeping loopback host permissions and CSP', () => {
+  it('declares contextMenus and activeTab permissions, commands shortcuts, and loopback CSP without adding new permissions', () => {
     const manifestPath = path.resolve(
       __dirname,
       '../../extension/manifest.json',
     );
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
-    assert.ok(manifest.permissions.includes('contextMenus'));
-    assert.ok(manifest.permissions.includes('activeTab'));
-    assert.ok(manifest.permissions.includes('storage'));
-    assert.ok(manifest.permissions.includes('clipboardRead'));
-    assert.ok(manifest.permissions.includes('clipboardWrite'));
-    assert.ok(manifest.permissions.includes('nativeMessaging'));
+    assert.deepEqual(manifest.permissions, [
+      'clipboardRead',
+      'clipboardWrite',
+      'nativeMessaging',
+      'contextMenus',
+      'activeTab',
+      'storage',
+    ]);
     assert.ok(manifest.host_permissions.includes('http://localhost/*'));
     assert.ok(
       manifest.content_security_policy.extension_pages.includes(
@@ -278,14 +280,29 @@ describe('Extension manifest and quick-send helpers', () => {
       ),
       'CSP should preserve localhost:5050 connect-src',
     );
+    assert.ok(
+      manifest.content_security_policy.extension_pages.includes(
+        "img-src 'self' http://localhost:5050 data: blob:",
+      ),
+      'CSP should allow localhost:5050 image thumbnails and blob/data URLs',
+    );
+    assert.ok(manifest.commands, 'manifest should declare commands');
+    assert.ok(
+      manifest.commands._execute_action,
+      'manifest should declare _execute_action command',
+    );
+    assert.ok(
+      manifest.commands['send-current-tab'],
+      'manifest should declare send-current-tab command',
+    );
   });
 
-  it('registers the three AirBridge context menu items cleanly', async () => {
+  it('registers the four AirBridge context menu items cleanly', async () => {
     const mock = createMockChrome();
     await background.registerContextMenus(mock.chromeApi);
 
     assert.equal(mock.getRemoveAllCalls(), 1);
-    assert.equal(mock.createdMenus.length, 3);
+    assert.equal(mock.createdMenus.length, 4);
     assert.deepEqual(
       mock.createdMenus.map((item) => ({
         id: item.id,
@@ -307,6 +324,11 @@ describe('Extension manifest and quick-send helpers', () => {
           id: 'airbridge-send-page',
           title: 'Send page URL to AirBridge',
           contexts: ['page'],
+        },
+        {
+          id: 'airbridge-send-image',
+          title: 'Send image to AirBridge',
+          contexts: ['image'],
         },
       ],
     );
@@ -911,5 +933,502 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+});
+
+// Minimal valid 1x1 transparent PNG bytes
+const SAMPLE_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+
+function createMockTreeElement(tagName) {
+  const children = [];
+  const attributes = new Map();
+  const listeners = new Map();
+  const classes = new Set();
+  const el = {
+    tagName: String(tagName || '').toUpperCase(),
+    className: '',
+    textContent: '',
+    title: '',
+    href: '',
+    src: '',
+    alt: '',
+    type: '',
+    download: '',
+    target: '',
+    rel: '',
+    hidden: false,
+    children,
+    get firstChild() {
+      return children[0] || null;
+    },
+    appendChild(child) {
+      children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = children.indexOf(child);
+      if (idx >= 0) children.splice(idx, 1);
+      return child;
+    },
+    setAttribute(name, value) {
+      attributes.set(name, String(value));
+    },
+    getAttribute(name) {
+      return attributes.get(name) ?? null;
+    },
+    classList: {
+      toggle(name, force) {
+        const add = force === undefined ? !classes.has(name) : Boolean(force);
+        if (add) classes.add(name);
+        else classes.delete(name);
+        return add;
+      },
+      remove(name) {
+        classes.delete(name);
+      },
+      contains(name) {
+        return classes.has(name);
+      },
+    },
+    addEventListener(eventName, handler) {
+      const list = listeners.get(eventName) || [];
+      list.push(handler);
+      listeners.set(eventName, list);
+    },
+    async dispatch(eventName, event = {}) {
+      const list = listeners.get(eventName) || [];
+      for (const handler of list) {
+        await handler(event);
+      }
+    },
+  };
+  return el;
+}
+
+describe('Extension Inbox helpers, file upload, image context menu, and keyboard shortcuts', () => {
+  it('formats relative timestamps, byte sizes, image URLs, and merges live clipboard items', () => {
+    const now = 1_700_000_000_000;
+    assert.equal(popup.formatRelativeTime(now - 10_000, now), 'Just now');
+    assert.equal(popup.formatRelativeTime(now - 2 * 60_000, now), '2m ago');
+    assert.equal(popup.formatRelativeTime(now - 3 * 3_600_000, now), '3h ago');
+    assert.equal(popup.formatRelativeTime(now - 2 * 86_400_000, now), '2d ago');
+
+    assert.equal(popup.formatByteSize(512), '512 B');
+    assert.equal(popup.formatByteSize(420 * 1024), '420 KB');
+    assert.equal(popup.formatByteSize(1.5 * 1024 * 1024), '1.5 MB');
+
+    assert.equal(popup.isHttpUrl('https://pairdrop.net/docs/how-to'), true);
+    assert.equal(popup.isHttpUrl('javascript:alert(1)'), false);
+    assert.equal(popup.isHttpUrl('Gate code 4829#'), false);
+
+    assert.equal(
+      popup.resolveClipboardImageUrl(
+        { imageId: 'img_1', imageUrl: '/api/clipboard/image/img_1' },
+        'http://localhost:5050',
+        false,
+      ),
+      'http://localhost:5050/api/clipboard/image/img_1',
+    );
+    assert.equal(
+      popup.resolveClipboardImageUrl(
+        { imageId: 'img_1', imageUrl: '/api/clipboard/image/img_1' },
+        'http://localhost:5050',
+        true,
+      ),
+      'http://localhost:5050/api/clipboard/image/img_1?download=1',
+    );
+
+    const merged = popup.mergeClipboardItems(
+      [
+        { id: 'c1', text: 'first' },
+        { id: 'c2', text: 'second' },
+      ],
+      { id: 'c2', text: 'second-updated' },
+    );
+    assert.deepEqual(
+      merged.map((x) => x.id),
+      ['c2', 'c1'],
+    );
+    assert.equal(merged[0].text, 'second-updated');
+  });
+
+  it('builds Inbox DOM entries for URL, image, and note clips and copies text and images', async () => {
+    const doc = { createElement: (tag) => createMockTreeElement(tag) };
+    const copiedTexts = [];
+    const copiedItems = [];
+    const openedUrls = [];
+
+    const urlClip = {
+      id: 'clip-url',
+      kind: 'text',
+      text: 'https://pairdrop.net/docs/how-to',
+      from: 'Pixel 8',
+      timestamp: Date.now() - 5000,
+      isUrl: true,
+    };
+    const imgClip = {
+      id: 'clip-img',
+      kind: 'image',
+      imageId: 'img_42',
+      imageUrl: '/api/clipboard/image/img_42',
+      filename: 'receipt-scan.png',
+      size: 420 * 1024,
+      from: 'Pixel 8',
+      timestamp: Date.now() - 120_000,
+    };
+    const noteClip = {
+      id: 'clip-note',
+      kind: 'text',
+      text: 'Gate code 4829#',
+      from: 'iPhone 15',
+      timestamp: Date.now() - 480_000,
+      isUrl: false,
+    };
+
+    const urlRow = popup.buildInboxItemElement(doc, urlClip, {
+      onOpenUrl: (u) => openedUrls.push(u),
+    });
+    const urlActions = urlRow.children[1].children[1].children;
+    assert.equal(urlActions.length, 2);
+    assert.equal(urlActions[0].textContent, 'Copy');
+    assert.equal(urlActions[1].textContent, 'Open');
+    await urlActions[1].dispatch('click', { preventDefault: () => {} });
+    assert.deepEqual(openedUrls, ['https://pairdrop.net/docs/how-to']);
+
+    const imgRow = popup.buildInboxItemElement(doc, imgClip, {
+      apiBase: 'http://localhost:5050',
+    });
+    const imgActions = imgRow.children[1].children[1].children;
+    assert.equal(imgActions.length, 2);
+    assert.equal(imgActions[0].textContent, 'Copy');
+    assert.equal(imgActions[1].textContent, 'Save');
+    assert.equal(
+      imgActions[1].href,
+      'http://localhost:5050/api/clipboard/image/img_42?download=1',
+    );
+
+    const noteRow = popup.buildInboxItemElement(doc, noteClip);
+    const noteActions = noteRow.children[1].children[1].children;
+    assert.equal(noteActions.length, 1);
+    assert.equal(noteActions[0].textContent, 'Copy');
+
+    const mockClipboard = {
+      writeText: async (text) => {
+        copiedTexts.push(text);
+      },
+      write: async (items) => {
+        copiedItems.push(items);
+      },
+    };
+    class MockClipboardItem {
+      constructor(map) {
+        this.map = map;
+      }
+    }
+
+    await popup.copyClipItem(noteClip, { clipboardApi: mockClipboard });
+    assert.deepEqual(copiedTexts, ['Gate code 4829#']);
+
+    await popup.copyClipItem(imgClip, {
+      apiBase: 'http://localhost:5050',
+      clipboardApi: mockClipboard,
+      ClipboardItemCtor: MockClipboardItem,
+      fetchImpl: async () => ({
+        ok: true,
+        blob: async () => new Blob([SAMPLE_PNG_BYTES], { type: 'image/png' }),
+      }),
+    });
+    assert.equal(copiedItems.length, 1);
+    assert.ok(copiedItems[0][0].map['image/png']);
+  });
+
+  it('switches tabs, loads GET /api/clipboard, and updates Inbox on live clipboard_sync WS events', async () => {
+    const base = createMockPopupDocument();
+    const extraElements = {
+      'tab-send': createMockTreeElement('button'),
+      'tab-inbox': createMockTreeElement('button'),
+      'panel-send': createMockTreeElement('section'),
+      'panel-inbox': createMockTreeElement('section'),
+      'inbox-list': createMockTreeElement('div'),
+      'inbox-empty': createMockTreeElement('div'),
+      'inbox-status': createMockTreeElement('div'),
+    };
+    extraElements['panel-inbox'].hidden = true;
+    const allElements = { ...base.elements, ...extraElements };
+    const doc = {
+      getElementById: (id) => allElements[id] || null,
+      createElement: (tag) => createMockTreeElement(tag),
+    };
+
+    let createdWs = null;
+    class MockWebSocket {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.closed = false;
+        createdWs = this;
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') return { ok: true, running: true };
+        return { ok: true };
+      },
+    });
+
+    const controller = popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      wsImpl: MockWebSocket,
+      apiBase: 'http://localhost:5050',
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/info')) {
+          return {
+            ok: true,
+            json: async () => ({
+              connectedCount: 2,
+              url: 'http://192.168.1.42:5050',
+            }),
+          };
+        }
+        if (String(url).endsWith('/api/clipboard')) {
+          return {
+            ok: true,
+            json: async () => ({
+              items: [
+                {
+                  id: 'initial-1',
+                  kind: 'text',
+                  text: 'Initial clip',
+                  from: 'Pixel 8',
+                  timestamp: Date.now(),
+                },
+              ],
+            }),
+          };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+    await flushMicrotasks();
+
+    assert.equal(allElements['tab-inbox'].textContent, 'Inbox (1)');
+    assert.equal(allElements['inbox-list'].children.length, 1);
+    assert.ok(createdWs && createdWs.url.startsWith('ws://localhost:5050/ws'));
+
+    // Live clipboard_sync event prepends item and updates badge count
+    createdWs.onmessage({
+      data: JSON.stringify({
+        type: 'clipboard_sync',
+        payload: {
+          id: 'live-2',
+          kind: 'text',
+          text: 'https://airbridge.local/new',
+          from: 'iPhone 15',
+          timestamp: Date.now(),
+          isUrl: true,
+        },
+      }),
+    });
+    assert.equal(allElements['tab-inbox'].textContent, 'Inbox (2)');
+    assert.equal(allElements['inbox-list'].children.length, 2);
+
+    // Clicking Inbox tab switches panel visibility and ARIA attributes
+    await allElements['tab-inbox'].dispatch('click');
+    assert.equal(allElements['panel-send'].hidden, true);
+    assert.equal(allElements['panel-inbox'].hidden, false);
+    assert.equal(
+      allElements['tab-inbox'].getAttribute('aria-selected'),
+      'true',
+    );
+    assert.equal(
+      allElements['tab-send'].getAttribute('aria-selected'),
+      'false',
+    );
+
+    controller.disconnectInboxSocket();
+    assert.equal(createdWs.closed, true);
+  });
+
+  it('handles image context menu (binary upload + URL fallback), keyboard commands, file uploads, and image paste against loopback server', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const apiBase = `http://127.0.0.1:${port}`;
+    const extensionFetch = (url, init = {}) =>
+      fetch(url, {
+        ...init,
+        headers: {
+          ...init.headers,
+          Origin: AIRBRIDGE_EXTENSION_ORIGIN,
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      });
+
+    try {
+      // 1. POST /api/upload via popup.uploadFilesWithAutoStart (with offline -> ensureServer retry)
+      let uploadAttempts = 0;
+      let uploadEnsureCalls = 0;
+      const uploadFile = new File(['hello airbridge'], 'notes.txt', {
+        type: 'text/plain',
+      });
+      const uploadRes = await popup.uploadFilesWithAutoStart([uploadFile], {
+        apiBase,
+        fetchImpl: async (url, init) => {
+          uploadAttempts += 1;
+          if (uploadAttempts === 1) {
+            throw new TypeError('fetch failed');
+          }
+          return extensionFetch(url, init);
+        },
+        ensureServer: async () => {
+          uploadEnsureCalls += 1;
+        },
+      });
+      assert.equal(uploadRes.startedServer, true);
+      assert.equal(uploadEnsureCalls, 1);
+      assert.equal(uploadAttempts, 2);
+
+      // 2. Pasted image upload via popup.postClipboardImageWithAutoStart
+      const pastedRes = await popup.postClipboardImageWithAutoStart(
+        SAMPLE_PNG_BYTES,
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          mimeType: 'image/png',
+          filename: 'pasted-shot.png',
+          from: 'Chrome Extension',
+        },
+      );
+      assert.equal(pastedRes.startedServer, false);
+      assert.equal(pastedRes.data.item.kind, 'image');
+      assert.equal(pastedRes.data.item.filename, 'pasted-shot.png');
+
+      // 3. GET /api/clipboard returns the uploaded image item
+      const history = await popup.fetchClipboardHistory({
+        apiBase,
+        fetchImpl: extensionFetch,
+      });
+      assert.ok(
+        history.some(
+          (item) =>
+            item.kind === 'image' && item.filename === 'pasted-shot.png',
+        ),
+      );
+
+      // 4. Image context menu: fetches image bytes and posts to POST /api/clipboard/image
+      const mockImg = createMockChrome();
+      const imgMenuRes = await background.handleContextMenuClick(
+        {
+          menuItemId: background.MENU_IDS.IMAGE,
+          srcUrl: 'https://cdn.example.com/photos/receipt.png',
+        },
+        {},
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          imageFetchImpl: async () => ({
+            ok: true,
+            headers: new Headers({ 'content-type': 'image/png' }),
+            arrayBuffer: async () =>
+              SAMPLE_PNG_BYTES.buffer.slice(
+                SAMPLE_PNG_BYTES.byteOffset,
+                SAMPLE_PNG_BYTES.byteOffset + SAMPLE_PNG_BYTES.byteLength,
+              ),
+          }),
+          chromeApi: mockImg.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(imgMenuRes.ok, true);
+      assert.equal(imgMenuRes.mode, 'image');
+      assert.equal(imgMenuRes.result.item.kind, 'image');
+      assert.equal(mockImg.badgeTexts[0], '✓');
+
+      // 5. Image context menu: falls back to sending image URL via POST /api/clipboard when binary fetch is blocked
+      const mockFallback = createMockChrome();
+      const fallbackRes = await background.handleContextMenuClick(
+        {
+          menuItemId: background.MENU_IDS.IMAGE,
+          srcUrl: 'https://blocked.example.com/private/photo.png',
+        },
+        {},
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          imageFetchImpl: async () => {
+            throw new TypeError('CORS blocked');
+          },
+          chromeApi: mockFallback.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(fallbackRes.ok, true);
+      assert.equal(fallbackRes.mode, 'url-fallback');
+      assert.equal(
+        fallbackRes.result.item.text,
+        'https://blocked.example.com/private/photo.png',
+      );
+      assert.equal(mockFallback.badgeTexts[0], '✓');
+
+      // 6. Keyboard command: send-current-tab posts active tab URL and flashes green badge (with auto-start retry)
+      let cmdAttempts = 0;
+      const mockCmd = createMockChrome({
+        activeTabs: [{ url: 'https://example.com/shortcut-tab' }],
+      });
+      const cmdRes = await background.handleCommand(
+        background.COMMAND_IDS.SEND_CURRENT_TAB,
+        {
+          apiBase,
+          fetchImpl: async (url, init) => {
+            cmdAttempts += 1;
+            if (cmdAttempts === 1) {
+              throw new TypeError('fetch failed');
+            }
+            return extensionFetch(url, init);
+          },
+          chromeApi: mockCmd.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(cmdRes.ok, true);
+      assert.equal(cmdRes.url, 'https://example.com/shortcut-tab');
+      assert.equal(cmdAttempts, 2);
+      assert.equal(mockCmd.nativeCalls.length, 1);
+      assert.equal(mockCmd.badgeTexts[0], '✓');
+
+      // 7. Keyboard command on non-shareable tab flashes error badge and persists error
+      const mockBadTab = createMockChrome({
+        activeTabs: [{ url: 'chrome://extensions' }],
+      });
+      const badCmdRes = await background.handleCommand(
+        background.COMMAND_IDS.SEND_CURRENT_TAB,
+        {
+          apiBase,
+          fetchImpl: extensionFetch,
+          chromeApi: mockBadTab.chromeApi,
+          badgeDurationMs: 25,
+        },
+      );
+      assert.equal(badCmdRes.ok, false);
+      assert.equal(mockBadTab.badgeTexts[0], '!');
+      assert.equal(
+        mockBadTab.storageData[background.LAST_CONTEXT_MENU_ERROR_KEY].message,
+        'Open a webpage to send its URL.',
+      );
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

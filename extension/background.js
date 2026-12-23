@@ -21,6 +21,11 @@ const MENU_IDS = {
   LINK: 'airbridge-send-link',
   SELECTION: 'airbridge-send-selection',
   PAGE: 'airbridge-send-page',
+  IMAGE: 'airbridge-send-image',
+};
+
+const COMMAND_IDS = {
+  SEND_CURRENT_TAB: 'send-current-tab',
 };
 
 const CONTEXT_MENU_ITEMS = [
@@ -38,6 +43,11 @@ const CONTEXT_MENU_ITEMS = [
     id: MENU_IDS.PAGE,
     title: 'Send page URL to AirBridge',
     contexts: ['page'],
+  },
+  {
+    id: MENU_IDS.IMAGE,
+    title: 'Send image to AirBridge',
+    contexts: ['image'],
   },
 ];
 
@@ -59,6 +69,42 @@ async function openDashboard() {
   await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
 }
 
+function isShareableUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
+
+function inferImageFilename(srcUrl, contentType = '') {
+  const extFromMime = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  };
+  const baseMime =
+    typeof contentType === 'string'
+      ? contentType.split(';')[0].trim().toLowerCase()
+      : '';
+  const fallbackExt = extFromMime[baseMime] || 'png';
+  if (typeof srcUrl === 'string' && /^https?:\/\//i.test(srcUrl.trim())) {
+    try {
+      const parsed = new URL(srcUrl.trim());
+      const lastSegment = parsed.pathname.split('/').filter(Boolean).pop();
+      if (lastSegment) {
+        const decoded = decodeURIComponent(lastSegment).replace(
+          /[^\w.\-() ]+/g,
+          '_',
+        );
+        if (decoded && decoded.length <= 120) {
+          return decoded.includes('.') ? decoded : `${decoded}.${fallbackExt}`;
+        }
+      }
+    } catch {
+      // Fall back to default filename.
+    }
+  }
+  return `webpage-image.${fallbackExt}`;
+}
+
 function extractContextMenuPayload(info, tab) {
   if (!info || typeof info !== 'object') return '';
   switch (info.menuItemId) {
@@ -75,6 +121,8 @@ function extractContextMenuPayload(info, tab) {
             : '';
       return pageUrl;
     }
+    case MENU_IDS.IMAGE:
+      return typeof info.srcUrl === 'string' ? info.srcUrl.trim() : '';
     default:
       return '';
   }
@@ -176,6 +224,81 @@ async function sendTextToAirBridge(text, options = {}) {
   return data;
 }
 
+async function sendImageToAirBridge(bytes, options = {}) {
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const { data } = await clipboardClient.sendClipboardImageWithAutoStart(
+    bytes,
+    {
+      ...options,
+      from: options.from || 'Chrome Extension',
+      ensureServer:
+        typeof options.ensureServer === 'function'
+          ? options.ensureServer
+          : () =>
+              clipboardClient.sendNativeHostMessage('ensureServer', {
+                chromeApi,
+                unavailableMessage: 'Native host unavailable.',
+                fallbackErrorMessage: 'Could not start AirBridge server.',
+              }),
+    },
+  );
+  return data;
+}
+
+async function sendWebpageImage(srcUrl, options = {}) {
+  const imageFetchImpl = options.imageFetchImpl || options.fetchImpl || fetch;
+  let imageBytes = null;
+  let contentType = '';
+
+  try {
+    const response = await imageFetchImpl(srcUrl);
+    if (response && response.ok) {
+      contentType =
+        (response.headers &&
+          typeof response.headers.get === 'function' &&
+          response.headers.get('content-type')) ||
+        '';
+      const baseMime = contentType.split(';')[0].trim().toLowerCase();
+      if (!baseMime || baseMime.startsWith('image/')) {
+        const buffer = await response.arrayBuffer();
+        if (
+          buffer &&
+          buffer.byteLength > 0 &&
+          buffer.byteLength <= clipboardClient.MAX_CLIPBOARD_IMAGE_BYTES
+        ) {
+          imageBytes = buffer;
+        }
+      }
+    }
+  } catch {
+    // Cross-origin or network fetch restrictions fall back to sending the image URL.
+    imageBytes = null;
+  }
+
+  if (imageBytes) {
+    try {
+      const filename = inferImageFilename(srcUrl, contentType);
+      const result = await sendImageToAirBridge(imageBytes, {
+        ...options,
+        mimeType: contentType,
+        filename,
+      });
+      return { mode: 'image', result };
+    } catch (error) {
+      // Only fall back to URL text if the image format/size was rejected by the server (400/413/415).
+      const status =
+        error && typeof error.status === 'number' ? error.status : 0;
+      if (status !== 400 && status !== 413 && status !== 415) {
+        throw error;
+      }
+    }
+  }
+
+  const result = await sendTextToAirBridge(srcUrl, options);
+  return { mode: 'url-fallback', result };
+}
+
 async function persistContextMenuError(
   errorMessage,
   chromeApi = typeof chrome !== 'undefined' ? chrome : null,
@@ -239,8 +362,8 @@ async function handleContextMenuClick(info, tab, options = {}) {
     typeof options.badgeDurationMs === 'number'
       ? options.badgeDurationMs
       : BADGE_DURATION_MS;
-  const text = extractContextMenuPayload(info, tab);
-  if (!text || text.trim().length === 0) {
+  const payload = extractContextMenuPayload(info, tab);
+  if (!payload || payload.trim().length === 0) {
     const errorMessage = 'Nothing to send.';
     flashBadge('error', chromeApi, badgeDurationMs);
     await persistContextMenuError(errorMessage, chromeApi);
@@ -248,7 +371,14 @@ async function handleContextMenuClick(info, tab, options = {}) {
   }
 
   try {
-    const result = await sendTextToAirBridge(text, options);
+    if (info && info.menuItemId === MENU_IDS.IMAGE) {
+      const outcome = await sendWebpageImage(payload, options);
+      flashBadge('success', chromeApi, badgeDurationMs);
+      await clearContextMenuError(chromeApi);
+      return { ok: true, mode: outcome.mode, result: outcome.result };
+    }
+
+    const result = await sendTextToAirBridge(payload, options);
     flashBadge('success', chromeApi, badgeDurationMs);
     await clearContextMenuError(chromeApi);
     return { ok: true, result };
@@ -261,6 +391,55 @@ async function handleContextMenuClick(info, tab, options = {}) {
       ok: false,
       error: errorMessage,
     };
+  }
+}
+
+async function handleCommand(command, options = {}) {
+  if (command !== COMMAND_IDS.SEND_CURRENT_TAB) {
+    return { ok: false, ignored: true };
+  }
+
+  const chromeApi =
+    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+  const badgeDurationMs =
+    typeof options.badgeDurationMs === 'number'
+      ? options.badgeDurationMs
+      : BADGE_DURATION_MS;
+
+  if (
+    !chromeApi ||
+    !chromeApi.tabs ||
+    typeof chromeApi.tabs.query !== 'function'
+  ) {
+    const errorMessage = 'Active tab URL unavailable.';
+    flashBadge('error', chromeApi, badgeDurationMs);
+    await persistContextMenuError(errorMessage, chromeApi);
+    return { ok: false, error: errorMessage };
+  }
+
+  try {
+    const [tab] = await chromeApi.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    const url = tab && typeof tab.url === 'string' ? tab.url.trim() : '';
+    if (!isShareableUrl(url)) {
+      const errorMessage = 'Open a webpage to send its URL.';
+      flashBadge('error', chromeApi, badgeDurationMs);
+      await persistContextMenuError(errorMessage, chromeApi);
+      return { ok: false, error: errorMessage };
+    }
+
+    const result = await sendTextToAirBridge(url, options);
+    flashBadge('success', chromeApi, badgeDurationMs);
+    await clearContextMenuError(chromeApi);
+    return { ok: true, url, result };
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : 'Failed to send to AirBridge.';
+    flashBadge('error', chromeApi, badgeDurationMs);
+    await persistContextMenuError(errorMessage, chromeApi);
+    return { ok: false, error: errorMessage };
   }
 }
 
@@ -283,6 +462,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       void handleContextMenuClick(info, tab);
     });
   }
+
+  if (chrome.commands && chrome.commands.onCommand) {
+    chrome.commands.onCommand.addListener((command) => {
+      void handleCommand(command);
+    });
+  }
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -292,13 +477,19 @@ if (typeof module !== 'undefined' && module.exports) {
     LAST_CONTEXT_MENU_ERROR_KEY,
     DEFAULT_ACTION_TITLE,
     MENU_IDS,
+    COMMAND_IDS,
     CONTEXT_MENU_ITEMS,
+    isShareableUrl,
+    inferImageFilename,
     extractContextMenuPayload,
     registerContextMenus,
     flashBadge,
     persistContextMenuError,
     clearContextMenuError,
     sendTextToAirBridge,
+    sendImageToAirBridge,
+    sendWebpageImage,
     handleContextMenuClick,
+    handleCommand,
   };
 }
