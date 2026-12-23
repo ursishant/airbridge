@@ -287,7 +287,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
     );
   });
 
-  it('prevents hardcoded English string literals in aria-label attributes across frontend/src', () => {
+  it('prevents hardcoded English string literals in aria-label, title, useTabList label, and sr-only/status elements across frontend/src', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const srcRoot = path.resolve(testDir, '../src');
 
@@ -406,37 +406,266 @@ describe('i18n core locale resolution & typed catalogs', () => {
       return false;
     };
 
+    const findTagEnd = (src: string, startIdx: number): number => {
+      let quote: string | null = null;
+      let braceDepth = 0;
+      for (let i = startIdx; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          quote = ch;
+        } else if (ch === '{') {
+          braceDepth++;
+        } else if (ch === '}') {
+          if (braceDepth > 0) braceDepth--;
+        } else if (ch === '>' && braceDepth === 0) {
+          return i;
+        }
+      }
+      return -1;
+    };
+
+    const scanSourceForA11yViolations = (content: string, relPath: string): string[] => {
+      const fileViolations: string[] = [];
+
+      // 1. Direct JSX string attributes: aria-label="..." and title="..."
+      const directAriaRe = /\baria-label\s*=\s*(["'])([^"']*)\1/g;
+      let match: RegExpExecArray | null;
+      while ((match = directAriaRe.exec(content)) !== null) {
+        const line = content.slice(0, match.index).split('\n').length;
+        fileViolations.push(`${relPath}:${line} -> aria-label=${match[1]}${match[2]}${match[1]}`);
+      }
+
+      const directTitleRe = /(?:^|[\s<])title\s*=\s*(["'])([^"']*)\1/g;
+      while ((match = directTitleRe.exec(content)) !== null) {
+        if (/[A-Za-z]{2,}/.test(match[2])) {
+          const line = content.slice(0, match.index).split('\n').length;
+          fileViolations.push(`${relPath}:${line} -> title=${match[1]}${match[2]}${match[1]}`);
+        }
+      }
+
+      // 2. JSX expression attributes: aria-label={...} and title={...} containing raw English literals
+      const exprAriaRe = /\baria-label\s*=\s*\{/g;
+      while ((match = exprAriaRe.exec(content)) !== null) {
+        const openBraceIdx = match.index + match[0].length - 1;
+        const expr = extractBracedExpr(content, openBraceIdx);
+        if (hasHardcodedTextLiteral(expr)) {
+          const line = content.slice(0, match.index).split('\n').length;
+          fileViolations.push(`${relPath}:${line} -> aria-label={${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`);
+        }
+      }
+
+      const exprTitleRe = /(?:^|[\s<])title\s*=\s*\{/g;
+      while ((match = exprTitleRe.exec(content)) !== null) {
+        const openBraceIdx = match.index + match[0].length - 1;
+        const expr = extractBracedExpr(content, openBraceIdx);
+        if (hasHardcodedTextLiteral(expr)) {
+          const line = content.slice(0, match.index).split('\n').length;
+          fileViolations.push(`${relPath}:${line} -> title={${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`);
+        }
+      }
+
+      // 3. useTabList({ ... label: ... }) calls with hardcoded alphabetic literals
+      const tabListRe = /\buseTabList\b/g;
+      while ((match = tabListRe.exec(content)) !== null) {
+        let idx = match.index + match[0].length;
+        while (idx < content.length && /\s/.test(content[idx])) idx++;
+        if (content[idx] === '<') {
+          let angleDepth = 1;
+          idx++;
+          while (idx < content.length && angleDepth > 0) {
+            if (content[idx] === '<') angleDepth++;
+            else if (content[idx] === '>') angleDepth--;
+            idx++;
+          }
+          while (idx < content.length && /\s/.test(content[idx])) idx++;
+        }
+        if (content[idx] !== '(') continue;
+        idx++;
+        while (idx < content.length && /\s/.test(content[idx])) idx++;
+        if (content[idx] !== '{') continue;
+        const optionsBody = extractBracedExpr(content, idx);
+        const labelPropRe = /(?:^|[,{\s])label\s*:/g;
+        let labelMatch: RegExpExecArray | null;
+        while ((labelMatch = labelPropRe.exec(optionsBody)) !== null) {
+          let valIdx = labelMatch.index + labelMatch[0].length;
+          while (valIdx < optionsBody.length && /\s/.test(optionsBody[valIdx])) valIdx++;
+          let endIdx = valIdx;
+          let depth = 0;
+          let quote: string | null = null;
+          while (endIdx < optionsBody.length) {
+            const ch = optionsBody[endIdx];
+            if (quote) {
+              if (ch === '\\') {
+                endIdx += 2;
+                continue;
+              }
+              if (ch === quote) quote = null;
+              endIdx++;
+              continue;
+            }
+            if (ch === '"' || ch === "'" || ch === '`') {
+              quote = ch;
+            } else if (ch === '(' || ch === '{' || ch === '[') {
+              depth++;
+            } else if (ch === ')' || ch === '}' || ch === ']') {
+              if (depth === 0) break;
+              depth--;
+            } else if (ch === ',' && depth === 0) {
+              break;
+            }
+            endIdx++;
+          }
+          const valueExpr = optionsBody.slice(valIdx, endIdx).trim();
+          if (hasHardcodedTextLiteral(valueExpr)) {
+            const line = content.slice(0, idx + labelMatch.index).split('\n').length;
+            fileViolations.push(`${relPath}:${line} -> useTabList label: ${valueExpr.slice(0, 80)}`);
+          }
+        }
+      }
+
+      // 4. Direct text or JSX expression children inside sr-only or role="status" elements
+      const openTagRe = /<([a-zA-Z][a-zA-Z0-9]*)\b/g;
+      while ((match = openTagRe.exec(content)) !== null) {
+        const tagName = match[1];
+        const tagEndIdx = findTagEnd(content, match.index + match[0].length);
+        if (tagEndIdx === -1) continue;
+        if (content[tagEndIdx - 1] === '/') continue;
+
+        const openTagAttrs = content.slice(match.index + match[0].length, tagEndIdx);
+        const isSrOnly = /\bsr-only\b/.test(openTagAttrs);
+        const isStatusRole = /\brole\s*=\s*(?:["']status["']|\{\s*["']status["']\s*\})/.test(openTagAttrs);
+        if (!isSrOnly && !isStatusRole) continue;
+
+        const line = content.slice(0, match.index).split('\n').length;
+        const closeTagToken = `</${tagName}>`;
+        let cursor = tagEndIdx + 1;
+        let nestedDepth = 0;
+        let textBuffer = '';
+
+        const flushText = () => {
+          const trimmed = textBuffer.trim();
+          textBuffer = '';
+          if (/[A-Za-z]{2,}/.test(trimmed)) {
+            fileViolations.push(
+              `${relPath}:${line} -> <${tagName} ${isSrOnly ? 'sr-only' : 'role="status"'}> text: ${trimmed.slice(0, 80)}`
+            );
+          }
+        };
+
+        while (cursor < content.length) {
+          if (nestedDepth === 0 && content.startsWith(closeTagToken, cursor)) {
+            flushText();
+            break;
+          }
+          const ch = content[cursor];
+          if (ch === '{') {
+            if (nestedDepth === 0) {
+              flushText();
+              const expr = extractBracedExpr(content, cursor);
+              if (!/<[A-Za-z>]/.test(expr) && hasHardcodedTextLiteral(expr)) {
+                fileViolations.push(
+                  `${relPath}:${line} -> <${tagName} ${isSrOnly ? 'sr-only' : 'role="status"'}> {${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`
+                );
+              }
+              cursor += expr.length + 2;
+              continue;
+            }
+            const expr = extractBracedExpr(content, cursor);
+            cursor += expr.length + 2;
+            continue;
+          }
+          if (ch === '<') {
+            if (content[cursor + 1] === '/') {
+              const endClose = content.indexOf('>', cursor + 2);
+              if (endClose === -1) break;
+              if (nestedDepth > 0) nestedDepth--;
+              cursor = endClose + 1;
+              continue;
+            }
+            if (content[cursor + 1] === '>') {
+              nestedDepth++;
+              cursor += 2;
+              continue;
+            }
+            const childEnd = findTagEnd(content, cursor + 1);
+            if (childEnd === -1) break;
+            if (nestedDepth === 0) flushText();
+            if (content[childEnd - 1] !== '/') {
+              nestedDepth++;
+            }
+            cursor = childEnd + 1;
+            continue;
+          }
+          if (nestedDepth === 0) {
+            textBuffer += ch;
+          }
+          cursor++;
+        }
+      }
+
+      return fileViolations;
+    };
+
     const violations: string[] = [];
 
     for (const filePath of collectSourceFiles(srcRoot)) {
       const content = fs.readFileSync(filePath, 'utf8');
       const relPath = path.relative(srcRoot, filePath);
-
-      // 1. Direct JSX string attribute: aria-label="..." or aria-label='...'
-      const directAttrRe = /\baria-label\s*=\s*(["'])([^"']*)\1/g;
-      let match: RegExpExecArray | null;
-      while ((match = directAttrRe.exec(content)) !== null) {
-        const line = content.slice(0, match.index).split('\n').length;
-        violations.push(`${relPath}:${line} -> aria-label=${match[1]}${match[2]}${match[1]}`);
-      }
-
-      // 2. JSX expression attribute: aria-label={...} containing raw English literals
-      const exprAttrRe = /\baria-label\s*=\s*\{/g;
-      while ((match = exprAttrRe.exec(content)) !== null) {
-        const openBraceIdx = match.index + match[0].length - 1;
-        const expr = extractBracedExpr(content, openBraceIdx);
-        if (hasHardcodedTextLiteral(expr)) {
-          const line = content.slice(0, match.index).split('\n').length;
-          violations.push(`${relPath}:${line} -> aria-label={${expr.trim().replace(/\s+/g, ' ').slice(0, 80)}}`);
-        }
-      }
+      violations.push(...scanSourceForA11yViolations(content, relPath));
     }
 
     assert.deepEqual(
       violations,
       [],
-      `Found hardcoded aria-label literals in frontend/src:\n${violations.join('\n')}`
+      `Found hardcoded accessibility string literals in frontend/src:\n${violations.join('\n')}`
     );
+
+    // Verify that the static scanner catches new regressions across all guarded patterns
+    const syntheticRegressionSample = `
+      useTabList<Mode>({ tabs, activeTab, onChange, label: 'Hardcoded tabs' });
+      <button title="Hardcoded tooltip" />;
+      <button title={\`Copy \${url}\`} />;
+      <span className="sr-only"> (charging)</span>;
+      <span role="status">{ok ? 'Copied command' : ''}</span>;
+    `;
+    const detected = scanSourceForA11yViolations(syntheticRegressionSample, 'synthetic.tsx');
+    assert.equal(detected.length, 5, `Expected 5 synthetic violations, got: ${detected.join('\n')}`);
+    assert.ok(detected.some((v) => v.includes('useTabList label')));
+    assert.ok(detected.some((v) => v.includes('title="Hardcoded tooltip"')));
+    assert.ok(detected.some((v) => v.includes('title={`Copy ${url}`}')));
+    assert.ok(detected.some((v) => v.includes('sr-only')));
+    assert.ok(detected.some((v) => v.includes('role="status"')));
+  });
+
+  it('localizes M3BatteryPill charging text without English words across all non-English locales', async () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const m3IconsSrc = fs.readFileSync(path.resolve(testDir, '../src/components/M3Icons.tsx'), 'utf8');
+    assert.ok(
+      m3IconsSrc.includes("t('common.batteryCharging')"),
+      'M3Icons.tsx must localize the M3BatteryPill charging indicator via common.batteryCharging'
+    );
+    assert.ok(!m3IconsSrc.includes('(charging)'), 'M3Icons.tsx must not hardcode English (charging)');
+
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+    for (const locale of SUPPORTED_LOCALES) {
+      const value = translate(locale, 'common.batteryCharging');
+      assert.ok(value.trim().length > 0, `${locale}: common.batteryCharging must be non-empty`);
+      if (locale !== 'en') {
+        assert.equal(
+          /charging/i.test(value),
+          false,
+          `${locale}: common.batteryCharging "${value}" must not contain English word "charging"`
+        );
+      }
+    }
   });
 
   it('ensures ExternalOpenLink and ShareDownloadPage accessible names contain their visible labels across all 8 locales (WCAG SC 2.5.3)', async () => {
