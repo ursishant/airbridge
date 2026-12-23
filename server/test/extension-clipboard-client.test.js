@@ -95,11 +95,14 @@ describe('extension/clipboard-client.js', () => {
     await assert.rejects(
       () =>
         swSandbox.sendTextToAirBridge('hello', {
-          fetchImpl: async () => ({
-            ok: false,
-            status: 500,
-            json: async () => ({}),
-          }),
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                status: 500,
+              }),
+            },
+          },
         }),
       (err) => err.message === 'Failed to send (500)' && err.status === 500,
     );
@@ -130,11 +133,14 @@ describe('extension/clipboard-client.js', () => {
     await assert.rejects(
       () =>
         browserSandbox.postClipboardPayload('hello', {
-          fetchImpl: async () => ({
-            ok: false,
-            status: 500,
-            json: async () => ({}),
-          }),
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                status: 500,
+              }),
+            },
+          },
         }),
       (err) => err.message === 'Could not send (500).' && err.status === 500,
     );
@@ -201,33 +207,76 @@ describe('extension/clipboard-client.js', () => {
     );
   });
 
-  it('posts clipboard payloads and propagates HTTP status codes and error messages', async () => {
+  it('proxies clipboard and info payloads through the native host and propagates status/offline errors', async () => {
     const calls = [];
     const okResult = await clipboardClient.postClipboardText('hello', {
-      apiBase: 'http://127.0.0.1:5050',
-      fetchImpl: async (url, init) => {
-        calls.push({ url, init });
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ ok: true, id: 'clip_1' }),
-        };
+      chromeApi: {
+        runtime: {
+          sendNativeMessage: async (host, payload) => {
+            calls.push({ host, payload });
+            return {
+              ok: true,
+              port: 8080,
+              url: 'http://localhost:8080',
+              data: { ok: true, id: 'clip_1' },
+            };
+          },
+        },
       },
     });
     assert.deepEqual(okResult, { ok: true, id: 'clip_1' });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'http://127.0.0.1:5050/api/clipboard');
-    assert.equal(calls[0].init.method, 'POST');
-    assert.equal(calls[0].init.body, JSON.stringify({ text: 'hello' }));
+    assert.deepEqual(calls[0], {
+      host: 'com.airbridge.host',
+      payload: { action: 'postClipboard', text: 'hello' },
+    });
+
+    const infoResult = await clipboardClient.getServerInfo({
+      chromeApi: {
+        runtime: {
+          sendNativeMessage: async (_host, payload) => {
+            assert.deepEqual(payload, { action: 'getInfo' });
+            return {
+              ok: true,
+              port: 8080,
+              url: 'http://localhost:8080',
+              info: { port: 8080, connectedCount: 3 },
+            };
+          },
+        },
+      },
+    });
+    assert.deepEqual(infoResult, { port: 8080, connectedCount: 3 });
+
+    assert.equal(
+      clipboardClient.normalizeDashboardUrl('http://localhost:8080/foo'),
+      'http://localhost:8080',
+    );
+    assert.equal(
+      clipboardClient.normalizeDashboardUrl('http://127.0.0.1:9090'),
+      'http://127.0.0.1:9090',
+    );
+    assert.equal(
+      clipboardClient.normalizeDashboardUrl('https://evil.example.com:8080'),
+      'http://localhost:5050',
+    );
+    assert.equal(
+      clipboardClient.normalizeDashboardUrl(''),
+      'http://localhost:5050',
+    );
 
     await assert.rejects(
       () =>
         clipboardClient.postClipboardText('hello', {
-          fetchImpl: async () => ({
-            ok: false,
-            status: 413,
-            json: async () => ({ error: 'Payload too large' }),
-          }),
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                status: 413,
+                error: 'Payload too large',
+              }),
+            },
+          },
         }),
       (err) => err.message === 'Payload too large' && err.status === 413,
     );
@@ -235,13 +284,14 @@ describe('extension/clipboard-client.js', () => {
     await assert.rejects(
       () =>
         clipboardClient.postClipboardText('hello', {
-          fetchImpl: async () => ({
-            ok: false,
-            status: 502,
-            json: async () => {
-              throw new SyntaxError('Unexpected token');
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                status: 502,
+              }),
             },
-          }),
+          },
         }),
       (err) => err.message === 'Failed to send (502)' && err.status === 502,
     );
@@ -250,11 +300,14 @@ describe('extension/clipboard-client.js', () => {
       () =>
         clipboardClient.postClipboardText('hello', {
           formatFallbackError: (status) => `Could not send (${status}).`,
-          fetchImpl: async () => ({
-            ok: false,
-            status: 503,
-            json: async () => ({}),
-          }),
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                status: 503,
+              }),
+            },
+          },
         }),
       (err) => err.message === 'Could not send (503).' && err.status === 503,
     );
@@ -354,27 +407,34 @@ describe('extension/clipboard-client.js', () => {
     ]);
   });
 
-  it('orchestrates validation, HTTP error passthrough, and single-retry auto-start', async () => {
-    let fetchCalls = 0;
+  it('orchestrates validation, HTTP error passthrough, and single-retry auto-start on offline errors', async () => {
+    let nativeCalls = 0;
     await assert.rejects(
       () =>
         clipboardClient.sendClipboardWithAutoStart('   ', {
-          fetchImpl: async () => {
-            fetchCalls += 1;
-            return { ok: true, json: async () => ({}) };
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => {
+                nativeCalls += 1;
+                return { ok: true, data: {} };
+              },
+            },
           },
         }),
       /Clipboard text is required\./,
     );
-    assert.equal(fetchCalls, 0);
+    assert.equal(nativeCalls, 0);
 
     // Immediate success
     const direct = await clipboardClient.sendClipboardWithAutoStart('note', {
-      fetchImpl: async () => ({
-        ok: true,
-        status: 200,
-        json: async () => ({ ok: true }),
-      }),
+      chromeApi: {
+        runtime: {
+          sendNativeMessage: async () => ({
+            ok: true,
+            data: { ok: true },
+          }),
+        },
+      },
     });
     assert.deepEqual(direct, { data: { ok: true }, startedServer: false });
 
@@ -384,11 +444,15 @@ describe('extension/clipboard-client.js', () => {
     await assert.rejects(
       () =>
         clipboardClient.sendClipboardWithAutoStart('note', {
-          fetchImpl: async () => ({
-            ok: false,
-            status: 400,
-            json: async () => ({ error: 'Bad request' }),
-          }),
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                status: 400,
+                error: 'Bad request',
+              }),
+            },
+          },
           onStartingServer: () => {
             startingCalled += 1;
           },
@@ -401,32 +465,60 @@ describe('extension/clipboard-client.js', () => {
     assert.equal(startingCalled, 0);
     assert.equal(ensureCalled, 0);
 
-    // Network failure without ensureServer throws default offline message
+    // Native host missing does not trigger ensureServer
+    let missingEnsureCalls = 0;
     await assert.rejects(
       () =>
         clipboardClient.sendClipboardWithAutoStart('note', {
-          fetchImpl: async () => {
-            throw new TypeError('fetch failed');
+          chromeApi: null,
+          unavailableMessage: 'Host setup required.',
+          ensureServer: async () => {
+            missingEnsureCalls += 1;
+          },
+        }),
+      /Host setup required\./,
+    );
+    assert.equal(missingEnsureCalls, 0);
+
+    // Offline server without ensureServer throws default offline message
+    await assert.rejects(
+      () =>
+        clipboardClient.sendClipboardWithAutoStart('note', {
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => ({
+                ok: false,
+                offline: true,
+                error: 'AirBridge server is offline.',
+              }),
+            },
           },
         }),
       /AirBridge server is offline\./,
     );
 
-    // Network failure triggers onStartingServer, ensureServer, and retries exactly once
+    // Offline server triggers onStartingServer, ensureServer, and retries exactly once
     const events = [];
     let attempt = 0;
     const retried = await clipboardClient.sendClipboardWithAutoStart('note', {
-      fetchImpl: async () => {
-        attempt += 1;
-        events.push(`fetch:${attempt}`);
-        if (attempt === 1) {
-          throw new TypeError('fetch failed');
-        }
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ ok: true, attempt }),
-        };
+      chromeApi: {
+        runtime: {
+          sendNativeMessage: async () => {
+            attempt += 1;
+            events.push(`post:${attempt}`);
+            if (attempt === 1) {
+              return {
+                ok: false,
+                offline: true,
+                error: 'AirBridge server is offline.',
+              };
+            }
+            return {
+              ok: true,
+              data: { ok: true, attempt },
+            };
+          },
+        },
       },
       onStartingServer: () => {
         events.push('starting');
@@ -439,23 +531,31 @@ describe('extension/clipboard-client.js', () => {
       data: { ok: true, attempt: 2 },
       startedServer: true,
     });
-    assert.deepEqual(events, ['fetch:1', 'starting', 'ensure', 'fetch:2']);
+    assert.deepEqual(events, ['post:1', 'starting', 'ensure', 'post:2']);
 
-    // Retry failure stops after 2 total fetch attempts
+    // Retry failure stops after 2 total post attempts
     let retryFailAttempts = 0;
     let retryEnsureCalls = 0;
     await assert.rejects(
       () =>
         clipboardClient.sendClipboardWithAutoStart('note', {
-          fetchImpl: async () => {
-            retryFailAttempts += 1;
-            throw new TypeError(`fetch failed #${retryFailAttempts}`);
+          chromeApi: {
+            runtime: {
+              sendNativeMessage: async () => {
+                retryFailAttempts += 1;
+                return {
+                  ok: false,
+                  offline: true,
+                  error: `offline #${retryFailAttempts}`,
+                };
+              },
+            },
           },
           ensureServer: async () => {
             retryEnsureCalls += 1;
           },
         }),
-      /fetch failed #2/,
+      /offline #2/,
     );
     assert.equal(retryFailAttempts, 2);
     assert.equal(retryEnsureCalls, 1);

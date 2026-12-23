@@ -7,6 +7,7 @@ const { parseArgs, getHelpText } = require('./lib/args');
 const {
   ensureServerRunning,
   isLoopbackHost,
+  resolveTargetServerEndpoint,
   getServerStatus,
   startServer,
   stopServer,
@@ -69,6 +70,18 @@ async function runCli(argv, io = {}) {
     stdout.write(`airbridge v${pkg.version}\n`);
     return 0;
   }
+
+  const resolveEndpoint = () =>
+    resolveTargetServerEndpoint({
+      baseUrl: parsed.baseUrl,
+      host: parsed.host,
+      port: parsed.port,
+      portExplicit: parsed.portExplicit,
+      url: parsed.url,
+      env,
+      appDataDir: io.appDataDir || undefined,
+      homeDir: io.homeDir || undefined,
+    });
 
   try {
     if (parsed.command === 'autostart') {
@@ -308,17 +321,19 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'ls') {
+      const target = resolveEndpoint();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
         autoStart: parsed.autoStart,
         projectRoot,
         env,
       });
 
       const { files } = await listRemoteFiles({
-        baseUrl: parsed.baseUrl,
+        baseUrl: target.baseUrl,
         pin: parsed.pin,
         fetchImpl: io.fetchImpl || undefined,
       });
@@ -329,10 +344,10 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (files.length === 0) {
-          stdout.write(`No shared files found at ${parsed.baseUrl}.\n`);
+          stdout.write(`No shared files found at ${target.baseUrl}.\n`);
         } else {
           for (const item of files) {
             if (item.isDirectory) {
@@ -352,10 +367,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'get') {
+      const target = resolveEndpoint();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
         autoStart: parsed.autoStart,
         projectRoot,
         env,
@@ -368,7 +385,7 @@ async function runCli(argv, io = {}) {
         ...io.progressOptions,
       });
       const result = await downloadTargets({
-        baseUrl: parsed.baseUrl,
+        baseUrl: target.baseUrl,
         targets: parsed.paths,
         outDir,
         toStdout: parsed.stdout,
@@ -394,10 +411,10 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (result.files.length === 0) {
-          stdout.write(`No shared files to download from ${parsed.baseUrl}.\n`);
+          stdout.write(`No shared files to download from ${target.baseUrl}.\n`);
         } else {
           stdout.write(
             `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
@@ -421,17 +438,19 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'peers') {
+      const target = resolveEndpoint();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
         autoStart: parsed.autoStart,
         projectRoot,
         env,
       });
 
       const result = await fetchPeers({
-        baseUrl: parsed.baseUrl,
+        baseUrl: target.baseUrl,
         pin: parsed.pin,
         timeoutMs: io.wsTimeoutMs || undefined,
         WebSocketImpl: io.WebSocketImpl || undefined,
@@ -451,11 +470,11 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (result.peers.length === 0) {
           stdout.write(
-            `No other peers currently connected to ${parsed.baseUrl}.\n`,
+            `No other peers currently connected to ${target.baseUrl}.\n`,
           );
         } else {
           for (const peer of result.peers) {
@@ -476,17 +495,19 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'clipboard') {
       if (parsed.get) {
+        const target = resolveEndpoint();
         const serverState = await ensureServerRunning({
-          baseUrl: parsed.baseUrl,
-          host: parsed.host,
-          port: parsed.port,
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
+          portExplicit: target.portExplicit,
           autoStart: parsed.autoStart,
           projectRoot,
           env,
         });
 
         const { items, latest } = await fetchClipboardHistory({
-          baseUrl: parsed.baseUrl,
+          baseUrl: target.baseUrl,
           pin: parsed.pin,
           fetchImpl: io.fetchImpl || undefined,
         });
@@ -524,17 +545,19 @@ async function runCli(argv, io = {}) {
         );
       }
 
+      const target = resolveEndpoint();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
         autoStart: parsed.autoStart,
         projectRoot,
         env,
       });
 
       const response = await pushClipboardText({
-        baseUrl: parsed.baseUrl,
+        baseUrl: target.baseUrl,
         text,
         sender: parsed.sender || undefined,
         pin: parsed.pin,
@@ -547,7 +570,7 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         const preview = text.length > 80 ? `${text.slice(0, 77)}...` : text;
         stdout.write(
@@ -601,10 +624,12 @@ async function runCli(argv, io = {}) {
       }
       const excludePatterns = excludeValidation.patterns;
 
+      const target = resolveEndpoint();
       const serverState = await ensureServerRunning({
-        baseUrl: parsed.baseUrl,
-        host: parsed.host,
-        port: parsed.port,
+        baseUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        portExplicit: target.portExplicit,
         autoStart: parsed.autoStart,
         projectRoot,
         env,
@@ -638,7 +663,7 @@ async function runCli(argv, io = {}) {
       try {
         if (isStdinMode) {
           response = await uploadStdin({
-            baseUrl: parsed.baseUrl,
+            baseUrl: target.baseUrl,
             stdin,
             filename: parsed.name,
             recipients: parsed.recipients,
@@ -656,14 +681,17 @@ async function runCli(argv, io = {}) {
             path.resolve(cwd, rawPath),
           );
           const hostToken =
-            !io.disableLocalStage && isLoopbackHost(parsed.host)
-              ? readHostRuntimeToken(parsed.port, env)
+            !io.disableLocalStage && isLoopbackHost(target.host)
+              ? readHostRuntimeToken(target.port, env, {
+                  appDataDir: io.appDataDir || undefined,
+                  homeDir: io.homeDir || undefined,
+                })
               : null;
 
           if (hostToken) {
             try {
               response = await stageLocalPaths({
-                baseUrl: parsed.baseUrl,
+                baseUrl: target.baseUrl,
                 paths: resolvedPaths,
                 hostToken,
                 recipients: parsed.recipients,
@@ -696,7 +724,7 @@ async function runCli(argv, io = {}) {
             });
             skippedHidden = collected.skippedHidden;
             response = await uploadItems({
-              baseUrl: parsed.baseUrl,
+              baseUrl: target.baseUrl,
               items: collected.items,
               recipients: parsed.recipients,
               sender: parsed.sender || undefined,
@@ -729,7 +757,7 @@ async function runCli(argv, io = {}) {
       let shareLink = null;
       if (parsed.qr && uploaded.length > 0) {
         const qrOptions = {
-          baseUrl: parsed.baseUrl,
+          baseUrl: target.baseUrl,
           uploadedFiles: uploaded,
           pin: parsed.pin,
           qrPin: parsed.qrPin,
@@ -770,11 +798,11 @@ async function runCli(argv, io = {}) {
         );
       } else {
         if (serverState.started) {
-          stdout.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         const verb = response && response.staged ? 'Staged' : 'Uploaded';
         stdout.write(
-          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${parsed.baseUrl}:\n`,
+          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
         );
         for (const file of uploaded) {
           stdout.write(

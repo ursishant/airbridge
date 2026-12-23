@@ -15,6 +15,11 @@ process.env.AIRBRIDGE_NO_AUTO_OPEN = '1';
 
 const { server, stateStore } = require('../index');
 const { AIRBRIDGE_EXTENSION_ORIGIN } = require('../security/networkOrigin');
+const {
+  writeHostRuntimeToken,
+  removeHostRuntimeToken,
+} = require('../security/hostRuntimeToken');
+const nativeHost = require('../../native-host/host.cjs');
 const background = require('../../extension/background.js');
 const popup = require('../../extension/popup.js');
 
@@ -63,6 +68,7 @@ function createMockChrome({
   ensureServerImpl,
   contexts = [],
   activeTabs = [],
+  queryTabs = [],
   tabsUpdateImpl,
   windowsUpdateImpl,
   initialStorage = {},
@@ -77,6 +83,7 @@ function createMockChrome({
   const updatedTabs = [];
   const updatedWindows = [];
   const getContextsCalls = [];
+  const tabsQueryCalls = [];
   const storageData = { ...initialStorage };
 
   const chromeApi = {
@@ -138,7 +145,15 @@ function createMockChrome({
       },
     },
     tabs: {
-      query: async () => activeTabs,
+      query: async (filter) => {
+        tabsQueryCalls.push(filter);
+        if (filter && filter.url) {
+          return typeof queryTabs === 'function'
+            ? queryTabs(filter)
+            : queryTabs;
+        }
+        return activeTabs;
+      },
       update: async (tabId, props) => {
         updatedTabs.push({ tabId, props });
         if (typeof tabsUpdateImpl === 'function') {
@@ -174,6 +189,7 @@ function createMockChrome({
     updatedTabs,
     updatedWindows,
     getContextsCalls,
+    tabsQueryCalls,
     storageData,
   };
 }
@@ -278,6 +294,11 @@ describe('Extension manifest and quick-send helpers', () => {
       ),
       'CSP should preserve localhost:5050 connect-src',
     );
+    assert.equal(
+      manifest.content_security_policy.extension_pages.includes('localhost:*'),
+      false,
+      'CSP must not widen connect-src with wildcard localhost:*',
+    );
   });
 
   it('registers the three AirBridge context menu items cleanly', async () => {
@@ -369,31 +390,69 @@ describe('Extension manifest and quick-send helpers', () => {
   });
 });
 
-describe('Extension quick-send end-to-end against loopback server with Office Security active', () => {
-  it('sends context menu and popup payloads on loopback with PIN enabled and supports ensureServer retry', async () => {
+describe('Extension quick-send end-to-end via native host against custom-port loopback server with Office Security active', () => {
+  it('proxies context menu, popup info, and Quick Send through native-host/host.cjs on a custom port with PIN enabled', async () => {
     await new Promise((resolve) => {
       server.listen(0, '127.0.0.1', resolve);
     });
 
     const port = server.address().port;
-    const apiBase = `http://127.0.0.1:${port}`;
+    assert.notEqual(port, 5050);
+    const dataDir = process.env.AIRBRIDGE_DATA_DIR;
+    writeHostRuntimeToken({
+      appDataDir: dataDir,
+      port,
+      token: 'd'.repeat(64),
+      pid: process.pid,
+    });
+
     const state = stateStore.getState();
     const prevSec = { ...state.officeSecurity };
     let ws = null;
 
-    // Fetch wrapper that mimics Chrome extension Origin + Sec-Fetch-Site headers on loopback
-    const extensionFetch = (url, init = {}) =>
-      fetch(url, {
-        ...init,
-        headers: {
-          ...init.headers,
-          Origin: AIRBRIDGE_EXTENSION_ORIGIN,
-          'Sec-Fetch-Site': 'cross-site',
-        },
-      });
+    const nativeHostBridge = async (_host, message) => {
+      const deadline = Date.now() + 5000;
+      const opts = {
+        appDataDir: dataDir,
+        env: { AIRBRIDGE_DATA_DIR: dataDir },
+      };
+      try {
+        if (message.action === 'getStatus') {
+          return {
+            ok: true,
+            ...(await nativeHost.getServerStatus(deadline, opts)),
+          };
+        }
+        if (message.action === 'getInfo') {
+          return { ok: true, ...(await nativeHost.getInfo(deadline, opts)) };
+        }
+        if (message.action === 'postClipboard') {
+          return {
+            ok: true,
+            ...(await nativeHost.postClipboard(message, deadline, opts)),
+          };
+        }
+        if (message.action === 'ensureServer') {
+          return {
+            ok: true,
+            running: true,
+            port,
+            url: `http://localhost:${port}`,
+          };
+        }
+        return { ok: false, error: 'Unsupported action' };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+          ...(err?.offline === true ? { offline: true } : {}),
+        };
+      }
+    };
 
     try {
-      // Enable Office Security PIN protection to confirm loopback extension requests still succeed
+      // Enable Office Security PIN protection to confirm loopback native-host requests still succeed
       state.officeSecurity = {
         ...state.officeSecurity,
         enabled: true,
@@ -410,17 +469,17 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         ws.once('error', reject);
       });
 
-      // 1. Popup GET /api/info returns live connectedCount and local url
+      // 1. Popup getInfo via native host returns live connectedCount and custom port url
+      const infoMock = createMockChrome({ ensureServerImpl: nativeHostBridge });
       const info = await popup.fetchServerInfo({
-        apiBase,
-        fetchImpl: extensionFetch,
+        chromeApi: infoMock.chromeApi,
       });
       assert.ok(info.connectedCount >= 1);
       assert.equal(typeof info.url, 'string');
       assert.ok(info.url.includes(`:${port}`));
 
       // 2. Context menu: Send link to AirBridge
-      const mockLink = createMockChrome();
+      const mockLink = createMockChrome({ ensureServerImpl: nativeHostBridge });
       const linkBroadcast = waitForWsMessage(
         ws,
         (msg) =>
@@ -434,8 +493,6 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         },
         { url: 'https://example.com' },
         {
-          apiBase,
-          fetchImpl: extensionFetch,
           chromeApi: mockLink.chromeApi,
           badgeDurationMs: 25,
         },
@@ -448,7 +505,7 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       assert.equal(mockLink.badgeTexts[mockLink.badgeTexts.length - 1], '');
 
       // 3. Context menu: Send selection to AirBridge
-      const mockSel = createMockChrome();
+      const mockSel = createMockChrome({ ensureServerImpl: nativeHostBridge });
       const selBroadcast = waitForWsMessage(
         ws,
         (msg) =>
@@ -462,8 +519,6 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         },
         { url: 'https://example.com' },
         {
-          apiBase,
-          fetchImpl: extensionFetch,
           chromeApi: mockSel.chromeApi,
           badgeDurationMs: 25,
         },
@@ -472,7 +527,7 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       await selBroadcast;
 
       // 4. Context menu: Send page URL to AirBridge
-      const mockPage = createMockChrome();
+      const mockPage = createMockChrome({ ensureServerImpl: nativeHostBridge });
       const pageBroadcast = waitForWsMessage(
         ws,
         (msg) =>
@@ -486,8 +541,6 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         },
         { url: 'https://docs.airbridge.dev/guide' },
         {
-          apiBase,
-          fetchImpl: extensionFetch,
           chromeApi: mockPage.chromeApi,
           badgeDurationMs: 25,
         },
@@ -495,8 +548,8 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       assert.equal(pageRes.ok, true);
       await pageBroadcast;
 
-      // 5. Context menu oversized payload flashes error badge without hitting server
-      const mockBig = createMockChrome();
+      // 5. Context menu oversized payload flashes error badge without hitting native host
+      const mockBig = createMockChrome({ ensureServerImpl: nativeHostBridge });
       const bigRes = await background.handleContextMenuClick(
         {
           menuItemId: background.MENU_IDS.SELECTION,
@@ -504,8 +557,6 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         },
         {},
         {
-          apiBase,
-          fetchImpl: extensionFetch,
           chromeApi: mockBig.chromeApi,
           badgeDurationMs: 25,
         },
@@ -513,17 +564,25 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       assert.equal(bigRes.ok, false);
       assert.equal(mockBig.badgeTexts[0], '!');
       assert.equal(mockBig.badgeColors[0], '#ef4444');
+      assert.equal(mockBig.nativeCalls.length, 0);
 
       // 6. Context menu offline -> triggers ensureServer and retries once
       let attempts = 0;
-      const flakyFetch = async (url, init) => {
-        attempts += 1;
-        if (attempts === 1) {
-          throw new TypeError('fetch failed');
-        }
-        return extensionFetch(url, init);
-      };
-      const mockRetry = createMockChrome();
+      const mockRetry = createMockChrome({
+        ensureServerImpl: async (host, message) => {
+          if (message.action === 'postClipboard') {
+            attempts += 1;
+            if (attempts === 1) {
+              return {
+                ok: false,
+                offline: true,
+                error: 'AirBridge server is offline.',
+              };
+            }
+          }
+          return nativeHostBridge(host, message);
+        },
+      });
       const retryBroadcast = waitForWsMessage(
         ws,
         (msg) =>
@@ -537,31 +596,36 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         },
         {},
         {
-          apiBase,
-          fetchImpl: flakyFetch,
           chromeApi: mockRetry.chromeApi,
           badgeDurationMs: 25,
         },
       );
       assert.equal(retryRes.ok, true);
       assert.equal(attempts, 2);
-      assert.equal(mockRetry.nativeCalls.length, 1);
-      assert.deepEqual(mockRetry.nativeCalls[0], {
-        host: 'com.airbridge.host',
-        message: { action: 'ensureServer' },
-      });
+      assert.deepEqual(
+        mockRetry.nativeCalls.map((c) => c.message.action),
+        ['postClipboard', 'ensureServer', 'postClipboard'],
+      );
       await retryBroadcast;
 
       // 7. Popup quick-send with offline server -> calls ensureServer and retries once
       let popupAttempts = 0;
       let ensureCalled = 0;
-      const popupFlakyFetch = async (url, init) => {
-        popupAttempts += 1;
-        if (popupAttempts === 1) {
-          throw new TypeError('fetch failed');
-        }
-        return extensionFetch(url, init);
-      };
+      const popupRetryMock = createMockChrome({
+        ensureServerImpl: async (host, message) => {
+          if (message.action === 'postClipboard') {
+            popupAttempts += 1;
+            if (popupAttempts === 1) {
+              return {
+                ok: false,
+                offline: true,
+                error: 'AirBridge server is offline.',
+              };
+            }
+          }
+          return nativeHostBridge(host, message);
+        },
+      });
       const popupBroadcast = waitForWsMessage(
         ws,
         (msg) =>
@@ -571,8 +635,7 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       const popupResult = await popup.postClipboardWithAutoStart(
         'Quick note from popup',
         {
-          apiBase,
-          fetchImpl: popupFlakyFetch,
+          chromeApi: popupRetryMock.chromeApi,
           ensureServer: async () => {
             ensureCalled += 1;
           },
@@ -584,13 +647,17 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       await popupBroadcast;
 
       // 8. Popup quick-send when ensureServer fails surfaces actionable setup error
+      const failMock = createMockChrome({
+        ensureServerImpl: async () => ({
+          ok: false,
+          offline: true,
+          error: 'AirBridge server is offline.',
+        }),
+      });
       await assert.rejects(
         () =>
           popup.postClipboardWithAutoStart('Offline note', {
-            apiBase,
-            fetchImpl: async () => {
-              throw new TypeError('fetch failed');
-            },
+            chromeApi: failMock.chromeApi,
             ensureServer: async () => {
               throw new Error('Host setup required.');
             },
@@ -598,6 +665,11 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
         /Host setup required/,
       );
     } finally {
+      removeHostRuntimeToken({
+        appDataDir: dataDir,
+        port,
+        pid: process.pid,
+      });
       state.officeSecurity = prevSec;
       if (ws) {
         try {
@@ -669,10 +741,6 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
       {
         chromeApi: mock.chromeApi,
         badgeDurationMs: 25,
-        fetchImpl: async () => ({
-          ok: true,
-          json: async () => ({ ok: true }),
-        }),
       },
     );
     assert.equal(okRes.ok, true);
@@ -734,18 +802,22 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     );
   });
 
-  it('reuses an open dashboard tab from popup and falls back to tabs.create if activation fails or none exists', async () => {
-    // 1. Existing dashboard tab is focused without calling tabs.create
+  it('reuses an open live server tab at the custom port returned by the native host and falls back to tabs.create', async () => {
+    // 1. Existing live server tab at custom port is focused without calling tabs.create
     const reuseMock = createMockChrome({
-      contexts: [{ tabId: 42, windowId: 7 }],
+      queryTabs: [{ id: 42, windowId: 7, url: 'http://localhost:8080/' }],
     });
-    const reused = await popup.openOrFocusDashboard(reuseMock.chromeApi);
-    assert.deepEqual(reused, { reused: true, tabId: 42 });
-    assert.deepEqual(reuseMock.getContextsCalls[0], {
-      contextTypes: ['TAB'],
-      documentUrls: [
-        'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/index.html',
-      ],
+    const reused = await popup.openOrFocusDashboard(
+      reuseMock.chromeApi,
+      'http://localhost:8080',
+    );
+    assert.deepEqual(reused, {
+      reused: true,
+      tabId: 42,
+      url: 'http://localhost:8080',
+    });
+    assert.deepEqual(reuseMock.tabsQueryCalls[0], {
+      url: 'http://localhost:8080/*',
     });
     assert.deepEqual(reuseMock.updatedTabs, [
       { tabId: 42, props: { active: true } },
@@ -755,48 +827,107 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     ]);
     assert.equal(reuseMock.createdTabs.length, 0);
 
-    // 2. Tab closes between getContexts and tabs.update -> falls back to tabs.create
+    // 2. Tab closes between tabs.query and tabs.update -> falls back to tabs.create with custom port URL
     const closedMock = createMockChrome({
-      contexts: [{ tabId: 99, windowId: 12 }],
+      queryTabs: [{ id: 99, windowId: 12, url: 'http://localhost:8080/' }],
       tabsUpdateImpl: async () => {
         throw new Error('No tab with id: 99');
       },
     });
-    const fallback = await popup.openOrFocusDashboard(closedMock.chromeApi);
+    const fallback = await popup.openOrFocusDashboard(
+      closedMock.chromeApi,
+      'http://localhost:8080',
+    );
     assert.equal(fallback.reused, false);
     assert.equal(closedMock.createdTabs.length, 1);
-    assert.equal(
-      closedMock.createdTabs[0].url,
-      'chrome-extension://mmcdohjcjbkehiabglfbjoppdlclnndc/index.html',
-    );
+    assert.equal(closedMock.createdTabs[0].url, 'http://localhost:8080');
 
-    // 3. #open-dashboard button uses openOrFocusDashboard instead of unconditionally creating a tab
+    // 3. #open-dashboard button opens/focuses the custom-port URL returned by native host getStatus
     const { doc, elements } = createMockPopupDocument();
     const popupMock = createMockChrome({
-      contexts: [{ tabId: 55, windowId: 3 }],
+      queryTabs: [{ id: 55, windowId: 3, url: 'http://localhost:9090/' }],
       ensureServerImpl: async (_host, msg) => {
-        if (msg.action === 'getStatus') return { ok: true, running: true };
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: true,
+            port: 9090,
+            url: 'http://localhost:9090',
+          };
+        }
+        if (msg.action === 'getInfo') {
+          return {
+            ok: true,
+            port: 9090,
+            url: 'http://localhost:9090',
+            info: {
+              port: 9090,
+              connectedCount: 1,
+              url: 'http://192.168.1.10:9090',
+            },
+          };
+        }
         return { ok: true };
       },
     });
     popup.initPopup({
       doc,
       chromeApi: popupMock.chromeApi,
-      fetchImpl: async () => ({
-        ok: true,
-        json: async () => ({
-          connectedCount: 1,
-          url: 'http://192.168.1.10:5050',
-        }),
-      }),
     });
     await flushMicrotasks();
 
     await elements['open-dashboard'].dispatch('click');
+    assert.deepEqual(popupMock.tabsQueryCalls.at(-1), {
+      url: 'http://localhost:9090/*',
+    });
     assert.deepEqual(popupMock.updatedTabs, [
       { tabId: 55, props: { active: true } },
     ]);
     assert.equal(popupMock.createdTabs.length, 0);
+
+    // 4. background.openDashboard resolves custom-port URL via native host getStatus
+    const bgMock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: true,
+            port: 8787,
+            url: 'http://localhost:8787',
+          };
+        }
+        return { ok: true };
+      },
+    });
+    const bgOpened = await background.openDashboard(bgMock.chromeApi);
+    assert.equal(bgOpened.reused, false);
+    assert.equal(bgMock.createdTabs[0].url, 'http://localhost:8787');
+  });
+
+  it('shows setup instructions in popup when native host is missing', async () => {
+    const { doc, elements } = createMockPopupDocument();
+    const missingHostMock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: missingHostMock.chromeApi,
+    });
+    await flushMicrotasks();
+
+    assert.equal(
+      elements['status-title'].textContent,
+      'AirBridge status unavailable',
+    );
+    assert.equal(elements['switch-state'].textContent, 'CHECK SETUP');
+    assert.equal(elements['open-dashboard'].hidden, true);
+    assert.match(
+      elements.message.textContent,
+      /Host setup required\. Run node native-host\/install\.cjs/,
+    );
   });
 
   it('restores switch label and aria-checked when toggle sendNativeMessage rejects', async () => {

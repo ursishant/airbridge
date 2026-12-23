@@ -32,36 +32,21 @@
     return { valid: true, error: '' };
   }
 
-  async function postClipboardText(text, options = {}) {
-    const apiBase = options.apiBase || API_BASE;
-    const fetchImpl = options.fetchImpl || fetch;
-    const formatFallbackError =
-      typeof options.formatFallbackError === 'function'
-        ? options.formatFallbackError
-        : (status) => `Failed to send (${status})`;
-
-    const response = await fetchImpl(`${apiBase}/api/clipboard`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-
-    if (!response.ok) {
-      let errorMessage = formatFallbackError(response.status);
+  function normalizeDashboardUrl(rawUrl) {
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
       try {
-        const data = await response.json();
-        if (data && typeof data.error === 'string' && data.error) {
-          errorMessage = data.error;
+        const parsed = new URL(rawUrl.trim());
+        if (
+          parsed.protocol === 'http:' &&
+          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+        ) {
+          return parsed.origin;
         }
       } catch {
-        // Ignore non-JSON error bodies.
+        // Fall through to default API_BASE.
       }
-      const err = new Error(errorMessage);
-      err.status = response.status;
-      throw err;
     }
-
-    return response.json();
+    return API_BASE;
   }
 
   async function sendNativeHostMessage(action, options = {}) {
@@ -86,11 +71,16 @@
       throw new Error(unavailableMessage);
     }
 
+    const message =
+      options.payload &&
+      typeof options.payload === 'object' &&
+      !Array.isArray(options.payload)
+        ? { ...options.payload, action }
+        : { action };
+
     let response;
     try {
-      response = await chromeApi.runtime.sendNativeMessage(hostName, {
-        action,
-      });
+      response = await chromeApi.runtime.sendNativeMessage(hostName, message);
     } catch (error) {
       if (typeof options.formatTransportError === 'function') {
         throw new Error(options.formatTransportError(error, chromeApi));
@@ -102,10 +92,56 @@
     }
 
     if (!response || response.ok !== true) {
-      throw new Error(response?.error || fallbackErrorMessage);
+      let errorMessage = response?.error;
+      if (
+        !errorMessage &&
+        typeof response?.status === 'number' &&
+        typeof options.formatFallbackError === 'function'
+      ) {
+        errorMessage = options.formatFallbackError(response.status);
+      }
+      const err = new Error(errorMessage || fallbackErrorMessage);
+      if (typeof response?.status === 'number') {
+        err.status = response.status;
+      }
+      if (response?.offline === true) {
+        err.offline = true;
+      }
+      throw err;
     }
 
     return response;
+  }
+
+  async function getServerInfo(options = {}) {
+    const response = await sendNativeHostMessage('getInfo', {
+      ...options,
+      fallbackErrorMessage:
+        options.fallbackErrorMessage || 'Unable to read server info.',
+    });
+    if (!response.info || typeof response.info !== 'object') {
+      throw new Error(
+        options.fallbackErrorMessage || 'Unable to read server info.',
+      );
+    }
+    return response.info;
+  }
+
+  async function postClipboardText(text, options = {}) {
+    const formatFallbackError =
+      typeof options.formatFallbackError === 'function'
+        ? options.formatFallbackError
+        : (status) => `Failed to send (${status})`;
+
+    const response = await sendNativeHostMessage('postClipboard', {
+      ...options,
+      payload: { text },
+      formatFallbackError,
+      fallbackErrorMessage:
+        options.fallbackErrorMessage || 'Failed to send to AirBridge.',
+    });
+
+    return response.data !== undefined ? response.data : response;
   }
 
   async function sendClipboardWithAutoStart(text, options = {}) {
@@ -119,6 +155,9 @@
       return { data, startedServer: false };
     } catch (error) {
       if (error && typeof error.status === 'number') {
+        throw error;
+      }
+      if (!error || error.offline !== true) {
         throw error;
       }
       if (typeof options.onStartingServer === 'function') {
@@ -142,6 +181,8 @@
     MAX_CLIPBOARD_BYTES,
     getUtf8ByteLength,
     validateClipboardText,
+    normalizeDashboardUrl,
+    getServerInfo,
     postClipboardText,
     sendNativeHostMessage,
     sendClipboardWithAutoStart,

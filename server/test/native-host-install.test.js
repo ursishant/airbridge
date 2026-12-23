@@ -56,7 +56,7 @@ test('native-host/install.cjs installs and validates manifest + systemd unit on 
 
     assert.ok(fs.existsSync(result.serviceFile));
     const unitText = fs.readFileSync(result.serviceFile, 'utf8');
-    assert.match(unitText, /Environment=PORT=5050/);
+    assert.doesNotMatch(unitText, /PORT=5050/);
     assert.match(unitText, /Environment=AUTO_OPEN=false/);
     assert.match(
       unitText,
@@ -97,6 +97,9 @@ test('native-host/install.cjs installs and validates manifest + registry entries
     assert.equal(result.manifestPaths.length, 1);
     assert.ok(result.launcher.endsWith('airbridge-native-host.cmd'));
     assert.ok(result.serviceFile.endsWith('start-server.cmd'));
+    const cmdText = fs.readFileSync(result.serviceFile, 'utf8');
+    assert.doesNotMatch(cmdText, /PORT=5050/i);
+    assert.match(cmdText, /set AUTO_OPEN=false/);
 
     const expectedOrigin = `chrome-extension://${VALID_EXTENSION_ID}/`;
     const parsed = validateManifestFile(
@@ -144,6 +147,7 @@ test('native-host/install.cjs installs and validates manifest + LaunchAgent plis
     assert.equal(result.manifestPaths.length, 1);
     assert.ok(fs.existsSync(result.serviceFile));
     const plistText = fs.readFileSync(result.serviceFile, 'utf8');
+    assert.doesNotMatch(plistText, /<key>PORT<\/key>/);
     assert.match(plistText, new RegExp(`<string>${SERVICE_LABEL}</string>`));
     assert.match(
       plistText,

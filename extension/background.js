@@ -43,20 +43,52 @@ const CONTEXT_MENU_ITEMS = [
 
 let badgeClearTimer = null;
 
-async function openDashboard() {
-  const [dashboard] = await chrome.runtime.getContexts({
-    contextTypes: ['TAB'],
-  });
-  if (dashboard) {
+async function openDashboard(
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+  serverUrl = null,
+) {
+  if (!chromeApi || !chromeApi.tabs) return null;
+  let targetUrl = serverUrl;
+  if (!targetUrl) {
     try {
-      await chrome.tabs.update(dashboard.tabId, { active: true });
-      await chrome.windows.update(dashboard.windowId, { focused: true });
-      return;
+      const status = await clipboardClient.sendNativeHostMessage('getStatus', {
+        chromeApi,
+      });
+      targetUrl =
+        status.url ||
+        (Number.isInteger(Number(status.port)) && Number(status.port) > 0
+          ? `http://localhost:${Number(status.port)}`
+          : null);
+    } catch {
+      targetUrl = null;
+    }
+  }
+  const dashboardUrl = clipboardClient.normalizeDashboardUrl(targetUrl);
+  const matchPattern = `${dashboardUrl}/*`;
+
+  if (typeof chromeApi.tabs.query === 'function') {
+    try {
+      const tabs = await chromeApi.tabs.query({ url: matchPattern });
+      const existing = Array.isArray(tabs)
+        ? tabs.find((tab) => tab && typeof tab.id === 'number')
+        : null;
+      if (existing) {
+        await chromeApi.tabs.update(existing.id, { active: true });
+        if (
+          typeof existing.windowId === 'number' &&
+          chromeApi.windows &&
+          typeof chromeApi.windows.update === 'function'
+        ) {
+          await chromeApi.windows.update(existing.windowId, { focused: true });
+        }
+        return { reused: true, tabId: existing.id, url: dashboardUrl };
+      }
     } catch {
       // A tab or window can close between lookup and activation.
     }
   }
-  await chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+  const tab = await chromeApi.tabs.create({ url: dashboardUrl });
+  return { reused: false, tab, url: dashboardUrl };
 }
 
 function extractContextMenuPayload(info, tab) {
@@ -160,9 +192,16 @@ function flashBadge(
 
 async function sendTextToAirBridge(text, options = {}) {
   const chromeApi =
-    options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
+    options.chromeApi !== undefined
+      ? options.chromeApi
+      : typeof chrome !== 'undefined'
+        ? chrome
+        : null;
   const { data } = await clipboardClient.sendClipboardWithAutoStart(text, {
     ...options,
+    chromeApi,
+    unavailableMessage:
+      options.unavailableMessage || 'Native host unavailable.',
     ensureServer:
       typeof options.ensureServer === 'function'
         ? options.ensureServer
@@ -293,6 +332,7 @@ if (typeof module !== 'undefined' && module.exports) {
     DEFAULT_ACTION_TITLE,
     MENU_IDS,
     CONTEXT_MENU_ITEMS,
+    openDashboard,
     extractContextMenuPayload,
     registerContextMenus,
     flashBadge,

@@ -81,16 +81,7 @@ function formatSentConfirmation(connectedCount) {
 }
 
 async function fetchServerInfo(options = {}) {
-  const apiBase = options.apiBase || API_BASE;
-  const fetchImpl = options.fetchImpl || fetch;
-  const response = await fetchImpl(`${apiBase}/api/info`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw new Error(`Unable to read server info (${response.status}).`);
-  }
-  return response.json();
+  return clipboardClient.getServerInfo(options);
 }
 
 function postClipboardPayload(text, options = {}) {
@@ -112,33 +103,35 @@ function postClipboardWithAutoStart(text, options = {}) {
 
 async function openOrFocusDashboard(
   chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+  serverUrl = API_BASE,
 ) {
-  if (!chromeApi || !chromeApi.runtime || !chromeApi.tabs) return null;
-  const dashboardUrl = chromeApi.runtime.getURL('index.html');
-  if (typeof chromeApi.runtime.getContexts === 'function') {
+  if (!chromeApi || !chromeApi.tabs) return null;
+  const dashboardUrl = clipboardClient.normalizeDashboardUrl(serverUrl);
+  const matchPattern = `${dashboardUrl}/*`;
+
+  if (typeof chromeApi.tabs.query === 'function') {
     try {
-      const contexts = await chromeApi.runtime.getContexts({
-        contextTypes: ['TAB'],
-        documentUrls: [dashboardUrl],
-      });
-      const dashboard = Array.isArray(contexts) ? contexts[0] : null;
-      if (dashboard && typeof dashboard.tabId === 'number') {
-        await chromeApi.tabs.update(dashboard.tabId, { active: true });
+      const tabs = await chromeApi.tabs.query({ url: matchPattern });
+      const existing = Array.isArray(tabs)
+        ? tabs.find((tab) => tab && typeof tab.id === 'number')
+        : null;
+      if (existing) {
+        await chromeApi.tabs.update(existing.id, { active: true });
         if (
-          typeof dashboard.windowId === 'number' &&
+          typeof existing.windowId === 'number' &&
           chromeApi.windows &&
           typeof chromeApi.windows.update === 'function'
         ) {
-          await chromeApi.windows.update(dashboard.windowId, { focused: true });
+          await chromeApi.windows.update(existing.windowId, { focused: true });
         }
-        return { reused: true, tabId: dashboard.tabId };
+        return { reused: true, tabId: existing.id, url: dashboardUrl };
       }
     } catch {
       // A tab or window can close between lookup and activation.
     }
   }
   const tab = await chromeApi.tabs.create({ url: dashboardUrl });
-  return { reused: false, tab };
+  return { reused: false, tab, url: dashboardUrl };
 }
 
 async function clearContextMenuError(
@@ -170,9 +163,6 @@ function initPopup(options = {}) {
     options.doc || (typeof document !== 'undefined' ? document : null);
   const chromeApi =
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
-  const fetchImpl =
-    options.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
-  const apiBase = options.apiBase || API_BASE;
 
   if (!doc) return;
 
@@ -199,6 +189,7 @@ function initPopup(options = {}) {
   let sending = false;
   let activeTabUrl = '';
   let lastConnectedCount = null;
+  let dashboardUrl = '';
 
   let feedbackAnnouncementFrame = 0;
 
@@ -263,13 +254,31 @@ function initPopup(options = {}) {
     openButton.hidden = !value;
   }
 
-  function sendNativeMessage(action) {
-    const setupErrorMessage =
-      chromeApi && chromeApi.runtime
-        ? `Host setup required. Run node native-host/install.cjs ${chromeApi.runtime.id || ''} from the AirBridge folder.`
-        : 'Native host unavailable.';
+  function getSetupErrorMessage() {
+    return chromeApi && chromeApi.runtime
+      ? `Host setup required. Run node native-host/install.cjs ${chromeApi.runtime.id || ''} from the AirBridge folder.`
+      : 'Native host unavailable.';
+  }
+
+  function updateDashboardUrl(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (typeof payload.url === 'string' && payload.url.trim()) {
+      dashboardUrl = clipboardClient.normalizeDashboardUrl(payload.url);
+    } else if (
+      Number.isInteger(Number(payload.port)) &&
+      Number(payload.port) > 0
+    ) {
+      dashboardUrl = clipboardClient.normalizeDashboardUrl(
+        `http://localhost:${Number(payload.port)}`,
+      );
+    }
+  }
+
+  function sendNativeMessage(action, payload) {
+    const setupErrorMessage = getSetupErrorMessage();
     return clipboardClient.sendNativeHostMessage(action, {
       chromeApi,
+      payload,
       unavailableMessage: setupErrorMessage,
       transportErrorMessage: setupErrorMessage,
       fallbackErrorMessage: 'AirBridge could not complete that action.',
@@ -284,7 +293,15 @@ function initPopup(options = {}) {
 
   async function refreshLiveInfo() {
     try {
-      const info = await fetchServerInfo({ apiBase, fetchImpl });
+      const setupErrorMessage = getSetupErrorMessage();
+      const info = await fetchServerInfo({
+        chromeApi,
+        unavailableMessage: setupErrorMessage,
+        transportErrorMessage: setupErrorMessage,
+      });
+      if (info && info.port) {
+        updateDashboardUrl({ port: info.port });
+      }
       const formatted = formatPeerStatus(info);
       lastConnectedCount = formatted.connectedCount;
       setStatusDetail(formatted.text, formatted.isMono);
@@ -355,22 +372,14 @@ function initPopup(options = {}) {
   async function refreshStatus() {
     try {
       const status = await sendNativeMessage('getStatus');
+      updateDashboardUrl(status);
       const isRunning = Boolean(status.running);
       setRunning(isRunning);
+      message.textContent = '';
       if (isRunning) {
         await refreshLiveInfo();
       }
     } catch (error) {
-      // Fallback: if the server was started outside the native host, still show live peer info.
-      const info = await refreshLiveInfo();
-      if (info) {
-        setRunning(true);
-        const formatted = formatPeerStatus(info);
-        lastConnectedCount = formatted.connectedCount;
-        setStatusDetail(formatted.text, formatted.isMono);
-        message.textContent = '';
-        return;
-      }
       statusTitle.textContent = 'AirBridge status unavailable';
       setStatusDetail('Check the one-time extension host setup', false);
       statusDot.className = 'dot offline';
@@ -398,14 +407,17 @@ function initPopup(options = {}) {
     void clearContextMenuError(chromeApi);
 
     try {
+      const setupErrorMessage = getSetupErrorMessage();
       const result = await postClipboardWithAutoStart(text, {
-        apiBase,
-        fetchImpl,
+        chromeApi,
+        unavailableMessage: setupErrorMessage,
+        transportErrorMessage: setupErrorMessage,
         onStartingServer: () => {
           setQuickSendFeedback('pending', 'Starting AirBridge...');
         },
         ensureServer: async () => {
-          await sendNativeMessage('ensureServer');
+          const started = await sendNativeMessage('ensureServer');
+          updateDashboardUrl(started);
           setExtensionEnabled(true);
           setRunning(true);
         },
@@ -443,15 +455,17 @@ function initPopup(options = {}) {
 
     try {
       if (running) {
-        await sendNativeMessage('stopServer');
+        const stopped = await sendNativeMessage('stopServer');
+        updateDashboardUrl(stopped);
         setExtensionEnabled(false);
         setRunning(false);
       } else {
-        await sendNativeMessage('ensureServer');
+        const started = await sendNativeMessage('ensureServer');
+        updateDashboardUrl(started);
         setExtensionEnabled(true);
         setRunning(true);
         await refreshLiveInfo();
-        await openOrFocusDashboard(chromeApi);
+        await openOrFocusDashboard(chromeApi, dashboardUrl);
       }
     } catch (error) {
       message.textContent = error.message;
@@ -463,7 +477,15 @@ function initPopup(options = {}) {
   });
 
   openButton.addEventListener('click', async () => {
-    await openOrFocusDashboard(chromeApi);
+    if (!dashboardUrl) {
+      try {
+        const status = await sendNativeMessage('getStatus');
+        updateDashboardUrl(status);
+      } catch {
+        // Fallback to default URL if status lookup fails.
+      }
+    }
+    await openOrFocusDashboard(chromeApi, dashboardUrl);
   });
 
   if (sendTabButton) {

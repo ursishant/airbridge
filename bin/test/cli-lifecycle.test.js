@@ -187,4 +187,150 @@ describe('CLI start, status, restart, and stop against custom persisted port', (
       }
     }
   });
+
+  it('routes operational commands (send, ls, get, peers, clipboard) to an active custom-port server without spawning port 5050', async () => {
+    const dataDir = path.join(TMP_ROOT, 'ops-custom-port-data');
+    const uploadsDir = path.join(TMP_ROOT, 'ops-custom-port-uploads');
+    const workDir = path.join(TMP_ROOT, 'ops-custom-port-work');
+    const downloadDir = path.join(TMP_ROOT, 'ops-custom-port-dl');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.mkdirSync(downloadDir, { recursive: true });
+
+    const sampleFile = path.join(workDir, 'custom-port.txt');
+    fs.writeFileSync(sampleFile, 'hello from custom port', 'utf8');
+
+    const customPort = await getFreePort();
+    fs.writeFileSync(
+      path.join(dataDir, '.airbridge_state.json'),
+      JSON.stringify({
+        networkSettings: {
+          httpPort: customPort,
+          httpsEnabled: false,
+          httpsPort: customPort + 1,
+          interfaceFilterMode: 'none',
+          interfacePatterns: [],
+        },
+      }),
+      'utf8',
+    );
+
+    const env = {
+      ...process.env,
+      AIRBRIDGE_DATA_DIR: dataDir,
+      AIRBRIDGE_UPLOADS_DIR: uploadsDir,
+      DISABLE_HTTPS: '1',
+      AUTO_OPEN: 'false',
+    };
+    delete env.PORT;
+
+    let startedPid = null;
+    try {
+      // Start server on customPort
+      const startIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(await runCli(['start', '--json'], startIo), 0);
+      const started = JSON.parse(startIo.getOut());
+      assert.equal(started.running, true);
+      assert.equal(started.httpPort, customPort);
+      startedPid = started.pid;
+
+      // 1. send stages locally using host-token-<customPort>.json without starting a 5050 server
+      const sendIo = createCaptureIo({
+        env,
+        appDataDir: dataDir,
+        cwd: workDir,
+      });
+      assert.equal(
+        await runCli(
+          ['send', '--json', '--no-progress', 'custom-port.txt'],
+          sendIo,
+        ),
+        0,
+      );
+      const sendOut = JSON.parse(sendIo.getOut());
+      assert.equal(sendOut.serverStarted, false);
+      assert.equal(sendOut.staged, true);
+      assert.equal(sendOut.files.length, 1);
+
+      // 2. ls reads from customPort without spawning 5050
+      const lsIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(await runCli(['ls', '--json'], lsIo), 0);
+      const lsOut = JSON.parse(lsIo.getOut());
+      assert.equal(lsOut.serverStarted, false);
+      assert.ok(lsOut.files.some((f) => f.name === 'custom-port.txt'));
+
+      // 3. get downloads from customPort without spawning 5050
+      const getIo = createCaptureIo({
+        env,
+        appDataDir: dataDir,
+        cwd: downloadDir,
+      });
+      assert.equal(
+        await runCli(
+          ['get', '--json', '--no-progress', 'custom-port.txt'],
+          getIo,
+        ),
+        0,
+      );
+      const getOut = JSON.parse(getIo.getOut());
+      assert.equal(getOut.serverStarted, false);
+      assert.equal(
+        fs.readFileSync(path.join(downloadDir, 'custom-port.txt'), 'utf8'),
+        'hello from custom port',
+      );
+
+      // 4. peers connects to customPort WebSocket without spawning 5050
+      const peersIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(await runCli(['peers', '--json'], peersIo), 0);
+      const peersOut = JSON.parse(peersIo.getOut());
+      assert.equal(peersOut.serverStarted, false);
+      assert.ok(Array.isArray(peersOut.peers));
+
+      // 5. clipboard push and --get target customPort without spawning 5050
+      const clipPushIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(
+        await runCli(
+          ['clipboard', '-t', 'synced on custom port', '--json'],
+          clipPushIo,
+        ),
+        0,
+      );
+      const clipPushOut = JSON.parse(clipPushIo.getOut());
+      assert.equal(clipPushOut.serverStarted, false);
+
+      const clipGetIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(
+        await runCli(['clipboard', '--get', '--json'], clipGetIo),
+        0,
+      );
+      const clipGetOut = JSON.parse(clipGetIo.getOut());
+      assert.equal(clipGetOut.serverStarted, false);
+      assert.equal(clipGetOut.latest.text, 'synced on custom port');
+
+      // 6. Explicit --port still overrides discovery (unreachable port fails with --no-autostart)
+      const unusedPort = await getFreePort();
+      const overrideIo = createCaptureIo({ env, appDataDir: dataDir });
+      const overrideCode = await runCli(
+        ['ls', '--port', String(unusedPort), '--no-autostart'],
+        overrideIo,
+      );
+      assert.equal(overrideCode, 1);
+      assert.match(
+        overrideIo.getErr(),
+        new RegExp(`127\\.0\\.0\\.1:${unusedPort}`),
+      );
+
+      // Clean stop
+      const stopIo = createCaptureIo({ env, appDataDir: dataDir });
+      assert.equal(await runCli(['stop', '--json'], stopIo), 0);
+      startedPid = null;
+    } finally {
+      if (startedPid) {
+        try {
+          process.kill(startedPid, 'SIGKILL');
+        } catch {}
+      }
+    }
+  });
 });
