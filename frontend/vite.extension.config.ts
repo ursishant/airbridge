@@ -12,8 +12,15 @@ export default defineConfig({
     rolldownOptions: {
       input: 'src/main.tsx',
       output: {
-        codeSplitting: false,
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules\/(react|react-dom|scheduler)\// },
+            { name: 'vendor-icons', test: /node_modules\/lucide-react/ },
+            { name: 'vendor-qr', test: /node_modules\/(qrcode|qrcode\.react)/ },
+          ],
+        },
         entryFileNames: 'dashboard.js',
+        chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: (asset) =>
           asset.names.some(name => name.endsWith('.css')) ? 'dashboard.css' : '[name]-[hash][extname]',
       },

@@ -1,0 +1,1 @@
+import"./rolldown-runtime-Dl_DZoUm.js";import{i as e,t}from"./vendor-react-vSjwcCaW.js";import{t as n}from"./vendor-qr-BMA9ZGWC.js";e();var r=t(),i=({value:e,label:t})=>r.jsx(`div`,{className:`p-2 bg-white rounded-xl border border-black/10 shrink-0`,children:r.jsx(n,{value:e,size:92,level:`M`,title:t,"aria-label":t})});export{i as HeaderQuickQr};
