@@ -437,7 +437,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
           i = j;
         } else if (ch === '"' || ch === "'") {
           // Allow string literals that are arguments to t(...) calls or equality comparison operands
-          const before = expr.slice(Math.max(0, i - 10), i);
+          const before = expr.slice(0, i);
           const isTranslationKeyArg = /\bt\(\s*$/.test(before);
           const isComparisonOperand = /[!=]==?\s*$/.test(before);
           let j = i + 1;

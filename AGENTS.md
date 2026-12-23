@@ -33,6 +33,7 @@ node --test scripts/check-syntax.test.mjs
 cd frontend
 npm run typecheck
 npm run lint
+npm run format:check
 npm run build
 npm audit --audit-level=high
 npm test # requires Node.js 22 for native TypeScript (.test.ts) execution
@@ -44,6 +45,7 @@ npm run test:incoming-modal
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
 - `npm run lint`: Runs `oxlint --deny-warnings` with strict React correctness rules (`react/rules-of-hooks`, `react/refs`, `react/immutability`, `react/purity`, `react-hooks/exhaustive-deps`, `react/set-state-in-effect` at `error` level); must exit 0 with 0 warnings and 0 errors.
+- `npm run format:check`: Runs Prettier (`--check`) across `src/**/*.{ts,tsx,css}`, `test/**/*.{ts,mjs}`, and `*.{ts,js}` using `../.prettierrc.json` and `frontend/.prettierignore` (run `npm run format` to auto-format).
 - `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
 - `npm audit --audit-level=high`: Audits frontend dependencies for high or critical vulnerabilities (`frontend` job in CI, matching the `server` audit check).
 - `npm test`: Runs all frontend TypeScript unit test suites (`node --test test/*.test.ts`); requires Node.js 22 for native `.test.ts` execution (run on the Node 22 matrix leg of the `frontend` CI job).
@@ -119,7 +121,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates `extension/manifest.json` when staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck`, `npm --prefix frontend run lint`, and `npm --prefix frontend run format:check` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 

@@ -73,4 +73,6 @@ if printf '%s\n' "$STAGED_FILES" | grep -E '^frontend/' | grep -vq '^frontend/di
   npm --prefix frontend run typecheck
   echo "[pre-commit] Running frontend lint..."
   npm --prefix frontend run lint
+  echo "[pre-commit] Checking frontend formatting..."
+  npm --prefix frontend run format:check
 fi
