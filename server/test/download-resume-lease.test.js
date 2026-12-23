@@ -168,4 +168,155 @@ describe('Targeted download resume lease token renewal', () => {
       );
     });
   });
+
+  it('issues X-AirBridge-Resume-Token on full-file HTTP 200 targeted downloads with X-Request-Content-SHA256: 1 and releases unstreamed bytes on abort', async () => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const filename = 'full-request-abort-resume.bin';
+    const filePath = path.join(UPLOADS_DIR, filename);
+    // 6 MiB payload so the server stream stays active long enough to abort mid-transfer
+    const payload = Buffer.alloc(6 * 1024 * 1024, 0x41);
+    payload.fill(0x42, 3 * 1024 * 1024);
+    fs.writeFileSync(filePath, payload);
+
+    stateStore.setTargetedFile(filename, {
+      recipientIds: ['dev_bob'],
+      maxDownloads: 1,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const bobToken = issueDeviceToken('dev_bob');
+
+    await withServer(async (baseUrl) => {
+      // 1. Start a full-file HTTP 200 request (no Range header) with X-Request-Content-SHA256: 1,
+      // read a partial prefix, and destroy the socket mid-stream.
+      const { resumeToken, receivedPrefix } = await new Promise(
+        (resolve, reject) => {
+          const req = http.get(
+            `${baseUrl}/api/files/${filename}`,
+            {
+              headers: {
+                'x-airbridge-device-token': bobToken,
+                'x-airbridge-simulated-peer': 'true',
+                'x-request-content-sha256': '1',
+              },
+            },
+            (res) => {
+              try {
+                assert.equal(res.statusCode, 200);
+                const token = res.headers['x-airbridge-resume-token'];
+                assert.ok(
+                  typeof token === 'string' && token.length >= 16,
+                  'Expected X-AirBridge-Resume-Token on full-file HTTP 200 targeted download',
+                );
+                const chunks = [];
+                let total = 0;
+                let aborted = false;
+                res.on('data', (chunk) => {
+                  if (aborted) return;
+                  chunks.push(Buffer.from(chunk));
+                  total += chunk.length;
+                  if (total >= 64 * 1024) {
+                    aborted = true;
+                    req.destroy();
+                    resolve({
+                      resumeToken: token,
+                      receivedPrefix: Buffer.concat(chunks),
+                    });
+                  }
+                });
+                res.on('error', () => {
+                  // Expected on abort
+                });
+              } catch (err) {
+                req.destroy();
+                reject(err);
+              }
+            },
+          );
+          req.on('error', (err) => {
+            if (err && err.code === 'ECONNRESET') return;
+            reject(err);
+          });
+        },
+      );
+
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+      assert.ok(receivedPrefix.length < payload.length);
+
+      // 2. Wait past active grant TTL so grant.expiresAt has expired
+      await sleep(140);
+
+      // 3. Resume remaining bytes with Range + X-AirBridge-Resume-Token -> must succeed with HTTP 206
+      const resumedRes = await fetch(`${baseUrl}/api/files/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': bobToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-request-content-sha256': '1',
+          'x-airbridge-resume-token': resumeToken,
+          Range: `bytes=${receivedPrefix.length}-`,
+        },
+      });
+      assert.equal(resumedRes.status, 206);
+      const remainingBuf = Buffer.from(await resumedRes.arrayBuffer());
+      assert.equal(receivedPrefix.length + remainingBuf.length, payload.length);
+      assert.deepEqual(Buffer.concat([receivedPrefix, remainingBuf]), payload);
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      // 4. After completion, re-downloading an already-served range is still rejected with HTTP 403
+      await sleep(140);
+      const dupRes = await fetch(`${baseUrl}/api/files/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': bobToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-request-content-sha256': '1',
+          'x-airbridge-resume-token': resumeToken,
+          Range: `bytes=${receivedPrefix.length}-${receivedPrefix.length + 15}`,
+        },
+      });
+      assert.equal(dupRes.status, 403);
+    });
+  });
+
+  it('keeps full-file HTTP 200 targeted downloads locked after completion and enforces maxDownloads without X-Request-Content-SHA256', async () => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const filename = 'full-request-completed-quota.bin';
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), '0123456789ABCDEF');
+
+    stateStore.setTargetedFile(filename, {
+      recipientIds: ['dev_carol'],
+      maxDownloads: 1,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const carolToken = issueDeviceToken('dev_carol');
+
+    await withServer(async (baseUrl) => {
+      const r1 = await fetch(`${baseUrl}/api/files/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': carolToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-request-content-sha256': '1',
+        },
+      });
+      assert.equal(r1.status, 200);
+      assert.equal(await r1.text(), '0123456789ABCDEF');
+      const resumeToken = r1.headers.get('x-airbridge-resume-token');
+      assert.ok(resumeToken && resumeToken.length >= 16);
+      assert.equal(stateStore.getTargetedFile(filename).downloadCount, 1);
+
+      // Completed full-file download must not allow re-downloading any byte range
+      const r2 = await fetch(`${baseUrl}/api/files/${filename}`, {
+        headers: {
+          'x-airbridge-device-token': carolToken,
+          'x-airbridge-simulated-peer': 'true',
+          'x-request-content-sha256': '1',
+          'x-airbridge-resume-token': resumeToken,
+          Range: 'bytes=0-3',
+        },
+      });
+      assert.equal(r2.status, 403);
+    });
+  });
 });

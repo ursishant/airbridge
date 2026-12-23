@@ -697,15 +697,29 @@ function createFilesRouter(options) {
     }
 
     targetInfo.downloadCount = (targetInfo.downloadCount || 0) + 1;
-    if (range) {
+    const issueFullRequestLease = Boolean(
+      resumeOptions && resumeOptions.issueFullRequestLease,
+    );
+    if (range || issueFullRequestLease) {
       const resumeToken = crypto.randomBytes(24).toString('hex');
-      const rangeTuple = [range.start, range.end];
+      const rangeSource =
+        range ||
+        (resumeOptions &&
+        resumeOptions.initialRange &&
+        Number.isInteger(resumeOptions.initialRange.start) &&
+        Number.isInteger(resumeOptions.initialRange.end) &&
+        resumeOptions.initialRange.start <= resumeOptions.initialRange.end
+          ? resumeOptions.initialRange
+          : null);
+      const rangeTuple = rangeSource
+        ? [rangeSource.start, rangeSource.end]
+        : null;
       const nextGrant = {
         expiresAt: now + grantTtlMs,
         resumeExpiresAt: now + resumeLeaseTtlMs,
         resumeToken,
         sha256: contentSha256,
-        ranges: [rangeTuple],
+        ranges: rangeTuple ? [rangeTuple] : [],
       };
       activeDownloadGrants.set(grantKey, nextGrant);
       if (resumeOptions && typeof resumeOptions === 'object') {
@@ -4045,13 +4059,18 @@ function createFilesRouter(options) {
         typeof req.headers['x-airbridge-resume-token'] === 'string' &&
         req.headers['x-airbridge-resume-token'].trim(),
       );
-      const isTargetedQuotaRange = Boolean(
+      const isTargetedQuotaDownload = Boolean(
         !onConsumeDownload &&
         req.method !== 'HEAD' &&
-        parsedRange &&
         access &&
         access.targetInfo &&
         access.targetInfo.maxDownloads,
+      );
+      const isTargetedQuotaRange = Boolean(
+        isTargetedQuotaDownload && parsedRange,
+      );
+      const isTargetedQuotaFullLease = Boolean(
+        isTargetedQuotaDownload && !parsedRange && wantsOnDemandSha256,
       );
       if (
         !inlineSafe &&
@@ -4066,9 +4085,17 @@ function createFilesRouter(options) {
         if (res.headersSent || res.destroyed) return;
       }
 
-      const targetedResumeMeta = isTargetedQuotaRange
-        ? { contentSha256 }
-        : null;
+      const targetedResumeMeta =
+        isTargetedQuotaRange || isTargetedQuotaFullLease
+          ? {
+              contentSha256,
+              issueFullRequestLease: isTargetedQuotaFullLease,
+              initialRange:
+                isTargetedQuotaFullLease && fileSize > 0
+                  ? { start: 0, end: fileSize - 1 }
+                  : null,
+            }
+          : null;
       if (typeof onConsumeDownload === 'function') {
         const allowed = onConsumeDownload(req, parsedRange);
         if (allowed === false) {
@@ -4225,12 +4252,16 @@ function createFilesRouter(options) {
       }
 
       let rangeStreamEnded = false;
+      let responseFinished = false;
       stream.on('end', () => {
         rangeStreamEnded = true;
       });
+      res.on('finish', () => {
+        responseFinished = true;
+      });
       const destroyPipeline = () => {
         if (
-          !rangeStreamEnded &&
+          (!rangeStreamEnded || !responseFinished) &&
           targetedResumeMeta &&
           targetedResumeMeta.grant &&
           targetedResumeMeta.rangeTuple

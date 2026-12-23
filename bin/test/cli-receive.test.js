@@ -20,6 +20,7 @@ const { parseArgs, getHelpText } = require('../lib/args');
 const { fetchClipboardHistory } = require('../lib/clipboard');
 const {
   DEFAULT_CONCURRENCY,
+  getPartFilePath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
@@ -27,6 +28,8 @@ const {
   downloadUrlToFile,
   downloadTargets,
 } = require('../lib/receive');
+const { createResumeStore } = require('../lib/resumeStore');
+const { createProgressReporter } = require('../lib/progress');
 const { computeCrc32, extractZipStream } = require('../lib/zipExtract');
 const { ZipArchive } = require('../../server/node_modules/archiver');
 const {
@@ -1490,26 +1493,38 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
   });
 });
 
-describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
-  it('parses --resume flag and documents it in help text', () => {
+describe('CLI --resume HTTP 206 continuation, staged partial files, and SHA-256 verification', () => {
+  it('parses --resume flag, rejects --resume with --zip, and documents --resume in help text', () => {
     const parsed = parseArgs(['get', 'archive.bin', '--resume']);
     assert.equal(parsed.command, 'get');
     assert.equal(parsed.resume, true);
     assert.deepEqual(parsed.paths, ['archive.bin']);
     assert.match(getHelpText(), /--resume/);
+
+    assert.throws(
+      () => parseArgs(['get', '--all', '--zip', '--resume']),
+      /Cannot combine --resume with --zip/,
+    );
+    assert.throws(
+      () => parseArgs(['pull', 'docs', '--zip', '--resume']),
+      /Cannot combine --resume with --zip/,
+    );
   });
 
-  it('preserves partial file on stream error, appends on HTTP 206, restarts on HTTP 200, completes on matching HTTP 416, and rejects stale SHA-256', async () => {
+  it('stages partial files in .airbridge-part, appends on HTTP 206, atomically promotes on completion, protects existing files without --overwrite, and rejects stale SHA-256', async () => {
     const crypto = require('node:crypto');
     const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-resume-unit-'));
+    const storePath = path.join(outDir, 'state', 'cli-resume-state.json');
+    const resumeStore = createResumeStore({ storePath });
     const fullContent = Buffer.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ');
     const fullSha = crypto
       .createHash('sha256')
       .update(fullContent)
       .digest('hex');
 
-    // 1. Preserves partial file on error when --resume is set
-    const partialPath = path.join(outDir, 'partial.bin');
+    // 1. Preserves staged .airbridge-part file and resumeToken on stream error without creating final destPath or hidden metadata files
+    const destPath = path.join(outDir, 'partial.bin');
+    const partPath = getPartFilePath(destPath);
     let chunkIndex = 0;
     const failingStream = new ReadableStream({
       async pull(controller) {
@@ -1526,27 +1541,48 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       () =>
         downloadUrlToFile({
           url: 'http://127.0.0.1:5050/api/files/partial.bin',
-          destPath: partialPath,
+          destPath,
           resume: true,
+          resumeStore,
           fetchImpl: async () =>
             new Response(failingStream, {
               status: 200,
-              headers: { 'X-Content-SHA256': fullSha },
+              headers: {
+                'X-Content-SHA256': fullSha,
+                'X-AirBridge-Resume-Token': 'tok_initial_200_lease',
+              },
             }),
         }),
       /Simulated network drop/,
     );
-    assert.equal(fs.existsSync(partialPath), true);
-    assert.equal(fs.readFileSync(partialPath).length, 10);
+    assert.equal(fs.existsSync(destPath), false);
+    assert.equal(fs.existsSync(partPath), true);
+    assert.equal(fs.readFileSync(partPath).length, 10);
+    // No hidden metadata files in destination directory
+    const dirEntriesAfterFail = fs
+      .readdirSync(outDir)
+      .filter((name) => name.startsWith('.'));
+    assert.deepEqual(dirEntriesAfterFail, []);
+    // Token persisted in centralized resumeStore with mode 0600
+    const saved = await resumeStore.get(
+      'http://127.0.0.1:5050/api/files/partial.bin',
+      destPath,
+    );
+    assert.equal(saved.resumeToken, 'tok_initial_200_lease');
+    assert.equal(saved.serverSha256, fullSha);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
+    }
 
-    // 2. Resumes from offset 10 with Range header, appends HTTP 206, and matches SHA-256
-    let seenRangeHeader = null;
+    // 2. Resumes from offset 10 with Range + persisted X-AirBridge-Resume-Token, appends HTTP 206, verifies SHA-256, and atomically promotes to destPath
+    let seenHeaders = null;
     const resumed = await downloadUrlToFile({
       url: 'http://127.0.0.1:5050/api/files/partial.bin',
-      destPath: partialPath,
+      destPath,
       resume: true,
+      resumeStore,
       fetchImpl: async (_url, init) => {
-        seenRangeHeader = init.headers.Range;
+        seenHeaders = init.headers;
         return new Response(fullContent.subarray(10), {
           status: 206,
           headers: {
@@ -1556,16 +1592,29 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         });
       },
     });
-    assert.equal(seenRangeHeader, 'bytes=10-');
+    assert.equal(seenHeaders.Range, 'bytes=10-');
+    assert.equal(
+      seenHeaders['X-AirBridge-Resume-Token'],
+      'tok_initial_200_lease',
+    );
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.bytesWritten, fullContent.length);
-    assert.deepEqual(fs.readFileSync(partialPath), fullContent);
+    assert.deepEqual(fs.readFileSync(destPath), fullContent);
+    assert.equal(fs.existsSync(partPath), false);
+    assert.equal(
+      await resumeStore.get(
+        'http://127.0.0.1:5050/api/files/partial.bin',
+        destPath,
+      ),
+      null,
+    );
 
-    // 3. Matching-size HTTP 416 is treated as already complete
+    // 3. Matching-size HTTP 416 on existing final file is treated as already complete without modifying it
     const alreadyDone = await downloadUrlToFile({
       url: 'http://127.0.0.1:5050/api/files/partial.bin',
-      destPath: partialPath,
+      destPath,
       resume: true,
+      resumeStore,
       fetchImpl: async (_url, init) => {
         assert.equal(init.headers.Range, `bytes=${fullContent.length}-`);
         return new Response(null, {
@@ -1580,31 +1629,58 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     assert.equal(alreadyDone.alreadyComplete, true);
     assert.equal(alreadyDone.bytesWritten, fullContent.length);
 
-    // 4. HTTP 200 restarts cleanly from byte 0
-    const restartPath = path.join(outDir, 'restart.bin');
-    fs.writeFileSync(restartPath, 'STALE_PREFIX');
-    const restarted = await downloadUrlToFile({
+    // 4. Existing final file (e.g. .zip or regular file) is NEVER truncated or overwritten on non-206 --resume without --overwrite
+    const existingZipPath = path.join(outDir, 'AirBridge_Files.zip');
+    fs.writeFileSync(existingZipPath, 'ORIGINAL_ZIP_BYTES');
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/download-zip',
+          destPath: existingZipPath,
+          resume: true,
+          overwrite: false,
+          resumeStore,
+          fetchImpl: async () =>
+            new Response(fullContent, {
+              status: 200,
+              headers: { 'X-Content-SHA256': fullSha },
+            }),
+        }),
+      (err) => err && err.code === 'EEXIST' && /--overwrite/.test(err.message),
+    );
+    assert.equal(
+      fs.readFileSync(existingZipPath, 'utf8'),
+      'ORIGINAL_ZIP_BYTES',
+    );
+
+    // 4b. With --overwrite, HTTP 200 stages in .airbridge-part and replaces existing file atomically
+    const overwritten = await downloadUrlToFile({
       url: 'http://127.0.0.1:5050/api/files/restart.bin',
-      destPath: restartPath,
+      destPath: existingZipPath,
       resume: true,
+      overwrite: true,
+      resumeStore,
       fetchImpl: async () =>
         new Response(fullContent, {
           status: 200,
           headers: { 'X-Content-SHA256': fullSha },
         }),
     });
-    assert.equal(restarted.bytesWritten, fullContent.length);
-    assert.deepEqual(fs.readFileSync(restartPath), fullContent);
+    assert.equal(overwritten.bytesWritten, fullContent.length);
+    assert.deepEqual(fs.readFileSync(existingZipPath), fullContent);
+    assert.equal(fs.existsSync(getPartFilePath(existingZipPath)), false);
 
-    // 5. Stale partial file whose SHA-256 no longer matches host is discarded with clear error
+    // 5. Stale staged .airbridge-part whose SHA-256 no longer matches host is discarded with clear error
     const stalePath = path.join(outDir, 'stale.bin');
-    fs.writeFileSync(stalePath, Buffer.from('WRONG_BYTE'));
+    const stalePartPath = getPartFilePath(stalePath);
+    fs.writeFileSync(stalePartPath, Buffer.from('WRONG_BYTE'));
     await assert.rejects(
       () =>
         downloadUrlToFile({
           url: 'http://127.0.0.1:5050/api/files/stale.bin',
           destPath: stalePath,
           resume: true,
+          resumeStore,
           fetchImpl: async () =>
             new Response(fullContent.subarray(10), {
               status: 206,
@@ -1616,10 +1692,301 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         }),
       /SHA-256 mismatch/i,
     );
+    assert.equal(fs.existsSync(stalePartPath), false);
     assert.equal(fs.existsSync(stalePath), false);
   });
 
-  it('resumes a partial file end-to-end with `airbridge get <file> --resume` against the AirBridge server', async () => {
+  it('prunes expired entries automatically from centralized resumeStore', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'resume-store-'));
+    const storePath = path.join(tmpDir, 'cli-resume-state.json');
+    let clock = 1_000_000;
+    const store = createResumeStore({
+      storePath,
+      ttlMs: 500,
+      now: () => clock,
+    });
+
+    await store.set('http://127.0.0.1:5050/api/files/old.bin', '/tmp/old.bin', {
+      resumeToken: 'tok_old',
+      serverSha256: 'a'.repeat(64),
+    });
+    clock += 300;
+    await store.set('http://127.0.0.1:5050/api/files/new.bin', '/tmp/new.bin', {
+      resumeToken: 'tok_new',
+      serverSha256: 'b'.repeat(64),
+    });
+
+    // Advance past old.bin expiry but before new.bin expiry
+    clock += 300;
+    assert.equal(
+      await store.get(
+        'http://127.0.0.1:5050/api/files/old.bin',
+        '/tmp/old.bin',
+      ),
+      null,
+    );
+    const active = await store.get(
+      'http://127.0.0.1:5050/api/files/new.bin',
+      '/tmp/new.bin',
+    );
+    assert.equal(active.resumeToken, 'tok_new');
+
+    const rawOnDisk = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    assert.equal(Object.keys(rawOnDisk.entries).length, 1);
+  });
+
+  it('tracks pre-existing bytes in progress reporter and reports distinct downloaded, resumed, and already-complete counts for folder --resume', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-folder-resume-'),
+    );
+    const stateDir = path.join(outDir, '_state');
+    const resumeStore = createResumeStore({
+      storePath: path.join(stateDir, 'cli-resume-state.json'),
+    });
+
+    const filesData = {
+      'bundle/done.bin': Buffer.alloc(1000, 0x31),
+      'bundle/part.bin': Buffer.alloc(1000, 0x32),
+      'bundle/fresh.bin': Buffer.alloc(1000, 0x33),
+    };
+    const shaByRel = Object.fromEntries(
+      Object.entries(filesData).map(([rel, buf]) => [
+        rel,
+        crypto.createHash('sha256').update(buf).digest('hex'),
+      ]),
+    );
+
+    fs.mkdirSync(path.join(outDir, 'bundle'), { recursive: true });
+    // 1. done.bin already exists in final path
+    fs.writeFileSync(
+      path.join(outDir, 'bundle', 'done.bin'),
+      filesData['bundle/done.bin'],
+    );
+    // 2. part.bin has 600 bytes staged in .airbridge-part
+    fs.writeFileSync(
+      getPartFilePath(path.join(outDir, 'bundle', 'part.bin')),
+      filesData['bundle/part.bin'].subarray(0, 600),
+    );
+    // 3. fresh.bin does not exist yet
+
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(
+          200,
+          { files: [{ name: 'bundle', isDirectory: true, size: 3000 }] },
+          { 'content-type': 'application/json' },
+        );
+      }
+      if (url.endsWith('/api/folder-manifest/bundle')) {
+        return createFakeResponse(
+          200,
+          {
+            folderName: 'bundle',
+            totalBytes: 3000,
+            files: [
+              {
+                relativePath: 'done.bin',
+                size: 1000,
+                url: '/api/files/bundle/done.bin',
+              },
+              {
+                relativePath: 'part.bin',
+                size: 1000,
+                url: '/api/files/bundle/part.bin',
+              },
+              {
+                relativePath: 'fresh.bin',
+                size: 1000,
+                url: '/api/files/bundle/fresh.bin',
+              },
+            ],
+          },
+          { 'content-type': 'application/json' },
+        );
+      }
+      const rel = decodeURIComponent(url.split('/api/files/')[1]);
+      const data = filesData[rel];
+      const sha = shaByRel[rel];
+      const rangeHeader = init.headers && init.headers.Range;
+      if (rangeHeader) {
+        const start = Number(/^bytes=(\d+)-$/.exec(rangeHeader)[1]);
+        if (start >= data.length) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              'Content-Range': `bytes */${data.length}`,
+              'X-Content-SHA256': sha,
+            },
+          });
+        }
+        const slice = data.subarray(start);
+        return new Response(slice, {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${data.length - 1}/${data.length}`,
+            'Content-Length': String(slice.length),
+            'X-Content-SHA256': sha,
+          },
+        });
+      }
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Length': String(data.length),
+          'X-Content-SHA256': sha,
+        },
+      });
+    };
+
+    // Verify progress reporter reaches 100% with live speed based only on newly transferred bytes (1400 B, not 3000 B)
+    let clock = 1000;
+    const ttyChunks = [];
+    const ttyStderr = new Writable({
+      write(chunk, _enc, cb) {
+        ttyChunks.push(chunk.toString('utf8'));
+        cb();
+      },
+    });
+    ttyStderr.isTTY = true;
+    ttyStderr.columns = 120;
+    const progress = createProgressReporter({
+      stderr: ttyStderr,
+      enabled: true,
+      throttleMs: 0,
+      now: () => clock,
+    });
+
+    const origAddBytes = progress.addBytes;
+    progress.addBytes = (delta, label) => {
+      clock = 2000; // 1.0s elapsed -> speed should be <= 1400 B/s (~1.4 KB/s), NOT 3.0 KB/s
+      return origAddBytes(delta, label);
+    };
+
+    const result = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['bundle'],
+      outDir,
+      resume: true,
+      concurrency: 1,
+      resumeStore,
+      fetchImpl: mockFetch,
+      progress,
+    });
+
+    assert.deepEqual(result.summary, {
+      total: 3,
+      downloaded: 1,
+      resumed: 1,
+      alreadyComplete: 1,
+    });
+    const byName = new Map(result.files.map((f) => [f.remotePath, f]));
+    assert.equal(byName.get('bundle/done.bin').status, 'already-complete');
+    assert.equal(byName.get('bundle/part.bin').status, 'resumed');
+    assert.equal(byName.get('bundle/fresh.bin').status, 'downloaded');
+
+    const progressOutput = ttyChunks.join('');
+    assert.match(progressOutput, /100%/);
+    assert.match(progressOutput, /1\.4 KB\/s/);
+    // Ensure no hidden metadata or leftover .airbridge-part files exist in destination folder
+    const bundleEntries = fs.readdirSync(path.join(outDir, 'bundle')).sort();
+    assert.deepEqual(bundleEntries, ['done.bin', 'fresh.bin', 'part.bin']);
+
+    // Verify CLI text and --json summary output with runCli against a live server
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const liveBundleDir = path.join(uploadsDir, 'live-bundle');
+    fs.mkdirSync(liveBundleDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(liveBundleDir, 'done.bin'),
+      filesData['bundle/done.bin'],
+    );
+    fs.writeFileSync(
+      path.join(liveBundleDir, 'part.bin'),
+      filesData['bundle/part.bin'],
+    );
+    fs.writeFileSync(
+      path.join(liveBundleDir, 'fresh.bin'),
+      filesData['bundle/fresh.bin'],
+    );
+
+    const liveOutDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-folder-live-'),
+    );
+    fs.mkdirSync(path.join(liveOutDir, 'live-bundle'), { recursive: true });
+    fs.writeFileSync(
+      path.join(liveOutDir, 'live-bundle', 'done.bin'),
+      filesData['bundle/done.bin'],
+    );
+    fs.writeFileSync(
+      getPartFilePath(path.join(liveOutDir, 'live-bundle', 'part.bin')),
+      filesData['bundle/part.bin'].subarray(0, 400),
+    );
+
+    try {
+      const outText = createCaptureStream();
+      const errText = createCaptureStream();
+      const cliCode = await runCli(
+        [
+          'get',
+          'live-bundle',
+          '--resume',
+          '--out',
+          liveOutDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: outText,
+          stderr: errText,
+          env: { AIRBRIDGE_CLI_STATE_DIR: stateDir },
+        },
+      );
+      assert.equal(cliCode, 0, errText.getText());
+      const summaryText = outText.getText();
+      assert.match(summaryText, /1 downloaded, 1 resumed, 1 already complete/);
+      assert.match(summaryText, /live-bundle\/done\.bin.*\[already complete\]/);
+      assert.match(summaryText, /live-bundle\/part\.bin.*\[resumed\]/);
+
+      // Verify --json output includes summary & per-file status
+      const outJson = createCaptureStream();
+      const errJson = createCaptureStream();
+      const jsonCode = await runCli(
+        [
+          'get',
+          'live-bundle',
+          '--resume',
+          '--json',
+          '--out',
+          liveOutDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        {
+          stdout: outJson,
+          stderr: errJson,
+          env: { AIRBRIDGE_CLI_STATE_DIR: stateDir },
+        },
+      );
+      assert.equal(jsonCode, 0, errJson.getText());
+      const parsedJson = JSON.parse(outJson.getText());
+      assert.deepEqual(parsedJson.summary, {
+        total: 3,
+        downloaded: 0,
+        resumed: 0,
+        alreadyComplete: 3,
+      });
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('resumes a staged partial file end-to-end with `airbridge get <file> --resume` against the AirBridge server', async () => {
     const crypto = require('node:crypto');
     await new Promise((resolve) => {
       server.listen(0, '127.0.0.1', resolve);
@@ -1635,9 +2002,10 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
 
     fs.mkdirSync(uploadsDir, { recursive: true });
     fs.writeFileSync(path.join(uploadsDir, 'resume-e2e.bin'), payload);
-    // Seed first 20 KB locally to simulate an interrupted download
+    // Seed first 20 KB in staged .airbridge-part to simulate an interrupted download
     const localFile = path.join(outDir, 'resume-e2e.bin');
-    fs.writeFileSync(localFile, payload.subarray(0, 20 * 1024));
+    const localPartFile = getPartFilePath(localFile);
+    fs.writeFileSync(localPartFile, payload.subarray(0, 20 * 1024));
 
     try {
       const out = createCaptureStream();
@@ -1656,6 +2024,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         { stdout: out, stderr: err },
       );
       assert.equal(code, 0, err.getText());
+      assert.equal(fs.existsSync(localPartFile), false);
       const finalBytes = fs.readFileSync(localFile);
       assert.equal(finalBytes.length, payload.length);
       const actualSha = crypto
@@ -1663,6 +2032,29 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
         .update(finalBytes)
         .digest('hex');
       assert.equal(actualSha, expectedSha);
+      assert.match(out.getText(), /1 resumed/);
+
+      // Ensure `airbridge get --all --zip --resume` fails fast and leaves existing AirBridge_Files.zip untouched
+      const zipPath = path.join(outDir, 'AirBridge_Files.zip');
+      fs.writeFileSync(zipPath, 'KEEP_ME_INTACT');
+      const zipErr = createCaptureStream();
+      const zipCode = await runCli(
+        [
+          'get',
+          '--all',
+          '--zip',
+          '--resume',
+          '--out',
+          outDir,
+          '--port',
+          String(port),
+          '--no-autostart',
+        ],
+        { stdout: createCaptureStream(), stderr: zipErr },
+      );
+      assert.equal(zipCode, 1);
+      assert.match(zipErr.getText(), /Cannot combine --resume with --zip/);
+      assert.equal(fs.readFileSync(zipPath, 'utf8'), 'KEEP_ME_INTACT');
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

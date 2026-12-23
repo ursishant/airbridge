@@ -643,6 +643,12 @@ function parseArgs(argv, env = process.env) {
     throw new Error('Cannot combine --stdout with --json.');
   }
 
+  if (parsed.command === 'get' && parsed.resume && parsed.zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resume).',
+    );
+  }
+
   if (parsed.url) {
     let urlObj;
     try {

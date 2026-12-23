@@ -379,6 +379,7 @@ async function runCli(argv, io = {}) {
         concurrency: parsed.concurrency,
         archiveStream: parsed.archiveStream,
         pin: parsed.pin,
+        env,
         stdout,
         fetchImpl: io.fetchImpl || undefined,
         progress,
@@ -399,12 +400,40 @@ async function runCli(argv, io = {}) {
         if (result.files.length === 0) {
           stdout.write(`No shared files to download from ${parsed.baseUrl}.\n`);
         } else {
-          stdout.write(
-            `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
-          );
-          for (const file of result.files) {
+          const summary = result.summary || {
+            total: result.files.length,
+            downloaded: result.files.length,
+            resumed: 0,
+            alreadyComplete: 0,
+          };
+          if (summary.resumed > 0 || summary.alreadyComplete > 0) {
+            const countParts = [];
+            if (summary.downloaded > 0) {
+              countParts.push(`${summary.downloaded} downloaded`);
+            }
+            if (summary.resumed > 0) {
+              countParts.push(`${summary.resumed} resumed`);
+            }
+            if (summary.alreadyComplete > 0) {
+              countParts.push(`${summary.alreadyComplete} already complete`);
+            }
             stdout.write(
-              `  - ${file.remotePath} (${formatBytes(file.size)})\n`,
+              `Processed ${result.files.length} file(s) (${countParts.join(', ')}; ${formatBytes(result.totalBytes)}) in ${result.outDir}:\n`,
+            );
+          } else {
+            stdout.write(
+              `Downloaded ${result.files.length} file(s) (${formatBytes(result.totalBytes)}) to ${result.outDir}:\n`,
+            );
+          }
+          for (const file of result.files) {
+            const statusTag =
+              file.status === 'already-complete' || file.alreadyComplete
+                ? ' [already complete]'
+                : file.status === 'resumed' || file.resumed
+                  ? ' [resumed]'
+                  : '';
+            stdout.write(
+              `  - ${file.remotePath} (${formatBytes(file.size)})${statusTag}\n`,
             );
           }
         }
