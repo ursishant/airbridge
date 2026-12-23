@@ -460,4 +460,118 @@ describe('extension/clipboard-client.js', () => {
     assert.equal(retryFailAttempts, 2);
     assert.equal(retryEnsureCalls, 1);
   });
+
+  it('validates loopback HTTP origins and caches/resolves discovered custom ports', async () => {
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://localhost:8080/'),
+      'http://localhost:8080',
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://127.0.0.1:9090'),
+      'http://127.0.0.1:9090',
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://[::1]:8081'),
+      'http://[::1]:8081',
+    );
+
+    // Reject non-loopback hosts, HTTPS, credentials, and privileged/invalid ports
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://192.168.1.20:8080'),
+      null,
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://evil.example:8080'),
+      null,
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('https://localhost:8443'),
+      null,
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://localhost:80'),
+      null,
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://localhost:1023'),
+      null,
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl('http://localhost:70000'),
+      null,
+    );
+    assert.equal(
+      clipboardClient.normalizeLoopbackBaseUrl(
+        'http://user:pass@localhost:8080',
+      ),
+      null,
+    );
+
+    // Native-host response caches valid loopback baseUrl in chrome.storage.local
+    const storageData = {};
+    const chromeApi = {
+      runtime: {
+        sendNativeMessage: async () => ({
+          ok: true,
+          running: true,
+          port: 8080,
+          baseUrl: 'http://localhost:8080',
+        }),
+      },
+      storage: {
+        local: {
+          get: async (key) =>
+            key in storageData ? { [key]: storageData[key] } : {},
+          set: async (items) => {
+            Object.assign(storageData, items);
+          },
+        },
+      },
+    };
+
+    await clipboardClient.sendNativeHostMessage('getStatus', { chromeApi });
+    assert.equal(
+      storageData[clipboardClient.SERVER_BASE_URL_STORAGE_KEY],
+      'http://localhost:8080',
+    );
+    assert.equal(
+      await clipboardClient.resolveApiBase({ chromeApi }),
+      'http://localhost:8080',
+    );
+
+    // Retry switches to newly discovered baseUrl returned by ensureServer
+    const requestedUrls = [];
+    const retried = await clipboardClient.sendClipboardWithAutoStart('note', {
+      chromeApi: {
+        storage: {
+          local: {
+            get: async () => ({}),
+            set: async () => {},
+          },
+        },
+      },
+      fetchImpl: async (url) => {
+        requestedUrls.push(url);
+        if (url.startsWith('http://localhost:5050')) {
+          throw new TypeError('fetch failed');
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true }),
+        };
+      },
+      ensureServer: async () => ({
+        ok: true,
+        running: true,
+        port: 8099,
+        baseUrl: 'http://localhost:8099',
+      }),
+    });
+    assert.equal(retried.startedServer, true);
+    assert.deepEqual(requestedUrls, [
+      'http://localhost:5050/api/clipboard',
+      'http://localhost:8099/api/clipboard',
+    ]);
+  });
 });

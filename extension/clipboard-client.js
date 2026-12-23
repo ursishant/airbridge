@@ -7,8 +7,136 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : null, () => {
   const API_BASE = 'http://localhost:5050';
+  const SERVER_BASE_URL_STORAGE_KEY = 'airbridge_server_base_url';
   const NATIVE_HOST_NAME = 'com.airbridge.host';
   const MAX_CLIPBOARD_BYTES = 256 * 1024;
+  const MIN_PORT = 1024;
+  const MAX_PORT = 65535;
+  const LOOPBACK_HOSTNAMES = new Set([
+    'localhost',
+    '127.0.0.1',
+    '[::1]',
+    '::1',
+  ]);
+
+  function isValidPort(value) {
+    if (
+      typeof value === 'boolean' ||
+      value === null ||
+      value === undefined ||
+      value === ''
+    ) {
+      return false;
+    }
+    const num = Number(value);
+    return Number.isInteger(num) && num >= MIN_PORT && num <= MAX_PORT;
+  }
+
+  function normalizeLoopbackBaseUrl(value) {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!trimmed || typeof URL !== 'function') return null;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) return null;
+    if (!/^\d+$/.test(parsed.port) || !isValidPort(parsed.port)) return null;
+    return parsed.origin;
+  }
+
+  function resolveBaseUrlFromNativeResponse(response) {
+    if (!response || typeof response !== 'object') return null;
+    const direct = normalizeLoopbackBaseUrl(response.baseUrl);
+    if (direct) return direct;
+    if (isValidPort(response.port)) {
+      return `http://localhost:${Number(response.port)}`;
+    }
+    return null;
+  }
+
+  async function readCachedApiBase(options = {}) {
+    const chromeApi =
+      options.chromeApi !== undefined
+        ? options.chromeApi
+        : typeof chrome !== 'undefined'
+          ? chrome
+          : null;
+    if (
+      chromeApi &&
+      chromeApi.storage &&
+      chromeApi.storage.local &&
+      typeof chromeApi.storage.local.get === 'function'
+    ) {
+      try {
+        const stored = await chromeApi.storage.local.get(
+          SERVER_BASE_URL_STORAGE_KEY,
+        );
+        const normalized = normalizeLoopbackBaseUrl(
+          stored ? stored[SERVER_BASE_URL_STORAGE_KEY] : null,
+        );
+        if (normalized) return normalized;
+      } catch {
+        // Best-effort storage read.
+      }
+    }
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      try {
+        const normalized = normalizeLoopbackBaseUrl(
+          localStorage.getItem(SERVER_BASE_URL_STORAGE_KEY),
+        );
+        if (normalized) return normalized;
+      } catch {
+        // Best-effort localStorage read.
+      }
+    }
+    return null;
+  }
+
+  async function cacheApiBase(baseUrl, options = {}) {
+    const normalized = normalizeLoopbackBaseUrl(baseUrl);
+    if (!normalized) return null;
+    const chromeApi =
+      options.chromeApi !== undefined
+        ? options.chromeApi
+        : typeof chrome !== 'undefined'
+          ? chrome
+          : null;
+    if (
+      chromeApi &&
+      chromeApi.storage &&
+      chromeApi.storage.local &&
+      typeof chromeApi.storage.local.set === 'function'
+    ) {
+      try {
+        await chromeApi.storage.local.set({
+          [SERVER_BASE_URL_STORAGE_KEY]: normalized,
+        });
+      } catch {
+        // Best-effort storage write.
+      }
+    }
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      try {
+        localStorage.setItem(SERVER_BASE_URL_STORAGE_KEY, normalized);
+      } catch {
+        // Best-effort localStorage write.
+      }
+    }
+    return normalized;
+  }
+
+  async function resolveApiBase(options = {}) {
+    if (typeof options.apiBase === 'string' && options.apiBase.trim()) {
+      return normalizeLoopbackBaseUrl(options.apiBase) || options.apiBase;
+    }
+    const cached = await readCachedApiBase(options);
+    return cached || API_BASE;
+  }
 
   function getUtf8ByteLength(text) {
     return new TextEncoder().encode(text).length;
@@ -105,6 +233,11 @@
       throw new Error(response?.error || fallbackErrorMessage);
     }
 
+    const discoveredBaseUrl = resolveBaseUrlFromNativeResponse(response);
+    if (discoveredBaseUrl) {
+      await cacheApiBase(discoveredBaseUrl, { chromeApi });
+    }
+
     return response;
   }
 
@@ -114,8 +247,13 @@
       throw new Error(validation.error);
     }
 
+    const initialApiBase = await resolveApiBase(options);
+
     try {
-      const data = await postClipboardText(text, options);
+      const data = await postClipboardText(text, {
+        ...options,
+        apiBase: initialApiBase,
+      });
       return { data, startedServer: false };
     } catch (error) {
       if (error && typeof error.status === 'number') {
@@ -130,16 +268,28 @@
             'AirBridge server is offline. Turn on Local network sharing and try again.',
         );
       }
-      await options.ensureServer();
-      const data = await postClipboardText(text, options);
+      const ensureResult = await options.ensureServer();
+      const discoveredApiBase =
+        resolveBaseUrlFromNativeResponse(ensureResult) ||
+        (options.apiBase ? initialApiBase : await resolveApiBase(options));
+      const data = await postClipboardText(text, {
+        ...options,
+        apiBase: discoveredApiBase,
+      });
       return { data, startedServer: true };
     }
   }
 
   return {
     API_BASE,
+    SERVER_BASE_URL_STORAGE_KEY,
     NATIVE_HOST_NAME,
     MAX_CLIPBOARD_BYTES,
+    normalizeLoopbackBaseUrl,
+    resolveBaseUrlFromNativeResponse,
+    readCachedApiBase,
+    cacheApiBase,
+    resolveApiBase,
     getUtf8ByteLength,
     validateClipboardText,
     postClipboardText,

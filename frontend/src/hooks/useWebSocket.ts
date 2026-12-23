@@ -1,4 +1,4 @@
-import { serverUrl } from '../utils/serverUrl';
+import { serverUrl, setExtensionServerOrigin } from '../utils/serverUrl';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -940,6 +940,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'server_restarting': {
               const nextPort = Number(data.httpPort) || 5050;
+              if (
+                window.location.protocol === 'chrome-extension:' &&
+                Number.isInteger(nextPort) &&
+                nextPort >= 1024 &&
+                nextPort <= 65535
+              ) {
+                setExtensionServerOrigin(`http://localhost:${nextPort}`);
+              }
               const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
               showToast(
                 translate(activeLocale, 'networkSettings.wsServerRestarting', { httpPort: nextPort }),

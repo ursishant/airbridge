@@ -274,9 +274,15 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.ok(manifest.host_permissions.includes('http://localhost/*'));
     assert.ok(
       manifest.content_security_policy.extension_pages.includes(
-        'http://localhost:5050',
+        'http://localhost:*',
       ),
-      'CSP should preserve localhost:5050 connect-src',
+      'CSP should allow http://localhost:* connect-src',
+    );
+    assert.ok(
+      manifest.content_security_policy.extension_pages.includes(
+        'ws://localhost:*',
+      ),
+      'CSP should allow ws://localhost:* connect-src',
     );
   });
 
@@ -911,5 +917,137 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+
+  it('discovers and caches custom port in popup and background context menus while preserving loopback fallback', async () => {
+    const requestedUrls = [];
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: true,
+            port: 8088,
+            baseUrl: 'http://localhost:8088',
+          };
+        }
+        return {
+          ok: true,
+          running: true,
+          port: 8088,
+          baseUrl: 'http://localhost:8088',
+        };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async (url) => {
+        requestedUrls.push(url);
+        if (url === 'http://localhost:8088/api/info') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              connectedCount: 2,
+              primaryIp: '192.168.1.40',
+              port: 8088,
+              url: 'http://192.168.1.40:8088',
+            }),
+          };
+        }
+        throw new TypeError(`Unexpected URL: ${url}`);
+      },
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    assert.ok(requestedUrls.includes('http://localhost:8088/api/info'));
+    assert.equal(
+      mock.storageData.airbridge_server_base_url,
+      'http://localhost:8088',
+    );
+    assert.match(
+      elements['status-detail'].textContent,
+      /2 devices connected · 192\.168\.1\.40:8088/,
+    );
+
+    // Fallback when native host is unavailable probes cached loopback origin
+    const fallbackUrls = [];
+    const fallbackDom = createMockPopupDocument();
+    const fallbackChrome = createMockChrome({
+      initialStorage: { airbridge_server_base_url: 'http://localhost:8088' },
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+    });
+    popup.initPopup({
+      doc: fallbackDom.doc,
+      chromeApi: fallbackChrome.chromeApi,
+      fetchImpl: async (url) => {
+        fallbackUrls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            connectedCount: 1,
+            primaryIp: '192.168.1.40',
+            port: 8088,
+          }),
+        };
+      },
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    assert.ok(fallbackUrls.includes('http://localhost:8088/api/info'));
+    assert.equal(
+      fallbackDom.elements['status-title'].textContent,
+      'AirBridge is on',
+    );
+
+    // Background context menu retries on custom port returned by ensureServer
+    const menuUrls = [];
+    const menuChrome = createMockChrome({
+      ensureServerImpl: async () => ({
+        ok: true,
+        running: true,
+        port: 8095,
+        baseUrl: 'http://localhost:8095',
+      }),
+    });
+    const menuResult = await background.handleContextMenuClick(
+      {
+        menuItemId: background.MENU_IDS.LINK,
+        linkUrl: 'https://example.org/custom-port',
+      },
+      null,
+      {
+        chromeApi: menuChrome.chromeApi,
+        badgeDurationMs: 5,
+        fetchImpl: async (url) => {
+          menuUrls.push(url);
+          if (url.startsWith('http://localhost:5050')) {
+            throw new TypeError('connect ECONNREFUSED');
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true }),
+          };
+        },
+      },
+    );
+    assert.equal(menuResult.ok, true);
+    assert.deepEqual(menuUrls, [
+      'http://localhost:5050/api/clipboard',
+      'http://localhost:8095/api/clipboard',
+    ]);
+    assert.equal(
+      menuChrome.storageData.airbridge_server_base_url,
+      'http://localhost:8095',
+    );
   });
 });

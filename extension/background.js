@@ -163,6 +163,7 @@ async function sendTextToAirBridge(text, options = {}) {
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
   const { data } = await clipboardClient.sendClipboardWithAutoStart(text, {
     ...options,
+    chromeApi,
     ensureServer:
       typeof options.ensureServer === 'function'
         ? options.ensureServer

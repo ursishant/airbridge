@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -10,6 +11,7 @@ const {
   install,
   validateManifestFile,
 } = require('../../native-host/install.cjs');
+const nativeHost = require('../../native-host/host.cjs');
 
 const VALID_EXTENSION_ID = 'mmcdohjcjbkehiabglfbjoppdlclnndc';
 const PROJECT_DIR = path.resolve(__dirname, '..', '..');
@@ -56,7 +58,7 @@ test('native-host/install.cjs installs and validates manifest + systemd unit on 
 
     assert.ok(fs.existsSync(result.serviceFile));
     const unitText = fs.readFileSync(result.serviceFile, 'utf8');
-    assert.match(unitText, /Environment=PORT=5050/);
+    assert.doesNotMatch(unitText, /PORT=5050/);
     assert.match(unitText, /Environment=AUTO_OPEN=false/);
     assert.match(
       unitText,
@@ -97,6 +99,9 @@ test('native-host/install.cjs installs and validates manifest + registry entries
     assert.equal(result.manifestPaths.length, 1);
     assert.ok(result.launcher.endsWith('airbridge-native-host.cmd'));
     assert.ok(result.serviceFile.endsWith('start-server.cmd'));
+    const cmdText = fs.readFileSync(result.serviceFile, 'utf8');
+    assert.doesNotMatch(cmdText, /PORT=5050/i);
+    assert.match(cmdText, /set AUTO_OPEN=false/);
 
     const expectedOrigin = `chrome-extension://${VALID_EXTENSION_ID}/`;
     const parsed = validateManifestFile(
@@ -145,6 +150,8 @@ test('native-host/install.cjs installs and validates manifest + LaunchAgent plis
     assert.ok(fs.existsSync(result.serviceFile));
     const plistText = fs.readFileSync(result.serviceFile, 'utf8');
     assert.match(plistText, new RegExp(`<string>${SERVICE_LABEL}</string>`));
+    assert.doesNotMatch(plistText, /<key>PORT<\/key>/);
+    assert.doesNotMatch(plistText, /5050/);
     assert.match(
       plistText,
       new RegExp(`<string>${VALID_EXTENSION_ID}</string>`),
@@ -175,4 +182,128 @@ test('native-host/install.cjs rejects invalid extension IDs', () => {
       }),
     /32-letter extension ID/,
   );
+});
+
+test('native-host/host.cjs discovers active and configured custom ports and validates info.port', async () => {
+  const dataDir = makeTempHome('host-discovery');
+  const mockInfoServer = http.createServer((req, res) => {
+    if (req.url === '/api/info') {
+      const addr = mockInfoServer.address();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          port: addr.port,
+          isHost: true,
+          hostname: 'test-host',
+          primaryIp: '127.0.0.1',
+          allIps: ['127.0.0.1'],
+          hostToken: 'a'.repeat(64),
+          downloadsDir: dataDir,
+          platform: process.platform,
+          officeSecurity: { enabled: false },
+          roomSettings: { roomName: 'Test Room' },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    await new Promise((resolve) =>
+      mockInfoServer.listen(0, '127.0.0.1', resolve),
+    );
+    const customPort = mockInfoServer.address().port;
+
+    // isAirBridgeInfo validates info.port against expectedPort
+    const sampleInfo = {
+      port: customPort,
+      isHost: true,
+      hostname: 'test-host',
+      primaryIp: '127.0.0.1',
+      allIps: ['127.0.0.1'],
+      hostToken: 'a'.repeat(64),
+      downloadsDir: dataDir,
+      platform: 'linux',
+      officeSecurity: { enabled: false },
+      roomSettings: { roomName: 'Test Room' },
+    };
+    assert.equal(nativeHost.isAirBridgeInfo(sampleInfo, customPort), true);
+    assert.equal(nativeHost.isAirBridgeInfo(sampleInfo, 5050), false);
+    assert.equal(nativeHost.isAirBridgeInfo(sampleInfo, 80), false);
+
+    // 1. Discovery from .airbridge_state.json when no runtime token file exists
+    fs.writeFileSync(
+      path.join(dataDir, '.airbridge_state.json'),
+      JSON.stringify({ networkSettings: { httpPort: customPort } }),
+      'utf8',
+    );
+    assert.equal(
+      nativeHost.resolveTargetPort({ appDataDir: dataDir, env: {} }),
+      customPort,
+    );
+
+    const statusFromState = await nativeHost.getServerStatus(
+      Date.now() + 5000,
+      { appDataDir: dataDir, env: {} },
+    );
+    assert.deepEqual(statusFromState, {
+      running: true,
+      port: customPort,
+      baseUrl: `http://localhost:${customPort}`,
+    });
+
+    // 2. Active host-token-<port>.json takes precedence over .airbridge_state.json
+    fs.writeFileSync(
+      path.join(dataDir, '.airbridge_state.json'),
+      JSON.stringify({ networkSettings: { httpPort: 5050 } }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dataDir, `host-token-${customPort}.json`),
+      JSON.stringify({
+        version: 1,
+        pid: process.pid,
+        port: customPort,
+        token: 'b'.repeat(64),
+        updatedAt: Date.now(),
+      }),
+      'utf8',
+    );
+    assert.equal(
+      nativeHost.resolveTargetPort({ appDataDir: dataDir, env: {} }),
+      customPort,
+    );
+
+    const statusFromToken = await nativeHost.getServerStatus(
+      Date.now() + 5000,
+      { appDataDir: dataDir, env: {} },
+    );
+    assert.deepEqual(statusFromToken, {
+      running: true,
+      port: customPort,
+      baseUrl: `http://localhost:${customPort}`,
+    });
+
+    // 3. ensureServer returns running: true with port and baseUrl when already running
+    const ensured = await nativeHost.ensureServer(Date.now() + 5000, {
+      appDataDir: dataDir,
+      env: {},
+      config: {
+        projectDir: PROJECT_DIR,
+        nodePath: process.execPath,
+        extensionOrigin: `chrome-extension://${VALID_EXTENSION_ID}/`,
+      },
+    });
+    assert.deepEqual(ensured, {
+      running: true,
+      port: customPort,
+      baseUrl: `http://localhost:${customPort}`,
+    });
+  } finally {
+    mockInfoServer.closeAllConnections?.();
+    await new Promise((resolve) => mockInfoServer.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

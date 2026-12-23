@@ -14,7 +14,11 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { copyToClipboard } from '../utils/clipboard';
-import { serverUrl } from '../utils/serverUrl';
+import {
+  hydrateExtensionServerOrigin,
+  serverUrl,
+  setExtensionServerOriginFromNativeResponse,
+} from '../utils/serverUrl';
 import { useTranslation } from '../i18n';
 
 type NativeRuntime = {
@@ -140,6 +144,9 @@ async function launchHost(deadline: number): Promise<StartupResult> {
     ]);
     if (response === timedOut) return { ready: false, issue: 'timeout' };
     const success = response && typeof response === 'object' && (response as Record<string, unknown>).ok === true;
+    if (success) {
+      setExtensionServerOriginFromNativeResponse(response);
+    }
     const message = response && typeof response === 'object' && typeof (response as Record<string, unknown>).error === 'string'
       ? String((response as Record<string, unknown>).error).slice(0, 300)
       : undefined;
@@ -161,6 +168,7 @@ async function launchHost(deadline: number): Promise<StartupResult> {
 
 async function startHost(): Promise<StartupResult> {
   const deadline = Date.now() + 25000;
+  await hydrateExtensionServerOrigin();
   if (await isHostReady()) return { ready: true };
   const result = await launchHost(deadline);
   if (!result.ready) return result;

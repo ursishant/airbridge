@@ -172,7 +172,11 @@ function initPopup(options = {}) {
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
   const fetchImpl =
     options.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
-  const apiBase = options.apiBase || API_BASE;
+  const explicitApiBase =
+    typeof options.apiBase === 'string' && options.apiBase.trim()
+      ? options.apiBase
+      : null;
+  let activeApiBase = explicitApiBase || API_BASE;
 
   if (!doc) return;
 
@@ -263,17 +267,25 @@ function initPopup(options = {}) {
     openButton.hidden = !value;
   }
 
-  function sendNativeMessage(action) {
+  async function sendNativeMessage(action) {
     const setupErrorMessage =
       chromeApi && chromeApi.runtime
         ? `Host setup required. Run node native-host/install.cjs ${chromeApi.runtime.id || ''} from the AirBridge folder.`
         : 'Native host unavailable.';
-    return clipboardClient.sendNativeHostMessage(action, {
+    const response = await clipboardClient.sendNativeHostMessage(action, {
       chromeApi,
       unavailableMessage: setupErrorMessage,
       transportErrorMessage: setupErrorMessage,
       fallbackErrorMessage: 'AirBridge could not complete that action.',
     });
+    if (!explicitApiBase) {
+      const discovered =
+        clipboardClient.resolveBaseUrlFromNativeResponse(response);
+      if (discovered) {
+        activeApiBase = discovered;
+      }
+    }
+    return response;
   }
 
   function setExtensionEnabled(value) {
@@ -284,7 +296,7 @@ function initPopup(options = {}) {
 
   async function refreshLiveInfo() {
     try {
-      const info = await fetchServerInfo({ apiBase, fetchImpl });
+      const info = await fetchServerInfo({ apiBase: activeApiBase, fetchImpl });
       const formatted = formatPeerStatus(info);
       lastConnectedCount = formatted.connectedCount;
       setStatusDetail(formatted.text, formatted.isMono);
@@ -353,6 +365,12 @@ function initPopup(options = {}) {
   }
 
   async function refreshStatus() {
+    if (!explicitApiBase) {
+      const cached = await clipboardClient.readCachedApiBase({ chromeApi });
+      if (cached) {
+        activeApiBase = cached;
+      }
+    }
     try {
       const status = await sendNativeMessage('getStatus');
       const isRunning = Boolean(status.running);
@@ -399,15 +417,17 @@ function initPopup(options = {}) {
 
     try {
       const result = await postClipboardWithAutoStart(text, {
-        apiBase,
+        apiBase: explicitApiBase || activeApiBase,
+        chromeApi,
         fetchImpl,
         onStartingServer: () => {
           setQuickSendFeedback('pending', 'Starting AirBridge...');
         },
         ensureServer: async () => {
-          await sendNativeMessage('ensureServer');
+          const response = await sendNativeMessage('ensureServer');
           setExtensionEnabled(true);
           setRunning(true);
+          return response;
         },
       });
 

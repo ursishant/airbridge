@@ -257,20 +257,47 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
 }
 
 async function ensureServerRunning(options) {
+  const resolved =
+    options.portExplicit === false || !options.baseUrl
+      ? resolveTargetServerEndpoint(options)
+      : {
+          host: options.host || '127.0.0.1',
+          port: Number(options.port) || 5050,
+          baseUrl: options.baseUrl,
+          portExplicit: options.portExplicit !== false,
+        };
   const {
-    baseUrl,
-    host,
-    port,
     autoStart = true,
     projectRoot = path.resolve(__dirname, '../..'),
     nodePath = process.execPath,
     timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
     env = process.env,
   } = options;
+  const host = resolved.host;
+  const port = resolved.port;
+  const baseUrl = resolved.baseUrl;
+  const portExplicit = resolved.portExplicit;
+
+  const resolveActiveEndpoint = (info) => {
+    const infoPort = Number(info && info.port);
+    const activePort =
+      Number.isInteger(infoPort) && infoPort >= 1 && infoPort <= 65535
+        ? infoPort
+        : port;
+    const activeBaseUrl =
+      !options.url && isLoopbackHost(host) && activePort !== port
+        ? formatBaseUrl(host, activePort)
+        : baseUrl;
+    return { port: activePort, baseUrl: activeBaseUrl };
+  };
 
   const initial = await probeAirBridge(baseUrl, 1000);
   if (initial.status === 'ready') {
-    return { started: false, info: initial.info };
+    return {
+      started: false,
+      info: initial.info,
+      ...resolveActiveEndpoint(initial.info),
+    };
   }
 
   if (initial.status === 'occupied') {
@@ -299,7 +326,7 @@ async function ensureServerRunning(options) {
     ...env,
     AUTO_OPEN: 'false',
   };
-  if (options.portExplicit !== false && port) {
+  if (portExplicit && port) {
     childEnv.PORT = String(port);
   } else {
     delete childEnv.PORT;
@@ -339,7 +366,12 @@ async function ensureServerRunning(options) {
       Math.min(1000, Math.max(100, deadline - Date.now())),
     );
     if (probe.status === 'ready') {
-      return { started: true, pid: child.pid || null, info: probe.info };
+      return {
+        started: true,
+        pid: child.pid || null,
+        info: probe.info,
+        ...resolveActiveEndpoint(probe.info),
+      };
     }
     if (probe.status === 'occupied') {
       throw new Error(
