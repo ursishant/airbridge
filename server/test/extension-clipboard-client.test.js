@@ -460,4 +460,112 @@ describe('extension/clipboard-client.js', () => {
     assert.equal(retryFailAttempts, 2);
     assert.equal(retryEnsureCalls, 1);
   });
+
+  it('classifies and translates missing native host, transport failure, and server-offline errors into plain language', () => {
+    const {
+      PLAIN_LANGUAGE_ERRORS,
+      classifyAirBridgeError,
+      translateAirBridgeError,
+    } = clipboardClient;
+
+    // Missing native host errors
+    assert.equal(
+      classifyAirBridgeError(
+        new Error('Specified native messaging host not found.'),
+      ),
+      'native_host_missing',
+    );
+    assert.equal(
+      classifyAirBridgeError(new Error('Native host unavailable.')),
+      'native_host_missing',
+    );
+    assert.equal(
+      classifyAirBridgeError(
+        'Host setup required. Run node native-host/install.cjs abc123 from the AirBridge folder.',
+      ),
+      'native_host_missing',
+    );
+    assert.equal(
+      translateAirBridgeError(
+        new Error('Specified native messaging host not found.'),
+        { context: 'send' },
+      ),
+      PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND,
+    );
+    assert.equal(
+      translateAirBridgeError(
+        new Error('Specified native messaging host not found.'),
+        { context: 'control' },
+      ),
+      PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_CONTROL,
+    );
+
+    // Transport failures
+    assert.equal(
+      classifyAirBridgeError(new Error('Native host has exited.')),
+      'native_host_transport',
+    );
+    assert.equal(
+      classifyAirBridgeError(new Error('Native host disconnected')),
+      'native_host_transport',
+    );
+    assert.equal(
+      translateAirBridgeError(new Error('Native host disconnected'), {
+        context: 'control',
+      }),
+      PLAIN_LANGUAGE_ERRORS.TRANSPORT_FAILURE_CONTROL,
+    );
+    assert.equal(
+      translateAirBridgeError(new Error('Native host has exited.'), {
+        context: 'send',
+      }),
+      PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND,
+    );
+
+    // Server-offline / network errors
+    assert.equal(
+      classifyAirBridgeError(new TypeError('Failed to fetch')),
+      'server_offline',
+    );
+    assert.equal(
+      classifyAirBridgeError(new Error('connect ECONNREFUSED 127.0.0.1:5050')),
+      'server_offline',
+    );
+    assert.equal(
+      translateAirBridgeError(new TypeError('fetch failed'), {
+        context: 'send',
+      }),
+      PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND,
+    );
+    assert.equal(
+      translateAirBridgeError(new TypeError('fetch failed'), {
+        context: 'control',
+      }),
+      PLAIN_LANGUAGE_ERRORS.SERVER_OFFLINE_CONTROL,
+    );
+
+    // Clean application/validation errors pass through unchanged
+    assert.equal(classifyAirBridgeError(new Error('Port busy')), 'unknown');
+    assert.equal(
+      translateAirBridgeError(
+        new Error('Clipboard text exceeds the 256 KiB limit.'),
+        {
+          context: 'send',
+        },
+      ),
+      'Clipboard text exceeds the 256 KiB limit.',
+    );
+    assert.equal(
+      translateAirBridgeError(null, {
+        fallbackMessage: 'Custom fallback.',
+      }),
+      'Custom fallback.',
+    );
+
+    // Translated messages never leak raw CLI commands or Chrome native messaging host errors
+    for (const msg of Object.values(PLAIN_LANGUAGE_ERRORS)) {
+      assert.doesNotMatch(msg, /node native-host\/install\.cjs/i);
+      assert.doesNotMatch(msg, /Specified native messaging host not found/i);
+    }
+  });
 });

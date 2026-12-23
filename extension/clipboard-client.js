@@ -10,6 +10,98 @@
   const NATIVE_HOST_NAME = 'com.airbridge.host';
   const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
+  const PLAIN_LANGUAGE_ERRORS = {
+    SETUP_REQUIRED_CONTROL:
+      'Open the AirBridge app on this computer, or finish one-time helper setup to control sharing from Chrome.',
+    SETUP_REQUIRED_SEND:
+      'Start the AirBridge app or finish helper setup to send links.',
+    TRANSPORT_FAILURE_CONTROL:
+      'Could not reach the AirBridge helper. Open the AirBridge app or finish one-time helper setup, then try again.',
+    SERVER_OFFLINE_CONTROL:
+      'AirBridge is not running on this computer. Start the AirBridge app or turn on Local network sharing.',
+    FALLBACK: 'AirBridge could not complete that action.',
+  };
+
+  function extractErrorMessage(error) {
+    if (typeof error === 'string') return error.trim();
+    if (error && typeof error.message === 'string') return error.message.trim();
+    return '';
+  }
+
+  function classifyAirBridgeError(error) {
+    const message = extractErrorMessage(error);
+    const lower = message.toLowerCase();
+
+    if (
+      lower.includes('specified native messaging host not found') ||
+      lower.includes(
+        'access to the specified native messaging host is forbidden',
+      ) ||
+      lower.includes('native host unavailable') ||
+      lower.includes('host setup required') ||
+      /node\s+native-host\/install\.cjs/i.test(message)
+    ) {
+      return 'native_host_missing';
+    }
+
+    if (
+      lower.includes('native host has exited') ||
+      lower.includes('native host disconnected') ||
+      lower.includes(
+        'error when communicating with the native messaging host',
+      ) ||
+      lower.includes('native messaging')
+    ) {
+      return 'native_host_transport';
+    }
+
+    if (
+      (error instanceof TypeError && /fetch|network/i.test(message)) ||
+      lower.includes('failed to fetch') ||
+      lower.includes('fetch failed') ||
+      lower.includes('networkerror') ||
+      lower.includes('econnrefused') ||
+      lower.includes('err_connection_refused') ||
+      lower.includes('server is offline') ||
+      lower.includes('unable to read server info')
+    ) {
+      return 'server_offline';
+    }
+
+    return 'unknown';
+  }
+
+  function translateAirBridgeError(error, options = {}) {
+    const context = options.context === 'send' ? 'send' : 'control';
+    const fallbackMessage =
+      typeof options.fallbackMessage === 'string' &&
+      options.fallbackMessage.trim()
+        ? options.fallbackMessage.trim()
+        : PLAIN_LANGUAGE_ERRORS.FALLBACK;
+    const kind = classifyAirBridgeError(error);
+
+    if (kind === 'native_host_missing') {
+      return context === 'send'
+        ? PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND
+        : PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_CONTROL;
+    }
+
+    if (kind === 'native_host_transport') {
+      return context === 'send'
+        ? PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND
+        : PLAIN_LANGUAGE_ERRORS.TRANSPORT_FAILURE_CONTROL;
+    }
+
+    if (kind === 'server_offline') {
+      return context === 'send'
+        ? PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND
+        : PLAIN_LANGUAGE_ERRORS.SERVER_OFFLINE_CONTROL;
+    }
+
+    const message = extractErrorMessage(error);
+    return message || fallbackMessage;
+  }
+
   function getUtf8ByteLength(text) {
     return new TextEncoder().encode(text).length;
   }
@@ -140,6 +232,9 @@
     API_BASE,
     NATIVE_HOST_NAME,
     MAX_CLIPBOARD_BYTES,
+    PLAIN_LANGUAGE_ERRORS,
+    classifyAirBridgeError,
+    translateAirBridgeError,
     getUtf8ByteLength,
     validateClipboardText,
     postClipboardText,

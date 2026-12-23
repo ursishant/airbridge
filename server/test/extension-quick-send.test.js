@@ -226,15 +226,19 @@ function createMockElement(id, initial = {}) {
 
 function createMockPopupDocument() {
   const elements = {
+    'status-card': createMockElement('status-card'),
     toggle: createMockElement('toggle', { disabled: true }),
     'open-dashboard': createMockElement('open-dashboard', { hidden: true }),
     'status-title': createMockElement('status-title'),
     'status-detail': createMockElement('status-detail'),
     'status-dot': createMockElement('status-dot'),
+    'switch-row': createMockElement('switch-row'),
     'switch-state': createMockElement('switch-state', {
       textContent: 'CHECKING',
     }),
+    'switch-note': createMockElement('switch-note', { hidden: true }),
     message: createMockElement('message'),
+    'quick-send-card': createMockElement('quick-send-card'),
     'send-tab-btn': createMockElement('send-tab-btn', { disabled: true }),
     'current-tab-url': createMockElement('current-tab-url'),
     'quick-send-input': createMockElement('quick-send-input', { value: '' }),
@@ -243,6 +247,17 @@ function createMockPopupDocument() {
       className: 'quick-send-status is-empty',
     }),
     'quick-send-status-text': createMockElement('quick-send-status-text'),
+    'setup-actions': createMockElement('setup-actions', { hidden: true }),
+    'retry-connection-btn': createMockElement('retry-connection-btn'),
+    'technical-details-toggle': createMockElement('technical-details-toggle'),
+    'technical-details-panel': createMockElement('technical-details-panel', {
+      hidden: true,
+    }),
+    'extension-id-value': createMockElement('extension-id-value'),
+    'setup-command-value': createMockElement('setup-command-value'),
+    'copy-setup-cmd-btn': createMockElement('copy-setup-cmd-btn', {
+      textContent: 'Copy',
+    }),
   };
 
   return {
@@ -864,7 +879,14 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     assert.equal(stopDom.elements['switch-state'].textContent, 'ON');
     assert.equal(stopDom.elements.toggle.getAttribute('aria-checked'), 'true');
     assert.equal(stopDom.elements.toggle.disabled, false);
-    assert.match(stopDom.elements.message.textContent, /Host setup required/);
+    assert.match(
+      stopDom.elements.message.textContent,
+      /Could not reach the AirBridge helper/,
+    );
+    assert.doesNotMatch(
+      stopDom.elements.message.textContent,
+      /node native-host\/install\.cjs/i,
+    );
   });
 
   it('disables #send-note-btn when composer input is blank and toggles on input events', async () => {
@@ -911,5 +933,323 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+
+  it('enters setup_required when native host and live server both fail, disables controls, and reveals technical details only on request', async () => {
+    const { doc, elements } = createMockPopupDocument();
+    const copiedTexts = [];
+    const mock = createMockChrome({
+      activeTabs: [{ url: 'https://docs.example.com/guide' }],
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      clipboard: {
+        writeText: async (text) => {
+          copiedTexts.push(text);
+        },
+      },
+    });
+
+    // Initially checking before async status settles
+    assert.equal(elements['status-title'].textContent, 'Checking server');
+    assert.equal(elements['switch-state'].textContent, 'CHECKING');
+    assert.equal(elements.toggle.disabled, true);
+    assert.equal(elements['send-tab-btn'].disabled, true);
+    assert.equal(elements['send-note-btn'].disabled, true);
+
+    await flushMicrotasks();
+
+    // Entered setup_required
+    assert.equal(elements['status-title'].textContent, 'Setup needed');
+    assert.match(
+      elements['status-detail'].textContent,
+      /Open the AirBridge app on this computer/i,
+    );
+    assert.equal(
+      elements['status-card'].classList.contains('is-setup-required'),
+      true,
+    );
+    assert.equal(elements['setup-actions'].hidden, false);
+    assert.equal(
+      elements['retry-connection-btn'].textContent,
+      'Retry connection',
+    );
+    assert.equal(elements['technical-details-panel'].hidden, true);
+    assert.equal(
+      elements['technical-details-toggle'].getAttribute('aria-expanded'),
+      'false',
+    );
+
+    // Controls are disabled and dimmed
+    assert.equal(elements.toggle.disabled, true);
+    assert.equal(elements['switch-state'].textContent, 'SETUP NEEDED');
+    assert.equal(elements['send-tab-btn'].disabled, true);
+    assert.equal(elements['send-note-btn'].disabled, true);
+    assert.equal(elements['quick-send-input'].disabled, true);
+    assert.equal(
+      elements['quick-send-card'].classList.contains('is-disabled'),
+      true,
+    );
+    assert.equal(
+      elements['switch-row'].classList.contains('is-disabled'),
+      true,
+    );
+    assert.equal(elements['open-dashboard'].hidden, true);
+
+    // Zero raw CLI commands or Chrome native messaging errors in visible default copy or duplicate banners
+    assert.equal(elements.message.textContent, '');
+    assert.equal(elements['quick-send-status-text'].textContent, '');
+    assert.doesNotMatch(
+      elements['status-detail'].textContent,
+      /node native-host\/install\.cjs|Specified native messaging host not found/i,
+    );
+
+    // Clicking disabled toggle never overwrites status card with 'AirBridge is off'
+    await elements.toggle.dispatch('click');
+    await flushMicrotasks();
+    assert.equal(elements['status-title'].textContent, 'Setup needed');
+    assert.equal(elements['switch-state'].textContent, 'SETUP NEEDED');
+    assert.equal(elements.message.textContent, '');
+
+    // Expanding Technical details reveals extension ID and install-host-macos.command
+    await elements['technical-details-toggle'].dispatch('click');
+    assert.equal(elements['technical-details-panel'].hidden, false);
+    assert.equal(
+      elements['technical-details-toggle'].getAttribute('aria-expanded'),
+      'true',
+    );
+    assert.equal(
+      elements['extension-id-value'].textContent,
+      'mmcdohjcjbkehiabglfbjoppdlclnndc',
+    );
+    assert.equal(
+      elements['setup-command-value'].textContent,
+      'bash extension/install-host-macos.command mmcdohjcjbkehiabglfbjoppdlclnndc',
+    );
+
+    // Copy action copies the setup command
+    await elements['copy-setup-cmd-btn'].dispatch('click');
+    assert.deepEqual(copiedTexts, [
+      'bash extension/install-host-macos.command mmcdohjcjbkehiabglfbjoppdlclnndc',
+    ]);
+    assert.equal(elements['copy-setup-cmd-btn'].textContent, 'Copied');
+  });
+
+  it('transitions cleanly from setup_required via Retry connection to external_server, ready, or back to setup_required', async () => {
+    let hostReady = false;
+    let hostRunning = false;
+    let externalOnline = false;
+
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      activeTabs: [{ url: 'https://docs.example.com/guide' }],
+      ensureServerImpl: async (_host, msg) => {
+        if (!hostReady) {
+          throw new Error('Specified native messaging host not found.');
+        }
+        if (msg.action === 'getStatus') {
+          return { ok: true, running: hostRunning };
+        }
+        return { ok: true };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async () => {
+        if (!externalOnline && !hostRunning) {
+          throw new TypeError('Failed to fetch');
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            connectedCount: 2,
+            url: 'http://192.168.1.20:5050',
+          }),
+        };
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(elements['status-title'].textContent, 'Setup needed');
+
+    // Retry while still offline -> remains setup_required, never shows 'AirBridge is off'
+    await elements['retry-connection-btn'].dispatch('click');
+    await flushMicrotasks();
+    assert.equal(elements['status-title'].textContent, 'Setup needed');
+    assert.equal(elements['switch-state'].textContent, 'SETUP NEEDED');
+    assert.notEqual(elements['status-title'].textContent, 'AirBridge is off');
+
+    // Retry when standalone desktop app starts -> transitions to external_server
+    externalOnline = true;
+    await elements['retry-connection-btn'].dispatch('click');
+    await flushMicrotasks();
+    assert.equal(
+      elements['status-title'].textContent,
+      'Connected to AirBridge app',
+    );
+    assert.equal(
+      elements['status-detail'].textContent,
+      '2 devices connected · 192.168.1.20:5050',
+    );
+    assert.equal(elements['setup-actions'].hidden, true);
+    assert.equal(elements['switch-state'].textContent, 'APP-MANAGED');
+    assert.equal(elements.toggle.disabled, true);
+    assert.equal(elements['switch-note'].hidden, false);
+    assert.match(elements['switch-note'].textContent, /one-time helper setup/i);
+    assert.equal(elements['open-dashboard'].hidden, false);
+    assert.equal(elements['send-tab-btn'].disabled, false);
+    assert.equal(elements['quick-send-input'].disabled, false);
+
+    // Clicking toggle in external_server does not error or flip to AirBridge is off
+    const callsBeforeToggle = mock.nativeCalls.length;
+    await elements.toggle.dispatch('click');
+    await flushMicrotasks();
+    assert.equal(mock.nativeCalls.length, callsBeforeToggle);
+    assert.equal(elements.message.textContent, '');
+    assert.equal(
+      elements['status-title'].textContent,
+      'Connected to AirBridge app',
+    );
+
+    // Retry once native host is installed and running -> transitions to ready
+    hostReady = true;
+    hostRunning = true;
+    await elements['retry-connection-btn'].dispatch('click');
+    await flushMicrotasks();
+    assert.equal(elements['status-title'].textContent, 'AirBridge is on');
+    assert.equal(elements['switch-state'].textContent, 'ON');
+    assert.equal(elements.toggle.disabled, false);
+    assert.equal(elements['switch-note'].hidden, true);
+    assert.equal(elements['open-dashboard'].hidden, false);
+  });
+
+  it('translates missing native host errors to plain language in background context-menu storage and tooltip', async () => {
+    const mock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+    });
+
+    const result = await background.handleContextMenuClick(
+      {
+        menuItemId: background.MENU_IDS.LINK,
+        linkUrl: 'https://example.com/article',
+      },
+      {},
+      {
+        chromeApi: mock.chromeApi,
+        badgeDurationMs: 25,
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      },
+    );
+
+    const expectedMessage =
+      'Start the AirBridge app or finish helper setup to send links.';
+    assert.equal(result.ok, false);
+    assert.equal(result.error, expectedMessage);
+    assert.equal(
+      mock.storageData[background.LAST_CONTEXT_MENU_ERROR_KEY].message,
+      expectedMessage,
+    );
+    assert.equal(
+      mock.actionTitles[mock.actionTitles.length - 1],
+      `AirBridge: ${expectedMessage}`,
+    );
+    assert.doesNotMatch(
+      result.error,
+      /Specified native messaging host not found|node native-host\/install\.cjs/i,
+    );
+  });
+
+  it('clears stale persisted context-menu errors once popup confirms ready or external_server status', async () => {
+    // 1. Confirmed ready (running)
+    const readyDom = createMockPopupDocument();
+    const readyMock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') return { ok: true, running: true };
+        return { ok: true };
+      },
+      initialStorage: {
+        [popup.LAST_CONTEXT_MENU_ERROR_KEY]: {
+          message:
+            'Start the AirBridge app or finish helper setup to send links.',
+          timestamp: Date.now(),
+        },
+      },
+    });
+    popup.initPopup({
+      doc: readyDom.doc,
+      chromeApi: readyMock.chromeApi,
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          connectedCount: 1,
+          url: 'http://192.168.1.15:5050',
+        }),
+      }),
+    });
+    await flushMicrotasks();
+
+    assert.equal(readyDom.elements['quick-send-status-text'].textContent, '');
+    assert.equal(
+      popup.LAST_CONTEXT_MENU_ERROR_KEY in readyMock.storageData,
+      false,
+    );
+    assert.equal(
+      readyMock.actionTitles[readyMock.actionTitles.length - 1],
+      popup.DEFAULT_ACTION_TITLE,
+    );
+
+    // 2. Confirmed external_server
+    const extDom = createMockPopupDocument();
+    const extMock = createMockChrome({
+      ensureServerImpl: async () => {
+        throw new Error('Specified native messaging host not found.');
+      },
+      initialStorage: {
+        [popup.LAST_CONTEXT_MENU_ERROR_KEY]: {
+          message:
+            'Start the AirBridge app or finish helper setup to send links.',
+          timestamp: Date.now(),
+        },
+      },
+    });
+    popup.initPopup({
+      doc: extDom.doc,
+      chromeApi: extMock.chromeApi,
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          connectedCount: 1,
+          url: 'http://192.168.1.15:5050',
+        }),
+      }),
+    });
+    await flushMicrotasks();
+
+    assert.equal(
+      extDom.elements['status-title'].textContent,
+      'Connected to AirBridge app',
+    );
+    assert.equal(extDom.elements['quick-send-status-text'].textContent, '');
+    assert.equal(
+      popup.LAST_CONTEXT_MENU_ERROR_KEY in extMock.storageData,
+      false,
+    );
+    assert.equal(
+      extMock.actionTitles[extMock.actionTitles.length - 1],
+      popup.DEFAULT_ACTION_TITLE,
+    );
   });
 });

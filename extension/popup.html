@@ -18,15 +18,54 @@
         </div>
       </header>
 
-      <section class="status-card" aria-live="polite">
+      <section id="status-card" class="status-card" aria-live="polite">
         <div class="status-heading">
           <span id="status-dot" class="dot" aria-hidden="true"></span>
           <div id="status-title" class="status-title">Checking server</div>
         </div>
         <div id="status-detail" class="status-detail">Connecting to this computer</div>
+        <div id="setup-actions" class="setup-actions" hidden>
+          <button id="retry-connection-btn" class="primary-btn" type="button">
+            Retry connection
+          </button>
+          <button
+            id="technical-details-toggle"
+            class="details-toggle"
+            type="button"
+            aria-expanded="false"
+            aria-controls="technical-details-panel"
+          >
+            <span>Technical details</span>
+            <svg class="details-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M4.5 6.25 8 9.75l3.5-3.5"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+          <div id="technical-details-panel" class="details-panel" hidden>
+            <p class="details-hint">
+              Start the standalone AirBridge app, or run the one-time helper script from the AirBridge folder.
+            </p>
+            <div class="details-field">
+              <span class="details-label">Extension ID</span>
+              <code id="extension-id-value" class="details-code"></code>
+            </div>
+            <div class="details-field">
+              <span class="details-label">Helper setup command</span>
+              <div class="details-command-row">
+                <code id="setup-command-value" class="details-code"></code>
+                <button id="copy-setup-cmd-btn" class="copy-btn" type="button">Copy</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section class="quick-send-card" aria-label="Quick send">
+      <section id="quick-send-card" class="quick-send-card" aria-label="Quick send">
         <div class="tab-share-group">
           <button id="send-tab-btn" class="primary-btn" type="button" disabled>
             <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -80,23 +119,26 @@
         </div>
       </section>
 
-      <div class="switch-row">
-        <div class="switch-copy">
-          <span class="switch-title">Local network sharing</span>
-          <span id="switch-state" class="switch-state">CHECKING</span>
+      <div id="switch-row" class="switch-row">
+        <div class="switch-main">
+          <div class="switch-copy">
+            <span class="switch-title">Local network sharing</span>
+            <span id="switch-state" class="switch-state">CHECKING</span>
+          </div>
+          <button
+            id="toggle"
+            class="power-switch"
+            type="button"
+            role="switch"
+            aria-label="Local network sharing"
+            aria-describedby="switch-state"
+            aria-checked="false"
+            disabled
+          >
+            <span class="switch-thumb" aria-hidden="true"></span>
+          </button>
         </div>
-        <button
-          id="toggle"
-          class="power-switch"
-          type="button"
-          role="switch"
-          aria-label="Local network sharing"
-          aria-describedby="switch-state"
-          aria-checked="false"
-          disabled
-        >
-          <span class="switch-thumb" aria-hidden="true"></span>
-        </button>
+        <p id="switch-note" class="switch-note" hidden></p>
       </div>
 
       <p id="message" class="message" role="status"></p>

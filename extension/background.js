@@ -169,7 +169,14 @@ async function sendTextToAirBridge(text, options = {}) {
         : () =>
             clipboardClient.sendNativeHostMessage('ensureServer', {
               chromeApi,
-              unavailableMessage: 'Native host unavailable.',
+              unavailableMessage: clipboardClient.translateAirBridgeError(
+                new Error('Native host unavailable.'),
+                { context: 'send' },
+              ),
+              formatTransportError: (error) =>
+                clipboardClient.translateAirBridgeError(error, {
+                  context: 'send',
+                }),
               fallbackErrorMessage: 'Could not start AirBridge server.',
             }),
   });
@@ -181,6 +188,10 @@ async function persistContextMenuError(
   chromeApi = typeof chrome !== 'undefined' ? chrome : null,
 ) {
   if (!chromeApi) return;
+  const safeMessage = clipboardClient.translateAirBridgeError(errorMessage, {
+    context: 'send',
+    fallbackMessage: 'Failed to send to AirBridge.',
+  });
   if (
     chromeApi.storage &&
     chromeApi.storage.local &&
@@ -189,7 +200,7 @@ async function persistContextMenuError(
     try {
       await chromeApi.storage.local.set({
         [LAST_CONTEXT_MENU_ERROR_KEY]: {
-          message: errorMessage,
+          message: safeMessage,
           timestamp: Date.now(),
         },
       });
@@ -200,7 +211,7 @@ async function persistContextMenuError(
   if (chromeApi.action && typeof chromeApi.action.setTitle === 'function') {
     try {
       await chromeApi.action.setTitle({
-        title: `AirBridge: ${errorMessage}`,
+        title: `AirBridge: ${safeMessage}`,
       });
     } catch {
       // Best-effort tooltip update.
@@ -253,8 +264,10 @@ async function handleContextMenuClick(info, tab, options = {}) {
     await clearContextMenuError(chromeApi);
     return { ok: true, result };
   } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : 'Failed to send to AirBridge.';
+    const errorMessage = clipboardClient.translateAirBridgeError(error, {
+      context: 'send',
+      fallbackMessage: 'Failed to send to AirBridge.',
+    });
     flashBadge('error', chromeApi, badgeDurationMs);
     await persistContextMenuError(errorMessage, chromeApi);
     return {

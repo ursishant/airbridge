@@ -10,10 +10,27 @@ const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
 const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
 const DEFAULT_ACTION_TITLE = 'AirBridge controls';
 
+const CONNECTION_STATES = {
+  CHECKING: 'checking',
+  READY: 'ready',
+  EXTERNAL_SERVER: 'external_server',
+  SETUP_REQUIRED: 'setup_required',
+};
+
+const COMPOSER_PLACEHOLDER_READY = 'Type a link or note to share...';
+const COMPOSER_PLACEHOLDER_DISABLED = 'Available once AirBridge is connected';
+
 const POPUP_VALIDATION_MESSAGES = {
   emptyMessage: 'Enter a link or note to send.',
   tooLongMessage: 'Text exceeds the 256 KiB limit.',
 };
+
+function formatSetupCommand(extensionId) {
+  const id = typeof extensionId === 'string' ? extensionId.trim() : '';
+  return id
+    ? `bash extension/install-host-macos.command ${id}`
+    : 'bash extension/install-host-macos.command';
+}
 
 function formatPopupFallbackError(status) {
   return `Could not send (${status}).`;
@@ -172,35 +189,76 @@ function initPopup(options = {}) {
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
   const fetchImpl =
     options.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
+  const clipboardImpl =
+    options.clipboard ||
+    (typeof navigator !== 'undefined' && navigator.clipboard
+      ? navigator.clipboard
+      : null);
   const apiBase = options.apiBase || API_BASE;
 
   if (!doc) return;
 
+  const statusCard = doc.getElementById('status-card');
   const toggleButton = doc.getElementById('toggle');
   const openButton = doc.getElementById('open-dashboard');
   const statusTitle = doc.getElementById('status-title');
   const statusDetail = doc.getElementById('status-detail');
   const statusDot = doc.getElementById('status-dot');
+  const switchRow = doc.getElementById('switch-row');
   const switchState = doc.getElementById('switch-state');
+  const switchNote = doc.getElementById('switch-note');
   const message = doc.getElementById('message');
+  const quickSendCard = doc.getElementById('quick-send-card');
   const sendTabButton = doc.getElementById('send-tab-btn');
   const currentTabUrlEl = doc.getElementById('current-tab-url');
   const quickSendInput = doc.getElementById('quick-send-input');
   const sendNoteButton = doc.getElementById('send-note-btn');
   const quickSendStatus = doc.getElementById('quick-send-status');
   const quickSendStatusText = doc.getElementById('quick-send-status-text');
+  const setupActions = doc.getElementById('setup-actions');
+  const retryButton = doc.getElementById('retry-connection-btn');
+  const detailsToggle = doc.getElementById('technical-details-toggle');
+  const detailsPanel = doc.getElementById('technical-details-panel');
+  const extensionIdValue = doc.getElementById('extension-id-value');
+  const setupCommandValue = doc.getElementById('setup-command-value');
+  const copySetupCmdButton = doc.getElementById('copy-setup-cmd-btn');
 
   if (!toggleButton || !openButton || !statusTitle || !statusDetail) {
     return;
   }
 
-  let running = false;
+  let connectionState = CONNECTION_STATES.CHECKING;
+  let serverRunning = false;
   let busy = false;
+  let retrying = false;
   let sending = false;
   let activeTabUrl = '';
   let lastConnectedCount = null;
+  let copyResetTimer = null;
 
   let feedbackAnnouncementFrame = 0;
+
+  function canQuickSend() {
+    return (
+      connectionState === CONNECTION_STATES.READY ||
+      connectionState === CONNECTION_STATES.EXTERNAL_SERVER
+    );
+  }
+
+  function isConnectionOrSetupError(errorText) {
+    const kind = clipboardClient.classifyAirBridgeError(errorText);
+    return (
+      kind === 'native_host_missing' ||
+      kind === 'native_host_transport' ||
+      kind === 'server_offline' ||
+      errorText === clipboardClient.PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_SEND ||
+      errorText ===
+        clipboardClient.PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_CONTROL ||
+      errorText ===
+        clipboardClient.PLAIN_LANGUAGE_ERRORS.TRANSPORT_FAILURE_CONTROL ||
+      errorText === clipboardClient.PLAIN_LANGUAGE_ERRORS.SERVER_OFFLINE_CONTROL
+    );
+  }
 
   function setQuickSendFeedback(kind, text) {
     if (!quickSendStatus || !quickSendStatusText) return;
@@ -233,46 +291,168 @@ function initPopup(options = {}) {
     statusDetail.title = text;
   }
 
+  function setTechnicalDetailsExpanded(expanded) {
+    if (detailsToggle) {
+      detailsToggle.setAttribute('aria-expanded', String(Boolean(expanded)));
+    }
+    if (detailsPanel) {
+      detailsPanel.hidden = !expanded;
+    }
+  }
+
+  function updateTechnicalDetailsContent() {
+    const extensionId =
+      chromeApi && chromeApi.runtime && typeof chromeApi.runtime.id === 'string'
+        ? chromeApi.runtime.id.trim()
+        : '';
+    if (extensionIdValue) {
+      extensionIdValue.textContent = extensionId || 'Unavailable';
+    }
+    if (setupCommandValue) {
+      setupCommandValue.textContent = formatSetupCommand(extensionId);
+    }
+  }
+
   function updateQuickSendControls() {
+    const quickSendEnabled = canQuickSend();
+    const isDimmed = connectionState === CONNECTION_STATES.SETUP_REQUIRED;
+
+    if (quickSendCard) {
+      quickSendCard.classList.toggle('is-disabled', isDimmed);
+    }
+    if (quickSendInput) {
+      quickSendInput.disabled = !quickSendEnabled || sending;
+      quickSendInput.placeholder = quickSendEnabled
+        ? COMPOSER_PLACEHOLDER_READY
+        : COMPOSER_PLACEHOLDER_DISABLED;
+    }
     if (sendTabButton) {
-      sendTabButton.disabled = sending || !activeTabUrl;
+      sendTabButton.disabled = !quickSendEnabled || sending || !activeTabUrl;
     }
     if (sendNoteButton) {
       const hasNoteText = Boolean(
         quickSendInput && quickSendInput.value.trim().length > 0,
       );
-      sendNoteButton.disabled = sending || !hasNoteText;
+      sendNoteButton.disabled = !quickSendEnabled || sending || !hasNoteText;
     }
   }
 
-  function setRunning(value) {
-    running = value;
-    statusTitle.textContent = value ? 'AirBridge is on' : 'AirBridge is off';
-    if (!value) {
-      lastConnectedCount = null;
-      setStatusDetail('Files are not being shared right now', false);
-    } else if (lastConnectedCount === null) {
-      setStatusDetail('Available to devices on your local network', false);
+  function applyState() {
+    const isSetupRequired =
+      connectionState === CONNECTION_STATES.SETUP_REQUIRED;
+    const isExternalServer =
+      connectionState === CONNECTION_STATES.EXTERNAL_SERVER;
+    const isReady = connectionState === CONNECTION_STATES.READY;
+    const isChecking = connectionState === CONNECTION_STATES.CHECKING;
+
+    if (statusCard) {
+      statusCard.classList.toggle('is-setup-required', isSetupRequired);
     }
-    statusDot.className = `dot ${value ? 'online' : 'offline'}`;
-    switchState.textContent = value ? 'ON' : 'OFF';
-    switchState.classList.toggle('is-on', value);
-    toggleButton.setAttribute('aria-checked', String(value));
-    toggleButton.classList.toggle('is-on', value);
-    toggleButton.disabled = busy;
-    openButton.hidden = !value;
+    if (setupActions) {
+      setupActions.hidden = !isSetupRequired;
+    }
+    if (retryButton) {
+      retryButton.disabled = retrying;
+      retryButton.textContent = retrying ? 'Checking...' : 'Retry connection';
+    }
+    if (switchRow) {
+      switchRow.classList.toggle('is-disabled', isSetupRequired);
+    }
+
+    if (isChecking) {
+      statusTitle.textContent = 'Checking server';
+      setStatusDetail('Connecting to this computer', false);
+      statusDot.className = 'dot';
+      switchState.textContent = 'CHECKING';
+      switchState.classList.remove('is-on');
+      switchState.classList.remove('is-badge');
+      if (switchNote) {
+        switchNote.textContent = '';
+        switchNote.hidden = true;
+      }
+      toggleButton.setAttribute('aria-checked', 'false');
+      toggleButton.classList.remove('is-on');
+      toggleButton.classList.toggle('is-busy', true);
+      toggleButton.disabled = true;
+      openButton.hidden = true;
+    } else if (isReady) {
+      statusTitle.textContent = serverRunning
+        ? 'AirBridge is on'
+        : 'AirBridge is off';
+      if (!serverRunning) {
+        lastConnectedCount = null;
+        setStatusDetail('Files are not being shared right now', false);
+      } else if (lastConnectedCount === null) {
+        setStatusDetail('Available to devices on your local network', false);
+      }
+      statusDot.className = `dot ${serverRunning ? 'online' : 'offline'}`;
+      switchState.textContent = serverRunning ? 'ON' : 'OFF';
+      switchState.classList.toggle('is-on', serverRunning);
+      switchState.classList.remove('is-badge');
+      if (switchNote) {
+        switchNote.textContent = '';
+        switchNote.hidden = true;
+      }
+      toggleButton.setAttribute('aria-checked', String(serverRunning));
+      toggleButton.classList.toggle('is-on', serverRunning);
+      toggleButton.classList.toggle('is-busy', busy);
+      toggleButton.disabled = busy;
+      openButton.hidden = !serverRunning;
+    } else if (isExternalServer) {
+      statusTitle.textContent = 'Connected to AirBridge app';
+      if (lastConnectedCount === null) {
+        setStatusDetail('Connected to local AirBridge desktop app', false);
+      }
+      statusDot.className = 'dot online';
+      switchState.textContent = 'APP-MANAGED';
+      switchState.classList.remove('is-on');
+      switchState.classList.toggle('is-badge', true);
+      if (switchNote) {
+        switchNote.textContent =
+          'Start and stop controls require one-time helper setup.';
+        switchNote.hidden = false;
+      }
+      toggleButton.setAttribute('aria-checked', 'true');
+      toggleButton.classList.toggle('is-on', true);
+      toggleButton.classList.remove('is-busy');
+      toggleButton.disabled = true;
+      openButton.hidden = false;
+    } else if (isSetupRequired) {
+      statusTitle.textContent = 'Setup needed';
+      setStatusDetail(
+        clipboardClient.PLAIN_LANGUAGE_ERRORS.SETUP_REQUIRED_CONTROL,
+        false,
+      );
+      statusDot.className = 'dot offline';
+      switchState.textContent = 'SETUP NEEDED';
+      switchState.classList.remove('is-on');
+      switchState.classList.toggle('is-badge', true);
+      if (switchNote) {
+        switchNote.textContent = '';
+        switchNote.hidden = true;
+      }
+      toggleButton.setAttribute('aria-checked', 'false');
+      toggleButton.classList.remove('is-on');
+      toggleButton.classList.remove('is-busy');
+      toggleButton.disabled = true;
+      openButton.hidden = true;
+      updateTechnicalDetailsContent();
+    }
+
+    updateQuickSendControls();
   }
 
-  function sendNativeMessage(action) {
-    const setupErrorMessage =
-      chromeApi && chromeApi.runtime
-        ? `Host setup required. Run node native-host/install.cjs ${chromeApi.runtime.id || ''} from the AirBridge folder.`
-        : 'Native host unavailable.';
+  function sendNativeMessage(action, context = 'control') {
+    const unavailableMessage = clipboardClient.translateAirBridgeError(
+      new Error('Native host unavailable.'),
+      { context },
+    );
     return clipboardClient.sendNativeHostMessage(action, {
       chromeApi,
-      unavailableMessage: setupErrorMessage,
-      transportErrorMessage: setupErrorMessage,
-      fallbackErrorMessage: 'AirBridge could not complete that action.',
+      unavailableMessage,
+      formatTransportError: (error) =>
+        clipboardClient.translateAirBridgeError(error, { context }),
+      fallbackErrorMessage: clipboardClient.PLAIN_LANGUAGE_ERRORS.FALLBACK,
     });
   }
 
@@ -291,7 +471,7 @@ function initPopup(options = {}) {
       return info;
     } catch {
       lastConnectedCount = null;
-      if (running) {
+      if (connectionState === CONNECTION_STATES.READY && serverRunning) {
         setStatusDetail('Available to devices on your local network', false);
       }
       return null;
@@ -313,11 +493,28 @@ function initPopup(options = {}) {
       );
       const entry = stored ? stored[LAST_CONTEXT_MENU_ERROR_KEY] : null;
       if (entry && typeof entry.message === 'string' && entry.message.trim()) {
+        const translated = clipboardClient.translateAirBridgeError(
+          entry.message.trim(),
+          {
+            context: 'send',
+            fallbackMessage: 'Failed to send to AirBridge.',
+          },
+        );
+        const shouldSuppressBanner =
+          connectionState === CONNECTION_STATES.EXTERNAL_SERVER ||
+          connectionState === CONNECTION_STATES.SETUP_REQUIRED ||
+          (connectionState === CONNECTION_STATES.READY &&
+            (serverRunning || isConnectionOrSetupError(translated)));
         const isStatusEmpty =
           !quickSendStatusText ||
           quickSendStatusText.textContent.trim().length === 0;
-        if (!sending && quickSendStatus && isStatusEmpty) {
-          setQuickSendFeedback('error', entry.message.trim());
+        if (
+          !shouldSuppressBanner &&
+          !sending &&
+          quickSendStatus &&
+          isStatusEmpty
+        ) {
+          setQuickSendFeedback('error', translated);
         }
         await clearContextMenuError(chromeApi);
       }
@@ -354,38 +551,67 @@ function initPopup(options = {}) {
 
   async function refreshStatus() {
     try {
-      const status = await sendNativeMessage('getStatus');
-      const isRunning = Boolean(status.running);
-      setRunning(isRunning);
-      if (isRunning) {
+      const status = await sendNativeMessage('getStatus', 'control');
+      connectionState = CONNECTION_STATES.READY;
+      serverRunning = Boolean(status.running);
+      message.textContent = '';
+      setTechnicalDetailsExpanded(false);
+      applyState();
+      if (serverRunning) {
         await refreshLiveInfo();
+        if (
+          quickSendStatusText &&
+          isConnectionOrSetupError(quickSendStatusText.textContent.trim())
+        ) {
+          setQuickSendFeedback('', '');
+        }
+        await clearContextMenuError(chromeApi);
       }
-    } catch (error) {
+    } catch {
       // Fallback: if the server was started outside the native host, still show live peer info.
       const info = await refreshLiveInfo();
       if (info) {
-        setRunning(true);
+        connectionState = CONNECTION_STATES.EXTERNAL_SERVER;
+        serverRunning = true;
+        message.textContent = '';
+        setTechnicalDetailsExpanded(false);
         const formatted = formatPeerStatus(info);
         lastConnectedCount = formatted.connectedCount;
+        applyState();
         setStatusDetail(formatted.text, formatted.isMono);
-        message.textContent = '';
+        if (
+          quickSendStatusText &&
+          isConnectionOrSetupError(quickSendStatusText.textContent.trim())
+        ) {
+          setQuickSendFeedback('', '');
+        }
+        await clearContextMenuError(chromeApi);
         return;
       }
-      statusTitle.textContent = 'AirBridge status unavailable';
-      setStatusDetail('Check the one-time extension host setup', false);
-      statusDot.className = 'dot offline';
-      switchState.textContent = 'CHECK SETUP';
-      switchState.classList.remove('is-on');
-      toggleButton.setAttribute('aria-checked', 'false');
-      toggleButton.classList.remove('is-on');
-      toggleButton.disabled = false;
-      openButton.hidden = true;
-      message.textContent = error.message;
+      connectionState = CONNECTION_STATES.SETUP_REQUIRED;
+      serverRunning = false;
+      lastConnectedCount = null;
+      message.textContent = '';
+      setQuickSendFeedback('', '');
+      applyState();
+    }
+  }
+
+  async function handleRetryConnection() {
+    if (retrying || busy) return;
+    retrying = true;
+    message.textContent = '';
+    applyState();
+    try {
+      await refreshStatus();
+    } finally {
+      retrying = false;
+      applyState();
     }
   }
 
   async function handleQuickSend(text, { clearInput = false } = {}) {
-    if (sending) return;
+    if (sending || !canQuickSend()) return;
     const validation = validateClipboardText(text);
     if (!validation.valid) {
       setQuickSendFeedback('error', validation.error);
@@ -405,14 +631,23 @@ function initPopup(options = {}) {
           setQuickSendFeedback('pending', 'Starting AirBridge...');
         },
         ensureServer: async () => {
-          await sendNativeMessage('ensureServer');
+          await sendNativeMessage('ensureServer', 'send');
           setExtensionEnabled(true);
-          setRunning(true);
+          connectionState = CONNECTION_STATES.READY;
+          serverRunning = true;
+          applyState();
         },
       });
 
-      if (result.startedServer || !running || lastConnectedCount === null) {
-        setRunning(true);
+      if (
+        result.startedServer ||
+        !serverRunning ||
+        lastConnectedCount === null
+      ) {
+        if (connectionState === CONNECTION_STATES.READY) {
+          serverRunning = true;
+          applyState();
+        }
         await refreshLiveInfo();
       }
 
@@ -424,10 +659,11 @@ function initPopup(options = {}) {
         formatSentConfirmation(lastConnectedCount),
       );
     } catch (error) {
-      setQuickSendFeedback(
-        'error',
-        error instanceof Error ? error.message : 'Could not send to AirBridge.',
-      );
+      const translated = clipboardClient.translateAirBridgeError(error, {
+        context: 'send',
+        fallbackMessage: 'Could not send to AirBridge.',
+      });
+      setQuickSendFeedback('error', translated);
     } finally {
       sending = false;
       updateQuickSendControls();
@@ -435,32 +671,73 @@ function initPopup(options = {}) {
   }
 
   toggleButton.addEventListener('click', async () => {
-    if (busy) return;
+    if (busy || connectionState !== CONNECTION_STATES.READY) return;
     busy = true;
     toggleButton.disabled = true;
-    switchState.textContent = running ? 'TURNING OFF' : 'STARTING';
+    toggleButton.classList.toggle('is-busy', true);
+    switchState.textContent = serverRunning ? 'TURNING OFF' : 'STARTING';
     message.textContent = '';
 
     try {
-      if (running) {
-        await sendNativeMessage('stopServer');
+      if (serverRunning) {
+        await sendNativeMessage('stopServer', 'control');
         setExtensionEnabled(false);
-        setRunning(false);
+        serverRunning = false;
+        applyState();
       } else {
-        await sendNativeMessage('ensureServer');
+        await sendNativeMessage('ensureServer', 'control');
         setExtensionEnabled(true);
-        setRunning(true);
+        serverRunning = true;
+        applyState();
         await refreshLiveInfo();
+        await clearContextMenuError(chromeApi);
         await openOrFocusDashboard(chromeApi);
       }
     } catch (error) {
-      message.textContent = error.message;
-      setRunning(running);
+      message.textContent = clipboardClient.translateAirBridgeError(error, {
+        context: 'control',
+      });
+      applyState();
     } finally {
       busy = false;
-      toggleButton.disabled = false;
+      applyState();
     }
   });
+
+  if (retryButton) {
+    retryButton.addEventListener('click', () => {
+      void handleRetryConnection();
+    });
+  }
+
+  if (detailsToggle && detailsPanel) {
+    detailsToggle.addEventListener('click', () => {
+      const expanded = detailsToggle.getAttribute('aria-expanded') === 'true';
+      setTechnicalDetailsExpanded(!expanded);
+    });
+  }
+
+  if (copySetupCmdButton && setupCommandValue) {
+    copySetupCmdButton.addEventListener('click', async () => {
+      const commandText = setupCommandValue.textContent.trim();
+      if (!commandText) return;
+      try {
+        if (clipboardImpl && typeof clipboardImpl.writeText === 'function') {
+          await clipboardImpl.writeText(commandText);
+        }
+        copySetupCmdButton.textContent = 'Copied';
+        if (copyResetTimer !== null) {
+          clearTimeout(copyResetTimer);
+        }
+        copyResetTimer = setTimeout(() => {
+          copyResetTimer = null;
+          copySetupCmdButton.textContent = 'Copy';
+        }, 1800);
+      } catch {
+        copySetupCmdButton.textContent = 'Copy failed';
+      }
+    });
+  }
 
   openButton.addEventListener('click', async () => {
     await openOrFocusDashboard(chromeApi);
@@ -468,6 +745,7 @@ function initPopup(options = {}) {
 
   if (sendTabButton) {
     sendTabButton.addEventListener('click', () => {
+      if (!canQuickSend()) return;
       if (!activeTabUrl) {
         setQuickSendFeedback('error', 'No active webpage URL to send.');
         return;
@@ -482,13 +760,14 @@ function initPopup(options = {}) {
     });
 
     sendNoteButton.addEventListener('click', () => {
+      if (!canQuickSend()) return;
       void handleQuickSend(quickSendInput.value, { clearInput: true });
     });
 
     quickSendInput.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault();
-        if (quickSendInput.value.trim().length === 0) {
+        if (!canQuickSend() || quickSendInput.value.trim().length === 0) {
           return;
         }
         void handleQuickSend(quickSendInput.value, { clearInput: true });
@@ -496,10 +775,13 @@ function initPopup(options = {}) {
     });
   }
 
-  updateQuickSendControls();
-  void loadPersistedContextMenuError();
+  setTechnicalDetailsExpanded(false);
+  applyState();
   void loadActiveTab();
-  void refreshStatus();
+  void (async () => {
+    await refreshStatus();
+    await loadPersistedContextMenuError();
+  })();
 }
 
 if (typeof document !== 'undefined') {
@@ -512,6 +794,8 @@ if (typeof module !== 'undefined' && module.exports) {
     MAX_CLIPBOARD_BYTES,
     LAST_CONTEXT_MENU_ERROR_KEY,
     DEFAULT_ACTION_TITLE,
+    CONNECTION_STATES,
+    formatSetupCommand,
     validateClipboardText,
     formatRoomAddress,
     formatPeerStatus,
