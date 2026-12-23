@@ -74,6 +74,26 @@ function connectClient(url, options = {}) {
           firstMsg: parsed,
           messages,
           getPingCount: () => pingCount,
+          waitForPingCount: (targetCount, timeoutMs = 4000) =>
+            new Promise((res, rej) => {
+              if (pingCount >= targetCount) return res(pingCount);
+              const waitTimer = setTimeout(() => {
+                ws.off('ping', onPing);
+                rej(
+                  new Error(
+                    `Timed out waiting for ping count ${targetCount} (got ${pingCount})`,
+                  ),
+                );
+              }, timeoutMs);
+              const onPing = () => {
+                if (pingCount >= targetCount) {
+                  clearTimeout(waitTimer);
+                  ws.off('ping', onPing);
+                  res(pingCount);
+                }
+              };
+              ws.on('ping', onPing);
+            }),
           clearMessages: () => {
             messages.length = 0;
           },
@@ -293,6 +313,7 @@ describe('Heartbeat broadcast gating & payload caching (live WebSocket integrati
       for (let tick = 0; tick < 3; tick++) {
         const removed = broadcast.runHeartbeatTick();
         assert.equal(removed, false);
+        await Promise.all(conns.map((c) => c.waitForPingCount(tick + 1)));
         await delay(40);
       }
 
@@ -454,6 +475,36 @@ describe('Heartbeat broadcast gating & payload caching (live WebSocket integrati
           ),
       );
       assert.ok(afterIdentify);
+
+      // 4b. No-op identify within the exact same millisecond still broadcasts devices_update
+      const realDateNow = Date.now;
+      const frozenNow = realDateNow();
+      Date.now = () => frozenNow;
+      try {
+        host.clearMessages();
+        peer1.ws.send(JSON.stringify({ type: 'identify', payload: null }));
+        const afterNullIdentify1 = await host.waitForMessage(
+          (m) =>
+            m.type === 'devices_update' &&
+            m.devices.some(
+              (d) => d.id === 'tx_peer_1' && d.name === 'PeerOneRenamed',
+            ),
+        );
+        assert.ok(afterNullIdentify1);
+
+        host.clearMessages();
+        peer1.ws.send(JSON.stringify({ type: 'identify', payload: null }));
+        const afterNullIdentify2 = await host.waitForMessage(
+          (m) =>
+            m.type === 'devices_update' &&
+            m.devices.some(
+              (d) => d.id === 'tx_peer_1' && d.name === 'PeerOneRenamed',
+            ),
+        );
+        assert.ok(afterNullIdentify2);
+      } finally {
+        Date.now = realDateNow;
+      }
 
       // 5. Battery update -> broadcasts updated battery
       host.clearMessages();

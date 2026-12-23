@@ -1214,7 +1214,8 @@ function hasEligibleOpenClients(isSecEnabled) {
   return false;
 }
 
-function broadcastDevicesList(snapshot = null) {
+function broadcastDevicesList(snapshot = null, options = {}) {
+  const { force = false } = options;
   const resolved =
     snapshot &&
     Array.isArray(snapshot.devices) &&
@@ -1238,6 +1239,7 @@ function broadcastDevicesList(snapshot = null) {
   const serialized = JSON.stringify(message);
 
   if (
+    !force &&
     lastDevicesBroadcastSecurityMode === securityMode &&
     lastDevicesBroadcastPayload === serialized
   ) {
@@ -1847,7 +1849,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           connectedClients.set(ws, updatedDevice);
 
           await stateStore.recordDeviceUpdate(updatedDevice);
-          broadcastDevicesList();
+          broadcastDevicesList(null, { force: true });
 
           if (shouldFetchHostBatteryAsync) {
             Promise.resolve(getHostBattery())
