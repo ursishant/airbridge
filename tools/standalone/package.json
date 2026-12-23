@@ -1,0 +1,13 @@
+{
+  "name": "airbridge-standalone-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned build toolchain for AirBridge standalone SEA binaries",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "postject": "1.0.0-alpha.6"
+  }
+}

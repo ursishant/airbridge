@@ -83,12 +83,26 @@ git diff --exit-code extension/assets/
 
 ### Workflow Lint
 
-If modifying `.github/workflows/`:
+If modifying `.github/workflows/` (including `.github/workflows/standalone-build-reusable.yml`):
 
 ```bash
 actionlint
 zizmor --strict-collection --collect=workflows .
 ```
+
+- Matches the `workflow-lint` job in `.github/workflows/ci.yml`; both commands must exit 0 with zero findings.
+
+### Standalone Build Toolchain (`tools/standalone/`)
+
+```bash
+npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
+npm --prefix tools/standalone audit --audit-level=high
+tools/standalone/node_modules/esbuild/bin/esbuild --version
+node tools/standalone/node_modules/postject/dist/cli.js --help
+```
+
+- `tools/standalone/package.json` and `tools/standalone/package-lock.json` pin exact `esbuild` and `postject` versions (and platform-specific `@esbuild/*` optional binaries) so standalone builds run with `--ignore-scripts`.
+- `scripts/standalone-node-runtime.json` pins the exact Node 20.x release version and SHA-256 checksums for all four standalone target archives (`darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, `win-x64.zip`).
 
 ### Shell Scripts
 

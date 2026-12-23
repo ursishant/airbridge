@@ -244,3 +244,68 @@ test('package-extension builds versioned ZIP without macOS helper and matching S
     fs.rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+test('standalone-node-runtime.json pins Node 20.x version and SHA-256 digests for all four targets', () => {
+  const manifestPath = path.join(
+    REPO_ROOT,
+    'scripts',
+    'standalone-node-runtime.json',
+  );
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.match(manifest.version, /^20\.\d+\.\d+$/);
+  assert.equal(
+    manifest.baseUrl,
+    `https://nodejs.org/dist/v${manifest.version}`,
+  );
+
+  const expectedKeys = [
+    'darwin-arm64.tar.xz',
+    'darwin-x64.tar.xz',
+    'linux-x64.tar.xz',
+    'win-x64.zip',
+  ];
+  assert.deepEqual(Object.keys(manifest.archives).sort(), expectedKeys);
+
+  for (const key of expectedKeys) {
+    const entry = manifest.archives[key];
+    assert.equal(entry.filename, `node-v${manifest.version}-${key}`);
+    assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+  }
+});
+
+test('tools/standalone lockfile pins esbuild, postject, and all four platform esbuild binaries', () => {
+  const pkgPath = path.join(REPO_ROOT, 'tools', 'standalone', 'package.json');
+  const lockPath = path.join(
+    REPO_ROOT,
+    'tools',
+    'standalone',
+    'package-lock.json',
+  );
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+
+  assert.match(pkg.dependencies.esbuild, /^\d+\.\d+\.\d+$/);
+  assert.match(pkg.dependencies.postject, /^\d+\.\d+\.\d+(-[0-9a-z.-]+)?$/);
+
+  const packages = lock.packages || {};
+  assert.equal(
+    packages['node_modules/esbuild']?.version,
+    pkg.dependencies.esbuild,
+  );
+  assert.equal(
+    packages['node_modules/postject']?.version,
+    pkg.dependencies.postject,
+  );
+
+  for (const platformPkg of [
+    'node_modules/@esbuild/darwin-arm64',
+    'node_modules/@esbuild/darwin-x64',
+    'node_modules/@esbuild/linux-x64',
+    'node_modules/@esbuild/win32-x64',
+  ]) {
+    assert.ok(
+      packages[platformPkg]?.integrity,
+      `Expected ${platformPkg} with integrity hash in tools/standalone/package-lock.json`,
+    );
+  }
+});
