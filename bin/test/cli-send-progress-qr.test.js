@@ -273,6 +273,116 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
       ['monorepo', 'notes.txt'],
     );
   });
+
+  it('infers send for non-TTY stdin and send-only flags while preserving TTY help and explicit subcommands', () => {
+    // Non-TTY stdin infers send even without subcommand, "-", or --name
+    assert.equal(parseArgs([], {}, { stdinIsTTY: false }).command, 'send');
+    assert.equal(
+      parseArgs(['--json'], {}, { stdinIsTTY: false }).command,
+      'send',
+    );
+    assert.equal(
+      parseArgs(['--qr'], {}, { stdinIsTTY: false }).command,
+      'send',
+    );
+
+    // Help and version flags are preserved even with non-TTY stdin
+    const helpNonTty = parseArgs(['--help'], {}, { stdinIsTTY: false });
+    assert.equal(helpNonTty.help, true);
+    assert.equal(helpNonTty.command, null);
+
+    const shortHelpNonTty = parseArgs(['-h'], {}, { stdinIsTTY: false });
+    assert.equal(shortHelpNonTty.help, true);
+    assert.equal(shortHelpNonTty.command, null);
+
+    const versionNonTty = parseArgs(['--version'], {}, { stdinIsTTY: false });
+    assert.equal(versionNonTty.version, true);
+    assert.equal(versionNonTty.command, null);
+
+    // Bare invocation or global flags on a TTY do not infer send
+    assert.equal(parseArgs([], {}, { stdinIsTTY: true }).command, null);
+    assert.equal(parseArgs(['--json'], {}, { stdinIsTTY: true }).command, null);
+
+    // Send-only flags infer send on a TTY
+    const sendOnlyCases = [
+      ['--qr'],
+      ['--qr-pin', '1234'],
+      ['--qr-expire', '15m'],
+      ['--to', 'dev-1'],
+      ['--target', 'dev-1'],
+      ['--device', 'dev-1'],
+      ['--exclude', '*.tmp'],
+      ['--exclude-file', '.airbridgeignore'],
+      ['--name', 'out.txt'],
+    ];
+    for (const args of sendOnlyCases) {
+      assert.equal(
+        parseArgs(args, {}, { stdinIsTTY: true }).command,
+        'send',
+        `Expected send command for ${args.join(' ')}`,
+      );
+    }
+
+    // Explicit subcommands remain unaffected when stdin is non-TTY
+    const explicitCommands = [
+      ['ls', 'ls'],
+      ['get', 'get'],
+      ['clipboard', 'clipboard'],
+      ['start', 'start'],
+      ['stop', 'stop'],
+      ['status', 'status'],
+      ['peers', 'peers'],
+      ['autostart', 'autostart'],
+      ['context-menu', 'context-menu'],
+    ];
+    for (const [arg, expected] of explicitCommands) {
+      assert.equal(
+        parseArgs([arg], {}, { stdinIsTTY: false }).command,
+        expected,
+      );
+    }
+  });
+
+  it('reports excluded and skipped-hidden counts when collectUploadItems finds zero transferable files', async () => {
+    const emptyDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'empty-dir-'));
+    await assert.rejects(
+      () => collectUploadItems([emptyDir], TEST_ROOT_DIR),
+      /^Error: No transferable files found in the specified path\(s\)\.$/,
+    );
+
+    const excludedOnlyDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'excluded-only-'),
+    );
+    fs.writeFileSync(path.join(excludedOnlyDir, 'a.log'), 'log1');
+    fs.writeFileSync(path.join(excludedOnlyDir, 'b.log'), 'log2');
+    await assert.rejects(
+      () =>
+        collectUploadItems([excludedOnlyDir], TEST_ROOT_DIR, {
+          excludePatterns: ['*.log'],
+        }),
+      /2 excluded by pattern/,
+    );
+
+    const hiddenOnlyDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'hidden-only-'),
+    );
+    fs.writeFileSync(path.join(hiddenOnlyDir, '.env'), 'SECRET=1');
+    await assert.rejects(
+      () => collectUploadItems([hiddenOnlyDir], TEST_ROOT_DIR),
+      /1 hidden item\(s\) skipped/,
+    );
+
+    const mixedDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'mixed-empty-'));
+    fs.writeFileSync(path.join(mixedDir, 'skip.tmp'), 'tmp');
+    fs.writeFileSync(path.join(mixedDir, '.secret'), 'hidden');
+    await assert.rejects(
+      () =>
+        collectUploadItems([mixedDir], TEST_ROOT_DIR, {
+          excludePatterns: ['*.tmp'],
+        }),
+      /1 excluded by pattern, 1 hidden item\(s\) skipped/,
+    );
+  });
 });
 
 describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin piping, download progress, and QR handoff', () => {
@@ -753,6 +863,152 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
       assert.equal(qrJsonParsed.shareLink.requirePin, true);
       assert.equal(qrJsonParsed.shareLink.pin, '1234');
       assert.equal(stdoutQrJson.getText().includes('\u2588'), false);
+
+      // 9. Implicit piped stdin without send/- /--name (both --qr and --json)
+      const implicitQrStdin = Readable.from([Buffer.from('hello via qr\n')]);
+      implicitQrStdin.isTTY = false;
+      const stdoutImplicitQr = createCaptureStream();
+      const stderrImplicitQr = createCaptureStream();
+      const codeImplicitQr = await runCli(
+        ['--url', baseUrl, '--no-autostart', '--qr'],
+        {
+          stdin: implicitQrStdin,
+          stdout: stdoutImplicitQr,
+          stderr: stderrImplicitQr,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeImplicitQr, 0, stderrImplicitQr.getText());
+      assert.match(stdoutImplicitQr.getText(), /Uploaded 1 file\(s\)/);
+      assert.match(
+        stdoutImplicitQr.getText(),
+        /Share link:\s+https?:\/\/[^/\s]+:\d+\/s\//,
+      );
+
+      const implicitJsonStdin = Readable.from([
+        Buffer.from('hello via json\n'),
+      ]);
+      implicitJsonStdin.isTTY = false;
+      const stdoutImplicitJson = createCaptureStream();
+      const stderrImplicitJson = createCaptureStream();
+      const codeImplicitJson = await runCli(
+        ['--url', baseUrl, '--no-autostart', '--json'],
+        {
+          stdin: implicitJsonStdin,
+          stdout: stdoutImplicitJson,
+          stderr: stderrImplicitJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeImplicitJson, 0, stderrImplicitJson.getText());
+      const implicitJsonPayload = JSON.parse(stdoutImplicitJson.getText());
+      assert.equal(implicitJsonPayload.files.length, 1);
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, implicitJsonPayload.files[0].name),
+          'utf8',
+        ),
+        'hello via json\n',
+      );
+
+      // 10. TTY help fallback and send-only flag without paths on TTY
+      const ttyStdinHelp = Readable.from([]);
+      ttyStdinHelp.isTTY = true;
+      const stdoutTtyHelp = createCaptureStream();
+      const stderrTtyHelp = createCaptureStream();
+      const codeTtyHelp = await runCli([], {
+        stdin: ttyStdinHelp,
+        stdout: stdoutTtyHelp,
+        stderr: stderrTtyHelp,
+        cwd: workDir,
+      });
+      assert.equal(codeTtyHelp, 0);
+      assert.match(stdoutTtyHelp.getText(), /^Usage:/);
+      assert.equal(stderrTtyHelp.getText(), '');
+
+      const ttyStdinQr = Readable.from([]);
+      ttyStdinQr.isTTY = true;
+      const stdoutTtyQr = createCaptureStream();
+      const stderrTtyQr = createCaptureStream();
+      const codeTtyQr = await runCli(['--qr'], {
+        stdin: ttyStdinQr,
+        stdout: stdoutTtyQr,
+        stderr: stderrTtyQr,
+        cwd: workDir,
+      });
+      assert.equal(codeTtyQr, 1);
+      assert.equal(stdoutTtyQr.getText(), '');
+      assert.match(
+        stderrTtyQr.getText(),
+        /At least one file or folder path is required/i,
+      );
+
+      // 11. --name warning on regular file upload (human output and clean --json output)
+      const namedFile = path.join(workDir, 'actual-file.txt');
+      fs.writeFileSync(namedFile, 'file contents');
+      const ttyStdinWarn = Readable.from([]);
+      ttyStdinWarn.isTTY = true;
+      const stdoutNameWarn = createCaptureStream();
+      const stderrNameWarn = createCaptureStream();
+      const codeNameWarn = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--name',
+          'custom.txt',
+          namedFile,
+        ],
+        {
+          stdin: ttyStdinWarn,
+          stdout: stdoutNameWarn,
+          stderr: stderrNameWarn,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeNameWarn, 0, stderrNameWarn.getText());
+      assert.match(
+        stderrNameWarn.getText(),
+        /--name only applies to stdin uploads/i,
+      );
+
+      const ttyStdinWarnJson = Readable.from([]);
+      ttyStdinWarnJson.isTTY = true;
+      const stdoutNameWarnJson = createCaptureStream();
+      const stderrNameWarnJson = createCaptureStream();
+      const codeNameWarnJson = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--name',
+          'custom.txt',
+          '--json',
+          namedFile,
+        ],
+        {
+          stdin: ttyStdinWarnJson,
+          stdout: stdoutNameWarnJson,
+          stderr: stderrNameWarnJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeNameWarnJson, 0);
+      assert.match(
+        stderrNameWarnJson.getText(),
+        /--name only applies to stdin uploads/i,
+      );
+      const warnJsonPayload = JSON.parse(stdoutNameWarnJson.getText());
+      assert.equal(warnJsonPayload.files.length, 1);
+      assert.ok(
+        Array.isArray(warnJsonPayload.warnings) &&
+          warnJsonPayload.warnings.some((w) =>
+            /--name only applies to stdin uploads/i.test(w),
+          ),
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

@@ -142,7 +142,11 @@ function getHelpText() {
   ].join('\n');
 }
 
-function parseArgs(argv, env = process.env) {
+function parseArgs(argv, env = process.env, options = {}) {
+  const stdinIsTTY =
+    options && typeof options.stdinIsTTY === 'boolean'
+      ? options.stdinIsTTY
+      : true;
   const hasEnvPort = Boolean(
     env && env.PORT && /^\d+$/.test(String(env.PORT).trim()),
   );
@@ -189,6 +193,7 @@ function parseArgs(argv, env = process.env) {
   };
 
   let positionalOnly = false;
+  let hasSendOnlyFlag = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -271,6 +276,7 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--qr') {
       parsed.qr = true;
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -280,12 +286,14 @@ function parseArgs(argv, env = process.env) {
       }
       parsed.qrPin = parseQrPin(argv[++i], '--qr-pin');
       parsed.qr = true;
+      hasSendOnlyFlag = true;
       continue;
     }
 
     if (arg.startsWith('--qr-pin=')) {
       parsed.qrPin = parseQrPin(arg.slice('--qr-pin='.length), '--qr-pin');
       parsed.qr = true;
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -295,6 +303,7 @@ function parseArgs(argv, env = process.env) {
       }
       parsed.qrExpire = parseQrExpire(argv[++i], '--qr-expire');
       parsed.qr = true;
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -304,6 +313,7 @@ function parseArgs(argv, env = process.env) {
         '--qr-expire',
       );
       parsed.qr = true;
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -316,6 +326,7 @@ function parseArgs(argv, env = process.env) {
         throw new Error('Missing value for --name');
       }
       parsed.name = nameVal.trim();
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -325,6 +336,7 @@ function parseArgs(argv, env = process.env) {
         throw new Error('Missing value for --name');
       }
       parsed.name = nameVal;
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -333,11 +345,13 @@ function parseArgs(argv, env = process.env) {
         throw new Error('Missing value for --exclude');
       }
       parsed.exclude.push(argv[++i]);
+      hasSendOnlyFlag = true;
       continue;
     }
 
     if (arg.startsWith('--exclude=')) {
       parsed.exclude.push(arg.slice('--exclude='.length));
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -350,6 +364,7 @@ function parseArgs(argv, env = process.env) {
         throw new Error('Missing value for --exclude-file');
       }
       parsed.excludeFiles.push(fileVal);
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -359,6 +374,7 @@ function parseArgs(argv, env = process.env) {
         throw new Error('Missing value for --exclude-file');
       }
       parsed.excludeFiles.push(fileVal);
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -439,6 +455,7 @@ function parseArgs(argv, env = process.env) {
         throw new Error(`Missing value for ${arg}`);
       }
       appendRecipients(parsed.recipients, argv[++i]);
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -448,6 +465,7 @@ function parseArgs(argv, env = process.env) {
       arg.startsWith('--device=')
     ) {
       appendRecipients(parsed.recipients, arg.slice(arg.indexOf('=') + 1));
+      hasSendOnlyFlag = true;
       continue;
     }
 
@@ -610,12 +628,16 @@ function parseArgs(argv, env = process.env) {
     parsed.paths.push(arg);
   }
 
-  if (!parsed.command) {
+  if (!parsed.command && !parsed.help && !parsed.version) {
     if (parsed.text !== null || parsed.readStdin) {
       parsed.command = 'clipboard';
     } else if (parsed.get && parsed.paths.length === 0) {
       parsed.command = 'clipboard';
-    } else if (parsed.paths.length > 0 || parsed.name !== null) {
+    } else if (
+      parsed.paths.length > 0 ||
+      hasSendOnlyFlag ||
+      stdinIsTTY === false
+    ) {
       parsed.command = 'send';
     }
   }

@@ -53,7 +53,9 @@ async function runCli(argv, io = {}) {
 
   let parsed;
   try {
-    parsed = parseArgs(argv, env);
+    parsed = parseArgs(argv, env, {
+      stdinIsTTY: Boolean(stdin && stdin.isTTY),
+    });
   } catch (err) {
     stderr.write(`Error: ${err.message}\n`);
     stderr.write('Run "airbridge --help" for usage information.\n');
@@ -582,7 +584,9 @@ async function runCli(argv, io = {}) {
         !isStdinMode &&
         (!Array.isArray(parsed.paths) || parsed.paths.length === 0)
       ) {
-        throw new Error('At least one file or folder path is required.');
+        throw new Error(
+          'At least one file or folder path is required (or pipe data to stdin).',
+        );
       }
 
       const combinedExcludePatterns = [...(parsed.exclude || [])];
@@ -634,6 +638,7 @@ async function runCli(argv, io = {}) {
 
       let response = null;
       let skippedHidden = [];
+      const warnings = [];
 
       try {
         if (isStdinMode) {
@@ -652,6 +657,12 @@ async function runCli(argv, io = {}) {
             concurrency: parsed.concurrency,
           });
         } else {
+          if (parsed.name) {
+            const nameWarning =
+              'Warning: --name only applies to stdin uploads and is ignored for file or folder paths.';
+            warnings.push(nameWarning);
+            stderr.write(`${nameWarning}\n`);
+          }
           const resolvedPaths = parsed.paths.map((rawPath) =>
             path.resolve(cwd, rawPath),
           );
@@ -749,6 +760,7 @@ async function runCli(argv, io = {}) {
               ...response,
               skippedHidden,
               serverStarted: serverState.started,
+              ...(warnings.length > 0 ? { warnings } : {}),
               ...(shareLink
                 ? {
                     shareLink: {
