@@ -4,6 +4,8 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
 const MAX_CONCURRENCY = 64;
+const DEFAULT_EXEC_TIMEOUT_MS = 30000;
+const MAX_EXEC_TIMEOUT_MS = 3600000;
 const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
 
 const COMMAND_ALIASES = new Map([
@@ -11,6 +13,8 @@ const COMMAND_ALIASES = new Map([
   ['ls', 'ls'],
   ['get', 'get'],
   ['pull', 'get'],
+  ['watch', 'watch'],
+  ['receive', 'watch'],
   ['peers', 'peers'],
   ['devices', 'peers'],
   ['clipboard', 'clipboard'],
@@ -83,6 +87,22 @@ function parseQrExpire(value, flagName) {
   return trimmed;
 }
 
+function parseExecTimeout(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer milliseconds 100-${MAX_EXEC_TIMEOUT_MS})`,
+    );
+  }
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < 100 || num > MAX_EXEC_TIMEOUT_MS) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer milliseconds 100-${MAX_EXEC_TIMEOUT_MS})`,
+    );
+  }
+  return num;
+}
+
 function getHelpText() {
   return [
     'Usage:',
@@ -90,6 +110,7 @@ function getHelpText() {
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
+    '  airbridge watch|receive [options]',
     '  airbridge peers|devices [options]',
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
@@ -107,12 +128,19 @@ function getHelpText() {
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
     '  --get                       Read latest synced clipboard text (with "clipboard")',
-    '  -o, --out <dir|->           Output directory for "get" (use "-" to write to stdout)',
+    '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" for stdout with "get")',
     '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
     '  --zip                       Download folder or --all as a ZIP archive',
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
+    '  --rename                    Keep existing local files by saving incoming collisions as "name (1).ext"',
     '  --resume                    Resume partially downloaded files when possible',
+    '  -y, --yes                   Auto-accept incoming transfers in "watch" without prompting',
+    '  --filter <glob>             Only download incoming files matching glob in "watch" (repeatable)',
+    '  --clipboard                 Stream incoming clipboard_sync events in "watch"',
+    '  --exec <command>            Run a post-receive hook per saved file in "watch" (metadata via env)',
+    `  --exec-timeout <ms>         Timeout in milliseconds for --exec hooks (default: ${DEFAULT_EXEC_TIMEOUT_MS})`,
+    '  --include-self              Also process self-uploaded batches in "watch"',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
@@ -131,7 +159,7 @@ function getHelpText() {
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
-    '  --json                      Print JSON output',
+    '  --json                      Print JSON output (NDJSON event stream in "watch")',
     '  --platform <os>             Override platform for context-menu commands (darwin|win32|linux)',
     '  -h, --help                  Show this help message',
     '  -v, --version               Show CLI version',
@@ -139,6 +167,7 @@ function getHelpText() {
     'Notes:',
     '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
     '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
+    '  "airbridge watch" keeps a persistent WebSocket connection open for incoming files and clipboard events.',
   ].join('\n');
 }
 
@@ -149,6 +178,18 @@ function parseArgs(argv, env = process.env) {
   const defaultPort = hasEnvPort
     ? parsePort(String(env.PORT).trim(), 'PORT')
     : DEFAULT_PORT;
+
+  const hasEnvExecTimeout = Boolean(
+    env &&
+    env.AIRBRIDGE_EXEC_TIMEOUT_MS &&
+    /^\d+$/.test(String(env.AIRBRIDGE_EXEC_TIMEOUT_MS).trim()),
+  );
+  const defaultExecTimeoutMs = hasEnvExecTimeout
+    ? parseExecTimeout(
+        String(env.AIRBRIDGE_EXEC_TIMEOUT_MS).trim(),
+        'AIRBRIDGE_EXEC_TIMEOUT_MS',
+      )
+    : DEFAULT_EXEC_TIMEOUT_MS;
 
   const parsed = {
     command: null,
@@ -163,7 +204,14 @@ function parseArgs(argv, env = process.env) {
     zip: false,
     all: false,
     overwrite: false,
+    rename: false,
     resume: false,
+    yes: false,
+    filter: [],
+    clipboard: false,
+    exec: null,
+    execTimeoutMs: defaultExecTimeoutMs,
+    includeSelf: false,
     concurrency: DEFAULT_CONCURRENCY,
     archiveStream: true,
     progress: true,
@@ -254,8 +302,86 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--rename') {
+      parsed.rename = true;
+      continue;
+    }
+
     if (arg === '--resume') {
       parsed.resume = true;
+      continue;
+    }
+
+    if (arg === '-y' || arg === '--yes') {
+      parsed.yes = true;
+      continue;
+    }
+
+    if (arg === '--clipboard') {
+      parsed.clipboard = true;
+      continue;
+    }
+
+    if (arg === '--include-self') {
+      parsed.includeSelf = true;
+      continue;
+    }
+
+    if (arg === '--filter') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --filter');
+      }
+      const filterVal = argv[++i];
+      if (!filterVal || !filterVal.trim()) {
+        throw new Error('Missing value for --filter');
+      }
+      parsed.filter.push(filterVal);
+      continue;
+    }
+
+    if (arg.startsWith('--filter=')) {
+      const filterVal = arg.slice('--filter='.length);
+      if (!filterVal.trim()) {
+        throw new Error('Missing value for --filter');
+      }
+      parsed.filter.push(filterVal);
+      continue;
+    }
+
+    if (arg === '--exec') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --exec');
+      }
+      const execVal = argv[++i];
+      if (!execVal || !execVal.trim()) {
+        throw new Error('Missing value for --exec');
+      }
+      parsed.exec = execVal.trim();
+      continue;
+    }
+
+    if (arg.startsWith('--exec=')) {
+      const execVal = arg.slice('--exec='.length).trim();
+      if (!execVal) {
+        throw new Error('Missing value for --exec');
+      }
+      parsed.exec = execVal;
+      continue;
+    }
+
+    if (arg === '--exec-timeout') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --exec-timeout');
+      }
+      parsed.execTimeoutMs = parseExecTimeout(argv[++i], '--exec-timeout');
+      continue;
+    }
+
+    if (arg.startsWith('--exec-timeout=')) {
+      parsed.execTimeoutMs = parseExecTimeout(
+        arg.slice('--exec-timeout='.length),
+        '--exec-timeout',
+      );
       continue;
     }
 
@@ -637,6 +763,14 @@ function parseArgs(argv, env = process.env) {
         'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
       );
     }
+  }
+
+  if (parsed.rename && parsed.overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+
+  if (parsed.rename && parsed.resume) {
+    throw new Error('Cannot combine --rename with --resume.');
   }
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {

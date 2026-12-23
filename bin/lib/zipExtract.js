@@ -271,13 +271,18 @@ async function writeChunkWithBackpressure(stream, chunk) {
   });
 }
 
-async function openOutputFileStream(
-  destPath,
-  overwrite,
-  { flags = null, isAppend = false } = {},
-) {
+const MAX_RENAME_ATTEMPTS = 1000;
+
+function buildRenamedCandidatePath(destPath, attempt) {
+  const dir = path.dirname(destPath);
+  const base = path.basename(destPath);
+  const ext = path.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  return path.join(dir, `${stem} (${attempt})${ext}`);
+}
+
+async function openSingleOutputFileStream(destPath, resolvedFlags, isAppend) {
   let createdFile = false;
-  const resolvedFlags = flags || (overwrite ? 'w' : 'wx');
   const fileStream = fs.createWriteStream(destPath, {
     flags: resolvedFlags,
   });
@@ -304,17 +309,62 @@ async function openOutputFileStream(
     if (!fileStream.destroyed) {
       fileStream.destroy();
     }
+    throw err;
+  }
+
+  return { fileStream, createdFile, localPath: destPath };
+}
+
+async function openOutputFileStream(
+  destPath,
+  overwrite,
+  {
+    flags = null,
+    isAppend = false,
+    rename = false,
+    maxRenameAttempts = MAX_RENAME_ATTEMPTS,
+  } = {},
+) {
+  const useRename = Boolean(rename) && !overwrite && !isAppend;
+  if (useRename) {
+    const attemptLimit = Math.max(
+      1,
+      Number.isInteger(maxRenameAttempts)
+        ? maxRenameAttempts
+        : MAX_RENAME_ATTEMPTS,
+    );
+    for (let attempt = 0; attempt <= attemptLimit; attempt += 1) {
+      const candidatePath =
+        attempt === 0 ? destPath : buildRenamedCandidatePath(destPath, attempt);
+      try {
+        return await openSingleOutputFileStream(candidatePath, 'wx', false);
+      } catch (err) {
+        if (err && err.code === 'EEXIST') {
+          continue;
+        }
+        throw err;
+      }
+    }
+    const exhaustedErr = new Error(
+      `Unable to find an available filename for ${destPath} after ${attemptLimit} rename attempts.`,
+    );
+    exhaustedErr.code = 'EEXIST';
+    throw exhaustedErr;
+  }
+
+  const resolvedFlags = flags || (overwrite ? 'w' : 'wx');
+  try {
+    return await openSingleOutputFileStream(destPath, resolvedFlags, isAppend);
+  } catch (err) {
     if (err && err.code === 'EEXIST') {
       const existsErr = new Error(
-        `Destination file already exists: ${destPath}. Pass --overwrite to replace it.`,
+        `Destination file already exists: ${destPath}. Pass --overwrite to replace it or --rename to keep both.`,
       );
       existsErr.code = 'EEXIST';
       throw existsErr;
     }
     throw err;
   }
-
-  return { fileStream, createdFile };
 }
 
 async function closeOutputFileStream(fileStream) {
@@ -784,6 +834,7 @@ async function extractZipStream(options) {
     stream,
     outDir,
     overwrite = false,
+    rename = false,
     ensureDir,
     normalizeSafeRelativePath,
     resolveSafeOutputPath,
@@ -879,9 +930,10 @@ async function extractZipStream(options) {
       const { destPath } = resolveSafeOutputPath(outDir, safeRel);
       await ensureDir(path.dirname(destPath));
 
-      const { fileStream, createdFile } = await openOutputFileStream(
+      const { fileStream, createdFile, localPath } = await openOutputFileStream(
         destPath,
         overwrite,
+        { rename },
       );
       let entryResult;
 
@@ -946,7 +998,7 @@ async function extractZipStream(options) {
 
         await closeOutputFileStream(fileStream);
       } catch (entryErr) {
-        await cleanupOutputFileStream(fileStream, destPath, {
+        await cleanupOutputFileStream(fileStream, localPath, {
           createdFile,
           overwrite,
         });
@@ -955,11 +1007,11 @@ async function extractZipStream(options) {
 
       const record = {
         remotePath: safeRel,
-        localPath: destPath,
+        localPath,
         size: Number(entryResult.uncompSize),
       };
       downloaded.push(record);
-      extractedByPath.set(rawName, { localPath: destPath, createdFile });
+      extractedByPath.set(rawName, { localPath, createdFile });
       if (typeof onEntry === 'function') {
         onEntry({ ...record, count: downloaded.length });
       }
@@ -973,6 +1025,8 @@ async function extractZipStream(options) {
 }
 
 module.exports = {
+  MAX_RENAME_ATTEMPTS,
+  buildRenamedCandidatePath,
   computeCrc32,
   writeChunkWithBackpressure,
   openOutputFileStream,

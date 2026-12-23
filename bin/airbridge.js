@@ -36,6 +36,7 @@ const {
 } = require('./lib/clipboard');
 const { listRemoteFiles, downloadTargets } = require('./lib/receive');
 const { fetchPeers } = require('./lib/wsPeers');
+const { runWatch, validateWatchOptions } = require('./lib/watch');
 const { sendDesktopNotification } = require('./lib/notify');
 const {
   installContextMenu,
@@ -375,6 +376,7 @@ async function runCli(argv, io = {}) {
         zip: parsed.zip,
         all: parsed.all,
         overwrite: parsed.overwrite,
+        rename: parsed.rename,
         resume: parsed.resume,
         concurrency: parsed.concurrency,
         archiveStream: parsed.archiveStream,
@@ -418,6 +420,64 @@ async function runCli(argv, io = {}) {
         await sendDesktopNotification('AirBridge', msg);
       }
       return 0;
+    }
+
+    if (parsed.command === 'watch') {
+      validateWatchOptions({
+        filter: parsed.filter,
+        clipboard: parsed.clipboard,
+        yes: parsed.yes,
+        outDirExplicit: Boolean(parsed.out),
+        exec: parsed.exec,
+        overwrite: parsed.overwrite,
+        rename: parsed.rename,
+        stdin,
+      });
+
+      const serverState = await ensureServerRunning({
+        baseUrl: parsed.baseUrl,
+        host: parsed.host,
+        port: parsed.port,
+        autoStart: parsed.autoStart,
+        projectRoot,
+        env,
+      });
+
+      if (serverState.started && !parsed.json) {
+        stderr.write(`Started local AirBridge server at ${parsed.baseUrl}\n`);
+      }
+
+      const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
+      return await runWatch({
+        baseUrl: parsed.baseUrl,
+        outDir,
+        outDirExplicit: Boolean(parsed.out),
+        pin: parsed.pin,
+        sender: parsed.sender || undefined,
+        yes: parsed.yes,
+        overwrite: parsed.overwrite,
+        rename: parsed.rename,
+        filter: parsed.filter,
+        clipboard: parsed.clipboard,
+        exec: parsed.exec,
+        execTimeoutMs: parsed.execTimeoutMs,
+        includeSelf: parsed.includeSelf,
+        notify: parsed.notify,
+        json: parsed.json,
+        stdout,
+        stderr,
+        stdin,
+        env,
+        cwd,
+        signal: io.signal || null,
+        fetchImpl: io.fetchImpl || undefined,
+        WebSocketImpl: io.WebSocketImpl || undefined,
+        spawnImpl: io.spawnImpl || undefined,
+        notifyImpl: io.notifyImpl || undefined,
+        reconnectBaseDelayMs: io.reconnectBaseDelayMs,
+        reconnectMaxDelayMs: io.reconnectMaxDelayMs,
+        dedupWindowMs: io.dedupWindowMs,
+      });
     }
 
     if (parsed.command === 'peers') {

@@ -1,165 +1,18 @@
 'use strict';
 
-const path = require('node:path');
+const {
+  resolveWebSocketCtor,
+  buildWsUrl,
+  attachWsListener,
+  decodeMessageData,
+  formatWsErrorMessage,
+  closeSocketSafely,
+} = require('./wsClient');
 
 const DEFAULT_WS_TIMEOUT_MS = 5000;
-const DEFAULT_SERVER_WS_PATH = path.resolve(
-  __dirname,
-  '../../server/node_modules/ws',
-);
-
-function resolveWebSocketCtor(options = {}) {
-  const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
-    options,
-    'globalWebSocket',
-  );
-  const globalCtor = hasGlobalOverride
-    ? options.globalWebSocket
-    : globalThis.WebSocket;
-  if (typeof globalCtor === 'function') {
-    return globalCtor;
-  }
-
-  const requireFn = options.requireFn || require;
-  const wsModulePath = options.wsModulePath || DEFAULT_SERVER_WS_PATH;
-
-  try {
-    const wsModule = requireFn(wsModulePath);
-    const ctor =
-      typeof wsModule === 'function'
-        ? wsModule
-        : wsModule && typeof wsModule.WebSocket === 'function'
-          ? wsModule.WebSocket
-          : null;
-    if (ctor) {
-      return ctor;
-    }
-  } catch {
-    // Fall through to actionable runtime error
-  }
-
-  throw new Error(
-    'WebSocket support is unavailable for "airbridge peers". Use Node.js 22+ or install server dependencies (cd server && npm install).',
-  );
-}
 
 function buildPeersWsUrl(baseUrl, options = {}) {
-  const { pin = null, name = 'AirBridge CLI' } = options;
-  let urlObj;
-  try {
-    urlObj = new URL(baseUrl);
-  } catch {
-    throw new Error(`Invalid server URL: ${baseUrl}`);
-  }
-
-  if (urlObj.protocol === 'http:') {
-    urlObj.protocol = 'ws:';
-  } else if (urlObj.protocol === 'https:') {
-    urlObj.protocol = 'wss:';
-  } else if (urlObj.protocol !== 'ws:' && urlObj.protocol !== 'wss:') {
-    throw new Error(
-      `Unsupported protocol for WebSocket peer discovery: ${urlObj.protocol}`,
-    );
-  }
-
-  urlObj.pathname = '/ws';
-  urlObj.search = '';
-  if (name) {
-    urlObj.searchParams.set('name', name);
-  }
-  if (pin) {
-    urlObj.searchParams.set('pin', pin);
-  }
-
-  return urlObj.toString();
-}
-
-function attachWsListener(ws, eventName, handler) {
-  if (typeof ws.addEventListener === 'function') {
-    ws.addEventListener(eventName, handler);
-    return () => {
-      if (typeof ws.removeEventListener === 'function') {
-        ws.removeEventListener(eventName, handler);
-      }
-    };
-  }
-  if (typeof ws.on === 'function') {
-    ws.on(eventName, handler);
-    return () => {
-      if (typeof ws.off === 'function') {
-        ws.off(eventName, handler);
-      } else if (typeof ws.removeListener === 'function') {
-        ws.removeListener(eventName, handler);
-      }
-    };
-  }
-  throw new Error('WebSocket implementation does not support event listeners.');
-}
-
-async function decodeMessageData(eventOrRaw) {
-  const data =
-    eventOrRaw && typeof eventOrRaw === 'object' && 'data' in eventOrRaw
-      ? eventOrRaw.data
-      : eventOrRaw;
-
-  if (typeof data === 'string') {
-    return data;
-  }
-  if (Buffer.isBuffer(data)) {
-    return data.toString('utf8');
-  }
-  if (data instanceof ArrayBuffer) {
-    return Buffer.from(data).toString('utf8');
-  }
-  if (ArrayBuffer.isView(data)) {
-    return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString(
-      'utf8',
-    );
-  }
-  if (data && typeof data.text === 'function') {
-    return data.text();
-  }
-  return String(data || '');
-}
-
-function formatWsErrorMessage(errEvent) {
-  const rawMessage =
-    (errEvent && errEvent.error && errEvent.error.message) ||
-    (errEvent && errEvent.message) ||
-    '';
-
-  if (/\b401\b/.test(rawMessage)) {
-    return 'Authentication required (HTTP 401). Provide a valid Office Security Room PIN with --pin <pin>.';
-  }
-  if (/\b429\b/.test(rawMessage)) {
-    return 'Too many requests (HTTP 429). Wait before retrying peer discovery.';
-  }
-  if (/\b503\b/.test(rawMessage)) {
-    return 'Server WebSocket capacity reached (HTTP 503). Try again shortly.';
-  }
-  if (/\b403\b/.test(rawMessage)) {
-    return 'WebSocket connection forbidden by server (HTTP 403).';
-  }
-  return rawMessage || 'WebSocket connection failed while querying peers.';
-}
-
-function closeSocketSafely(ws, force = false) {
-  if (!ws) return;
-  try {
-    if (force && typeof ws.terminate === 'function') {
-      ws.terminate();
-      return;
-    }
-    if (typeof ws.close === 'function') {
-      const readyState = typeof ws.readyState === 'number' ? ws.readyState : 1;
-      // 0 = CONNECTING, 1 = OPEN
-      if (readyState === 0 || readyState === 1) {
-        ws.close(1000, 'Peer query complete');
-      }
-    }
-  } catch {
-    // Ignore close errors during cleanup
-  }
+  return buildWsUrl(baseUrl, options);
 }
 
 function fetchPeers(options) {
@@ -204,7 +57,7 @@ function fetchPeers(options) {
       if (typeof ws.on === 'function') {
         ws.on('error', () => {});
       }
-      closeSocketSafely(ws, forceClose);
+      closeSocketSafely(ws, forceClose, 'Peer query complete');
     };
 
     const settleResolve = (value) => {
@@ -303,7 +156,10 @@ function fetchPeers(options) {
 
     const onError = (errEvent) => {
       if (settled) return;
-      lastErrorMessage = formatWsErrorMessage(errEvent);
+      lastErrorMessage = formatWsErrorMessage(
+        errEvent,
+        'WebSocket connection failed while querying peers.',
+      );
       settleReject(new Error(lastErrorMessage), true);
     };
 
