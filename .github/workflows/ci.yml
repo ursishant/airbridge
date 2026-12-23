@@ -204,7 +204,8 @@ jobs:
 
       - name: Check extension assets for drift
         run: |
-          if ! git diff --exit-code extension/assets/; then
+          if ! git diff --exit-code extension/assets/ || [ -n "$(git ls-files --others --exclude-standard extension/assets/)" ]; then
+            git status --short extension/assets/
             echo "::error::Committed extension/assets/ is out of date. Run npm run build:extension and commit the updated assets."
             exit 1
           fi

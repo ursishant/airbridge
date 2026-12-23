@@ -238,14 +238,29 @@ describe('i18n core locale resolution & typed catalogs', () => {
       );
     }
 
-    const mainSrc = fs.readFileSync(path.resolve(testDir, '../src/main.tsx'), 'utf8');
-    const preloadIdx = mainSrc.indexOf('loadLocaleCatalog(');
-    const renderIdx = mainSrc.indexOf('createRoot(');
-    assert.ok(preloadIdx !== -1, 'main.tsx must call loadLocaleCatalog() during bootstrap');
-    assert.ok(renderIdx !== -1, 'main.tsx must call createRoot()');
+    const bootstrapSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/bootstrapRoot.tsx'),
+      'utf8'
+    );
+    const preloadIdx = bootstrapSrc.indexOf('loadLocaleCatalog(');
+    const renderIdx = bootstrapSrc.indexOf('createRoot(');
+    assert.ok(preloadIdx !== -1, 'bootstrapRoot.tsx must call loadLocaleCatalog() during bootstrap');
+    assert.ok(renderIdx !== -1, 'bootstrapRoot.tsx must call createRoot()');
     assert.ok(
       preloadIdx < renderIdx,
-      'main.tsx must preload the active locale catalog before calling createRoot().render()'
+      'bootstrapRoot.tsx must preload the active locale catalog before calling createRoot().render()'
+    );
+
+    const mainSrc = fs.readFileSync(path.resolve(testDir, '../src/main.tsx'), 'utf8');
+    assert.ok(mainSrc.includes('bootstrapRoot('), 'main.tsx must delegate mounting to bootstrapRoot()');
+
+    const extensionMainSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/extensionMain.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      extensionMainSrc.includes('bootstrapRoot('),
+      'extensionMain.tsx must delegate mounting to bootstrapRoot()'
     );
   });
 
