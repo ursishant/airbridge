@@ -176,6 +176,8 @@ function initPopup(options = {}) {
 
   if (!doc) return;
 
+  const statusCard = doc.getElementById('status-card');
+  const quickSendCard = doc.getElementById('quick-send-card');
   const toggleButton = doc.getElementById('toggle');
   const openButton = doc.getElementById('open-dashboard');
   const statusTitle = doc.getElementById('status-title');
@@ -233,15 +235,93 @@ function initPopup(options = {}) {
     statusDetail.title = text;
   }
 
+  function focusElement(el) {
+    if (!el || typeof el.focus !== 'function') return false;
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
+    }
+    return true;
+  }
+
+  function getFocusParkingTarget(preferredContainer) {
+    return (
+      preferredContainer ||
+      statusCard ||
+      quickSendCard ||
+      quickSendStatus ||
+      null
+    );
+  }
+
+  function parkFocusBeforeDisable(button, preferredContainer) {
+    if (!button || doc.activeElement !== button) {
+      return null;
+    }
+    const container = getFocusParkingTarget(preferredContainer);
+    if (container) {
+      focusElement(container);
+    }
+    return {
+      trigger: button,
+      container,
+    };
+  }
+
+  function setButtonDisabled(button, shouldDisable, preferredContainer) {
+    if (!button) return;
+    if (shouldDisable && doc.activeElement === button) {
+      const container = getFocusParkingTarget(preferredContainer);
+      if (container) {
+        focusElement(container);
+      }
+    }
+    button.disabled = shouldDisable;
+  }
+
+  function restoreFocusAfterDisable(recovery, fallbackTarget = null) {
+    if (!recovery) return;
+    const activeEl = doc.activeElement;
+    const userMovedFocus =
+      Boolean(activeEl) &&
+      activeEl !== recovery.container &&
+      activeEl !== recovery.trigger &&
+      activeEl !== doc.body;
+    if (userMovedFocus) {
+      return;
+    }
+    if (
+      recovery.trigger &&
+      !recovery.trigger.disabled &&
+      !recovery.trigger.hidden
+    ) {
+      focusElement(recovery.trigger);
+      return;
+    }
+    if (fallbackTarget && !fallbackTarget.disabled && !fallbackTarget.hidden) {
+      focusElement(fallbackTarget);
+    }
+  }
+
   function updateQuickSendControls() {
+    const quickSendContainer = quickSendCard || statusCard;
     if (sendTabButton) {
-      sendTabButton.disabled = sending || !activeTabUrl;
+      setButtonDisabled(
+        sendTabButton,
+        sending || !activeTabUrl,
+        quickSendContainer,
+      );
     }
     if (sendNoteButton) {
       const hasNoteText = Boolean(
         quickSendInput && quickSendInput.value.trim().length > 0,
       );
-      sendNoteButton.disabled = sending || !hasNoteText;
+      setButtonDisabled(
+        sendNoteButton,
+        sending || !hasNoteText,
+        quickSendContainer,
+      );
     }
   }
 
@@ -259,7 +339,7 @@ function initPopup(options = {}) {
     switchState.classList.toggle('is-on', value);
     toggleButton.setAttribute('aria-checked', String(value));
     toggleButton.classList.toggle('is-on', value);
-    toggleButton.disabled = busy;
+    setButtonDisabled(toggleButton, busy, statusCard);
     openButton.hidden = !value;
   }
 
@@ -384,13 +464,27 @@ function initPopup(options = {}) {
     }
   }
 
-  async function handleQuickSend(text, { clearInput = false } = {}) {
+  async function handleQuickSend(
+    text,
+    { clearInput = false, triggerButton = null } = {},
+  ) {
     if (sending) return;
     const validation = validateClipboardText(text);
     if (!validation.valid) {
       setQuickSendFeedback('error', validation.error);
       return;
     }
+
+    const activeTrigger =
+      triggerButton ||
+      (doc.activeElement === sendTabButton ||
+      doc.activeElement === sendNoteButton
+        ? doc.activeElement
+        : null);
+    const focusRecovery = parkFocusBeforeDisable(
+      activeTrigger,
+      quickSendCard || statusCard,
+    );
 
     sending = true;
     updateQuickSendControls();
@@ -431,13 +525,18 @@ function initPopup(options = {}) {
     } finally {
       sending = false;
       updateQuickSendControls();
+      restoreFocusAfterDisable(
+        focusRecovery,
+        clearInput ? quickSendInput : null,
+      );
     }
   }
 
   toggleButton.addEventListener('click', async () => {
     if (busy) return;
+    const focusRecovery = parkFocusBeforeDisable(toggleButton, statusCard);
     busy = true;
-    toggleButton.disabled = true;
+    setButtonDisabled(toggleButton, true, statusCard);
     switchState.textContent = running ? 'TURNING OFF' : 'STARTING';
     message.textContent = '';
 
@@ -458,7 +557,8 @@ function initPopup(options = {}) {
       setRunning(running);
     } finally {
       busy = false;
-      toggleButton.disabled = false;
+      setButtonDisabled(toggleButton, false, statusCard);
+      restoreFocusAfterDisable(focusRecovery);
     }
   });
 
@@ -472,7 +572,10 @@ function initPopup(options = {}) {
         setQuickSendFeedback('error', 'No active webpage URL to send.');
         return;
       }
-      void handleQuickSend(activeTabUrl, { clearInput: false });
+      void handleQuickSend(activeTabUrl, {
+        clearInput: false,
+        triggerButton: sendTabButton,
+      });
     });
   }
 
@@ -482,7 +585,10 @@ function initPopup(options = {}) {
     });
 
     sendNoteButton.addEventListener('click', () => {
-      void handleQuickSend(quickSendInput.value, { clearInput: true });
+      void handleQuickSend(quickSendInput.value, {
+        clearInput: true,
+        triggerButton: sendNoteButton,
+      });
     });
 
     quickSendInput.addEventListener('keydown', (event) => {

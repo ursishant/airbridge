@@ -71,6 +71,7 @@ function createMockChrome({
   let removeAllCalls = 0;
   const badgeTexts = [];
   const badgeColors = [];
+  const badgeTextColors = [];
   const actionTitles = [];
   const nativeCalls = [];
   const createdTabs = [];
@@ -116,7 +117,9 @@ function createMockChrome({
       setBadgeBackgroundColor: async ({ color }) => {
         badgeColors.push(color);
       },
-      setBadgeTextColor: async () => {},
+      setBadgeTextColor: async ({ color }) => {
+        badgeTextColors.push(color);
+      },
       setTitle: async ({ title }) => {
         actionTitles.push(title);
       },
@@ -168,6 +171,7 @@ function createMockChrome({
     getRemoveAllCalls: () => removeAllCalls,
     badgeTexts,
     badgeColors,
+    badgeTextColors,
     actionTitles,
     nativeCalls,
     createdTabs,
@@ -178,15 +182,24 @@ function createMockChrome({
   };
 }
 
-function createMockElement(id, initial = {}) {
+function createMockElement(id, initial = {}, docState = null) {
   const listeners = new Map();
   const classes = new Set();
   const attributes = new Map();
-  return {
+  let isDisabled = Boolean(initial.disabled);
+  const el = {
     id,
     textContent: initial.textContent ?? '',
     value: initial.value ?? '',
-    disabled: Boolean(initial.disabled),
+    get disabled() {
+      return isDisabled;
+    },
+    set disabled(value) {
+      isDisabled = Boolean(value);
+      if (isDisabled && docState && docState.activeElement === el) {
+        docState.activeElement = docState.body;
+      }
+    },
     hidden: Boolean(initial.hidden),
     title: initial.title ?? '',
     className: initial.className ?? '',
@@ -210,6 +223,11 @@ function createMockElement(id, initial = {}) {
       attributes.set(name, String(value));
     },
     getAttribute: (name) => attributes.get(name) ?? null,
+    focus: () => {
+      if (docState && !isDisabled && !el.hidden) {
+        docState.activeElement = el;
+      }
+    },
     addEventListener: (eventName, handler) => {
       const list = listeners.get(eventName) || [];
       list.push(handler);
@@ -222,32 +240,72 @@ function createMockElement(id, initial = {}) {
       }
     },
   };
+  return el;
 }
 
 function createMockPopupDocument() {
+  const body = { id: 'body', tagName: 'BODY' };
+  const docState = { body, activeElement: body };
   const elements = {
-    toggle: createMockElement('toggle', { disabled: true }),
-    'open-dashboard': createMockElement('open-dashboard', { hidden: true }),
-    'status-title': createMockElement('status-title'),
-    'status-detail': createMockElement('status-detail'),
-    'status-dot': createMockElement('status-dot'),
-    'switch-state': createMockElement('switch-state', {
-      textContent: 'CHECKING',
-    }),
-    message: createMockElement('message'),
-    'send-tab-btn': createMockElement('send-tab-btn', { disabled: true }),
-    'current-tab-url': createMockElement('current-tab-url'),
-    'quick-send-input': createMockElement('quick-send-input', { value: '' }),
-    'send-note-btn': createMockElement('send-note-btn', { disabled: true }),
-    'quick-send-status': createMockElement('quick-send-status', {
-      className: 'quick-send-status is-empty',
-    }),
-    'quick-send-status-text': createMockElement('quick-send-status-text'),
+    'status-card': createMockElement('status-card', {}, docState),
+    'quick-send-card': createMockElement('quick-send-card', {}, docState),
+    toggle: createMockElement('toggle', { disabled: true }, docState),
+    'open-dashboard': createMockElement(
+      'open-dashboard',
+      { hidden: true },
+      docState,
+    ),
+    'status-title': createMockElement('status-title', {}, docState),
+    'status-detail': createMockElement('status-detail', {}, docState),
+    'status-dot': createMockElement('status-dot', {}, docState),
+    'switch-state': createMockElement(
+      'switch-state',
+      {
+        textContent: 'CHECKING',
+      },
+      docState,
+    ),
+    message: createMockElement('message', {}, docState),
+    'send-tab-btn': createMockElement(
+      'send-tab-btn',
+      { disabled: true },
+      docState,
+    ),
+    'current-tab-url': createMockElement('current-tab-url', {}, docState),
+    'quick-send-input': createMockElement(
+      'quick-send-input',
+      { value: '' },
+      docState,
+    ),
+    'send-note-btn': createMockElement(
+      'send-note-btn',
+      { disabled: true },
+      docState,
+    ),
+    'quick-send-status': createMockElement(
+      'quick-send-status',
+      {
+        className: 'quick-send-status is-empty',
+      },
+      docState,
+    ),
+    'quick-send-status-text': createMockElement(
+      'quick-send-status-text',
+      {},
+      docState,
+    ),
   };
 
   return {
     elements,
     doc: {
+      body,
+      get activeElement() {
+        return docState.activeElement;
+      },
+      set activeElement(el) {
+        docState.activeElement = el;
+      },
       getElementById: (id) => elements[id] || null,
     },
   };
@@ -444,6 +502,7 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       await linkBroadcast;
       assert.equal(mockLink.badgeTexts[0], '✓');
       assert.equal(mockLink.badgeColors[0], '#10b981');
+      assert.equal(mockLink.badgeTextColors[0], '#032c1d');
       await new Promise((r) => setTimeout(r, 50));
       assert.equal(mockLink.badgeTexts[mockLink.badgeTexts.length - 1], '');
 
@@ -512,7 +571,8 @@ describe('Extension quick-send end-to-end against loopback server with Office Se
       );
       assert.equal(bigRes.ok, false);
       assert.equal(mockBig.badgeTexts[0], '!');
-      assert.equal(mockBig.badgeColors[0], '#ef4444');
+      assert.equal(mockBig.badgeColors[0], '#b91c1c');
+      assert.equal(mockBig.badgeTextColors[0], '#ffffff');
 
       // 6. Context menu offline -> triggers ensureServer and retries once
       let attempts = 0;
@@ -911,5 +971,161 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+
+  it('keeps #message mounted as an atomic polite live region and defines AA focus and reduced-motion rules', () => {
+    const popupHtml = fs.readFileSync(
+      path.resolve(__dirname, '../../extension/popup.html'),
+      'utf8',
+    );
+    const popupCss = fs.readFileSync(
+      path.resolve(__dirname, '../../extension/popup.css'),
+      'utf8',
+    );
+
+    assert.match(
+      popupHtml,
+      /<p[^>]*id="message"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>/s,
+    );
+    assert.match(
+      popupHtml,
+      /<section[^>]*id="status-card"[^>]*tabindex="-1"[^>]*>/,
+    );
+    assert.match(
+      popupHtml,
+      /<section[^>]*id="quick-send-card"[^>]*tabindex="-1"[^>]*>/,
+    );
+    assert.doesNotMatch(popupCss, /\.message:empty\s*\{\s*display:\s*none;/);
+    assert.match(
+      popupCss,
+      /\.message:empty\s*\{[\s\S]*clip-path:\s*inset\(50%\)/,
+    );
+    assert.match(
+      popupCss,
+      /\.composer-box:focus-within\s*\{[\s\S]*outline:\s*2px solid #6ffbbe;[\s\S]*outline-offset:\s*2px;/,
+    );
+    assert.match(popupCss, /@media\s*\(forced-colors:\s*active\)/);
+    assert.match(popupCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  });
+
+  it('recovers keyboard focus without dropping to document.body when #toggle, #send-tab-btn, or #send-note-btn disables during async requests', async () => {
+    let resolveToggle;
+    let resolveFetch;
+    let fetchShouldFail = false;
+
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      activeTabs: [{ url: 'https://example.com/article' }],
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') return { ok: true, running: true };
+        if (msg.action === 'stopServer') {
+          return new Promise((resolve) => {
+            resolveToggle = () => resolve({ ok: true });
+          });
+        }
+        return { ok: true };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/api/info')) {
+          return {
+            ok: true,
+            json: async () => ({
+              connectedCount: 1,
+              url: 'http://192.168.1.10:5050',
+            }),
+          };
+        }
+        return new Promise((resolve) => {
+          resolveFetch = () => {
+            if (fetchShouldFail) {
+              resolve({
+                ok: false,
+                status: 500,
+                json: async () => ({ error: 'Send failed' }),
+              });
+              return;
+            }
+            resolve({
+              ok: true,
+              json: async () => ({ ok: true }),
+            });
+          };
+        });
+      },
+    });
+    await flushMicrotasks();
+
+    // 1. #toggle parks focus on #status-card while disabled and restores to #toggle
+    elements.toggle.focus();
+    assert.equal(doc.activeElement, elements.toggle);
+    const togglePromise = elements.toggle.dispatch('click');
+    assert.equal(elements.toggle.disabled, true);
+    assert.notEqual(doc.activeElement, doc.body);
+    assert.equal(doc.activeElement, elements['status-card']);
+    resolveToggle();
+    await togglePromise;
+    assert.equal(elements.toggle.disabled, false);
+    assert.equal(doc.activeElement, elements.toggle);
+
+    // 2. #send-tab-btn parks focus on #quick-send-card while disabled and restores to #send-tab-btn
+    elements['send-tab-btn'].focus();
+    assert.equal(doc.activeElement, elements['send-tab-btn']);
+    const tabClickPromise = elements['send-tab-btn'].dispatch('click');
+    assert.equal(elements['send-tab-btn'].disabled, true);
+    assert.notEqual(doc.activeElement, doc.body);
+    assert.equal(doc.activeElement, elements['quick-send-card']);
+    resolveFetch();
+    await tabClickPromise;
+    await flushMicrotasks();
+    assert.equal(elements['send-tab-btn'].disabled, false);
+    assert.equal(doc.activeElement, elements['send-tab-btn']);
+
+    // 3. #send-note-btn parks focus on #quick-send-card and restores to #quick-send-input after note clears
+    elements['quick-send-input'].value = 'Meeting notes';
+    await elements['quick-send-input'].dispatch('input');
+    elements['send-note-btn'].focus();
+    assert.equal(doc.activeElement, elements['send-note-btn']);
+    const noteSuccessPromise = elements['send-note-btn'].dispatch('click');
+    assert.equal(elements['send-note-btn'].disabled, true);
+    assert.notEqual(doc.activeElement, doc.body);
+    assert.equal(doc.activeElement, elements['quick-send-card']);
+    resolveFetch();
+    await noteSuccessPromise;
+    await flushMicrotasks();
+    assert.equal(elements['quick-send-input'].value, '');
+    assert.equal(elements['send-note-btn'].disabled, true);
+    assert.equal(doc.activeElement, elements['quick-send-input']);
+
+    // 4. #send-note-btn restores focus to #send-note-btn when send fails and note text remains
+    fetchShouldFail = true;
+    elements['quick-send-input'].value = 'Retry note';
+    await elements['quick-send-input'].dispatch('input');
+    elements['send-note-btn'].focus();
+    const noteFailPromise = elements['send-note-btn'].dispatch('click');
+    assert.equal(elements['send-note-btn'].disabled, true);
+    assert.equal(doc.activeElement, elements['quick-send-card']);
+    resolveFetch();
+    await noteFailPromise;
+    await flushMicrotasks();
+    assert.equal(elements['quick-send-input'].value, 'Retry note');
+    assert.equal(elements['send-note-btn'].disabled, false);
+    assert.equal(doc.activeElement, elements['send-note-btn']);
+
+    // 5. Does not steal focus if user manually focuses another control while request is in flight
+    fetchShouldFail = false;
+    elements['send-tab-btn'].focus();
+    const manualFocusPromise = elements['send-tab-btn'].dispatch('click');
+    assert.equal(doc.activeElement, elements['quick-send-card']);
+    elements['quick-send-input'].focus();
+    assert.equal(doc.activeElement, elements['quick-send-input']);
+    resolveFetch();
+    await manualFocusPromise;
+    await flushMicrotasks();
+    assert.equal(doc.activeElement, elements['quick-send-input']);
   });
 });

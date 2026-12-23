@@ -17,6 +17,7 @@ body {
 }
 
 .panel {
+  position: relative;
   padding: 16px;
 }
 
@@ -57,6 +58,11 @@ body {
   border: 1px solid #303935;
   border-radius: 12px;
   background: #1b1c1f;
+}
+
+.status-card:focus:not(:focus-visible),
+.quick-send-card:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .status-heading {
@@ -204,6 +210,8 @@ body {
 
 .composer-box:focus-within {
   border-color: #10b981;
+  outline: 2px solid #6ffbbe;
+  outline-offset: 2px;
 }
 
 .composer-input {
@@ -273,7 +281,9 @@ body {
   line-height: 1.35;
 }
 
-.quick-send-status.is-empty {
+.sr-only,
+.quick-send-status.is-empty,
+.message:empty {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -396,10 +406,6 @@ body {
   line-height: 1.4;
 }
 
-.message:empty {
-  display: none;
-}
-
 .panel-footer {
   margin-top: 12px;
   padding-top: 10px;
@@ -443,4 +449,28 @@ body {
   font-size: 11px;
   line-height: 1.4;
   text-align: center;
+}
+
+@media (forced-colors: active) {
+  .composer-box:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-btn,
+  .composer-box,
+  .send-btn,
+  .power-switch,
+  .switch-thumb,
+  .secondary {
+    transition: none;
+  }
+
+  .primary-btn:active:not(:disabled),
+  .send-btn:active:not(:disabled),
+  .power-switch:active:not(:disabled) {
+    transform: none;
+  }
 }

@@ -125,7 +125,8 @@ function flashBadge(
   if (!chromeApi || !chromeApi.action) return;
   const isSuccess = kind === 'success';
   const text = isSuccess ? '✓' : '!';
-  const color = isSuccess ? '#10b981' : '#ef4444';
+  const backgroundColor = isSuccess ? '#10b981' : '#b91c1c';
+  const textColor = isSuccess ? '#032c1d' : '#ffffff';
 
   if (badgeClearTimer !== null) {
     clearTimeout(badgeClearTimer);
@@ -133,12 +134,12 @@ function flashBadge(
   }
 
   try {
-    Promise.resolve(chromeApi.action.setBadgeBackgroundColor({ color })).catch(
-      () => {},
-    );
+    Promise.resolve(
+      chromeApi.action.setBadgeBackgroundColor({ color: backgroundColor }),
+    ).catch(() => {});
     if (typeof chromeApi.action.setBadgeTextColor === 'function') {
       Promise.resolve(
-        chromeApi.action.setBadgeTextColor({ color: '#ffffff' }),
+        chromeApi.action.setBadgeTextColor({ color: textColor }),
       ).catch(() => {});
     }
     Promise.resolve(chromeApi.action.setBadgeText({ text })).catch(() => {});
