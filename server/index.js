@@ -53,6 +53,12 @@ const {
   createOsClipboardWatcher,
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
+const { createClipboardService } = require('./lib/clipboardService');
+const {
+  rejectDeviceIdConflict,
+  createChatMessageHandler,
+  createClipboardMessageHandlers,
+} = require('./lib/wsMessageHandlers');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
 const { createServerLifecycleManager } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
@@ -161,6 +167,25 @@ const stateStore = new StateStore({
 
 const clipboardImageStore = createClipboardImageStore({
   baseDir: stateStore.appDataDir,
+});
+
+const clipboardService = createClipboardService({
+  stateStore,
+  clipboardImageStore,
+  broadcast,
+});
+
+const handleWsSendMessage = createChatMessageHandler({
+  stateStore,
+  broadcast,
+  sanitizeChatAttachments,
+});
+
+const {
+  handleDeleteClipboardItem: handleWsDeleteClipboardItem,
+  handleClearClipboard: handleWsClearClipboard,
+} = createClipboardMessageHandlers({
+  clipboardService,
 });
 
 // Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
@@ -1516,15 +1541,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.session = wsSession;
 
   if (isDeviceBoundToOtherIp) {
-    try {
-      ws.send(
-        JSON.stringify({
-          type: 'device_id_conflict',
-          error: 'Device ID is bound to another IP address',
-        }),
-      );
-    } catch {}
-    ws.close(4008, 'Device ID conflict');
+    rejectDeviceIdConflict(ws);
     return;
   }
 
@@ -1575,15 +1592,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       allowHostOverride: isHostClient,
     });
     if (!registered) {
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'device_id_conflict',
-            error: 'Device ID is bound to another IP address',
-          }),
-        );
-      } catch {}
-      ws.close(4008, 'Device ID conflict');
+      rejectDeviceIdConflict(ws);
       return;
     }
     ws.deviceIpRegistered = true;
@@ -1794,14 +1803,10 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             }
           }
           if (!ws.isHost && isDeviceIdBoundToOtherIp(clientId, ip)) {
-            ws.isAuthenticated = false;
-            ws.send(
-              JSON.stringify({
-                type: 'auth_failed',
-                error: 'Device ID is bound to another IP address',
-              }),
-            );
-            ws.close(4008, 'Device ID conflict');
+            rejectDeviceIdConflict(ws, {
+              type: 'auth_failed',
+              clearAuth: true,
+            });
             return;
           }
           if (!ws.deviceIpRegistered) {
@@ -1809,14 +1814,10 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               allowHostOverride: ws.isHost,
             });
             if (!registered) {
-              ws.isAuthenticated = false;
-              ws.send(
-                JSON.stringify({
-                  type: 'auth_failed',
-                  error: 'Device ID is bound to another IP address',
-                }),
-              );
-              ws.close(4008, 'Device ID conflict');
+              rejectDeviceIdConflict(ws, {
+                type: 'auth_failed',
+                clearAuth: true,
+              });
               return;
             }
             ws.deviceIpRegistered = true;
@@ -2034,156 +2035,14 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'send_message': {
-          if (
-            !ws.isHost &&
-            s.roomSettings &&
-            s.roomSettings.allowChat === false
-          ) {
-            ws.send(
-              JSON.stringify({
-                type: 'toast',
-                message: 'Peer chat is disabled by the room host',
-              }),
-            );
-            break;
-          }
-          if (!msg.payload || typeof msg.payload !== 'object') {
-            break;
-          }
-          const trimmedText =
-            typeof msg.payload.text === 'string'
-              ? msg.payload.text.trim().slice(0, 16384)
-              : '';
-          const attachments = sanitizeChatAttachments(msg.payload.attachments);
-          if (!trimmedText && attachments.length === 0) break;
-
-          const rawTargetId =
-            typeof msg.payload.targetId === 'string'
-              ? msg.payload.targetId.trim().slice(0, 80)
-              : '';
-          const rawTargetName =
-            typeof msg.payload.targetName === 'string'
-              ? msg.payload.targetName.trim().slice(0, 80)
-              : '';
-
-          if (rawTargetId) {
-            const isSecEnabled = Boolean(s.officeSecurity?.enabled);
-            const targetSockets = [];
-            let resolvedTargetName = rawTargetName;
-
-            for (const clientWs of wss.clients) {
-              if (clientWs.readyState !== WebSocket.OPEN) continue;
-              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost)
-                continue;
-              const info = connectedClients.get(clientWs);
-              if (info && info.id === rawTargetId) {
-                targetSockets.push(clientWs);
-                if (!resolvedTargetName && info.name) {
-                  resolvedTargetName = info.name;
-                }
-              }
-            }
-
-            if (targetSockets.length === 0 && rawTargetId !== clientId) {
-              const offlineLabel = resolvedTargetName || 'Recipient';
-              const rejectedId =
-                (typeof msg.payload.id === 'string' &&
-                  msg.payload.id.trim().slice(0, 80)) ||
-                'msg_' +
-                  Date.now() +
-                  '_' +
-                  Math.random().toString(36).substring(2, 6);
-              ws.send(
-                JSON.stringify({
-                  type: 'chat_message_rejected',
-                  id: rejectedId,
-                  targetId: rawTargetId,
-                  ...(resolvedTargetName
-                    ? { targetName: resolvedTargetName }
-                    : {}),
-                  reason: 'peer_offline',
-                }),
-              );
-              ws.send(
-                JSON.stringify({
-                  type: 'toast',
-                  toastType: 'error',
-                  message: `${offlineLabel} is offline: private message not sent`,
-                  rejectedMessageId: rejectedId,
-                }),
-              );
-              break;
-            }
-
-            const chatMsg = {
-              id:
-                (typeof msg.payload.id === 'string' &&
-                  msg.payload.id.trim().slice(0, 80)) ||
-                'msg_' +
-                  Date.now() +
-                  '_' +
-                  Math.random().toString(36).substring(2, 6),
-              text: trimmedText,
-              from:
-                (typeof msg.payload.from === 'string' &&
-                  msg.payload.from.trim().slice(0, 80)) ||
-                initialDeviceInfo.name,
-              fromId: clientId,
-              targetId: rawTargetId,
-              ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
-              ...(attachments.length > 0 ? { attachments } : {}),
-              timestamp:
-                typeof msg.payload.timestamp === 'number' &&
-                Number.isFinite(msg.payload.timestamp)
-                  ? msg.payload.timestamp
-                  : Date.now(),
-            };
-
-            await stateStore.recordChatMessage(chatMsg);
-
-            const serialized = JSON.stringify({
-              type: 'chat_message',
-              payload: chatMsg,
-            });
-            for (const clientWs of wss.clients) {
-              if (clientWs.readyState !== WebSocket.OPEN) continue;
-              if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost)
-                continue;
-              const info = connectedClients.get(clientWs);
-              if (info && (info.id === clientId || info.id === rawTargetId)) {
-                clientWs.send(serialized);
-              }
-            }
-            break;
-          }
-
-          const chatMsg = {
-            id:
-              (typeof msg.payload.id === 'string' &&
-                msg.payload.id.trim().slice(0, 80)) ||
-              'msg_' +
-                Date.now() +
-                '_' +
-                Math.random().toString(36).substring(2, 6),
-            text: trimmedText,
-            from:
-              (typeof msg.payload.from === 'string' &&
-                msg.payload.from.trim().slice(0, 80)) ||
-              initialDeviceInfo.name,
-            fromId: clientId,
-            ...(attachments.length > 0 ? { attachments } : {}),
-            timestamp:
-              typeof msg.payload.timestamp === 'number' &&
-              Number.isFinite(msg.payload.timestamp)
-                ? msg.payload.timestamp
-                : Date.now(),
-          };
-
-          await stateStore.recordChatMessage(chatMsg);
-
-          broadcast({
-            type: 'chat_message',
-            payload: chatMsg,
+          await handleWsSendMessage({
+            ws,
+            msg,
+            state: s,
+            clientId,
+            defaultFrom: initialDeviceInfo.name,
+            connectedClients,
+            clients: wss.clients,
           });
           break;
         }
@@ -2204,52 +2063,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'delete_clipboard_item': {
-          const rawId =
-            msg.payload && typeof msg.payload === 'object'
-              ? msg.payload.id
-              : msg.id;
-          const id = typeof rawId === 'string' ? rawId.trim() : '';
-          if (!id) break;
-          const target = s.clipboardHistory.find((c) => c && c.id === id);
-          if (!target) break;
-          const isOriginalSender = Boolean(
-            clientId && target.fromId && clientId === target.fromId,
-          );
-          if (!ws.isHost && !isOriginalSender) {
-            ws.send(
-              JSON.stringify({
-                type: 'toast',
-                message:
-                  'Only the host or original sender can delete this clipboard item',
-              }),
-            );
-            break;
-          }
-          await stateStore.recordClipboardDelete(id);
-          if (target.kind === 'image') {
-            await clipboardImageStore.pruneToItems(
-              stateStore.getState().clipboardHistory,
-            );
-          }
-          broadcast({ type: 'clipboard_delete', id });
+          await handleWsDeleteClipboardItem({ ws, msg, clientId });
           break;
         }
 
         case 'clear_clipboard': {
-          if (!ws.isHost) {
-            ws.send(
-              JSON.stringify({
-                type: 'toast',
-                message: 'Only the host machine can clear clipboard history',
-              }),
-            );
-            break;
-          }
-          await stateStore.recordClipboardClear();
-          await clipboardImageStore.pruneToItems(
-            stateStore.getState().clipboardHistory,
-          );
-          broadcast({ type: 'clipboard_cleared', preservedPinned: true });
+          await handleWsClearClipboard({ ws });
           break;
         }
 
@@ -2536,6 +2355,7 @@ app.use(
     writeOsClipboard,
     writeOsClipboardImage,
     clipboardImageStore,
+    clipboardService,
     setLastSyncedOsClip: (text) => {
       lastSyncedOsClip = text;
     },
