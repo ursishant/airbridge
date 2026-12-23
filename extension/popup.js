@@ -106,8 +106,23 @@ function formatByteSize(bytes) {
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function parseHttpUrl(text) {
+  if (typeof text !== 'string') return '';
+  const trimmed = text.trim();
+  if (!trimmed || /\s/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
 function isHttpUrl(text) {
-  return typeof text === 'string' && /^https?:\/\/\S+$/i.test(text.trim());
+  return Boolean(parseHttpUrl(text));
 }
 
 function resolveClipboardImageUrl(item, apiBase = API_BASE, download = false) {
@@ -488,20 +503,19 @@ function buildInboxItemElement(doc, item, options = {}) {
   }
   actions.appendChild(copyBtn);
 
-  if (isUrl && isHttpUrl(text)) {
-    const openLink = doc.createElement('a');
-    openLink.className = 'clip-action-btn is-primary';
-    openLink.textContent = 'Open';
-    openLink.href = text.trim();
-    openLink.target = '_blank';
-    openLink.rel = 'noopener noreferrer';
+  const safeUrl = isUrl ? parseHttpUrl(text) : '';
+  if (safeUrl) {
+    const openBtn = doc.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'clip-action-btn is-primary';
+    openBtn.textContent = 'Open';
+    openBtn.setAttribute('aria-label', 'Open link');
     if (onOpenUrl) {
-      openLink.addEventListener('click', (event) => {
-        event.preventDefault();
-        void onOpenUrl(text.trim());
+      openBtn.addEventListener('click', () => {
+        void onOpenUrl(safeUrl);
       });
     }
-    actions.appendChild(openLink);
+    actions.appendChild(openBtn);
   } else if (isImage) {
     const saveUrl = resolveClipboardImageUrl(item, apiBase, true);
     if (saveUrl) {
@@ -728,17 +742,19 @@ function initPopup(options = {}) {
         apiBase,
         onCopy: handleCopyClipItem,
         onOpenUrl: async (url) => {
+          const safeUrl = parseHttpUrl(url);
+          if (!safeUrl) return;
           if (
             chromeApi &&
             chromeApi.tabs &&
             typeof chromeApi.tabs.create === 'function'
           ) {
-            await chromeApi.tabs.create({ url });
+            await chromeApi.tabs.create({ url: safeUrl });
           } else if (
             typeof window !== 'undefined' &&
             typeof window.open === 'function'
           ) {
-            window.open(url, '_blank', 'noopener,noreferrer');
+            window.open(safeUrl, '_blank', 'noopener,noreferrer');
           }
         },
       });

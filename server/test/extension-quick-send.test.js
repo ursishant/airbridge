@@ -1095,8 +1095,24 @@ describe('Extension Inbox helpers, file upload, image context menu, and keyboard
     assert.equal(urlActions.length, 2);
     assert.equal(urlActions[0].textContent, 'Copy');
     assert.equal(urlActions[1].textContent, 'Open');
-    await urlActions[1].dispatch('click', { preventDefault: () => {} });
+    assert.equal(urlActions[1].tagName, 'BUTTON');
+    assert.equal(urlActions[1].href, '');
+    await urlActions[1].dispatch('click');
     assert.deepEqual(openedUrls, ['https://pairdrop.net/docs/how-to']);
+
+    const unsafeUrlRow = popup.buildInboxItemElement(
+      doc,
+      {
+        id: 'clip-unsafe',
+        kind: 'text',
+        text: 'javascript:alert(1)',
+        from: 'Pixel 8',
+        timestamp: Date.now() - 1000,
+        isUrl: true,
+      },
+      { onOpenUrl: (u) => openedUrls.push(u) },
+    );
+    assert.equal(unsafeUrlRow.children[1].children[1].children.length, 1);
 
     const imgRow = popup.buildInboxItemElement(doc, imgClip, {
       apiBase: 'http://localhost:5050',
