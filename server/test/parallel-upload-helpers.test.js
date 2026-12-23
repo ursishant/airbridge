@@ -4,8 +4,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { Readable } = require('stream');
+
 const {
   TRANSFER_FORBIDDEN_ERROR,
+  DIRECT_WRITE_BATCH_BYTES,
+  writeBuffersFully,
+  streamChunksToFileHandle,
+  recordCompletedParallelTransfer,
+  buildEmptyParallelStatusPayload,
   resolveOwnedParallelTransfer,
   assertTransferOwner,
   cleanupBatchUploadFiles,
@@ -399,6 +406,334 @@ describe('parallelUploadHelpers', () => {
       } finally {
         await fs.promises.rm(tmpRoot, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('writeBuffersFully', () => {
+    it('exports DIRECT_WRITE_BATCH_BYTES as 1 MiB', () => {
+      assert.equal(DIRECT_WRITE_BATCH_BYTES, 1024 * 1024);
+    });
+
+    it('writes all buffers in a single writev call when fully accepted', async () => {
+      const calls = [];
+      const fileHandle = {
+        async writev(buffers, offset) {
+          const combined = Buffer.concat(buffers);
+          calls.push({ data: combined.toString('utf8'), offset });
+          return { bytesWritten: combined.length };
+        },
+      };
+
+      await writeBuffersFully(
+        fileHandle,
+        [Buffer.from('hello '), Buffer.from('world')],
+        128,
+      );
+
+      assert.deepEqual(calls, [{ data: 'hello world', offset: 128 }]);
+    });
+
+    it('retries partial writev calls across buffer boundaries and mid-buffer offsets', async () => {
+      const written = [];
+      const stepLimits = [2, 3, 4, 10];
+      let stepIdx = 0;
+
+      const fileHandle = {
+        async writev(buffers, offset) {
+          const combined = Buffer.concat(buffers);
+          const limit = stepLimits[stepIdx++] ?? combined.length;
+          const n = Math.min(limit, combined.length);
+          written.push({
+            offset,
+            chunk: combined.subarray(0, n).toString('utf8'),
+          });
+          return { bytesWritten: n };
+        },
+      };
+
+      await writeBuffersFully(
+        fileHandle,
+        [Buffer.from('abc'), Buffer.from('defg'), Buffer.from('hij')],
+        10,
+      );
+
+      assert.deepEqual(written, [
+        { offset: 10, chunk: 'ab' },
+        { offset: 12, chunk: 'cde' },
+        { offset: 15, chunk: 'fghi' },
+        { offset: 19, chunk: 'j' },
+      ]);
+    });
+
+    it('throws when writev reports zero bytes written', async () => {
+      const fileHandle = {
+        async writev() {
+          return { bytesWritten: 0 };
+        },
+      };
+
+      await assert.rejects(
+        () => writeBuffersFully(fileHandle, [Buffer.from('abc')], 0),
+        /Short write to destination file/,
+      );
+    });
+  });
+
+  describe('streamChunksToFileHandle', () => {
+    function createMockFileHandle() {
+      const writes = [];
+      return {
+        writes,
+        async writev(buffers, offset) {
+          const data = Buffer.concat(buffers);
+          writes.push({ offset, data: data.toString('utf8') });
+          return { bytesWritten: data.length };
+        },
+      };
+    }
+
+    it('flushes batches at batchBytes and performs trailing flush with baseOffset', async () => {
+      const fileHandle = createMockFileHandle();
+      const stream = Readable.from([
+        Buffer.from('aa'),
+        Buffer.from('bbb'),
+        Buffer.from('cc'),
+        Buffer.from('ddd'),
+        Buffer.from('e'),
+      ]);
+
+      const result = await streamChunksToFileHandle({
+        stream,
+        fileHandle,
+        baseOffset: 100,
+        maxAllowedBytes: 32,
+        batchBytes: 5,
+      });
+
+      assert.deepEqual(result, { bytesWritten: 11, oversized: false });
+      assert.deepEqual(fileHandle.writes, [
+        { offset: 100, data: 'aabbb' },
+        { offset: 105, data: 'ccddd' },
+        { offset: 110, data: 'e' },
+      ]);
+    });
+
+    it('handles an empty stream without calling writev', async () => {
+      const fileHandle = createMockFileHandle();
+      const stream = Readable.from([]);
+
+      const result = await streamChunksToFileHandle({
+        stream,
+        fileHandle,
+        baseOffset: 0,
+        maxAllowedBytes: 16,
+        batchBytes: 4,
+      });
+
+      assert.deepEqual(result, { bytesWritten: 0, oversized: false });
+      assert.deepEqual(fileHandle.writes, []);
+    });
+
+    it('marks oversized, drops pending buffers, and drains remaining chunks without trailing flush', async () => {
+      const fileHandle = createMockFileHandle();
+      let consumed = 0;
+      async function* chunks() {
+        for (const buf of [
+          Buffer.from('1234'),
+          Buffer.from('56'),
+          Buffer.from('7890'),
+          Buffer.from('xy'),
+        ]) {
+          consumed++;
+          yield buf;
+        }
+      }
+
+      const result = await streamChunksToFileHandle({
+        stream: chunks(),
+        fileHandle,
+        baseOffset: 50,
+        maxAllowedBytes: 7,
+        batchBytes: 4,
+      });
+
+      assert.equal(consumed, 4);
+      assert.deepEqual(result, { bytesWritten: 6, oversized: true });
+      assert.deepEqual(fileHandle.writes, [{ offset: 50, data: '1234' }]);
+    });
+
+    it('skips writes and trailing flush when stream is truncated', async () => {
+      const fileHandle = createMockFileHandle();
+      let truncated = false;
+      let consumed = 0;
+
+      async function* chunks() {
+        consumed++;
+        yield Buffer.from('ab');
+        truncated = true;
+        consumed++;
+        yield Buffer.from('cd');
+      }
+
+      const result = await streamChunksToFileHandle({
+        stream: chunks(),
+        fileHandle,
+        baseOffset: 0,
+        maxAllowedBytes: 10,
+        batchBytes: 10,
+        isTruncated: () => truncated,
+      });
+
+      assert.equal(consumed, 2);
+      assert.deepEqual(result, { bytesWritten: 2, oversized: false });
+      assert.deepEqual(fileHandle.writes, []);
+    });
+
+    it('short-circuits writes and trailing flush when aborted mid-stream', async () => {
+      const fileHandle = createMockFileHandle();
+      let aborted = false;
+      let consumed = 0;
+
+      async function* chunks() {
+        consumed++;
+        yield Buffer.from('abcd');
+        consumed++;
+        yield Buffer.from('ef');
+        aborted = true;
+        consumed++;
+        yield Buffer.from('gh');
+      }
+
+      const result = await streamChunksToFileHandle({
+        stream: chunks(),
+        fileHandle,
+        baseOffset: 20,
+        maxAllowedBytes: 20,
+        batchBytes: 4,
+        isAborted: () => aborted,
+      });
+
+      assert.equal(consumed, 3);
+      assert.deepEqual(result, { bytesWritten: 6, oversized: false });
+      assert.deepEqual(fileHandle.writes, [{ offset: 20, data: 'abcd' }]);
+    });
+  });
+
+  describe('recordCompletedParallelTransfer', () => {
+    it('stores the exact 12-field completed record and deletes the active transfer', () => {
+      const completedTransfers = new Map();
+      const activeTransfers = new Map([['file_1234', { placeholder: true }]]);
+      const transfer = {
+        clientIp: '127.0.0.1',
+        ownerIp: '127.0.0.1',
+        isHost: true,
+        deviceId: 'dev-1',
+        sessionId: 'sess-1',
+        filename: 'report.pdf',
+        totalChunks: 4,
+        chunkSize: 1048576,
+        requestedRelativePath: 'docs/report.pdf',
+        fileSize: 3500000,
+      };
+      const file = { name: 'report.pdf', size: 3500000 };
+
+      const record = recordCompletedParallelTransfer({
+        safeFileId: 'file_1234',
+        transfer,
+        file,
+        completedTransfers,
+        activeTransfers,
+        completedAt: 1700000000000,
+      });
+
+      const expected = {
+        clientIp: '127.0.0.1',
+        ownerIp: '127.0.0.1',
+        isHost: true,
+        deviceId: 'dev-1',
+        sessionId: 'sess-1',
+        filename: 'report.pdf',
+        totalChunks: 4,
+        chunkSize: 1048576,
+        relativePath: 'docs/report.pdf',
+        fileSize: 3500000,
+        file,
+        completedAt: 1700000000000,
+      };
+
+      assert.deepEqual(record, expected);
+      assert.deepEqual(Object.keys(record), Object.keys(expected));
+      assert.equal(completedTransfers.get('file_1234'), record);
+      assert.equal(activeTransfers.has('file_1234'), false);
+    });
+
+    it('defaults completedAt to a current timestamp when omitted', () => {
+      const completedTransfers = new Map();
+      const activeTransfers = new Map([['file_5678', {}]]);
+      const before = Date.now();
+
+      const record = recordCompletedParallelTransfer({
+        safeFileId: 'file_5678',
+        transfer: {
+          clientIp: '10.0.0.2',
+          ownerIp: '10.0.0.2',
+          isHost: false,
+          deviceId: null,
+          sessionId: null,
+          filename: 'photo.jpg',
+          totalChunks: 1,
+          chunkSize: 512,
+          requestedRelativePath: 'photo.jpg',
+          fileSize: 512,
+        },
+        file: { name: 'photo.jpg', size: 512 },
+        completedTransfers,
+        activeTransfers,
+      });
+
+      const after = Date.now();
+      assert.equal(typeof record.completedAt, 'number');
+      assert.ok(record.completedAt >= before && record.completedAt <= after);
+      assert.equal(activeTransfers.has('file_5678'), false);
+    });
+  });
+
+  describe('buildEmptyParallelStatusPayload', () => {
+    it('returns the exact 8-field payload for aborted=false by default', () => {
+      const payload = buildEmptyParallelStatusPayload();
+      assert.deepEqual(payload, {
+        exists: false,
+        completed: false,
+        aborted: false,
+        receivedChunks: [],
+        totalChunks: 0,
+        chunkSize: 0,
+        fileSize: null,
+        paused: false,
+      });
+      assert.equal(Object.keys(payload).length, 8);
+    });
+
+    it('returns aborted=true when requested and returns a fresh receivedChunks array per call', () => {
+      const abortedPayload = buildEmptyParallelStatusPayload({ aborted: true });
+      const missingPayload = buildEmptyParallelStatusPayload({
+        aborted: false,
+      });
+
+      assert.deepEqual(abortedPayload, {
+        exists: false,
+        completed: false,
+        aborted: true,
+        receivedChunks: [],
+        totalChunks: 0,
+        chunkSize: 0,
+        fileSize: null,
+        paused: false,
+      });
+      assert.notEqual(
+        abortedPayload.receivedChunks,
+        missingPayload.receivedChunks,
+      );
     });
   });
 });
