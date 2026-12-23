@@ -8,6 +8,7 @@ const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
 const { isLoopbackHost } = require('./serverControl');
+const { requestJson } = require('./apiClient');
 
 const HEX_TOKEN_RE = /^[0-9a-f]{32,128}$/i;
 
@@ -95,49 +96,38 @@ async function stageLocalPaths(options) {
     body.excludePatterns = excludePatterns;
   }
 
-  const response = await fetchImpl(stageUrl, {
+  const payload = await requestJson({
+    url: stageUrl,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'X-AirBridge-Host-Token': hostToken,
     },
     body: JSON.stringify(body),
+    fetchImpl,
+    fallbackMessage: 'Local staging failed',
+    decorateError: (err, response) => {
+      if (
+        hasExcludes &&
+        (response.status === 400 ||
+          response.status === 404 ||
+          response.status === 405 ||
+          response.status === 422 ||
+          response.status === 501) &&
+        !/no transferable files/i.test(err.message) &&
+        !/path not found/i.test(err.message) &&
+        !/too many paths/i.test(err.message)
+      ) {
+        err.excludeUnsupported = true;
+      }
+    },
   });
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Local staging failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    if (
-      hasExcludes &&
-      (response.status === 400 ||
-        response.status === 404 ||
-        response.status === 405 ||
-        response.status === 422 ||
-        response.status === 501) &&
-      !/no transferable files/i.test(reason) &&
-      !/path not found/i.test(reason) &&
-      !/too many paths/i.test(reason)
-    ) {
-      err.excludeUnsupported = true;
-    }
-    throw err;
-  }
 
   if (hasExcludes && !(payload && payload.excludePatternsApplied === true)) {
     const err = new Error(
       'Server did not acknowledge excludePatterns during local staging.',
     );
-    err.statusCode = response.status;
+    err.statusCode = 200;
     err.excludeUnsupported = true;
     throw err;
   }

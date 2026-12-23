@@ -1,6 +1,7 @@
 'use strict';
 
 const os = require('node:os');
+const { requestJson } = require('./apiClient');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
@@ -20,26 +21,6 @@ async function readStdinText(stdin = process.stdin) {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
-async function parseJsonResponse(response, fallbackMessage) {
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `${fallbackMessage} with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
-
-  return payload;
-}
-
 async function pushClipboardText(options) {
   const {
     baseUrl,
@@ -57,41 +38,35 @@ async function pushClipboardText(options) {
     throw new Error('Clipboard text exceeds the 256 KiB limit.');
   }
 
-  const headers = {
-    'Content-Type': 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-
-  const response = await fetchImpl(`${baseUrl}/api/clipboard`, {
+  return requestJson({
+    url: `${baseUrl}/api/clipboard`,
     method: 'POST',
-    headers,
+    pin,
+    headers: {
+      'Content-Type': 'application/json',
+    },
     body: JSON.stringify({
       text,
       from: sender || os.hostname(),
     }),
+    fetchImpl,
+    fallbackMessage: 'Clipboard sync failed',
   });
-
-  return parseJsonResponse(response, 'Clipboard sync failed');
 }
 
 async function fetchClipboardHistory(options) {
   const { baseUrl, pin = null, fetchImpl = fetch } = options;
 
-  const headers = {
-    Accept: 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-
-  const response = await fetchImpl(`${baseUrl}/api/clipboard`, {
+  const payload = await requestJson({
+    url: `${baseUrl}/api/clipboard`,
     method: 'GET',
-    headers,
+    pin,
+    headers: {
+      Accept: 'application/json',
+    },
+    fetchImpl,
+    fallbackMessage: 'Clipboard fetch failed',
   });
-
-  const payload = await parseJsonResponse(response, 'Clipboard fetch failed');
 
   const items = Array.isArray(payload && payload.items) ? payload.items : [];
   const latest =

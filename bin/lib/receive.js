@@ -12,6 +12,7 @@ const {
   extractZipStream,
 } = require('./zipExtract');
 const { SerializableSha256 } = require('./serializableSha256');
+const { requestJson, requestRaw } = require('./apiClient');
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -359,45 +360,6 @@ function encodeRemotePath(rawPath) {
   return safeRel.split('/').map(encodeURIComponent).join('/');
 }
 
-function buildAuthHeaders(pin, extraHeaders = {}) {
-  const headers = { ...extraHeaders };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-  return headers;
-}
-
-async function parseErrorResponse(response, fallbackMessage) {
-  let payload = null;
-  try {
-    const contentType =
-      response.headers && typeof response.headers.get === 'function'
-        ? response.headers.get('content-type') || ''
-        : '';
-    if (contentType.includes('application/json')) {
-      payload = await response.json();
-    } else {
-      const text = await response.text();
-      if (text) {
-        try {
-          payload = JSON.parse(text);
-        } catch {
-          payload = { error: text.trim().slice(0, 200) };
-        }
-      }
-    }
-  } catch {
-    payload = null;
-  }
-
-  const reason =
-    (payload && payload.error) ||
-    `${fallbackMessage} (HTTP ${response.status})`;
-  const err = new Error(reason);
-  err.statusCode = response.status;
-  return err;
-}
-
 function resolveSameOriginApiUrl(baseUrl, rawUrlPath) {
   if (typeof rawUrlPath !== 'string' || !rawUrlPath.startsWith('/api/')) {
     throw new Error(`Unsafe server download URL rejected: ${rawUrlPath}`);
@@ -469,21 +431,15 @@ async function pipeResponseBodyToStream(
 async function listRemoteFiles(options) {
   const { baseUrl, pin = null, fetchImpl = fetch } = options;
 
-  const response = await fetchImpl(`${baseUrl}/api/files`, {
+  const payload = await requestJson({
+    url: `${baseUrl}/api/files`,
     method: 'GET',
-    headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
+    pin,
+    headers: { Accept: 'application/json' },
+    fetchImpl,
+    fallbackMessage: 'Failed to list remote files',
+    invalidJsonMessage: 'Server returned invalid JSON for file listing.',
   });
-
-  if (!response.ok) {
-    throw await parseErrorResponse(response, 'Failed to list remote files');
-  }
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new Error('Server returned invalid JSON for file listing.');
-  }
 
   const files = Array.isArray(payload && payload.files) ? payload.files : [];
   return { files };
@@ -493,29 +449,15 @@ async function fetchFolderManifest(options) {
   const { baseUrl, remotePath, pin = null, fetchImpl = fetch } = options;
 
   const encoded = encodeRemotePath(remotePath);
-  const response = await fetchImpl(
-    `${baseUrl}/api/folder-manifest/${encoded}`,
-    {
-      method: 'GET',
-      headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
-    },
-  );
-
-  if (!response.ok) {
-    throw await parseErrorResponse(
-      response,
-      `Failed to read folder manifest for "${remotePath}"`,
-    );
-  }
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new Error(
-      `Server returned invalid JSON for folder manifest "${remotePath}".`,
-    );
-  }
+  const payload = await requestJson({
+    url: `${baseUrl}/api/folder-manifest/${encoded}`,
+    method: 'GET',
+    pin,
+    headers: { Accept: 'application/json' },
+    fetchImpl,
+    fallbackMessage: `Failed to read folder manifest for "${remotePath}"`,
+    invalidJsonMessage: `Server returned invalid JSON for folder manifest "${remotePath}".`,
+  });
 
   return {
     folderName:
@@ -537,14 +479,13 @@ async function downloadUrlToStream(options) {
     label = '',
   } = options;
 
-  const response = await fetchImpl(url, {
+  const response = await requestRaw({
+    url,
     method: 'GET',
-    headers: buildAuthHeaders(pin),
+    pin,
+    fetchImpl,
+    fallbackMessage: 'Download failed',
   });
-
-  if (!response.ok) {
-    throw await parseErrorResponse(response, 'Download failed');
-  }
 
   const contentLength = parseContentLength(response.headers);
   if (progress && contentLength !== null) {
@@ -602,9 +543,14 @@ async function downloadUrlToFile(options) {
     }
   }
 
-  const response = await fetchImpl(url, {
+  const response = await requestRaw({
+    url,
     method: 'GET',
-    headers: buildAuthHeaders(pin, extraHeaders),
+    pin,
+    headers: extraHeaders,
+    fetchImpl,
+    fallbackMessage: 'Download failed',
+    allowedStatuses: resume && existingSize > 0 ? [416] : null,
   });
 
   const getHeader = (name) =>
@@ -662,10 +608,6 @@ async function downloadUrlToFile(options) {
     );
     rangeErr.statusCode = 416;
     throw rangeErr;
-  }
-
-  if (!response.ok) {
-    throw await parseErrorResponse(response, 'Download failed');
   }
 
   const isPartialAppend = resume && existingSize > 0 && response.status === 206;
@@ -818,22 +760,18 @@ async function downloadArchiveToDir(options) {
     progress = null,
   } = options;
 
-  const response = await fetchImpl(url, {
+  const response = await requestRaw({
+    url,
     method: 'GET',
-    headers: buildAuthHeaders(pin),
+    pin,
+    fetchImpl,
+    fallbackMessage: 'Archive download failed',
+    decorateError: (err, res) => {
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        err.archiveStreamUnsupported = true;
+      }
+    },
   });
-
-  if (!response.ok) {
-    const err = await parseErrorResponse(response, 'Archive download failed');
-    if (
-      response.status === 404 ||
-      response.status === 405 ||
-      response.status === 501
-    ) {
-      err.archiveStreamUnsupported = true;
-    }
-    throw err;
-  }
 
   const contentType =
     response.headers && typeof response.headers.get === 'function'

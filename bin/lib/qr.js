@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { isLoopbackHost } = require('./serverControl');
+const { requestJson } = require('./apiClient');
 
 const DEFAULT_SERVER_QR_PATH = path.resolve(
   __dirname,
@@ -49,14 +50,6 @@ function renderQrString(text, options = {}) {
   return output;
 }
 
-function buildAuthHeaders(pin, extraHeaders = {}) {
-  const headers = { ...extraHeaders };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-  return headers;
-}
-
 async function resolveLanOrigin(options = {}) {
   const { baseUrl, pin = null, fetchImpl = fetch } = options;
 
@@ -70,16 +63,19 @@ async function resolveLanOrigin(options = {}) {
   let fallbackOrigin = parsedBase.origin;
 
   try {
-    const response = await fetchImpl(`${parsedBase.origin}/api/info`, {
+    const info = await requestJson({
+      url: `${parsedBase.origin}/api/info`,
       method: 'GET',
-      headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
+      pin,
+      headers: { Accept: 'application/json' },
+      fetchImpl,
+      fallbackMessage: 'Failed to query server info',
     });
-    if (response && response.ok) {
-      const info = await response.json();
+    if (info) {
       const preferHttps = parsedBase.protocol === 'https:';
       const candidates = preferHttps
-        ? [info && info.httpsUrl, info && info.url, info && info.mdnsHttpsUrl]
-        : [info && info.url, info && info.mdnsUrl, info && info.httpsUrl];
+        ? [info.httpsUrl, info.url, info.mdnsHttpsUrl]
+        : [info.url, info.mdnsUrl, info.httpsUrl];
 
       for (const candidate of candidates) {
         if (typeof candidate !== 'string' || !candidate.trim()) continue;
@@ -159,30 +155,18 @@ async function createShareLinkForUpload(options = {}) {
     body.pin = qrPin;
   }
 
-  const response = await fetchImpl(`${baseUrl}/api/share-links`, {
+  const payload = await requestJson({
+    url: `${baseUrl}/api/share-links`,
     method: 'POST',
-    headers: buildAuthHeaders(pin, {
+    pin,
+    headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
-    }),
+    },
     body: JSON.stringify(body),
+    fetchImpl,
+    fallbackMessage: 'Failed to create share link',
   });
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Failed to create share link (HTTP ${response.status})`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
 
   const sharePath =
     payload && typeof payload.sharePath === 'string'

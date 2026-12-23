@@ -9,6 +9,7 @@ const {
   createConcurrencyLimiter,
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
+const { requestJson } = require('./apiClient');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -746,17 +747,17 @@ async function abortParallelUpload({
   fetchImpl = fetch,
 }) {
   if (!fileId) return;
-  const headers = {
-    'Content-Type': 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
   try {
-    await fetchImpl(`${baseUrl}/api/upload-parallel/abort`, {
+    await requestJson({
+      url: `${baseUrl}/api/upload-parallel/abort`,
       method: 'POST',
-      headers,
+      pin,
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ fileId }),
+      fetchImpl,
+      fallbackMessage: 'Parallel upload abort failed',
     });
   } catch {
     // Best-effort abort cleanup
@@ -797,11 +798,6 @@ async function uploadFileParallel(options) {
   const senderName = sender || os.hostname();
   const hasRecipients = Array.isArray(recipients) && recipients.length > 0;
   const recipientsJson = hasRecipients ? JSON.stringify(recipients) : null;
-
-  const headers = {};
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
 
   const workerAbortController = new AbortController();
   const onExternalAbort = () => {
@@ -883,35 +879,24 @@ async function uploadFileParallel(options) {
 
         anyChunkSent = true;
         try {
-          const response = await fetchImpl(`${baseUrl}/api/upload-parallel`, {
+          const payload = await requestJson({
+            url: `${baseUrl}/api/upload-parallel`,
             method: 'POST',
-            headers,
+            pin,
             body: form,
             signal: workerAbortController.signal,
+            fetchImpl,
+            fallbackMessage: 'Parallel chunk upload failed',
+            decorateError: (err, response) => {
+              if (
+                response.status === 404 ||
+                response.status === 405 ||
+                response.status === 501
+              ) {
+                err.parallelUnsupported = true;
+              }
+            },
           });
-
-          let payload = null;
-          try {
-            payload = await response.json();
-          } catch {
-            payload = null;
-          }
-
-          if (!response.ok) {
-            const reason =
-              (payload && payload.error) ||
-              `Parallel chunk upload failed with HTTP ${response.status}`;
-            const err = new Error(reason);
-            err.statusCode = response.status;
-            if (
-              response.status === 404 ||
-              response.status === 405 ||
-              response.status === 501
-            ) {
-              err.parallelUnsupported = true;
-            }
-            throw err;
-          }
 
           if (typeof onChunkBytes === 'function') {
             onChunkBytes(chunkBuf.length, item.relativePath);
@@ -1022,43 +1007,25 @@ async function uploadSmallBatch(options) {
     batchBytes += Number(item.size) || 0;
   }
 
-  const headers = {};
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-
   if (progress && items.length > 0) {
     progress.update({ label: items[0].relativePath }, false);
   }
 
-  let response;
+  let payload;
   try {
-    response = await fetchImpl(`${baseUrl}/api/upload`, {
+    payload = await requestJson({
+      url: `${baseUrl}/api/upload`,
       method: 'POST',
-      headers,
+      pin,
       body: form,
-      ...(signal ? { signal } : {}),
+      signal,
+      fetchImpl,
+      fallbackMessage: 'Upload failed',
     });
   } catch (err) {
     if (isAbortError(err, signal)) {
       throw createAbortError('Upload cancelled.');
     }
-    throw err;
-  }
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Upload failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
     throw err;
   }
 
