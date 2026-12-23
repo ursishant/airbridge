@@ -31,6 +31,35 @@ function computeLocalFileSha256(filePath) {
   });
 }
 
+function seedSha256FromFilePrefix(hash, filePath, byteCount) {
+  if (byteCount <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let bytesRead = 0;
+    const stream = fs.createReadStream(filePath, {
+      start: 0,
+      end: byteCount - 1,
+    });
+    stream.on('data', (chunk) => {
+      bytesRead += chunk.length;
+      hash.update(chunk);
+    });
+    stream.on('error', reject);
+    stream.on('end', () => {
+      if (bytesRead !== byteCount) {
+        reject(
+          new Error(
+            `Local partial file size changed during resume (expected ${byteCount} bytes, read ${bytesRead} bytes).`,
+          ),
+        );
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
 function normalizeConcurrency(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 1) {
@@ -238,6 +267,7 @@ async function pipeResponseBodyToStream(
   response,
   destinationStream,
   onBytes = null,
+  onChunk = null,
 ) {
   let bytesWritten = 0;
 
@@ -246,6 +276,9 @@ async function pipeResponseBodyToStream(
       const buf = Buffer.from(await response.arrayBuffer());
       if (buf.length > 0) {
         await writeChunkWithBackpressure(destinationStream, buf);
+        if (typeof onChunk === 'function') {
+          onChunk(buf);
+        }
         bytesWritten += buf.length;
         if (typeof onBytes === 'function') {
           onBytes(buf.length);
@@ -264,6 +297,9 @@ async function pipeResponseBodyToStream(
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (buf.length > 0) {
       await writeChunkWithBackpressure(destinationStream, buf);
+      if (typeof onChunk === 'function') {
+        onChunk(buf);
+      }
       bytesWritten += buf.length;
       if (typeof onBytes === 'function') {
         onBytes(buf.length);
@@ -482,6 +518,21 @@ async function downloadUrlToFile(options) {
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
 
+  let incrementalHash = null;
+  if (resume && serverSha256) {
+    incrementalHash = crypto.createHash('sha256');
+    if (isPartialAppend) {
+      try {
+        await seedSha256FromFilePrefix(incrementalHash, destPath, existingSize);
+      } catch (err) {
+        if (response.body && typeof response.body.cancel === 'function') {
+          response.body.cancel().catch(() => {});
+        }
+        throw err;
+      }
+    }
+  }
+
   const flags = isPartialAppend ? 'a' : resume || overwrite ? 'w' : 'wx';
   const { fileStream, createdFile } = await openOutputFileStream(
     destPath,
@@ -493,11 +544,12 @@ async function downloadUrlToFile(options) {
       response,
       fileStream,
       progress ? (delta) => progress.addBytes(delta, label) : null,
+      incrementalHash ? (buf) => incrementalHash.update(buf) : null,
     );
     await closeOutputFileStream(fileStream);
 
-    if (resume && serverSha256) {
-      const localSha256 = await computeLocalFileSha256(destPath);
+    if (incrementalHash) {
+      const localSha256 = incrementalHash.digest('hex');
       if (localSha256 !== serverSha256) {
         try {
           await fs.promises.unlink(destPath);

@@ -1667,4 +1667,374 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('hashes fresh 200 OK --resume downloads incrementally with 0 fs.createReadStream calls on destPath', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-fresh-200-'),
+    );
+    const destPath = path.join(outDir, 'fresh.bin');
+    const chunks = [
+      Buffer.from('chunk-one-payload-'),
+      Buffer.from('chunk-two-payload-'),
+      Buffer.from('chunk-three-payload'),
+    ];
+    const fullContent = Buffer.concat(chunks);
+    const fullSha = crypto
+      .createHash('sha256')
+      .update(fullContent)
+      .digest('hex');
+
+    const originalCreateReadStream = fs.createReadStream;
+    const readCalls = [];
+    fs.createReadStream = function spyCreateReadStream(filePath, options) {
+      readCalls.push({ filePath, options });
+      return originalCreateReadStream.call(this, filePath, options);
+    };
+
+    try {
+      let idx = 0;
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (idx < chunks.length) {
+            controller.enqueue(chunks[idx]);
+            idx += 1;
+            return;
+          }
+          controller.close();
+        },
+      });
+
+      const res = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/fresh.bin',
+        destPath,
+        resume: true,
+        fetchImpl: async () =>
+          new Response(stream, {
+            status: 200,
+            headers: {
+              'Content-Length': String(fullContent.length),
+              'X-Content-SHA256': fullSha,
+            },
+          }),
+      });
+
+      assert.equal(res.bytesWritten, fullContent.length);
+      assert.deepEqual(fs.readFileSync(destPath), fullContent);
+      assert.equal(
+        readCalls.filter((c) => c.filePath === destPath).length,
+        0,
+        'fresh 200 OK --resume download must not call fs.createReadStream on destPath',
+      );
+
+      // Corrupted 200 OK payload is still rejected with ECHECKSUM and deleted
+      const badPath = path.join(outDir, 'bad-fresh.bin');
+      await assert.rejects(
+        () =>
+          downloadUrlToFile({
+            url: 'http://127.0.0.1:5050/api/files/bad-fresh.bin',
+            destPath: badPath,
+            resume: true,
+            fetchImpl: async () =>
+              new Response(Buffer.from('corrupted-network-bytes'), {
+                status: 200,
+                headers: { 'X-Content-SHA256': fullSha },
+              }),
+          }),
+        (err) =>
+          err &&
+          err.code === 'ECHECKSUM' &&
+          /SHA-256 mismatch/i.test(err.message),
+      );
+      assert.equal(fs.existsSync(badPath), false);
+      assert.equal(readCalls.filter((c) => c.filePath === badPath).length, 0);
+    } finally {
+      fs.createReadStream = originalCreateReadStream;
+    }
+  });
+
+  it('reads only existingSize prefix bytes on HTTP 206 resume and detects corrupted prefix, corrupted tail, and concurrent truncation', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-206-prefix-'),
+    );
+    const fullContent = Buffer.from(
+      'PREFIX_BYTES_0123456789_AND_TAIL_BYTES_ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    );
+    const prefixLen = 23;
+    const fullSha = crypto
+      .createHash('sha256')
+      .update(fullContent)
+      .digest('hex');
+
+    const originalCreateReadStream = fs.createReadStream;
+    const readRecords = [];
+    fs.createReadStream = function spyCreateReadStream(filePath, options) {
+      const stream = originalCreateReadStream.call(this, filePath, options);
+      const record = { filePath, options, bytesRead: 0 };
+      readRecords.push(record);
+      stream.on('data', (chunk) => {
+        record.bytesRead += chunk.length;
+      });
+      return stream;
+    };
+
+    try {
+      // 1. Valid 206 resume reads only existingSize bytes from destPath
+      const destPath = path.join(outDir, 'resumed.bin');
+      fs.writeFileSync(destPath, fullContent.subarray(0, prefixLen));
+      const res = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/resumed.bin',
+        destPath,
+        resume: true,
+        fetchImpl: async () =>
+          new Response(fullContent.subarray(prefixLen), {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${prefixLen}-${fullContent.length - 1}/${fullContent.length}`,
+              'X-Content-SHA256': fullSha,
+            },
+          }),
+      });
+      assert.equal(res.resumed, true);
+      assert.equal(res.bytesWritten, fullContent.length);
+      assert.deepEqual(fs.readFileSync(destPath), fullContent);
+
+      const destReads = readRecords.filter((r) => r.filePath === destPath);
+      assert.equal(destReads.length, 1);
+      assert.equal(destReads[0].bytesRead, prefixLen);
+      assert.equal(destReads[0].options.start, 0);
+      assert.equal(destReads[0].options.end, prefixLen - 1);
+
+      // 2. Corrupted local prefix is rejected with ECHECKSUM and unlinked
+      const badPrefixPath = path.join(outDir, 'bad-prefix.bin');
+      const corruptedPrefix = Buffer.from(fullContent.subarray(0, prefixLen));
+      corruptedPrefix[0] ^= 0xff;
+      fs.writeFileSync(badPrefixPath, corruptedPrefix);
+      await assert.rejects(
+        () =>
+          downloadUrlToFile({
+            url: 'http://127.0.0.1:5050/api/files/bad-prefix.bin',
+            destPath: badPrefixPath,
+            resume: true,
+            fetchImpl: async () =>
+              new Response(fullContent.subarray(prefixLen), {
+                status: 206,
+                headers: {
+                  'Content-Range': `bytes ${prefixLen}-${fullContent.length - 1}/${fullContent.length}`,
+                  'X-Content-SHA256': fullSha,
+                },
+              }),
+          }),
+        (err) =>
+          err &&
+          err.code === 'ECHECKSUM' &&
+          /SHA-256 mismatch/i.test(err.message),
+      );
+      assert.equal(fs.existsSync(badPrefixPath), false);
+
+      // 3. Corrupted network tail is rejected with ECHECKSUM and unlinked
+      const badTailPath = path.join(outDir, 'bad-tail.bin');
+      fs.writeFileSync(badTailPath, fullContent.subarray(0, prefixLen));
+      const corruptedTail = Buffer.from(fullContent.subarray(prefixLen));
+      corruptedTail[corruptedTail.length - 1] ^= 0xff;
+      await assert.rejects(
+        () =>
+          downloadUrlToFile({
+            url: 'http://127.0.0.1:5050/api/files/bad-tail.bin',
+            destPath: badTailPath,
+            resume: true,
+            fetchImpl: async () =>
+              new Response(corruptedTail, {
+                status: 206,
+                headers: {
+                  'Content-Range': `bytes ${prefixLen}-${fullContent.length - 1}/${fullContent.length}`,
+                  'X-Content-SHA256': fullSha,
+                },
+              }),
+          }),
+        (err) =>
+          err &&
+          err.code === 'ECHECKSUM' &&
+          /SHA-256 mismatch/i.test(err.message),
+      );
+      assert.equal(fs.existsSync(badTailPath), false);
+
+      // 4. Concurrent local truncation before prefix read fails explicitly
+      const truncatedPath = path.join(outDir, 'truncated.bin');
+      fs.writeFileSync(truncatedPath, fullContent.subarray(0, prefixLen));
+      await assert.rejects(
+        () =>
+          downloadUrlToFile({
+            url: 'http://127.0.0.1:5050/api/files/truncated.bin',
+            destPath: truncatedPath,
+            resume: true,
+            fetchImpl: async () => {
+              // Simulate concurrent truncation after stat() but before prefix read
+              fs.truncateSync(truncatedPath, 5);
+              return new Response(fullContent.subarray(prefixLen), {
+                status: 206,
+                headers: {
+                  'Content-Range': `bytes ${prefixLen}-${fullContent.length - 1}/${fullContent.length}`,
+                  'X-Content-SHA256': fullSha,
+                },
+              });
+            },
+          }),
+        /Local partial file size changed during resume/i,
+      );
+    } finally {
+      fs.createReadStream = originalCreateReadStream;
+    }
+  });
+
+  it('discards stale local prefix from hash on HTTP 200 restart without reading stale file from disk', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-200-restart-'),
+    );
+    const destPath = path.join(outDir, 'stale-restart.bin');
+    const freshContent = Buffer.from('BRAND_NEW_FILE_CONTENT_AFTER_RESTART');
+    const freshSha = crypto
+      .createHash('sha256')
+      .update(freshContent)
+      .digest('hex');
+
+    fs.writeFileSync(
+      destPath,
+      Buffer.from('OLD_STALE_BYTES_THAT_MUST_BE_IGNORED'),
+    );
+
+    const originalCreateReadStream = fs.createReadStream;
+    const readCalls = [];
+    fs.createReadStream = function spyCreateReadStream(filePath, options) {
+      readCalls.push({ filePath, options });
+      return originalCreateReadStream.call(this, filePath, options);
+    };
+
+    try {
+      const res = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/stale-restart.bin',
+        destPath,
+        resume: true,
+        fetchImpl: async () =>
+          new Response(freshContent, {
+            status: 200,
+            headers: { 'X-Content-SHA256': freshSha },
+          }),
+      });
+
+      assert.equal(res.bytesWritten, freshContent.length);
+      assert.deepEqual(fs.readFileSync(destPath), freshContent);
+      assert.equal(
+        readCalls.filter((c) => c.filePath === destPath).length,
+        0,
+        '200 OK restart over stale file must not read stale bytes from disk',
+      );
+    } finally {
+      fs.createReadStream = originalCreateReadStream;
+    }
+  });
+
+  it('hashes incrementally in the !response.body arrayBuffer() fallback path', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-resume-arraybuffer-'),
+    );
+    const fullContent = Buffer.from('ARRAYBUFFER_FALLBACK_CONTENT_0123456789');
+    const fullSha = crypto
+      .createHash('sha256')
+      .update(fullContent)
+      .digest('hex');
+
+    const makeArrayBufferResponse = (status, buf, headers) => {
+      const normalized = new Map(
+        Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]),
+      );
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        body: null,
+        headers: {
+          get(name) {
+            return normalized.get(String(name).toLowerCase()) || null;
+          },
+        },
+        async arrayBuffer() {
+          return buf.buffer.slice(
+            buf.byteOffset,
+            buf.byteOffset + buf.byteLength,
+          );
+        },
+      };
+    };
+
+    const originalCreateReadStream = fs.createReadStream;
+    const readCalls = [];
+    fs.createReadStream = function spyCreateReadStream(filePath, options) {
+      readCalls.push({ filePath, options });
+      return originalCreateReadStream.call(this, filePath, options);
+    };
+
+    try {
+      // 1. Fresh 200 OK via arrayBuffer() fallback with 0 disk reads
+      const freshPath = path.join(outDir, 'fallback-200.bin');
+      const freshRes = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/fallback-200.bin',
+        destPath: freshPath,
+        resume: true,
+        fetchImpl: async () =>
+          makeArrayBufferResponse(200, fullContent, {
+            'X-Content-SHA256': fullSha,
+          }),
+      });
+      assert.equal(freshRes.bytesWritten, fullContent.length);
+      assert.deepEqual(fs.readFileSync(freshPath), fullContent);
+      assert.equal(readCalls.filter((c) => c.filePath === freshPath).length, 0);
+
+      // 2. Resumed 206 via arrayBuffer() fallback with bounded prefix read
+      const resumePath = path.join(outDir, 'fallback-206.bin');
+      const prefixLen = 12;
+      fs.writeFileSync(resumePath, fullContent.subarray(0, prefixLen));
+      const resumeRes = await downloadUrlToFile({
+        url: 'http://127.0.0.1:5050/api/files/fallback-206.bin',
+        destPath: resumePath,
+        resume: true,
+        fetchImpl: async () =>
+          makeArrayBufferResponse(206, fullContent.subarray(prefixLen), {
+            'Content-Range': `bytes ${prefixLen}-${fullContent.length - 1}/${fullContent.length}`,
+            'X-Content-SHA256': fullSha,
+          }),
+      });
+      assert.equal(resumeRes.resumed, true);
+      assert.equal(resumeRes.bytesWritten, fullContent.length);
+      assert.deepEqual(fs.readFileSync(resumePath), fullContent);
+      const resumeReads = readCalls.filter((c) => c.filePath === resumePath);
+      assert.equal(resumeReads.length, 1);
+      assert.equal(resumeReads[0].options.start, 0);
+      assert.equal(resumeReads[0].options.end, prefixLen - 1);
+
+      // 3. Digest mismatch via arrayBuffer() fallback throws ECHECKSUM and deletes file
+      const badPath = path.join(outDir, 'fallback-bad.bin');
+      await assert.rejects(
+        () =>
+          downloadUrlToFile({
+            url: 'http://127.0.0.1:5050/api/files/fallback-bad.bin',
+            destPath: badPath,
+            resume: true,
+            fetchImpl: async () =>
+              makeArrayBufferResponse(200, Buffer.from('wrong-bytes'), {
+                'X-Content-SHA256': fullSha,
+              }),
+          }),
+        (err) =>
+          err &&
+          err.code === 'ECHECKSUM' &&
+          /SHA-256 mismatch/i.test(err.message),
+      );
+      assert.equal(fs.existsSync(badPath), false);
+    } finally {
+      fs.createReadStream = originalCreateReadStream;
+    }
+  });
 });
