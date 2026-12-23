@@ -4,8 +4,13 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  createConcurrencyLimiter,
+  mapWithConcurrency,
+} = require('../../server/lib/concurrency');
 const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
 
+const BATCH_FS_CONCURRENCY = 16;
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
 const MAX_PARALLEL_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MiB
@@ -68,64 +73,126 @@ function sanitizeStdinFilename(rawName) {
 async function walkDirectory(
   dirPath,
   prefixPosix,
-  items,
-  skippedHidden,
+  runLimited,
+  walkState,
   excludeMatcher = null,
   withinRootPrefix = '',
-  stats = null,
 ) {
-  const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+  if (walkState.aborted) {
+    return { items: [], skippedHidden: [] };
+  }
+
+  let entries;
+  try {
+    entries = await runLimited(() => {
+      if (walkState.aborted) return [];
+      return fs.promises.readdir(dirPath, { withFileTypes: true });
+    });
+  } catch (err) {
+    if (!walkState.aborted) {
+      walkState.aborted = true;
+      walkState.error = err;
+    }
+    return { items: [], skippedHidden: [] };
+  }
+
+  if (walkState.aborted) {
+    return { items: [], skippedHidden: [] };
+  }
+
   entries.sort((a, b) => a.name.localeCompare(b.name));
 
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) {
-      skippedHidden.push(`${prefixPosix}/${entry.name}`);
-      continue;
-    }
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
+  const entryResults = await Promise.all(
+    entries.map(async (entry) => {
+      if (walkState.aborted) return null;
 
-    const fullPath = path.join(dirPath, entry.name);
-    const relPosix = `${prefixPosix}/${entry.name}`;
-    const relWithinRoot = withinRootPrefix
-      ? `${withinRootPrefix}/${entry.name}`
-      : entry.name;
+      if (entry.name.startsWith('.')) {
+        return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
+      }
+      if (entry.isSymbolicLink()) {
+        return null;
+      }
 
-    if (
-      excludeMatcher &&
-      !excludeMatcher.isEmpty &&
-      excludeMatcher.isExcluded(
-        relPosix,
-        entry.name,
-        entry.isDirectory(),
-        relWithinRoot,
-      )
-    ) {
-      if (stats) stats.excludedCount += 1;
-      continue;
-    }
+      const fullPath = path.join(dirPath, entry.name);
+      const relPosix = `${prefixPosix}/${entry.name}`;
+      const relWithinRoot = withinRootPrefix
+        ? `${withinRootPrefix}/${entry.name}`
+        : entry.name;
 
-    if (entry.isDirectory()) {
-      await walkDirectory(
-        fullPath,
-        relPosix,
-        items,
-        skippedHidden,
-        excludeMatcher,
-        relWithinRoot,
-        stats,
-      );
-    } else if (entry.isFile()) {
-      const stat = await fs.promises.stat(fullPath);
-      items.push({
-        fullPath,
-        relativePath: relPosix,
-        filename: entry.name,
-        size: stat.size,
-      });
+      if (
+        excludeMatcher &&
+        !excludeMatcher.isEmpty &&
+        excludeMatcher.isExcluded(
+          relPosix,
+          entry.name,
+          entry.isDirectory(),
+          relWithinRoot,
+        )
+      ) {
+        walkState.excludedCount += 1;
+        return null;
+      }
+
+      try {
+        if (entry.isDirectory()) {
+          const sub = await walkDirectory(
+            fullPath,
+            relPosix,
+            runLimited,
+            walkState,
+            excludeMatcher,
+            relWithinRoot,
+          );
+          return { type: 'dir', sub };
+        }
+
+        if (entry.isFile()) {
+          const stat = await runLimited(() => {
+            if (walkState.aborted) return null;
+            return fs.promises.stat(fullPath);
+          });
+          if (walkState.aborted || !stat) return null;
+          return {
+            type: 'file',
+            item: {
+              fullPath,
+              relativePath: relPosix,
+              filename: entry.name,
+              size: stat.size,
+            },
+          };
+        }
+      } catch (err) {
+        if (!walkState.aborted) {
+          walkState.aborted = true;
+          walkState.error = err;
+        }
+        return null;
+      }
+
+      return null;
+    }),
+  );
+
+  if (walkState.aborted) {
+    return { items: [], skippedHidden: [] };
+  }
+
+  const items = [];
+  const skippedHidden = [];
+  for (const res of entryResults) {
+    if (!res) continue;
+    if (res.type === 'hidden') {
+      skippedHidden.push(res.path);
+    } else if (res.type === 'file') {
+      items.push(res.item);
+    } else if (res.type === 'dir') {
+      for (const item of res.sub.items) items.push(item);
+      for (const hidden of res.sub.skippedHidden) skippedHidden.push(hidden);
     }
   }
+
+  return { items, skippedHidden };
 }
 
 async function collectUploadItems(
@@ -138,9 +205,14 @@ async function collectUploadItems(
   }
 
   const excludeMatcher = compileExcludeMatcher(options.excludePatterns);
+  const runLimited = createConcurrencyLimiter(BATCH_FS_CONCURRENCY);
   const items = [];
   const skippedHidden = [];
-  const stats = { excludedCount: 0 };
+  const walkState = {
+    aborted: false,
+    error: null,
+    excludedCount: 0,
+  };
 
   for (const rawInput of inputPaths) {
     const resolved = path.resolve(cwd, rawInput);
@@ -165,18 +237,22 @@ async function collectUploadItems(
         !excludeMatcher.isEmpty &&
         excludeMatcher.isExcluded(baseName, baseName, true, baseName)
       ) {
-        stats.excludedCount += 1;
+        walkState.excludedCount += 1;
         continue;
       }
-      await walkDirectory(
+      const walked = await walkDirectory(
         resolved,
         baseName,
-        items,
-        skippedHidden,
+        runLimited,
+        walkState,
         excludeMatcher,
         '',
-        stats,
       );
+      if (walkState.error) {
+        throw walkState.error;
+      }
+      for (const item of walked.items) items.push(item);
+      for (const hidden of walked.skippedHidden) skippedHidden.push(hidden);
     } else if (stat.isFile()) {
       if (baseName.startsWith('.')) {
         throw new Error(
@@ -187,7 +263,7 @@ async function collectUploadItems(
         !excludeMatcher.isEmpty &&
         excludeMatcher.isExcluded(baseName, baseName, false, baseName)
       ) {
-        stats.excludedCount += 1;
+        walkState.excludedCount += 1;
         continue;
       }
       items.push({
@@ -205,7 +281,7 @@ async function collectUploadItems(
     throw new Error('No transferable files found in the specified path(s).');
   }
 
-  return { items, skippedHidden, excludedCount: stats.excludedCount };
+  return { items, skippedHidden, excludedCount: walkState.excludedCount };
 }
 
 async function abortParallelUpload({
@@ -457,11 +533,18 @@ async function uploadSmallBatch(options) {
     form.append('recipients', JSON.stringify(recipients));
   }
 
+  const blobs = await mapWithConcurrency(
+    items,
+    BATCH_FS_CONCURRENCY,
+    async (item) =>
+      item.blob !== undefined ? item.blob : await fs.openAsBlob(item.fullPath),
+    { abortOnError: true },
+  );
+
   let batchBytes = 0;
-  for (const item of items) {
-    const blob =
-      item.blob !== undefined ? item.blob : await fs.openAsBlob(item.fullPath);
-    form.append('files', blob, item.filename);
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    form.append('files', blobs[i], item.filename);
     batchBytes += Number(item.size) || 0;
   }
 
