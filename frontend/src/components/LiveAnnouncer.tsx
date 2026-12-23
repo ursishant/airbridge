@@ -17,7 +17,9 @@ import { useTranslation } from '../i18n';
 const PROGRESS_MILESTONES = [25, 50, 75] as const;
 const ANNOUNCE_DELAY_MS = 50;
 
-export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
   const { t } = useTranslation();
   const [politeMessage, setPoliteMessage] = useState('');
   const [assertiveMessage, setAssertiveMessage] = useState('');
@@ -36,46 +38,49 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  const announce = useCallback((message: string, politeness: AnnouncePoliteness = 'polite') => {
-    const trimmed = message.trim();
-    if (!trimmed) return;
+  const announce = useCallback(
+    (message: string, politeness: AnnouncePoliteness = 'polite') => {
+      const trimmed = message.trim();
+      if (!trimmed) return;
 
-    if (politeness === 'assertive') {
-      if (assertiveTimerRef.current !== null) {
-        window.clearTimeout(assertiveTimerRef.current);
+      if (politeness === 'assertive') {
+        if (assertiveTimerRef.current !== null) {
+          window.clearTimeout(assertiveTimerRef.current);
+        }
+        // Clear first and re-insert after a short delay so identical consecutive
+        // messages trigger a fresh DOM mutation for VoiceOver, NVDA, and JAWS.
+        setAssertiveMessage('');
+        assertiveTimerRef.current = window.setTimeout(() => {
+          setAssertiveMessage(trimmed);
+          assertiveTimerRef.current = null;
+        }, ANNOUNCE_DELAY_MS);
+        return;
       }
-      // Clear first and re-insert after a short delay so identical consecutive
-      // messages trigger a fresh DOM mutation for VoiceOver, NVDA, and JAWS.
-      setAssertiveMessage('');
-      assertiveTimerRef.current = window.setTimeout(() => {
-        setAssertiveMessage(trimmed);
-        assertiveTimerRef.current = null;
-      }, ANNOUNCE_DELAY_MS);
-      return;
-    }
 
-    if (politeTimerRef.current !== null) {
-      window.clearTimeout(politeTimerRef.current);
-    }
-    setPoliteMessage('');
-    politeTimerRef.current = window.setTimeout(() => {
-      setPoliteMessage(trimmed);
-      politeTimerRef.current = null;
-    }, ANNOUNCE_DELAY_MS);
-  }, []);
+      if (politeTimerRef.current !== null) {
+        window.clearTimeout(politeTimerRef.current);
+      }
+      setPoliteMessage('');
+      politeTimerRef.current = window.setTimeout(() => {
+        setPoliteMessage(trimmed);
+        politeTimerRef.current = null;
+      }, ANNOUNCE_DELAY_MS);
+    },
+    [],
+  );
 
   const announcePolite = useCallback(
     (message: string) => {
       announce(message, 'polite');
     },
-    [announce]
+    [announce],
   );
 
   const announceAssertive = useCallback(
     (message: string) => {
       announce(message, 'assertive');
     },
-    [announce]
+    [announce],
   );
 
   const createProgressTracker = useCallback(
@@ -91,7 +96,7 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
           announcePolite(
             direction === 'upload'
               ? t('liveAnnouncer.uploading', { target })
-              : t('liveAnnouncer.downloading', { target })
+              : t('liveAnnouncer.downloading', { target }),
           );
         },
         update: (percent: number) => {
@@ -107,8 +112,14 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
             lastMilestone = nextMilestone;
             announcePolite(
               direction === 'upload'
-                ? t('liveAnnouncer.uploadingProgress', { target, percent: nextMilestone })
-                : t('liveAnnouncer.downloadingProgress', { target, percent: nextMilestone })
+                ? t('liveAnnouncer.uploadingProgress', {
+                    target,
+                    percent: nextMilestone,
+                  })
+                : t('liveAnnouncer.downloadingProgress', {
+                    target,
+                    percent: nextMilestone,
+                  }),
             );
           }
         },
@@ -119,7 +130,7 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
             detail?.trim() ||
               (direction === 'upload'
                 ? t('liveAnnouncer.uploadComplete', { target })
-                : t('liveAnnouncer.downloadComplete', { target }))
+                : t('liveAnnouncer.downloadComplete', { target })),
           );
         },
         fail: (reason?: string) => {
@@ -132,13 +143,13 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
                 ? t('liveAnnouncer.uploadFailed', { reason: trimmedReason })
                 : t('liveAnnouncer.downloadFailed', { reason: trimmedReason })
               : direction === 'upload'
-              ? t('liveAnnouncer.uploadFailedFor', { target })
-              : t('liveAnnouncer.downloadFailedFor', { target })
+                ? t('liveAnnouncer.uploadFailedFor', { target })
+                : t('liveAnnouncer.downloadFailedFor', { target }),
           );
         },
       };
     },
-    [announcePolite, announceAssertive, t]
+    [announcePolite, announceAssertive, t],
   );
 
   const value = useMemo<LiveAnnouncerContextValue>(
@@ -148,7 +159,7 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
       announceAssertive,
       createProgressTracker,
     }),
-    [announce, announcePolite, announceAssertive, createProgressTracker]
+    [announce, announcePolite, announceAssertive, createProgressTracker],
   );
 
   return (

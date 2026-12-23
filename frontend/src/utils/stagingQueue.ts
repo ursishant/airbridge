@@ -116,7 +116,8 @@ export function evaluateStagingCapacity(
     };
   }
 
-  const safeTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
+  const safeTotal =
+    Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
   const safeAvailable = availableUploadBytes;
 
   if (safeTotal > safeAvailable) {
@@ -157,7 +158,10 @@ function generateStagedId(): string {
  * Normalizes path separators to forward slashes and strips leading/trailing slashes
  * using linear index scanning (avoiding regex backtracking).
  */
-export function normalizeStagedPath(relativePath: string | undefined, fallbackName: string): string {
+export function normalizeStagedPath(
+  relativePath: string | undefined,
+  fallbackName: string,
+): string {
   const raw = (relativePath || fallbackName || 'file').replace(/\\/g, '/');
   let start = 0;
   let end = raw.length;
@@ -167,7 +171,10 @@ export function normalizeStagedPath(relativePath: string | undefined, fallbackNa
   return cleaned || fallbackName || 'file';
 }
 
-function splitStagedPath(normalizedPath: string): { name: string; folderPath: string } {
+function splitStagedPath(normalizedPath: string): {
+  name: string;
+  folderPath: string;
+} {
   const lastSlash = normalizedPath.lastIndexOf('/');
   if (lastSlash === -1) {
     return { name: normalizedPath, folderPath: '' };

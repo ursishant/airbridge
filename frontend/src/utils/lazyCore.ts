@@ -6,7 +6,9 @@ export interface NavigatorConnectionLike {
   };
 }
 
-export function isSaveDataEnabled(nav?: NavigatorConnectionLike | null): boolean {
+export function isSaveDataEnabled(
+  nav?: NavigatorConnectionLike | null,
+): boolean {
   const target =
     nav !== undefined
       ? nav
@@ -28,7 +30,7 @@ export interface LazyModuleEntry<T extends ComponentType<any>> {
 
 export function createLazyComponent<T extends ComponentType<any>>(
   loader: () => Promise<{ default: T }>,
-  options?: LazyModuleOptions
+  options?: LazyModuleOptions,
 ): LazyModuleEntry<T> {
   let inFlight: Promise<{ default: T }> | null = null;
   let loaded = false;
@@ -43,7 +45,7 @@ export function createLazyComponent<T extends ComponentType<any>>(
         (err) => {
           inFlight = null;
           throw err;
-        }
+        },
       );
     }
     return inFlight;
@@ -63,7 +65,7 @@ export function createLazyComponent<T extends ComponentType<any>>(
     }
     return load().then(
       () => undefined,
-      () => undefined
+      () => undefined,
     );
   };
 
@@ -80,7 +82,9 @@ export interface PrefetchHandlers {
   onTouchStart: () => void;
 }
 
-export function createPrefetchHandlers(preload: () => Promise<void>): PrefetchHandlers {
+export function createPrefetchHandlers(
+  preload: () => Promise<void>,
+): PrefetchHandlers {
   const trigger = () => {
     void preload();
   };

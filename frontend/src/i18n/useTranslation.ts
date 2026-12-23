@@ -22,7 +22,10 @@ export interface I18nContextValue {
   setLanguagePreference: (next: LanguagePreference) => void;
   t: (key: TranslationKey, params?: TranslationParams) => string;
   formatDuration: (totalSeconds: number) => string;
-  translatePreflightError: (errorCode?: string | null, fallbackMessage?: string | null) => string;
+  translatePreflightError: (
+    errorCode?: string | null,
+    fallbackMessage?: string | null,
+  ) => string;
 }
 
 function createFallbackContextValue(): I18nContextValue {
@@ -35,19 +38,28 @@ function createFallbackContextValue(): I18nContextValue {
     formatDuration: (totalSeconds) =>
       formatDurationLocalized(getFallbackTranslationLocale(), totalSeconds),
     translatePreflightError: (errorCode, fallbackMessage) =>
-      translatePreflightErrorForLocale(getFallbackTranslationLocale(), errorCode, fallbackMessage),
+      translatePreflightErrorForLocale(
+        getFallbackTranslationLocale(),
+        errorCode,
+        fallbackMessage,
+      ),
   };
 }
 
 const DEFAULT_CONTEXT_VALUE: I18nContextValue = createFallbackContextValue();
-const LOADED_DEFAULT_CONTEXT_VALUE: I18nContextValue = createFallbackContextValue();
+const LOADED_DEFAULT_CONTEXT_VALUE: I18nContextValue =
+  createFallbackContextValue();
 
-export const I18nContext = createContext<I18nContextValue>(DEFAULT_CONTEXT_VALUE);
+export const I18nContext = createContext<I18nContextValue>(
+  DEFAULT_CONTEXT_VALUE,
+);
 
 export function useTranslation(): I18nContextValue {
   const ctx = useContext(I18nContext);
   const isDefault = ctx === DEFAULT_CONTEXT_VALUE;
-  const [fallbackReady, setFallbackReady] = useState(() => isLocaleCatalogLoaded('en'));
+  const [fallbackReady, setFallbackReady] = useState(() =>
+    isLocaleCatalogLoaded('en'),
+  );
 
   useEffect(() => {
     if (!isDefault || isLocaleCatalogLoaded('en')) return;

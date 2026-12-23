@@ -3,7 +3,10 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from '../i18n';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { useRegisterSuspenseLoading } from '../utils/suspenseProgress';
-import { DEFAULT_SKELETON_DELAY_MS, scheduleDelayedReveal } from '../utils/delayedReveal';
+import {
+  DEFAULT_SKELETON_DELAY_MS,
+  scheduleDelayedReveal,
+} from '../utils/delayedReveal';
 
 export interface DelayedRevealProps {
   /** Milliseconds to wait before revealing fallback children. Defaults to 150ms. */
@@ -57,7 +60,9 @@ export interface RouteLoadingShellProps {
   delayMs?: number;
 }
 
-const RouteLoadingShellContent: React.FC<{ statusText?: string }> = ({ statusText }) => {
+const RouteLoadingShellContent: React.FC<{ statusText?: string }> = ({
+  statusText,
+}) => {
   const { t } = useTranslation();
   const label = statusText || t('common.loading');
 
@@ -85,31 +90,70 @@ const RouteLoadingShellContent: React.FC<{ statusText?: string }> = ({ statusTex
           }}
         >
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-full shrink-0" style={SKELETON_BAR_PRIMARY} />
-            <div className="h-3.5 w-20 rounded-full" style={SKELETON_BAR_PRIMARY} />
+            <div
+              className="w-7 h-7 rounded-full shrink-0"
+              style={SKELETON_BAR_PRIMARY}
+            />
+            <div
+              className="h-3.5 w-20 rounded-full"
+              style={SKELETON_BAR_PRIMARY}
+            />
           </div>
           <div className="hidden sm:flex items-center gap-2">
-            <div className="h-6 w-16 rounded-full" style={SKELETON_BAR_SECONDARY} />
-            <div className="h-6 w-20 rounded-full" style={SKELETON_BAR_PRIMARY} />
-            <div className="h-6 w-14 rounded-full" style={SKELETON_BAR_SECONDARY} />
-            <div className="h-6 w-14 rounded-full" style={SKELETON_BAR_SECONDARY} />
+            <div
+              className="h-6 w-16 rounded-full"
+              style={SKELETON_BAR_SECONDARY}
+            />
+            <div
+              className="h-6 w-20 rounded-full"
+              style={SKELETON_BAR_PRIMARY}
+            />
+            <div
+              className="h-6 w-14 rounded-full"
+              style={SKELETON_BAR_SECONDARY}
+            />
+            <div
+              className="h-6 w-14 rounded-full"
+              style={SKELETON_BAR_SECONDARY}
+            />
           </div>
           <div className="flex items-center gap-1.5">
-            <div className="w-7 h-7 rounded-full" style={SKELETON_BAR_SECONDARY} />
-            <div className="w-7 h-7 rounded-full" style={SKELETON_BAR_SECONDARY} />
+            <div
+              className="w-7 h-7 rounded-full"
+              style={SKELETON_BAR_SECONDARY}
+            />
+            <div
+              className="w-7 h-7 rounded-full"
+              style={SKELETON_BAR_SECONDARY}
+            />
           </div>
         </div>
 
         {/* Centered page body skeleton */}
-        <div aria-hidden="true" className="w-full max-w-[680px] flex flex-col gap-5">
+        <div
+          aria-hidden="true"
+          className="w-full max-w-[680px] flex flex-col gap-5"
+        >
           <div className="ab-card p-5 sm:p-6 ab-skeleton-pulse">
             <div className="flex items-center justify-between gap-4 mb-4">
-              <div className="h-4 w-36 rounded-full" style={SKELETON_BAR_PRIMARY} />
-              <div className="h-3 w-20 rounded-full" style={SKELETON_BAR_SECONDARY} />
+              <div
+                className="h-4 w-36 rounded-full"
+                style={SKELETON_BAR_PRIMARY}
+              />
+              <div
+                className="h-3 w-20 rounded-full"
+                style={SKELETON_BAR_SECONDARY}
+              />
             </div>
-            <div className="w-full h-32 rounded-xl mb-4" style={SKELETON_BAR_SECONDARY} />
+            <div
+              className="w-full h-32 rounded-xl mb-4"
+              style={SKELETON_BAR_SECONDARY}
+            />
             <div className="flex justify-end">
-              <div className="h-9 w-28 rounded-full" style={SKELETON_BAR_PRIMARY} />
+              <div
+                className="h-9 w-28 rounded-full"
+                style={SKELETON_BAR_PRIMARY}
+              />
             </div>
           </div>
 
@@ -121,7 +165,10 @@ const RouteLoadingShellContent: React.FC<{ statusText?: string }> = ({ statusTex
                 style={{ animationDelay: row.delay }}
               >
                 <div className="flex items-center gap-4 flex-1 min-w-0">
-                  <div className="w-10 h-10 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+                  <div
+                    className="w-10 h-10 rounded-lg shrink-0"
+                    style={SKELETON_BAR_SECONDARY}
+                  />
                   <div className="flex flex-col gap-2.5 flex-1 min-w-0">
                     <div
                       className={`h-3.5 ${row.primaryWidth} rounded-full`}
@@ -133,7 +180,10 @@ const RouteLoadingShellContent: React.FC<{ statusText?: string }> = ({ statusTex
                     />
                   </div>
                 </div>
-                <div className="w-9 h-9 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+                <div
+                  className="w-9 h-9 rounded-lg shrink-0"
+                  style={SKELETON_BAR_SECONDARY}
+                />
               </div>
             ))}
           </div>
@@ -160,11 +210,9 @@ export interface TabLoadingShellProps {
   delayMs?: number;
 }
 
-const TabLoadingShellContent: React.FC<Omit<TabLoadingShellProps, 'delayMs'>> = ({
-  title,
-  onCancel,
-  cancelLabel,
-}) => {
+const TabLoadingShellContent: React.FC<
+  Omit<TabLoadingShellProps, 'delayMs'>
+> = ({ title, onCancel, cancelLabel }) => {
   const { t } = useTranslation();
   const titleId = useId();
   useRegisterSuspenseLoading(title);
@@ -189,7 +237,11 @@ const TabLoadingShellContent: React.FC<Omit<TabLoadingShellProps, 'delayMs'>> = 
         {/* Primary composer / header card skeleton */}
         <div className="ab-card p-5 sm:p-6 ab-skeleton-pulse">
           <div className="flex items-center justify-between gap-4 mb-4">
-            <div aria-hidden="true" className="h-4 w-36 rounded-full" style={SKELETON_BAR_PRIMARY} />
+            <div
+              aria-hidden="true"
+              className="h-4 w-36 rounded-full"
+              style={SKELETON_BAR_PRIMARY}
+            />
             {onCancel ? (
               <button
                 type="button"
@@ -199,7 +251,11 @@ const TabLoadingShellContent: React.FC<Omit<TabLoadingShellProps, 'delayMs'>> = 
                 {cancelLabel || t('common.cancel')}
               </button>
             ) : (
-              <div aria-hidden="true" className="h-3 w-20 rounded-full" style={SKELETON_BAR_SECONDARY} />
+              <div
+                aria-hidden="true"
+                className="h-3 w-20 rounded-full"
+                style={SKELETON_BAR_SECONDARY}
+              />
             )}
           </div>
 
@@ -210,7 +266,10 @@ const TabLoadingShellContent: React.FC<Omit<TabLoadingShellProps, 'delayMs'>> = 
           />
 
           <div aria-hidden="true" className="flex justify-end">
-            <div className="h-9 w-28 rounded-full" style={SKELETON_BAR_PRIMARY} />
+            <div
+              className="h-9 w-28 rounded-full"
+              style={SKELETON_BAR_PRIMARY}
+            />
           </div>
         </div>
 
@@ -223,7 +282,10 @@ const TabLoadingShellContent: React.FC<Omit<TabLoadingShellProps, 'delayMs'>> = 
               style={{ animationDelay: row.delay }}
             >
               <div className="flex items-center gap-4 flex-1 min-w-0">
-                <div className="w-10 h-10 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+                <div
+                  className="w-10 h-10 rounded-lg shrink-0"
+                  style={SKELETON_BAR_SECONDARY}
+                />
                 <div className="flex flex-col gap-2.5 flex-1 min-w-0">
                   <div
                     className={`h-3.5 ${row.primaryWidth} rounded-full`}
@@ -235,7 +297,10 @@ const TabLoadingShellContent: React.FC<Omit<TabLoadingShellProps, 'delayMs'>> = 
                   />
                 </div>
               </div>
-              <div className="w-9 h-9 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+              <div
+                className="w-9 h-9 rounded-lg shrink-0"
+                style={SKELETON_BAR_SECONDARY}
+              />
             </div>
           ))}
         </div>
@@ -260,11 +325,9 @@ export interface InlineLoadingShellProps {
   delayMs?: number;
 }
 
-const InlineLoadingShellContent: React.FC<Omit<InlineLoadingShellProps, 'delayMs'>> = ({
-  title,
-  onCancel,
-  cancelLabel,
-}) => {
+const InlineLoadingShellContent: React.FC<
+  Omit<InlineLoadingShellProps, 'delayMs'>
+> = ({ title, onCancel, cancelLabel }) => {
   const { t } = useTranslation();
   useRegisterSuspenseLoading(title);
 
@@ -284,10 +347,19 @@ const InlineLoadingShellContent: React.FC<Omit<InlineLoadingShellProps, 'delayMs
       {/* Staging card header row */}
       <div className="flex items-center justify-between gap-3">
         <div aria-hidden="true" className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+          <div
+            className="w-9 h-9 rounded-lg shrink-0"
+            style={SKELETON_BAR_SECONDARY}
+          />
           <div className="flex flex-col gap-2">
-            <div className="h-3.5 w-32 rounded-full" style={SKELETON_BAR_PRIMARY} />
-            <div className="h-2.5 w-20 rounded-full" style={SKELETON_BAR_SECONDARY} />
+            <div
+              className="h-3.5 w-32 rounded-full"
+              style={SKELETON_BAR_PRIMARY}
+            />
+            <div
+              className="h-2.5 w-20 rounded-full"
+              style={SKELETON_BAR_SECONDARY}
+            />
           </div>
         </div>
         {onCancel ? (
@@ -299,7 +371,11 @@ const InlineLoadingShellContent: React.FC<Omit<InlineLoadingShellProps, 'delayMs
             {cancelLabel || t('common.close')}
           </button>
         ) : (
-          <div aria-hidden="true" className="h-8 w-20 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+          <div
+            aria-hidden="true"
+            className="h-8 w-20 rounded-lg shrink-0"
+            style={SKELETON_BAR_SECONDARY}
+          />
         )}
       </div>
 
@@ -307,34 +383,67 @@ const InlineLoadingShellContent: React.FC<Omit<InlineLoadingShellProps, 'delayMs
       <div aria-hidden="true" className="flex flex-col gap-2.5">
         <div
           className="rounded-xl px-3 py-2.5 flex items-center justify-between gap-3"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
         >
           <div className="flex items-center gap-3 flex-1 min-w-0">
-            <div className="w-8 h-8 rounded-lg shrink-0" style={SKELETON_BAR_PRIMARY} />
+            <div
+              className="w-8 h-8 rounded-lg shrink-0"
+              style={SKELETON_BAR_PRIMARY}
+            />
             <div className="flex flex-col gap-1.5 flex-1 min-w-0">
-              <div className="h-3 w-3/5 rounded-full" style={SKELETON_BAR_PRIMARY} />
-              <div className="h-2.5 w-1/4 rounded-full" style={SKELETON_BAR_PRIMARY} />
+              <div
+                className="h-3 w-3/5 rounded-full"
+                style={SKELETON_BAR_PRIMARY}
+              />
+              <div
+                className="h-2.5 w-1/4 rounded-full"
+                style={SKELETON_BAR_PRIMARY}
+              />
             </div>
           </div>
-          <div className="w-7 h-7 rounded-lg shrink-0" style={SKELETON_BAR_PRIMARY} />
+          <div
+            className="w-7 h-7 rounded-lg shrink-0"
+            style={SKELETON_BAR_PRIMARY}
+          />
         </div>
         <div
           className="rounded-xl px-3 py-2.5 flex items-center justify-between gap-3"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
         >
           <div className="flex items-center gap-3 flex-1 min-w-0">
-            <div className="w-8 h-8 rounded-lg shrink-0" style={SKELETON_BAR_PRIMARY} />
+            <div
+              className="w-8 h-8 rounded-lg shrink-0"
+              style={SKELETON_BAR_PRIMARY}
+            />
             <div className="flex flex-col gap-1.5 flex-1 min-w-0">
-              <div className="h-3 w-2/5 rounded-full" style={SKELETON_BAR_PRIMARY} />
-              <div className="h-2.5 w-1/5 rounded-full" style={SKELETON_BAR_PRIMARY} />
+              <div
+                className="h-3 w-2/5 rounded-full"
+                style={SKELETON_BAR_PRIMARY}
+              />
+              <div
+                className="h-2.5 w-1/5 rounded-full"
+                style={SKELETON_BAR_PRIMARY}
+              />
             </div>
           </div>
-          <div className="w-7 h-7 rounded-lg shrink-0" style={SKELETON_BAR_PRIMARY} />
+          <div
+            className="w-7 h-7 rounded-lg shrink-0"
+            style={SKELETON_BAR_PRIMARY}
+          />
         </div>
       </div>
 
       {/* Staging card footer actions */}
-      <div aria-hidden="true" className="flex items-center justify-between gap-3 pt-1">
+      <div
+        aria-hidden="true"
+        className="flex items-center justify-between gap-3 pt-1"
+      >
         <div className="h-7 w-28 rounded-full" style={SKELETON_BAR_SECONDARY} />
         <div className="h-9 w-28 rounded-xl" style={SKELETON_BAR_PRIMARY} />
       </div>
@@ -359,12 +468,9 @@ export interface ModalLoadingShellProps {
   delayMs?: number;
 }
 
-const ModalLoadingShellContent: React.FC<Omit<ModalLoadingShellProps, 'delayMs'>> = ({
-  title,
-  onClose,
-  closeLabel,
-  variant = 'modal',
-}) => {
+const ModalLoadingShellContent: React.FC<
+  Omit<ModalLoadingShellProps, 'delayMs'>
+> = ({ title, onClose, closeLabel, variant = 'modal' }) => {
   const { t } = useTranslation();
   const titleId = useId();
   const portalRef = useRef<HTMLDivElement | null>(null);
@@ -477,30 +583,60 @@ const ModalLoadingShellContent: React.FC<Omit<ModalLoadingShellProps, 'delayMs'>
                         className={`h-3.5 ${row.primaryWidth} rounded-full`}
                         style={SKELETON_BAR_PRIMARY}
                       />
-                      <div className="h-5 w-14 rounded-full shrink-0" style={SKELETON_BAR_SECONDARY} />
+                      <div
+                        className="h-5 w-14 rounded-full shrink-0"
+                        style={SKELETON_BAR_SECONDARY}
+                      />
                     </div>
                     <div
                       className={`h-3 ${row.secondaryWidth} rounded-full`}
                       style={SKELETON_BAR_SECONDARY}
                     />
                     <div className="flex items-center gap-2 pt-1">
-                      <div className="h-8 flex-1 rounded-lg" style={SKELETON_BAR_SECONDARY} />
-                      <div className="h-8 w-16 rounded-lg shrink-0" style={SKELETON_BAR_SECONDARY} />
+                      <div
+                        className="h-8 flex-1 rounded-lg"
+                        style={SKELETON_BAR_SECONDARY}
+                      />
+                      <div
+                        className="h-8 w-16 rounded-lg shrink-0"
+                        style={SKELETON_BAR_SECONDARY}
+                      />
                     </div>
                   </div>
                 ))}
               </>
             ) : (
-              <div aria-hidden="true" className="flex flex-col gap-4 ab-skeleton-pulse">
-                <div className="h-3.5 w-3/4 rounded-full" style={SKELETON_BAR_SECONDARY} />
-                <div className="w-full h-28 rounded-xl" style={SKELETON_BAR_SECONDARY} />
+              <div
+                aria-hidden="true"
+                className="flex flex-col gap-4 ab-skeleton-pulse"
+              >
+                <div
+                  className="h-3.5 w-3/4 rounded-full"
+                  style={SKELETON_BAR_SECONDARY}
+                />
+                <div
+                  className="w-full h-28 rounded-xl"
+                  style={SKELETON_BAR_SECONDARY}
+                />
                 <div className="flex flex-col gap-2.5">
-                  <div className="h-3 w-full rounded-full" style={SKELETON_BAR_SECONDARY} />
-                  <div className="h-3 w-2/3 rounded-full" style={SKELETON_BAR_SECONDARY} />
+                  <div
+                    className="h-3 w-full rounded-full"
+                    style={SKELETON_BAR_SECONDARY}
+                  />
+                  <div
+                    className="h-3 w-2/3 rounded-full"
+                    style={SKELETON_BAR_SECONDARY}
+                  />
                 </div>
                 <div className="flex items-center justify-end gap-2.5 pt-2">
-                  <div className="h-9 w-20 rounded-xl" style={SKELETON_BAR_SECONDARY} />
-                  <div className="h-9 w-28 rounded-xl" style={SKELETON_BAR_PRIMARY} />
+                  <div
+                    className="h-9 w-20 rounded-xl"
+                    style={SKELETON_BAR_SECONDARY}
+                  />
+                  <div
+                    className="h-9 w-28 rounded-xl"
+                    style={SKELETON_BAR_PRIMARY}
+                  />
                 </div>
               </div>
             )}
@@ -508,7 +644,7 @@ const ModalLoadingShellContent: React.FC<Omit<ModalLoadingShellProps, 'delayMs'>
         </div>
       </div>
     </div>,
-    document.body
+    document.body,
   );
 };
 

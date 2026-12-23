@@ -32,7 +32,8 @@ function openShareDb(): Promise<IDBDatabase> {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Failed to open IndexedDB'));
+    request.onerror = () =>
+      reject(request.error || new Error('Failed to open IndexedDB'));
   });
 }
 
@@ -47,32 +48,44 @@ export async function consumeStagedShares(): Promise<StagedShareRecord[]> {
   try {
     db = await openShareDb();
     const database = db;
-    const records = await new Promise<StagedShareRecord[]>((resolve, reject) => {
-      const tx = database.transaction(SHARE_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(SHARE_STORE_NAME);
-      const req = store.getAll();
-      const now = Date.now();
-      let validRecords: StagedShareRecord[] = [];
+    const records = await new Promise<StagedShareRecord[]>(
+      (resolve, reject) => {
+        const tx = database.transaction(SHARE_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(SHARE_STORE_NAME);
+        const req = store.getAll();
+        const now = Date.now();
+        let validRecords: StagedShareRecord[] = [];
 
-      req.onsuccess = () => {
-        const all = Array.isArray(req.result) ? (req.result as StagedShareRecord[]) : [];
-        validRecords = all
-          .filter((item) => item && typeof item.expiresAt === 'number' && item.expiresAt > now)
-          .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        req.onsuccess = () => {
+          const all = Array.isArray(req.result)
+            ? (req.result as StagedShareRecord[])
+            : [];
+          validRecords = all
+            .filter(
+              (item) =>
+                item &&
+                typeof item.expiresAt === 'number' &&
+                item.expiresAt > now,
+            )
+            .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 
-        // Delete every record we read (both valid consumed items and expired items)
-        for (const item of all) {
-          if (item?.id) {
-            store.delete(item.id);
+          // Delete every record we read (both valid consumed items and expired items)
+          for (const item of all) {
+            if (item?.id) {
+              store.delete(item.id);
+            }
           }
-        }
-      };
+        };
 
-      req.onerror = () => reject(req.error || new Error('Failed to read staged shares'));
-      tx.oncomplete = () => resolve(validRecords);
-      tx.onerror = () => reject(tx.error || new Error('Failed to consume staged shares'));
-      tx.onabort = () => reject(tx.error || new Error('Staged share transaction aborted'));
-    });
+        req.onerror = () =>
+          reject(req.error || new Error('Failed to read staged shares'));
+        tx.oncomplete = () => resolve(validRecords);
+        tx.onerror = () =>
+          reject(tx.error || new Error('Failed to consume staged shares'));
+        tx.onabort = () =>
+          reject(tx.error || new Error('Staged share transaction aborted'));
+      },
+    );
 
     return records;
   } catch {
@@ -85,7 +98,11 @@ export async function consumeStagedShares(): Promise<StagedShareRecord[]> {
 /**
  * Formats shared title, text, and url fields into a single deduplicated string.
  */
-export function formatSharedText(payload: { title?: string; text?: string; url?: string }): string {
+export function formatSharedText(payload: {
+  title?: string;
+  text?: string;
+  url?: string;
+}): string {
   const title = (payload.title || '').trim();
   const text = (payload.text || '').trim();
   const url = (payload.url || '').trim();
@@ -116,10 +133,14 @@ export function readAndClearShareQueryParams(): ShareQueryState {
   try {
     const url = new URL(window.location.href);
     const rawTarget = url.searchParams.get('share_target');
-    const shareTarget = rawTarget === 'files' || rawTarget === 'text' ? rawTarget : null;
+    const shareTarget =
+      rawTarget === 'files' || rawTarget === 'text' ? rawTarget : null;
     const shareError = url.searchParams.get('share_error');
 
-    if (url.searchParams.has('share_target') || url.searchParams.has('share_error')) {
+    if (
+      url.searchParams.has('share_target') ||
+      url.searchParams.has('share_error')
+    ) {
       url.searchParams.delete('share_target');
       url.searchParams.delete('share_error');
       const nextUrl = `${url.pathname}${url.search}${url.hash}`;

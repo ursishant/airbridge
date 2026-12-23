@@ -12,7 +12,10 @@ export interface AutoClearTimerController {
 }
 
 export function isAutoClearEligible(job: AutoClearCandidateJob): boolean {
-  return (job.status === 'completed' || job.status === 'started_native') && !job.blobUrl;
+  return (
+    (job.status === 'completed' || job.status === 'started_native') &&
+    !job.blobUrl
+  );
 }
 
 /**
@@ -26,13 +29,21 @@ export function createAutoClearTimerController(
   onDismiss: (jobId: string) => void,
   options?: {
     delayMs?: number;
-    setTimeoutFn?: (cb: () => void, ms: number) => ReturnType<typeof globalThis.setTimeout>;
+    setTimeoutFn?: (
+      cb: () => void,
+      ms: number,
+    ) => ReturnType<typeof globalThis.setTimeout>;
     clearTimeoutFn?: (handle: ReturnType<typeof globalThis.setTimeout>) => void;
-  }
+  },
 ): AutoClearTimerController {
   const delayMs = options?.delayMs ?? AUTO_CLEAR_COMPLETED_DELAY_MS;
-  const schedule = options?.setTimeoutFn ?? ((cb: () => void, ms: number) => globalThis.setTimeout(cb, ms));
-  const cancel = options?.clearTimeoutFn ?? ((handle: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(handle));
+  const schedule =
+    options?.setTimeoutFn ??
+    ((cb: () => void, ms: number) => globalThis.setTimeout(cb, ms));
+  const cancel =
+    options?.clearTimeoutFn ??
+    ((handle: ReturnType<typeof globalThis.setTimeout>) =>
+      globalThis.clearTimeout(handle));
   const timers = new Map<string, ReturnType<typeof globalThis.setTimeout>>();
 
   const clearAll = () => {

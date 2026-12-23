@@ -1,8 +1,28 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { ExternalLink, Clock, Trash2, ImagePlus, Download, X, ClipboardPaste, Search } from 'lucide-react';
+import {
+  ExternalLink,
+  Clock,
+  Trash2,
+  ImagePlus,
+  Download,
+  X,
+  ClipboardPaste,
+  Search,
+} from 'lucide-react';
 import type { ClipboardItem } from '../hooks/useWebSocket';
-import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
+import {
+  M3ClipboardIcon,
+  M3CopyIcon,
+  M3CheckIcon,
+  M3SendIcon,
+} from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
@@ -25,9 +45,15 @@ import { tokenizeTextWithLinks } from '../utils/urlLinks';
 
 interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
-  onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
+  onSendClipboardImage?: (
+    fileOrBlob: Blob,
+    filename?: string,
+  ) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+  ) => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
 }
@@ -75,7 +101,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
           syncedCount === 1
             ? 'Image synced to clipboard'
             : `${syncedCount} images synced to clipboard`,
-          'success'
+          'success',
         );
       }
     } finally {
@@ -108,7 +134,9 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   };
 
   const handleSubmit = (
-    e: React.SubmitEvent<HTMLFormElement> | React.KeyboardEvent<HTMLTextAreaElement>
+    e:
+      | React.SubmitEvent<HTMLFormElement>
+      | React.KeyboardEvent<HTMLTextAreaElement>,
   ) => {
     e.preventDefault();
     if (inputText.trim()) {
@@ -119,7 +147,10 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   return (
     <div className="ab-card p-5 space-y-3">
       <div className="flex items-center justify-between">
-        <h1 className="font-display text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+        <h1
+          className="font-display text-base font-bold"
+          style={{ color: 'var(--text-primary)' }}
+        >
           {t('clipboard.title')}
         </h1>
         <span className="ab-kicker">{t('header.perm.clipboard')}</span>
@@ -132,7 +163,9 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
           onChange={(e) => setInputText(e.target.value)}
           onPaste={(e) => {
             if (onSendClipboardImage) {
-              const pastedImages = extractImageFilesFromClipboardData(e.clipboardData);
+              const pastedImages = extractImageFilesFromClipboardData(
+                e.clipboardData,
+              );
               if (pastedImages.length > 0) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -158,7 +191,10 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
         />
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs hidden sm:inline" style={{ color: 'var(--text-tertiary)' }}>
+          <span
+            className="text-xs hidden sm:inline"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             ⌘ / Ctrl + Enter
           </span>
 
@@ -226,176 +262,219 @@ interface ClipboardHistoryCardProps {
   onOpenRemoteMacUrl: (url: string) => void;
 }
 
-const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
-  item,
-  isCopied,
-  isHost,
-  canDelete,
-  isDeleting,
-  resolvedHostLabel,
-  onCopyItem,
-  onDeleteItem,
-  onPreviewImage,
-  onOpenRemoteMacUrl,
-}) => {
-  const { t, locale } = useTranslation();
-  const { segments, primaryUrl } = useMemo(() => {
-    const tokenized = tokenizeTextWithLinks(item.text);
-    const firstLink = tokenized.find((segment) => segment.type === 'link');
-    return {
-      segments: tokenized,
-      primaryUrl: firstLink ? { text: firstLink.text, href: firstLink.href } : null,
-    };
-  }, [item.text]);
+const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(
+  ({
+    item,
+    isCopied,
+    isHost,
+    canDelete,
+    isDeleting,
+    resolvedHostLabel,
+    onCopyItem,
+    onDeleteItem,
+    onPreviewImage,
+    onOpenRemoteMacUrl,
+  }) => {
+    const { t, locale } = useTranslation();
+    const { segments, primaryUrl } = useMemo(() => {
+      const tokenized = tokenizeTextWithLinks(item.text);
+      const firstLink = tokenized.find((segment) => segment.type === 'link');
+      return {
+        segments: tokenized,
+        primaryUrl: firstLink
+          ? { text: firstLink.text, href: firstLink.href }
+          : null,
+      };
+    }, [item.text]);
 
-  const formattedTime = useMemo(
-    () => new Date(item.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
-    [item.timestamp, locale],
-  );
+    const formattedTime = useMemo(
+      () =>
+        new Date(item.timestamp).toLocaleTimeString(locale, {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      [item.timestamp, locale],
+    );
 
-  return (
-    <m.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.14 }}
-      className="ab-card-flush p-4 space-y-3"
-    >
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 min-w-0">
-          <DeviceOsIcon os={item.from} className="w-3.5 h-3.5 shrink-0" active />
-          <span className="font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
-            {item.from}
+    return (
+      <m.div
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.14 }}
+        className="ab-card-flush p-4 space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <DeviceOsIcon
+              os={item.from}
+              className="w-3.5 h-3.5 shrink-0"
+              active
+            />
+            <span
+              className="font-medium truncate"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {item.from}
+            </span>
+          </div>
+
+          <span
+            className="flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            <Clock className="w-3 h-3" />
+            {formattedTime}
           </span>
         </div>
 
-        <span className="flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-          <Clock className="w-3 h-3" />
-          {formattedTime}
-        </span>
-      </div>
-
-      {item.kind === 'image' && item.imageUrl ? (
-        <div
-          className="p-2.5 rounded-xl space-y-2"
-          style={{
-            background: 'var(--surface-alt)',
-            border: '1px solid var(--border)',
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => onPreviewImage(item)}
-            className="block w-full rounded-lg overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            aria-label={t('fileTransfer.previewItemAria', { name: item.filename || t('clipboard.imageFallbackName') })}
+        {item.kind === 'image' && item.imageUrl ? (
+          <div
+            className="p-2.5 rounded-xl space-y-2"
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+            }}
           >
-            <img
-              src={getClipboardImageSrc(item.imageUrl)}
-              alt={item.filename || 'Synced clipboard image'}
-              loading="lazy"
-              className="max-h-64 w-full object-contain rounded-lg bg-black/5 dark:bg-white/5"
-            />
-          </button>
-          <div className="flex items-center justify-between gap-2 text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-            <span className="truncate">{item.filename || 'clipboard-image.png'}</span>
-            {typeof item.size === 'number' && item.size > 0 && (
-              <span className="shrink-0 tabular-nums">{formatByteCount(item.size)}</span>
-            )}
+            <button
+              type="button"
+              onClick={() => onPreviewImage(item)}
+              className="block w-full rounded-lg overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              aria-label={t('fileTransfer.previewItemAria', {
+                name: item.filename || t('clipboard.imageFallbackName'),
+              })}
+            >
+              <img
+                src={getClipboardImageSrc(item.imageUrl)}
+                alt={item.filename || 'Synced clipboard image'}
+                loading="lazy"
+                className="max-h-64 w-full object-contain rounded-lg bg-black/5 dark:bg-white/5"
+              />
+            </button>
+            <div
+              className="flex items-center justify-between gap-2 text-[11px] font-mono"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              <span className="truncate">
+                {item.filename || 'clipboard-image.png'}
+              </span>
+              {typeof item.size === 'number' && item.size > 0 && (
+                <span className="shrink-0 tabular-nums">
+                  {formatByteCount(item.size)}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      ) : (
-        <ScrollableRegion
-          role="group"
-          aria-label={t('clipboard.entryFrom', { from: item.from })}
-          className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
-          style={{
-            background: 'var(--surface-alt)',
-            border: '1px solid var(--border)',
-            color: 'var(--text-primary)',
-          }}
-        >
-          <LinkifiedText
-            text={item.text}
-            segments={segments}
-            linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
-          />
-        </ScrollableRegion>
-      )}
+        ) : (
+          <ScrollableRegion
+            role="group"
+            aria-label={t('clipboard.entryFrom', { from: item.from })}
+            className="text-xs sm:text-sm font-mono whitespace-pre-wrap break-words p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <LinkifiedText
+              text={item.text}
+              segments={segments}
+              linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
+            />
+          </ScrollableRegion>
+        )}
 
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 flex-wrap">
-          <button type="button" onClick={() => onCopyItem(item)} className="ab-btn ab-btn-ghost h-8 px-3 text-xs">
-            {isCopied ? (
-              <>
-                <M3CheckIcon className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-                <span style={{ color: 'var(--success)' }}>{t('common.copied')}</span>
-              </>
-            ) : (
-              <>
-                <M3CopyIcon className="w-3.5 h-3.5" />
-                <span>{item.kind === 'image' ? 'Copy Image' : t('common.copy')}</span>
-              </>
-            )}
-          </button>
-
-          {item.kind === 'image' && item.imageUrl && (
-            <a
-              href={getClipboardImageSrc(item.imageUrl, true)}
-              download={item.filename || 'clipboard-image.png'}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onCopyItem(item)}
               className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>{t('common.download')}</span>
-            </a>
-          )}
+              {isCopied ? (
+                <>
+                  <M3CheckIcon
+                    className="w-3.5 h-3.5"
+                    style={{ color: 'var(--success)' }}
+                  />
+                  <span style={{ color: 'var(--success)' }}>
+                    {t('common.copied')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <M3CopyIcon className="w-3.5 h-3.5" />
+                  <span>
+                    {item.kind === 'image' ? 'Copy Image' : t('common.copy')}
+                  </span>
+                </>
+              )}
+            </button>
 
-          {item.kind !== 'image' && primaryUrl && (
-            isHost ? (
-              <button
-                type="button"
-                onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
+            {item.kind === 'image' && item.imageUrl && (
+              <a
+                href={getClipboardImageSrc(item.imageUrl, true)}
+                download={item.filename || 'clipboard-image.png'}
                 className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                style={{ color: 'var(--accent)' }}
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{t('common.open')} ({resolvedHostLabel})</span>
-              </button>
-            ) : (
-              <ExternalOpenLink
-                href={primaryUrl.href}
-                showIcon
-                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                style={{ color: 'var(--accent)' }}
-              >
-                <span>{t('common.open')}</span>
-              </ExternalOpenLink>
-            )
+                <Download className="w-3.5 h-3.5" />
+                <span>{t('common.download')}</span>
+              </a>
+            )}
+
+            {item.kind !== 'image' &&
+              primaryUrl &&
+              (isHost ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
+                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {t('common.open')} ({resolvedHostLabel})
+                  </span>
+                </button>
+              ) : (
+                <ExternalOpenLink
+                  href={primaryUrl.href}
+                  showIcon
+                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <span>{t('common.open')}</span>
+                </ExternalOpenLink>
+              ))}
+          </div>
+
+          {canDelete && onDeleteItem && (
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => onDeleteItem(item.id)}
+              aria-label={t('clipboard.deleteItem')}
+              title={t('clipboard.deleteItem')}
+              className="apple-press ms-auto inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
           )}
         </div>
-
-        {canDelete && onDeleteItem && (
-          <button
-            type="button"
-            disabled={isDeleting}
-            onClick={() => onDeleteItem(item.id)}
-            aria-label={t('clipboard.deleteItem')}
-            title={t('clipboard.deleteItem')}
-            className="apple-press ms-auto inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-    </m.div>
-  );
-});
+      </m.div>
+    );
+  },
+);
 
 ClipboardHistoryCard.displayName = 'ClipboardHistoryCard';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
   onSendClipboard: (text: string) => boolean;
-  onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
+  onSendClipboardImage?: (
+    fileOrBlob: Blob,
+    filename?: string,
+  ) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onDeleteClipboardItem?: (id: string) => Promise<boolean> | void;
   onClearClipboard?: () => Promise<boolean> | void;
@@ -404,7 +483,10 @@ interface UniversalClipboardProps {
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+  ) => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
 }
@@ -440,7 +522,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   );
   const isSearching = searchQuery.trim().length > 0;
 
-  const [prevCanClearClipboard, setPrevCanClearClipboard] = useState(canClearClipboard);
+  const [prevCanClearClipboard, setPrevCanClearClipboard] =
+    useState(canClearClipboard);
   if (canClearClipboard !== prevCanClearClipboard) {
     setPrevCanClearClipboard(canClearClipboard);
     if (!canClearClipboard) {
@@ -456,83 +539,103 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     };
   }, []);
 
-  const resolvedHostLabel = hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
+  const resolvedHostLabel =
+    hostLabel || (isWindows ? 'Windows' : isMac ? 'Mac' : 'Host');
 
-  const handleCopyItem = useCallback(async (item: ClipboardItem) => {
-    if (item.kind === 'image' && item.imageUrl) {
-      const result = await copyImageToClipboard(item.imageUrl, item.imageId, isHost);
-      if (result.ok) {
+  const handleCopyItem = useCallback(
+    async (item: ClipboardItem) => {
+      if (item.kind === 'image' && item.imageUrl) {
+        const result = await copyImageToClipboard(
+          item.imageUrl,
+          item.imageId,
+          isHost,
+        );
+        if (result.ok) {
+          if (copyTimeoutRef.current !== null) {
+            clearTimeout(copyTimeoutRef.current);
+          }
+          setCopiedId(item.id);
+          showToast('Image copied to clipboard', 'success');
+          copyTimeoutRef.current = setTimeout(() => {
+            copyTimeoutRef.current = null;
+            setCopiedId(null);
+          }, 2000);
+        } else if (result.method === 'unsupported') {
+          showToast(
+            'Use Download on HTTP or open HTTPS to copy images',
+            'warning',
+          );
+        } else {
+          showToast('Copy image failed', 'error');
+        }
+        return;
+      }
+      const success = await copyToClipboard(item.text);
+      if (success) {
         if (copyTimeoutRef.current !== null) {
           clearTimeout(copyTimeoutRef.current);
         }
         setCopiedId(item.id);
-        showToast('Image copied to clipboard', 'success');
+        showToast(t('clipboard.copied'), 'success');
         copyTimeoutRef.current = setTimeout(() => {
           copyTimeoutRef.current = null;
           setCopiedId(null);
         }, 2000);
-      } else if (result.method === 'unsupported') {
-        showToast('Use Download on HTTP or open HTTPS to copy images', 'warning');
       } else {
-        showToast('Copy image failed', 'error');
+        showToast(t('pairing.linkCopyFailed'), 'error');
       }
-      return;
-    }
-    const success = await copyToClipboard(item.text);
-    if (success) {
-      if (copyTimeoutRef.current !== null) {
-        clearTimeout(copyTimeoutRef.current);
-      }
-      setCopiedId(item.id);
-      showToast(t('clipboard.copied'), 'success');
-      copyTimeoutRef.current = setTimeout(() => {
-        copyTimeoutRef.current = null;
-        setCopiedId(null);
-      }, 2000);
-    } else {
-      showToast(t('pairing.linkCopyFailed'), 'error');
-    }
-  }, [isHost, showToast, t]);
+    },
+    [isHost, showToast, t],
+  );
 
-  const handleOpenRemoteMacUrl = useCallback(async (url: string) => {
-    const result = await requestHostAction(
-      '/api/open-url',
-      { url },
-      {
-        forbiddenError: `Only ${resolvedHostLabel} can open URLs in the host browser`,
-        fallbackError: `Failed to open on ${resolvedHostLabel}`,
-        networkError: 'Failed to trigger browser',
+  const handleOpenRemoteMacUrl = useCallback(
+    async (url: string) => {
+      const result = await requestHostAction(
+        '/api/open-url',
+        { url },
+        {
+          forbiddenError: `Only ${resolvedHostLabel} can open URLs in the host browser`,
+          fallbackError: `Failed to open on ${resolvedHostLabel}`,
+          networkError: 'Failed to trigger browser',
+        },
+      );
+      if (result.ok) {
+        showToast(`Opened on ${resolvedHostLabel}`);
+      } else {
+        showToast(
+          result.error || `Failed to open on ${resolvedHostLabel}`,
+          'error',
+        );
       }
-    );
-    if (result.ok) {
-      showToast(`Opened on ${resolvedHostLabel}`);
-    } else {
-      showToast(result.error || `Failed to open on ${resolvedHostLabel}`, 'error');
-    }
-  }, [resolvedHostLabel, showToast]);
+    },
+    [resolvedHostLabel, showToast],
+  );
 
-  const handleDeleteItem = useCallback(async (id: string) => {
-    if (!onDeleteClipboardItem) return;
-    setDeletingIds((prev) => {
-      if (prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.add(id);
-      return next;
-    });
-    try {
-      const result = await onDeleteClipboardItem(id);
-      if (result === true) {
-        showToast(t('clipboard.itemDeleted'), 'info');
-      }
-    } finally {
+  const handleDeleteItem = useCallback(
+    async (id: string) => {
+      if (!onDeleteClipboardItem) return;
       setDeletingIds((prev) => {
-        if (!prev.has(id)) return prev;
+        if (prev.has(id)) return prev;
         const next = new Set(prev);
-        next.delete(id);
+        next.add(id);
         return next;
       });
-    }
-  }, [onDeleteClipboardItem, showToast, t]);
+      try {
+        const result = await onDeleteClipboardItem(id);
+        if (result === true) {
+          showToast(t('clipboard.itemDeleted'), 'info');
+        }
+      } finally {
+        setDeletingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+    },
+    [onDeleteClipboardItem, showToast, t],
+  );
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -550,7 +653,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
           <div className="flex items-center gap-2">
-            <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+            <h2
+              className="font-display text-sm font-bold"
+              style={{ color: 'var(--text-primary)' }}
+            >
               {t('nav.clipboard')}
             </h2>
             <span
@@ -560,7 +666,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 color: 'var(--text-secondary)',
               }}
             >
-              {isSearching ? `${filteredItems.length}/${items.length}` : items.length}
+              {isSearching
+                ? `${filteredItems.length}/${items.length}`
+                : items.length}
             </span>
           </div>
 
@@ -609,19 +717,41 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         </div>
 
         {items.length === 0 ? (
-          <div className="py-12 text-center rounded-2xl" style={{ border: '1px solid var(--border)' }}>
-            <M3ClipboardIcon className="w-6 h-6 mx-auto mb-2.5" style={{ color: 'var(--text-tertiary)' }} />
-            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <div
+            className="py-12 text-center rounded-2xl"
+            style={{ border: '1px solid var(--border)' }}
+          >
+            <M3ClipboardIcon
+              className="w-6 h-6 mx-auto mb-2.5"
+              style={{ color: 'var(--text-tertiary)' }}
+            />
+            <p
+              className="text-sm font-medium"
+              style={{ color: 'var(--text-secondary)' }}
+            >
               {t('clipboard.empty')}
             </p>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+            <p
+              className="text-xs mt-1"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {t('clipboard.emptyHint')}
             </p>
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="py-10 text-center rounded-2xl space-y-2.5" style={{ border: '1px solid var(--border)' }}>
-            <Search className="w-5 h-5 mx-auto" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
-            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <div
+            className="py-10 text-center rounded-2xl space-y-2.5"
+            style={{ border: '1px solid var(--border)' }}
+          >
+            <Search
+              className="w-5 h-5 mx-auto"
+              style={{ color: 'var(--text-tertiary)' }}
+              aria-hidden="true"
+            />
+            <p
+              className="text-sm font-medium"
+              style={{ color: 'var(--text-secondary)' }}
+            >
               {t('clipboard.noSearchResults')}
             </p>
             <button
@@ -642,7 +772,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   isCopied={copiedId === item.id}
                   isHost={isHost}
                   canDelete={Boolean(
-                    onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
+                    onDeleteClipboardItem &&
+                    canDeleteClipboardItem(item, isHost, myDeviceId),
                   )}
                   isDeleting={deletingIds.has(item.id)}
                   resolvedHostLabel={resolvedHostLabel}

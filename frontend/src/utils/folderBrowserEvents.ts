@@ -19,7 +19,7 @@ export interface FilesArrivedEventDetail {
 
 export function shouldRefreshFolderForVaultChanged(
   detail: VaultChangedEventDetail | null | undefined,
-  folderName: string
+  folderName: string,
 ): boolean {
   if (!detail) return true;
   if (detail.fullRefresh === true) return true;
@@ -29,7 +29,7 @@ export function shouldRefreshFolderForVaultChanged(
 
 export function shouldRefreshFolderForFileDeleted(
   detail: FileDeletedEventDetail | null | undefined,
-  folderName: string
+  folderName: string,
 ): boolean {
   const deletedNames = Array.isArray(detail?.filenames)
     ? detail.filenames
@@ -46,7 +46,7 @@ export function shouldRefreshFolderForFileDeleted(
 
 export function shouldRefreshFolderForFilesArrived(
   detail: FilesArrivedEventDetail | null | undefined,
-  folderName: string
+  folderName: string,
 ): boolean {
   const arrived = Array.isArray(detail?.files) ? detail.files : [];
   if (arrived.length === 0) return false;
@@ -54,11 +54,12 @@ export function shouldRefreshFolderForFilesArrived(
   return arrived.some((entry) => {
     if (!entry) return false;
     if (entry.folder === folderName) return true;
-    const raw = typeof entry.relativePath === 'string'
-      ? entry.relativePath
-      : typeof entry.name === 'string'
-        ? entry.name
-        : '';
+    const raw =
+      typeof entry.relativePath === 'string'
+        ? entry.relativePath
+        : typeof entry.name === 'string'
+          ? entry.name
+          : '';
     const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '');
     return normalized === folderName || normalized.startsWith(prefix);
   });

@@ -6,18 +6,18 @@ interface LogoProps {
   'aria-label'?: string;
 }
 
-export const AirBridgeEmblem: React.FC<LogoProps> = ({ 
-  className = "w-6 h-6", 
-  color = "currentColor",
+export const AirBridgeEmblem: React.FC<LogoProps> = ({
+  className = 'w-6 h-6',
+  color = 'currentColor',
   'aria-label': ariaLabel,
 }) => {
   const hasLabel = Boolean(ariaLabel?.trim());
 
   return (
-    <svg 
-      className={className} 
-      viewBox="0 0 1000 1000" 
-      fill="none" 
+    <svg
+      className={className}
+      viewBox="0 0 1000 1000"
+      fill="none"
       xmlns="http://www.w3.org/2000/svg"
       role={hasLabel ? 'img' : undefined}
       aria-label={hasLabel ? ariaLabel : undefined}
@@ -25,7 +25,7 @@ export const AirBridgeEmblem: React.FC<LogoProps> = ({
       focusable="false"
     >
       {/* Left Frame */}
-      <path 
+      <path
         d="
           M 160 290
           C 160 245, 185 225, 225 225
@@ -48,12 +48,12 @@ export const AirBridgeEmblem: React.FC<LogoProps> = ({
           L 225 775
           C 185 775, 160 755, 160 710
           Z
-        " 
-        fill={color} 
+        "
+        fill={color}
       />
 
       {/* Right Frame (Mirrored across x=500) */}
-      <path 
+      <path
         d="
           M 840 290
           C 840 245, 815 225, 775 225
@@ -76,8 +76,8 @@ export const AirBridgeEmblem: React.FC<LogoProps> = ({
           L 775 775
           C 815 775, 840 755, 840 710
           Z
-        " 
-        fill={color} 
+        "
+        fill={color}
       />
     </svg>
   );

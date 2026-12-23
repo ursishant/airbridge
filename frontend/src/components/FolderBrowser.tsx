@@ -48,10 +48,21 @@ interface FolderBrowserProps {
   getActiveDownload: (trackingKey: string) => TransferJob | undefined;
   localDownloadTimings: Record<string, TransferTimingRecord>;
   onBack: () => void;
-  onUpdateFolder: (updater: (prev: OpenedFolderState | null) => OpenedFolderState | null) => void;
-  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
+  onUpdateFolder: (
+    updater: (prev: OpenedFolderState | null) => OpenedFolderState | null,
+  ) => void;
+  onDownload: (
+    url: string,
+    filename: string,
+    fileSize?: number,
+    trackingKey?: string,
+  ) => void;
   onPreviewFile: (file: VaultFileItem) => void;
-  onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
+  onDecryptFile: (target: {
+    path: string;
+    name: string;
+    size?: number;
+  }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
   activeLinkPaths?: Set<string>;
   showToast?: (msg: string) => void;
@@ -103,10 +114,15 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       abortControllerRef.current = controller;
 
       try {
-        const res = await fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(targetFolderName)}`), {
-          headers: getAuthHeaders({ Accept: 'application/json' }),
-          signal: controller.signal,
-        });
+        const res = await fetch(
+          serverUrl(
+            `/api/folder-manifest/${encodeURIComponent(targetFolderName)}`,
+          ),
+          {
+            headers: getAuthHeaders({ Accept: 'application/json' }),
+            signal: controller.signal,
+          },
+        );
         if (isDisposed || controller.signal.aborted) return;
         if (res.status === 404) {
           onBackRef.current();
@@ -121,7 +137,9 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         };
         if (isDisposed || controller.signal.aborted) return;
 
-        const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map((entry) => ({
+        const mappedFiles: VaultFileItem[] = (
+          Array.isArray(data.files) ? data.files : []
+        ).map((entry) => ({
           name: entry.relativePath,
           size: entry.size,
           path: entry.url,
@@ -133,12 +151,19 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           return {
             ...prev,
             name: data.folderName || prev.name,
-            totalBytes: Number.isFinite(Number(data.totalBytes)) ? Number(data.totalBytes) : 0,
+            totalBytes: Number.isFinite(Number(data.totalBytes))
+              ? Number(data.totalBytes)
+              : 0,
             files: mappedFiles,
           };
         });
       } catch (err: unknown) {
-        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+        if (
+          err &&
+          typeof err === 'object' &&
+          'name' in err &&
+          (err as { name?: string }).name === 'AbortError'
+        ) {
           return;
         }
       } finally {
@@ -213,7 +238,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       const timer = window.setTimeout(() => {
         hasSearchedRef.current = false;
         setSearchStatusMessage(
-          `Search cleared. Showing all ${folder.files.length} ${folder.files.length === 1 ? 'file' : 'files'} in ${folder.name}`
+          `Search cleared. Showing all ${folder.files.length} ${folder.files.length === 1 ? 'file' : 'files'} in ${folder.name}`,
         );
       }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
       return () => window.clearTimeout(timer);
@@ -222,10 +247,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     hasSearchedRef.current = true;
     const timer = window.setTimeout(() => {
       if (filteredEntries.length === 0) {
-        setSearchStatusMessage(`No matching files in ${folder.name} for "${trimmedQuery}"`);
+        setSearchStatusMessage(
+          `No matching files in ${folder.name} for "${trimmedQuery}"`,
+        );
       } else {
         setSearchStatusMessage(
-          `${filteredEntries.length} matching ${filteredEntries.length === 1 ? 'file' : 'files'} in ${folder.name}`
+          `${filteredEntries.length} matching ${filteredEntries.length === 1 ? 'file' : 'files'} in ${folder.name}`,
         );
       }
     }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
@@ -253,7 +280,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         files: prev.files.map((item) =>
           item.name === entryRelName
             ? { ...item, name: updatedEntryRelName, path: updatedUrlPath }
-            : item
+            : item,
         ),
       };
     });
@@ -265,7 +292,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     <div className="space-y-3" data-testid="folder-browser">
       <div
         className="p-3 rounded-xl flex flex-wrap items-center justify-between gap-2"
-        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+        style={{
+          background: 'var(--surface-alt)',
+          border: '1px solid var(--border)',
+        }}
       >
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -278,11 +308,19 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </button>
           <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
           <div className="min-w-0">
-            <p className="font-display text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+            <p
+              className="font-display text-xs sm:text-sm font-bold truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
               {folder.name}
             </p>
-            <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-              {folder.files.length} {folder.files.length === 1 ? t('common.file') : t('common.files')} · {formatByteCount(folder.totalBytes)}
+            <p
+              className="text-[11px] font-mono tabular-nums"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              {folder.files.length}{' '}
+              {folder.files.length === 1 ? t('common.file') : t('common.files')}{' '}
+              · {formatByteCount(folder.totalBytes)}
               {trimmedQuery ? ` · ${filteredEntries.length}` : ''}
             </p>
           </div>
@@ -290,7 +328,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
         <button
           type="button"
-          onClick={() => onDownload(folder.archivePath, `${folder.name}.zip`, folder.totalBytes)}
+          onClick={() =>
+            onDownload(
+              folder.archivePath,
+              `${folder.name}.zip`,
+              folder.totalBytes,
+            )
+          }
           disabled={isZipDownloading || folder.files.length === 0}
           className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0 disabled:opacity-50"
         >
@@ -343,18 +387,33 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       {folder.files.length === 0 ? (
         <div
           className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+          }}
         >
           <div
             className="w-10 h-10 rounded-xl flex items-center justify-center mb-1"
-            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+            }}
           >
-            <FolderOpen className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
+            <FolderOpen
+              className="w-5 h-5"
+              style={{ color: 'var(--text-tertiary)' }}
+            />
           </div>
-          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <p
+            className="text-sm font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             {t('folderBrowser.emptyFolder')}
           </p>
-          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+          <p
+            className="text-xs max-w-sm"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             {folder.name}
           </p>
           <button
@@ -369,18 +428,33 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       ) : filteredEntries.length === 0 ? (
         <div
           className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+          }}
         >
           <div
             className="w-10 h-10 rounded-xl flex items-center justify-center mb-1"
-            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+            }}
           >
-            <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
+            <Search
+              className="w-5 h-5"
+              style={{ color: 'var(--text-tertiary)' }}
+            />
           </div>
-          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <p
+            className="text-sm font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             No matching files
           </p>
-          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+          <p
+            className="text-xs max-w-sm"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
           </p>
           <button
@@ -395,7 +469,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       ) : (
         <div
           className="rounded-2xl divide-y"
-          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+          style={{
+            border: '1px solid var(--border)',
+            borderColor: 'var(--border)',
+          }}
         >
           {filteredEntries.map((entry) => {
             const leafName = entry.name.split('/').pop() || entry.name;
@@ -415,37 +492,56 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               <div
                 key={entry.name}
                 className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
-                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                style={{
+                  background: 'var(--surface)',
+                  borderColor: 'var(--border)',
+                }}
               >
                 {isEditingThis ? (
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
                       style={{
-                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        background: isEncrypted
+                          ? 'rgba(16, 185, 129, 0.12)'
+                          : 'var(--surface-alt)',
                         border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
                       }}
                     >
                       {isEncrypted ? (
-                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                        <Lock
+                          className="w-4 h-4"
+                          style={{ color: 'var(--success)' }}
+                        />
                       ) : (
-                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                        <M3DocumentIcon
+                          className="w-4 h-4"
+                          style={{ color: 'var(--accent)' }}
+                        />
                       )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <VaultInlineRenameForm
-                        targetPath={`${folder.name}/${entry.name}`.replace(/\/+/g, '/')}
+                        targetPath={`${folder.name}/${entry.name}`.replace(
+                          /\/+/g,
+                          '/',
+                        )}
                         initialName={leafName}
                         isDirectory={false}
                         parentPrefix={parentPrefix || undefined}
                         variant="list"
                         testIdPrefix="folder-inline-rename"
                         fallbackError="Failed to rename file"
-                        onRenamed={(updatedLeaf) => handleEntryRenamed(entry.name, updatedLeaf)}
+                        onRenamed={(updatedLeaf) =>
+                          handleEntryRenamed(entry.name, updatedLeaf)
+                        }
                         onError={(msg) => showToast?.(msg)}
                         onCancel={() => setRenamingEntry(null)}
                       />
-                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                      <span
+                        className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
                         <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
                         <span>·</span>
                         <span>{formatByteCount(entry.size)}</span>
@@ -458,34 +554,58 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       name: leafName,
                       isDirectory: false,
                       canPreview,
-                      onPreview: () => onPreviewFile({ ...entry, name: leafName }),
-                      previewLabel: t('fileTransfer.previewItemAria', { name: leafName }),
+                      onPreview: () =>
+                        onPreviewFile({ ...entry, name: leafName }),
+                      previewLabel: t('fileTransfer.previewItemAria', {
+                        name: leafName,
+                      }),
                     })}
                     className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
                   >
                     <div
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
                       style={{
-                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                        background: isEncrypted
+                          ? 'rgba(16, 185, 129, 0.12)'
+                          : 'var(--surface-alt)',
                         border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
                       }}
                     >
                       {isEncrypted ? (
-                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+                        <Lock
+                          className="w-4 h-4"
+                          style={{ color: 'var(--success)' }}
+                        />
                       ) : (
-                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                        <M3DocumentIcon
+                          className="w-4 h-4"
+                          style={{ color: 'var(--accent)' }}
+                        />
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      <span
+                        className="block font-display text-xs sm:text-sm font-semibold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
                         {entry.name}
                       </span>
-                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                      <span
+                        className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
                         {isEncrypted ? (
                           <>
                             <span>{formatByteCount(entry.size)}</span>
                             <span>·</span>
-                            <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                            <span
+                              style={{
+                                color: 'var(--success)',
+                                fontWeight: 600,
+                              }}
+                            >
+                              Encrypted
+                            </span>
                           </>
                         ) : (
                           <>
@@ -499,7 +619,9 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                             <span>·</span>
                             <span style={{ color: 'var(--success)' }}>
                               Down {formatDurationMs(timing.durationMs)}
-                              {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                              {timing.speedMBs
+                                ? ` (${timing.speedMBs} MB/s)`
+                                : ''}
                             </span>
                           </>
                         )}
@@ -511,7 +633,9 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 <VaultItemActionBar
                   layout="folder"
                   itemName={leafName}
-                  shareRelPath={normalizeVaultShareRelPath(`${folder.name}/${entry.name}`)}
+                  shareRelPath={normalizeVaultShareRelPath(
+                    `${folder.name}/${entry.name}`,
+                  )}
                   isDirectory={false}
                   isEncrypted={isEncrypted}
                   canPreview={canPreview}
@@ -521,14 +645,26 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   activeLinkPaths={activeLinkPaths}
                   onRename={() => setRenamingEntry(entry.name)}
                   onPreview={() => onPreviewFile({ ...entry, name: leafName })}
-                  onDecrypt={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
-                  onDownload={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                  onDownloadEncrypted={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
+                  onDecrypt={() =>
+                    onDecryptFile({
+                      path: entry.path,
+                      name: leafName,
+                      size: entry.size,
+                    })
+                  }
+                  onDownload={() =>
+                    onDownload(entry.path, leafName, entry.size, trackingKey)
+                  }
+                  onDownloadEncrypted={() =>
+                    onDownload(entry.path, leafName, entry.size, trackingKey)
+                  }
                   onShare={
                     onShareFile
                       ? () =>
                           onShareFile({
-                            relPath: normalizeVaultShareRelPath(`${folder.name}/${entry.name}`),
+                            relPath: normalizeVaultShareRelPath(
+                              `${folder.name}/${entry.name}`,
+                            ),
                             name: leafName,
                             size: entry.size,
                             isDirectory: false,

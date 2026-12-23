@@ -1,13 +1,13 @@
 import React, { useState, useRef, Suspense } from 'react';
 import { FolderUp, Upload, Clock, QrCode } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
+import type {
+  ConnectedDevice,
+  RoomDirectoryEntry,
+  ServerInfo,
+} from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
-import {
-  M3PhotosIcon,
-  M3CameraIcon,
-  M3AirDropIcon,
-} from './M3Icons';
+import { M3PhotosIcon, M3CameraIcon, M3AirDropIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import {
   resolvePeerLabel,
@@ -24,8 +24,15 @@ import {
 } from '../utils/lazyRegistry';
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
-import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
-import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+import {
+  UploadEncryptionPanel,
+  UploadEncryptionToggle,
+} from './UploadEncryptionControls';
+import {
+  scanDataTransferItems,
+  extractFilesFromList,
+  type TraversedFile,
+} from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 import { useTranslation } from '../i18n';
 
@@ -49,16 +56,27 @@ interface AirDropRadarProps {
   offlineDmDeviceIds?: ReadonlySet<string>;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
-    updates: { roomAlias?: string | null; isPinned?: boolean }
+    updates: { roomAlias?: string | null; isPinned?: boolean },
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
-  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
+  onSetPeerNickname?: (
+    peer: PeerIdentityInput,
+    nickname: string | null,
+  ) => Promise<string | null> | void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
-  onRingDevice: (target: 'mobile' | 'android' | 'ios' | 'mac' | 'all', targetDeviceId?: string, targetLabel?: string) => void;
-  onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
+  onRingDevice: (
+    target: 'mobile' | 'android' | 'ios' | 'mac' | 'all',
+    targetDeviceId?: string,
+    targetLabel?: string,
+  ) => void;
+  onDropFiles: (
+    files: TraversedFile[] | FileList | File[],
+    isFromInput?: boolean,
+    explicitTargetIds?: string[],
+  ) => void;
   showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
@@ -113,7 +131,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 }) => {
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
-  const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(
+    null,
+  );
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -128,7 +148,10 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     ...d,
     name: resolvePeerLabel(d, peerPreferences[d.id]).displayName,
   }));
-  const recipientSummary = formatRecipientSummary(selectedTargetIds, resolvedOtherDevices);
+  const recipientSummary = formatRecipientSummary(
+    selectedTargetIds,
+    resolvedOtherDevices,
+  );
   const hasStagedItems = stagedItems.length > 0;
   const isHost = Boolean(serverInfo?.isHost);
 
@@ -146,7 +169,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           battery: dev.battery ?? null,
           ip: dev.ip,
         }));
-  const hasDirectoryPeers = effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId);
+  const hasDirectoryPeers = effectiveDirectory.some(
+    (entry) => entry.deviceId !== myDeviceId,
+  );
 
   const handlePeerDrop = async (e: React.DragEvent, targetDeviceId: string) => {
     e.preventDefault();
@@ -160,10 +185,16 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
+        onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [
+          targetDeviceId,
+        ]);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the dropped files. Select them again using Files or Folder.',
+      );
     }
   };
 
@@ -181,7 +212,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the dropped files. Select them again using Files or Folder.',
+      );
     }
   };
 
@@ -214,7 +249,13 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   return (
     <div className="w-full">
       {/* Hidden File Inputs */}
-      <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileInputChange} />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
       <input
         ref={(el) => {
           folderInputRef.current = el;
@@ -230,13 +271,32 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         className="hidden"
         onChange={handleFolderInputChange}
       />
-      <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" className="hidden" onChange={handleFileInputChange} />
-      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFileInputChange} />
+      <input
+        ref={mediaInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
 
       {/* Center Stage Drop Zone */}
       <div
-        onDragEnter={() => { void LazyStagingQueueCard.preload(); }}
-        onDragOver={(e) => { e.preventDefault(); setIsDraggingStage(true); }}
+        onDragEnter={() => {
+          void LazyStagingQueueCard.preload();
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingStage(true);
+        }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setIsDraggingStage(false);
@@ -244,15 +304,20 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         }}
         onDrop={handleStageDrop}
         className={`relative rounded-2xl transition-colors duration-150 ${
-          isDraggingStage ? 'ring-2 ring-blue-500/40 bg-blue-50 dark:bg-blue-500/[0.06]' : ''
+          isDraggingStage
+            ? 'ring-2 ring-blue-500/40 bg-blue-50 dark:bg-blue-500/[0.06]'
+            : ''
         }`}
         style={{
           border: `1.5px dashed ${isDraggingStage ? 'var(--accent)' : 'var(--border)'}`,
-          background: !isDraggingStage && hasStagedItems ? 'var(--surface)' : undefined,
+          background:
+            !isDraggingStage && hasStagedItems ? 'var(--surface)' : undefined,
         }}
       >
         {hasStagedItems ? (
-          <Suspense fallback={<InlineLoadingShell title={t('stagingQueue.title')} />}>
+          <Suspense
+            fallback={<InlineLoadingShell title={t('stagingQueue.title')} />}
+          >
             <StagingQueueCard
               items={stagedItems}
               recipientSummary={recipientSummary}
@@ -276,101 +341,148 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             />
           </Suspense>
         ) : (
-        <div className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}>
           <div
-            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-4 sm:mb-5"
-            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            className={`flex flex-col items-center justify-center px-4 sm:px-6 ${compactStage ? 'py-7 sm:py-10' : 'py-10 sm:py-16'}`}
           >
-            <M3AirDropIcon className="w-6 h-6 sm:w-7 sm:h-7" filled style={{ color: 'var(--accent)' }} />
-          </div>
-
-          <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-center" style={{ color: 'var(--text-primary)' }}>
-            {uploadsDisabled ? t('fileTransfer.uploadDisabled') : isDraggingStage ? t('fileTransfer.dragOverlayTitle') : t('fileTransfer.dropTitle')}
-          </h1>
-          <p className="text-xs sm:text-sm mt-1.5 text-center max-w-md" style={{ color: 'var(--text-tertiary)' }}>
-            {uploadsDisabled
-              ? t('fileTransfer.uploadDisabled')
-              : t('fileTransfer.dropSubtitle')}
-          </p>
-
-          {!uploadsDisabled && (
-            <div className="flex flex-col items-center w-full">
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="ab-btn ab-btn-primary text-xs h-9 px-4">
-                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('fileTransfer.chooseFiles')}</span>
-                </button>
-                <button type="button" onClick={handlePickFolder} className="ab-btn ab-btn-ghost text-xs h-9 px-4" title={t('fileTransfer.chooseFolder')}>
-                  <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} />
-                  <span>{t('fileTransfer.chooseFolder')}</span>
-                </button>
-                <button type="button" onClick={() => mediaInputRef.current?.click()} className="ab-btn ab-btn-ghost text-xs h-9 px-4">
-                  <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
-                  <span>{t('nav.files')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenCameraSnap) {
-                      onOpenCameraSnap();
-                    } else {
-                      cameraInputRef.current?.click();
-                    }
-                  }}
-                  {...(onOpenCameraSnap ? createPrefetchHandlers(LazyCameraRapidSnap.preload) : {})}
-                  className="ab-btn ab-btn-ghost text-xs h-9 px-4"
-                >
-                  <M3CameraIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span>{t('header.cameraSnap')}</span>
-                </button>
-              </div>
-
-              {onToggleEncrypt && (
-                <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
-                  <UploadEncryptionToggle
-                    encryptEnabled={encryptEnabled}
-                    encryptionActive={encryptionActive}
-                    onToggle={onToggleEncrypt}
-                    size="sm"
-                  />
-
-                  <UploadEncryptionPanel
-                    encryptEnabled={encryptEnabled}
-                    webCryptoReady={webCryptoReady}
-                    encryptPassphrase={encryptPassphrase}
-                    onChangeEncryptPassphrase={onChangeEncryptPassphrase}
-                    httpsSwitchUrl={httpsSwitchUrl}
-                    variant="radar"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {lastUploadSummary && (
             <div
-              className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono tabular-nums"
+              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mb-4 sm:mb-5"
               style={{
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
               }}
             >
-              <Clock className="w-3 h-3 shrink-0" style={{ color: 'var(--success)' }} />
-              <span className="truncate max-w-[200px] sm:max-w-[300px]">
-                Uploaded {lastUploadSummary.label} ({formatByteCount(lastUploadSummary.totalBytes)})
-              </span>
-              <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                in {formatDurationMs(lastUploadSummary.durationMs)}
-              </span>
-              {lastUploadSummary.avgSpeedMBs > 0 && (
-                <span style={{ color: 'var(--success)' }}>
-                  {lastUploadSummary.avgSpeedMBs} MB/s
-                </span>
-              )}
+              <M3AirDropIcon
+                className="w-6 h-6 sm:w-7 sm:h-7"
+                filled
+                style={{ color: 'var(--accent)' }}
+              />
             </div>
-          )}
-        </div>
+
+            <h1
+              className="font-display text-lg sm:text-xl font-bold tracking-tight text-center"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {uploadsDisabled
+                ? t('fileTransfer.uploadDisabled')
+                : isDraggingStage
+                  ? t('fileTransfer.dragOverlayTitle')
+                  : t('fileTransfer.dropTitle')}
+            </h1>
+            <p
+              className="text-xs sm:text-sm mt-1.5 text-center max-w-md"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              {uploadsDisabled
+                ? t('fileTransfer.uploadDisabled')
+                : t('fileTransfer.dropSubtitle')}
+            </p>
+
+            {!uploadsDisabled && (
+              <div className="flex flex-col items-center w-full">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 mt-5 sm:mt-6 w-full max-w-xs sm:max-w-none sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="ab-btn ab-btn-primary text-xs h-9 px-4"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('fileTransfer.chooseFiles')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePickFolder}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                    title={t('fileTransfer.chooseFolder')}
+                  >
+                    <FolderUp
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: '#D97706' }}
+                    />
+                    <span>{t('fileTransfer.chooseFolder')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => mediaInputRef.current?.click()}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                  >
+                    <M3PhotosIcon
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--success)' }}
+                    />
+                    <span>{t('nav.files')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenCameraSnap) {
+                        onOpenCameraSnap();
+                      } else {
+                        cameraInputRef.current?.click();
+                      }
+                    }}
+                    {...(onOpenCameraSnap
+                      ? createPrefetchHandlers(LazyCameraRapidSnap.preload)
+                      : {})}
+                    className="ab-btn ab-btn-ghost text-xs h-9 px-4"
+                  >
+                    <M3CameraIcon
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--accent)' }}
+                    />
+                    <span>{t('header.cameraSnap')}</span>
+                  </button>
+                </div>
+
+                {onToggleEncrypt && (
+                  <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
+                    <UploadEncryptionToggle
+                      encryptEnabled={encryptEnabled}
+                      encryptionActive={encryptionActive}
+                      onToggle={onToggleEncrypt}
+                      size="sm"
+                    />
+
+                    <UploadEncryptionPanel
+                      encryptEnabled={encryptEnabled}
+                      webCryptoReady={webCryptoReady}
+                      encryptPassphrase={encryptPassphrase}
+                      onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+                      httpsSwitchUrl={httpsSwitchUrl}
+                      variant="radar"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {lastUploadSummary && (
+              <div
+                className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono tabular-nums"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <Clock
+                  className="w-3 h-3 shrink-0"
+                  style={{ color: 'var(--success)' }}
+                />
+                <span className="truncate max-w-[200px] sm:max-w-[300px]">
+                  Uploaded {lastUploadSummary.label} (
+                  {formatByteCount(lastUploadSummary.totalBytes)})
+                </span>
+                <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                  in {formatDurationMs(lastUploadSummary.durationMs)}
+                </span>
+                {lastUploadSummary.avgSpeedMBs > 0 && (
+                  <span style={{ color: 'var(--success)' }}>
+                    {lastUploadSummary.avgSpeedMBs} MB/s
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -380,7 +492,10 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           role="region"
           aria-label={t('radar.title')}
           className="mt-4 px-4 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
         >
           <span style={{ color: 'var(--text-secondary)' }}>
             {t('header.noPeers')}
@@ -391,7 +506,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             {...createPrefetchHandlers(() =>
               otherDevices.length === 0
                 ? LazyFirstRunPairingStage.preload()
-                : LazyDevicePairingQR.preload()
+                : LazyDevicePairingQR.preload(),
             )}
             className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0"
           >

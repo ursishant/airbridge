@@ -10,11 +10,41 @@ const frontendRoot = path.resolve(__dirname, '..');
 const extensionRoot = path.resolve(frontendRoot, '..', 'extension');
 
 const EXTENSION_POPUP_FILES = new Map([
-  ['/extension-popup/popup.html', { filePath: path.join(extensionRoot, 'popup.html'), contentType: 'text/html; charset=utf-8' }],
-  ['/extension-popup/popup.css', { filePath: path.join(extensionRoot, 'popup.css'), contentType: 'text/css; charset=utf-8' }],
-  ['/extension-popup/clipboard-client.js', { filePath: path.join(extensionRoot, 'clipboard-client.js'), contentType: 'text/javascript; charset=utf-8' }],
-  ['/extension-popup/popup.js', { filePath: path.join(extensionRoot, 'popup.js'), contentType: 'text/javascript; charset=utf-8' }],
-  ['/extension-popup/icons/airbridge-48.png', { filePath: path.join(extensionRoot, 'icons', 'airbridge-48.png'), contentType: 'image/png' }],
+  [
+    '/extension-popup/popup.html',
+    {
+      filePath: path.join(extensionRoot, 'popup.html'),
+      contentType: 'text/html; charset=utf-8',
+    },
+  ],
+  [
+    '/extension-popup/popup.css',
+    {
+      filePath: path.join(extensionRoot, 'popup.css'),
+      contentType: 'text/css; charset=utf-8',
+    },
+  ],
+  [
+    '/extension-popup/clipboard-client.js',
+    {
+      filePath: path.join(extensionRoot, 'clipboard-client.js'),
+      contentType: 'text/javascript; charset=utf-8',
+    },
+  ],
+  [
+    '/extension-popup/popup.js',
+    {
+      filePath: path.join(extensionRoot, 'popup.js'),
+      contentType: 'text/javascript; charset=utf-8',
+    },
+  ],
+  [
+    '/extension-popup/icons/airbridge-48.png',
+    {
+      filePath: path.join(extensionRoot, 'icons', 'airbridge-48.png'),
+      contentType: 'image/png',
+    },
+  ],
 ]);
 
 const HARNESS_HTML = `<!doctype html>
@@ -324,7 +354,11 @@ function resolveChromiumExecutable() {
   if (bundled && fs.existsSync(bundled)) {
     return undefined;
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -344,9 +378,7 @@ function createMockServerInfo({ isHost = true, officeEnabled = true } = {}) {
     isHost,
     downloadsDir: '~/Downloads/AirBridge',
     tlsFingerprint: 'AA:BB:CC:DD:EE:FF:11:22:33:44:55:66',
-    allIps: [
-      { address: '192.168.1.42', interface: 'en0', isWifi: true },
-    ],
+    allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
     officeSecurity: {
       enabled: officeEnabled,
       pin: isHost ? '1234' : undefined,
@@ -376,20 +408,29 @@ async function runContrastCheck(page, label, failures) {
         });
       }
     }
-    console.error(`  [FAIL] ${label}: ${result.violations.reduce((sum, v) => sum + v.nodes.length, 0)} contrast node(s) failed`);
+    console.error(
+      `  [FAIL] ${label}: ${result.violations.reduce((sum, v) => sum + v.nodes.length, 0)} contrast node(s) failed`,
+    );
   } else {
     console.log(`  [PASS] ${label}`);
   }
 }
 
-async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0) {
+async function runProgressBarContrastCheck(
+  page,
+  label,
+  failures,
+  minRatio = 3.0,
+) {
   await page.waitForTimeout(260);
   const checks = await page.evaluate(() => {
     function parseRgba(cssColor) {
       if (!cssColor || cssColor === 'transparent') {
         return { r: 0, g: 0, b: 0, a: 0 };
       }
-      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      const match = cssColor.match(
+        /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+      );
       if (!match) return null;
       return {
         r: Number(match[1]),
@@ -433,7 +474,11 @@ async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0
     }
 
     function relativeLuminance(color) {
-      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+      return (
+        0.2126 * toLinear(color.r) +
+        0.7152 * toLinear(color.g) +
+        0.0722 * toLinear(color.b)
+      );
     }
 
     function contrastRatio(c1, c2) {
@@ -458,9 +503,13 @@ async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0
       const container = bar.parentElement;
       const fillColor = fill ? resolveEffectiveBackground(fill) : null;
       const trackColor = resolveEffectiveBackground(bar);
-      const containerColor = container ? resolveEffectiveBackground(container) : trackColor;
+      const containerColor = container
+        ? resolveEffectiveBackground(container)
+        : trackColor;
       const fillVsTrack = fillColor ? contrastRatio(fillColor, trackColor) : 0;
-      const fillVsContainer = fillColor ? contrastRatio(fillColor, containerColor) : 0;
+      const fillVsContainer = fillColor
+        ? contrastRatio(fillColor, containerColor)
+        : 0;
       return {
         index,
         ariaLabel: bar.getAttribute('aria-label') || `progressbar-${index}`,
@@ -478,7 +527,8 @@ async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0
     failures.push({
       label,
       target: '[role="progressbar"]',
-      summary: 'Expected at least one [role="progressbar"] element for SC 1.4.11 verification, found 0.',
+      summary:
+        'Expected at least one [role="progressbar"] element for SC 1.4.11 verification, found 0.',
       html: '',
     });
     console.error(`  [FAIL] ${label}: no [role="progressbar"] found`);
@@ -508,16 +558,29 @@ async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0
   }
 
   if (failedCount > 0) {
-    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 progressbar contrast check(s) failed`);
+    console.error(
+      `  [FAIL] ${label}: ${failedCount} SC 1.4.11 progressbar contrast check(s) failed`,
+    );
   } else {
     const summary = checks
-      .map((c) => `${c.fillHex} vs track ${c.trackHex} (${c.fillVsTrack}:1), vs strip ${c.containerHex} (${c.fillVsContainer}:1)`)
+      .map(
+        (c) =>
+          `${c.fillHex} vs track ${c.trackHex} (${c.fillVsTrack}:1), vs strip ${c.containerHex} (${c.fillVsContainer}:1)`,
+      )
       .join('; ');
     console.log(`  [PASS] ${label} [${summary}]`);
   }
 }
 
-async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devices = [], sendRingRef = null } = {}) {
+async function setupAppRoutes(
+  page,
+  {
+    isHost = true,
+    officeEnabled = true,
+    devices = [],
+    sendRingRef = null,
+  } = {},
+) {
   const serverInfo = createMockServerInfo({ isHost, officeEnabled });
   const now = Date.now();
 
@@ -526,7 +589,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify(serverInfo),
-    })
+    }),
   );
 
   await page.route('**/api/files', (route) =>
@@ -552,7 +615,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
           },
         ],
       }),
-    })
+    }),
   );
 
   await page.route('**/api/office/join-ticket', (route) =>
@@ -560,7 +623,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ticket: 'sample-ticket-5m' }),
-    })
+    }),
   );
 
   await page.route('**/api/office/download-token', (route) =>
@@ -568,23 +631,28 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ token: 'sample-download-token' }),
-    })
+    }),
   );
 
   await page.route('**/api/office/verify-pin', (route) =>
     route.fulfill({
       status: 401,
       contentType: 'application/json',
-      body: JSON.stringify({ success: false, error: 'Invalid PIN. Check the code on the host screen.' }),
-    })
+      body: JSON.stringify({
+        success: false,
+        error: 'Invalid PIN. Check the code on the host screen.',
+      }),
+    }),
   );
 
   await page.route('**/api/vault/destination', (route) =>
     route.fulfill({
       status: 400,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'Directory does not exist or is not writable.' }),
-    })
+      body: JSON.stringify({
+        error: 'Directory does not exist or is not writable.',
+      }),
+    }),
   );
 
   await page.route('**/api/room-settings', (route) =>
@@ -598,7 +666,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
         allowChat: true,
         allowClipboard: true,
       }),
-    })
+    }),
   );
 
   await page.route('**/api/share-links', (route) =>
@@ -606,7 +674,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ links: [] }),
-    })
+    }),
   );
 
   await page.routeWebSocket(/\/ws/, (ws) => {
@@ -639,7 +707,9 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
 
     ws.onMessage(() => {
       if (officeEnabled && !isHost) {
-        ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+        ws.send(
+          JSON.stringify({ type: 'auth_required', officeSecurity: true }),
+        );
         return;
       }
       // Respond to registration with initial room snapshot
@@ -648,18 +718,22 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
 
     if (sendRingRef) {
       sendRingRef.trigger = () => {
-        ws.send(JSON.stringify({
-          type: 'ring_device',
-          target: 'all',
-          from: 'Pixel 9 Pro',
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'ring_device',
+            target: 'all',
+            from: 'Pixel 9 Pro',
+          }),
+        );
       };
     }
 
     setTimeout(() => {
       try {
         if (officeEnabled && !isHost) {
-          ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+          ws.send(
+            JSON.stringify({ type: 'auth_required', officeSecurity: true }),
+          );
         } else {
           ws.send(JSON.stringify(initPayload));
         }
@@ -682,7 +756,10 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await context.addInitScript((selectedTheme) => {
       localStorage.setItem('airbridge_theme', selectedTheme);
       localStorage.setItem('airbridge_active_tab', 'files');
-      document.documentElement.classList.toggle('dark', selectedTheme === 'dark');
+      document.documentElement.classList.toggle(
+        'dark',
+        selectedTheme === 'dark',
+      );
     }, theme);
     return context;
   };
@@ -693,10 +770,26 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     const page = await mainContext.newPage();
     const sendRingRef = { trigger: null };
     const peerDevices = [
-      { id: 'dev-linux', name: 'Ubuntu Workstation', os: 'Linux', connectedAt: Date.now() },
-      { id: 'dev-android', name: 'Pixel 9 Pro', os: 'Android', connectedAt: Date.now(), battery: { level: 88, charging: true } },
+      {
+        id: 'dev-linux',
+        name: 'Ubuntu Workstation',
+        os: 'Linux',
+        connectedAt: Date.now(),
+      },
+      {
+        id: 'dev-android',
+        name: 'Pixel 9 Pro',
+        os: 'Android',
+        connectedAt: Date.now(),
+        battery: { level: 88, charging: true },
+      },
     ];
-    await setupAppRoutes(page, { isHost: true, officeEnabled: true, devices: peerDevices, sendRingRef });
+    await setupAppRoutes(page, {
+      isHost: true,
+      officeEnabled: true,
+      devices: peerDevices,
+      sendRingRef,
+    });
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=quarterly-report.pdf', { timeout: 10000 });
@@ -704,20 +797,38 @@ async function auditTheme(browser, baseUrl, theme, failures) {
 
     // Open Change Host Save Folder modal and trigger vault-folder-error
     await page.locator('[data-testid="vault-folder-pill"]').click();
-    await page.waitForSelector('[data-testid="vault-folder-input"]', { timeout: 5000 });
-    await page.fill('[data-testid="vault-folder-input"]', '/nonexistent/airbridge-vault');
+    await page.waitForSelector('[data-testid="vault-folder-input"]', {
+      timeout: 5000,
+    });
+    await page.fill(
+      '[data-testid="vault-folder-input"]',
+      '/nonexistent/airbridge-vault',
+    );
     await page.locator('[data-testid="vault-folder-save"]').click();
-    await page.waitForSelector('[data-testid="vault-folder-error"]', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: Change Host Save Folder modal (error state)`, failures);
+    await page.waitForSelector('[data-testid="vault-folder-error"]', {
+      timeout: 5000,
+    });
+    await runContrastCheck(
+      page,
+      `${theme}: Change Host Save Folder modal (error state)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `save-folder-error-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `save-folder-error-${theme}.png`,
+        ),
+      });
     }
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
     // Switch to Clipboard tab (wait for lazy UniversalClipboard content, not TabLoadingShell)
     await page.getByRole('button', { name: 'Clipboard' }).first().click();
-    await page.waitForSelector('text=airbridge.local/shared-link', { timeout: 5000 });
+    await page.waitForSelector('text=airbridge.local/shared-link', {
+      timeout: 5000,
+    });
     await page.waitForTimeout(250);
     await runContrastCheck(page, `${theme}: Clipboard tab`, failures);
 
@@ -737,14 +848,21 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForTimeout(300);
     await runContrastCheck(page, `${theme}: DevicePairingQR modal`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `pairing-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `pairing-${theme}.png`,
+        ),
+      });
     }
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
     // Open CommandPaletteModal
     await page.keyboard.press('Control+k');
-    await page.waitForSelector('input[placeholder*="Jump to files"]', { timeout: 5000 });
+    await page.waitForSelector('input[placeholder*="Jump to files"]', {
+      timeout: 5000,
+    });
     await runContrastCheck(page, `${theme}: CommandPaletteModal`, failures);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
@@ -765,14 +883,23 @@ async function auditTheme(browser, baseUrl, theme, failures) {
   const quickQrContext = await createThemedContext();
   try {
     const page = await quickQrContext.newPage();
-    await setupAppRoutes(page, { isHost: true, officeEnabled: false, devices: [] });
+    await setupAppRoutes(page, {
+      isHost: true,
+      officeEnabled: false,
+      devices: [],
+    });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.locator('button[title="Expand Dynamic Island"]').first().click();
     await page.getByRole('button', { name: 'Quick QR' }).click();
     await page.waitForSelector('text=Scan to join room', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: Dynamic Island Quick QR`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `quickqr-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `quickqr-${theme}.png`,
+        ),
+      });
     }
   } finally {
     await quickQrContext.close();
@@ -782,13 +909,23 @@ async function auditTheme(browser, baseUrl, theme, failures) {
   const lockContext = await createThemedContext();
   try {
     const page = await lockContext.newPage();
-    await setupAppRoutes(page, { isHost: false, officeEnabled: true, devices: [] });
+    await setupAppRoutes(page, {
+      isHost: false,
+      officeEnabled: true,
+      devices: [],
+    });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Office Room Protected', { timeout: 10000 });
+    await page.waitForSelector('text=Office Room Protected', {
+      timeout: 10000,
+    });
     await page.fill('input[aria-label="4-digit Office Room PIN"]', '9999');
     await page.getByRole('button', { name: 'Unlock Workspace' }).click();
     await page.waitForSelector('#office-pin-error', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OfficeLockModal (PIN error)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: OfficeLockModal (PIN error)`,
+      failures,
+    );
   } finally {
     await lockContext.close();
   }
@@ -797,35 +934,83 @@ async function auditTheme(browser, baseUrl, theme, failures) {
   const harnessContext = await createThemedContext();
   try {
     const page = await harnessContext.newPage();
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=pills`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=pills`, {
+      waitUntil: 'networkidle',
+    });
     await page.waitForSelector('text=Linux', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: DeviceOsIcon pills (Linux & Android)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: DeviceOsIcon pills (Linux & Android)`,
+      failures,
+    );
 
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=install`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=install`, {
+      waitUntil: 'networkidle',
+    });
     await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Install CTA)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Install Apps - Install CTA)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `onthego-${theme}.png`,
+        ),
+      });
     }
 
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=ready`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=ready`, {
+      waitUntil: 'networkidle',
+    });
     await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Install Apps - Ready badge)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Install Apps - Ready badge)`,
+      failures,
+    );
 
     await page.getByRole('tab', { name: 'Hotspot Mode' }).click();
-    await page.waitForSelector('text=Android Personal Hotspot', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Hotspot Mode)`, failures);
+    await page.waitForSelector('text=Android Personal Hotspot', {
+      timeout: 5000,
+    });
+    await runContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Hotspot Mode)`,
+      failures,
+    );
 
     await page.getByRole('tab', { name: 'USB Cable' }).click();
-    await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (USB Cable)`, failures);
+    await page.waitForSelector('text=Zero Wi-Fi USB-C Cable Mode', {
+      timeout: 5000,
+    });
+    await runContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (USB Cable)`,
+      failures,
+    );
 
     // IncomingTransferModal with collision and non-collision files
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=incoming-transfer`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Incoming Transfer from Pixel 9 Pro', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: IncomingTransferModal (collision + ready files)`, failures);
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=incoming-transfer`, {
+      waitUntil: 'networkidle',
+    });
+    await page.waitForSelector('text=Incoming Transfer from Pixel 9 Pro', {
+      timeout: 5000,
+    });
+    await runContrastCheck(
+      page,
+      `${theme}: IncomingTransferModal (collision + ready files)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `incoming-transfer-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `incoming-transfer-${theme}.png`,
+        ),
+      });
     }
 
     // ShareLinkModal with pending Incoming Requests (default + hovered Accept button)
@@ -890,15 +1075,31 @@ async function auditTheme(browser, baseUrl, theme, failures) {
         body: JSON.stringify({ links: [mockPendingLink] }),
       });
     });
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=share-link-pending`, { waitUntil: 'networkidle' });
+    await page.goto(
+      `${baseUrl}/contrast-harness.html?mode=share-link-pending`,
+      { waitUntil: 'networkidle' },
+    );
     await page.waitForSelector('text=Incoming Requests', { timeout: 5000 });
     await page.waitForSelector('button:has-text("Accept")', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: ShareLinkModal (pending requests)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: ShareLinkModal (pending requests)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `share-link-pending-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `share-link-pending-${theme}.png`,
+        ),
+      });
     }
     await page.locator('button:has-text("Accept")').first().hover();
-    await runContrastCheck(page, `${theme}: ShareLinkModal (Accept button hover)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: ShareLinkModal (Accept button hover)`,
+      failures,
+    );
 
     // OfficeSecuritySettingsModal (Security tab with pending requests + hovered Accept + PIN card, and Network tab with ignored adapters)
     await page.route('**/api/office/security-audit*', (route) =>
@@ -906,7 +1107,7 @@ async function auditTheme(browser, baseUrl, theme, failures) {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ events: [] }),
-      })
+      }),
     );
     await page.route('**/api/network-settings/autostart', (route) =>
       route.fulfill({
@@ -918,7 +1119,7 @@ async function auditTheme(browser, baseUrl, theme, failures) {
           platform: 'darwin',
           method: 'launchd',
         }),
-      })
+      }),
     );
     await page.route('**/api/network-settings', (route) =>
       route.fulfill({
@@ -945,42 +1146,99 @@ async function auditTheme(browser, baseUrl, theme, failures) {
             ],
           },
         }),
-      })
+      }),
     );
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=host-settings`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('button[title="Approve access"]', { timeout: 5000 });
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=host-settings`, {
+      waitUntil: 'networkidle',
+    });
+    await page.waitForSelector('button[title="Approve access"]', {
+      timeout: 5000,
+    });
     await page.waitForSelector('text=1234', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Security tab)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (Security tab)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.locator('text=1234').scrollIntoViewIfNeeded();
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-security-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `host-settings-security-${theme}.png`,
+        ),
+      });
     }
     await page.locator('button[title="Approve access"]').first().hover();
-    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Accept button hover)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (Accept button hover)`,
+      failures,
+    );
 
     await page.getByRole('tab', { name: 'Network & Interfaces' }).click();
     await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-network-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `host-settings-network-${theme}.png`,
+        ),
+      });
     }
 
     // StagingQueueCard (near-capacity state: SC 1.4.3 axe-core + SC 1.4.11 progress bar contrast)
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=staging-queue-near-capacity`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('[data-testid="staging-capacity-bar"][data-capacity-status="near"]', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: StagingQueueCard (near-capacity)`, failures);
-    await runProgressBarContrastCheck(page, `${theme}: StagingQueueCard (SC 1.4.11 near-capacity progressbar)`, failures);
+    await page.goto(
+      `${baseUrl}/contrast-harness.html?mode=staging-queue-near-capacity`,
+      { waitUntil: 'networkidle' },
+    );
+    await page.waitForSelector(
+      '[data-testid="staging-capacity-bar"][data-capacity-status="near"]',
+      { timeout: 5000 },
+    );
+    await runContrastCheck(
+      page,
+      `${theme}: StagingQueueCard (near-capacity)`,
+      failures,
+    );
+    await runProgressBarContrastCheck(
+      page,
+      `${theme}: StagingQueueCard (SC 1.4.11 near-capacity progressbar)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `staging-queue-near-capacity-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `staging-queue-near-capacity-${theme}.png`,
+        ),
+      });
     }
 
     // RoomDirectoryCard (pinned and unpinned offline + online device rows)
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=room-directory-offline`, { waitUntil: 'networkidle' });
+    await page.goto(
+      `${baseUrl}/contrast-harness.html?mode=room-directory-offline`,
+      { waitUntil: 'networkidle' },
+    );
     await page.waitForSelector('text=Studio iPad', { timeout: 5000 });
     await page.waitForSelector('text=Offline', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: RoomDirectoryCard (online + offline rows)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: RoomDirectoryCard (online + offline rows)`,
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `room-directory-offline-${theme}.png`) });
+      await page.screenshot({
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          `room-directory-offline-${theme}.png`,
+        ),
+      });
     }
   } finally {
     await harnessContext.close();
@@ -1005,211 +1263,39 @@ async function auditTheme(browser, baseUrl, theme, failures) {
           downloadCount: 0,
           verified: false,
         }),
-      })
+      }),
     );
-    await page.goto(`${baseUrl}/s/sample-share-token`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}/s/sample-share-token`, {
+      waitUntil: 'networkidle',
+    });
     await page.waitForSelector('text=Single-use', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: ShareDownloadPage (guest share)`, failures);
+    await runContrastCheck(
+      page,
+      `${theme}: ShareDownloadPage (guest share)`,
+      failures,
+    );
   } finally {
     await shareContext.close();
   }
 }
 
-async function runExtensionPopupSwitchContrastCheck(page, label, state, failures, { checkFocus = false, minRatio = 3.0 } = {}) {
+async function runExtensionPopupSwitchContrastCheck(
+  page,
+  label,
+  state,
+  failures,
+  { checkFocus = false, minRatio = 3.0 } = {},
+) {
   await page.waitForTimeout(260);
-  const measurement = await page.evaluate(({ includeFocus }) => {
-    function parseRgba(cssColor) {
-      if (!cssColor || cssColor === 'transparent') {
-        return { r: 0, g: 0, b: 0, a: 0 };
-      }
-      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-      if (!match) return null;
-      return {
-        r: Number(match[1]),
-        g: Number(match[2]),
-        b: Number(match[3]),
-        a: match[4] !== undefined ? Number(match[4]) : 1,
-      };
-    }
-
-    function compositeOver(fg, bg) {
-      const a = fg.a;
-      return {
-        r: fg.r * a + bg.r * (1 - a),
-        g: fg.g * a + bg.g * (1 - a),
-        b: fg.b * a + bg.b * (1 - a),
-        a: 1,
-      };
-    }
-
-    function resolveEffectiveBackground(element) {
-      const layers = [];
-      let current = element;
-      while (current && current.nodeType === 1) {
-        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
-        if (parsed && parsed.a > 0) {
-          layers.push(parsed);
-          if (parsed.a >= 0.999) break;
-        }
-        current = current.parentElement;
-      }
-      let result = { r: 255, g: 255, b: 255, a: 1 };
-      for (let i = layers.length - 1; i >= 0; i -= 1) {
-        result = compositeOver(layers[i], result);
-      }
-      return result;
-    }
-
-    function toLinear(channel) {
-      const s = channel / 255;
-      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    }
-
-    function relativeLuminance(color) {
-      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
-    }
-
-    function contrastRatio(c1, c2) {
-      const l1 = relativeLuminance(c1);
-      const l2 = relativeLuminance(c2);
-      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-    }
-
-    function toHex(color) {
-      return (
-        '#' +
-        [color.r, color.g, color.b]
-          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
-          .join('')
-          .toUpperCase()
-      );
-    }
-
-    const row = document.querySelector('.switch-row');
-    const toggle = document.querySelector('#toggle.power-switch[role="switch"]');
-    const thumb = toggle ? toggle.querySelector('.switch-thumb') : null;
-    if (!row || !toggle || !thumb) {
-      return { missing: true };
-    }
-
-    const toggleStyle = getComputedStyle(toggle);
-    const rowBg = resolveEffectiveBackground(row);
-    const trackBg = resolveEffectiveBackground(toggle);
-    const thumbBg = resolveEffectiveBackground(thumb);
-    const parsedBorder = parseRgba(toggleStyle.borderTopColor);
-    const borderVisible = toggleStyle.borderTopStyle !== 'none' && parseFloat(toggleStyle.borderTopWidth) > 0 && parsedBorder;
-    const borderColor = borderVisible ? compositeOver(parsedBorder, rowBg) : null;
-
-    let focusVisible = false;
-    let outlineHex = null;
-    let outlineVsRow = null;
-    if (includeFocus) {
-      focusVisible = toggle.matches(':focus-visible');
-      const parsedOutline = parseRgba(toggleStyle.outlineColor);
-      const outlineVisible = toggleStyle.outlineStyle !== 'none' && parseFloat(toggleStyle.outlineWidth) > 0 && parsedOutline;
-      if (outlineVisible) {
-        const outlineColor = compositeOver(parsedOutline, rowBg);
-        outlineHex = toHex(outlineColor);
-        outlineVsRow = Number(contrastRatio(outlineColor, rowBg).toFixed(2));
-      }
-    }
-
-    return {
-      missing: false,
-      disabled: toggle.disabled,
-      ariaChecked: toggle.getAttribute('aria-checked'),
-      isOn: toggle.classList.contains('is-on'),
-      rowHex: toHex(rowBg),
-      trackHex: toHex(trackBg),
-      thumbHex: toHex(thumbBg),
-      borderHex: borderColor ? toHex(borderColor) : 'none',
-      borderVsRow: borderColor ? Number(contrastRatio(borderColor, rowBg).toFixed(2)) : 0,
-      borderVsTrack: borderColor ? Number(contrastRatio(borderColor, trackBg).toFixed(2)) : 0,
-      trackVsRow: Number(contrastRatio(trackBg, rowBg).toFixed(2)),
-      thumbVsTrack: Number(contrastRatio(thumbBg, trackBg).toFixed(2)),
-      focusVisible,
-      outlineHex,
-      outlineVsRow,
-      html: toggle.outerHTML,
-    };
-  }, { includeFocus: checkFocus });
-
-  if (measurement.missing) {
-    failures.push({
-      label,
-      target: '#toggle.power-switch[role="switch"]',
-      summary: 'Expected .switch-row, #toggle.power-switch[role="switch"], and .switch-thumb in extension popup.',
-      html: '',
-    });
-    console.error(`  [FAIL] ${label}: switch elements missing`);
-    return;
-  }
-
-  const pairChecks = [];
-  if (state === 'off') {
-    if (!checkFocus) {
-      pairChecks.push(
-        { name: 'off border vs .switch-row', fg: measurement.borderHex, bg: measurement.rowHex, ratio: measurement.borderVsRow },
-        { name: 'off border vs off track', fg: measurement.borderHex, bg: measurement.trackHex, ratio: measurement.borderVsTrack },
-        { name: '.switch-thumb vs off track', fg: measurement.thumbHex, bg: measurement.trackHex, ratio: measurement.thumbVsTrack }
-      );
-    } else {
-      if (!measurement.focusVisible || measurement.outlineVsRow === null) {
-        failures.push({
-          label,
-          target: '#toggle.power-switch:focus-visible',
-          summary: 'Expected #toggle.power-switch to match :focus-visible with a visible outline after keyboard Tab.',
-          html: measurement.html,
-        });
-        console.error(`  [FAIL] ${label}: :focus-visible outline missing`);
-        return;
-      }
-      pairChecks.push({
-        name: ':focus-visible outline vs .switch-row',
-        fg: measurement.outlineHex,
-        bg: measurement.rowHex,
-        ratio: measurement.outlineVsRow,
-      });
-    }
-  } else {
-    pairChecks.push(
-      { name: 'on border vs .switch-row', fg: measurement.borderHex, bg: measurement.rowHex, ratio: measurement.borderVsRow },
-      { name: 'on track vs .switch-row', fg: measurement.trackHex, bg: measurement.rowHex, ratio: measurement.trackVsRow },
-      { name: '.switch-thumb vs on track', fg: measurement.thumbHex, bg: measurement.trackHex, ratio: measurement.thumbVsTrack }
-    );
-  }
-
-  let failedCount = 0;
-  for (const pair of pairChecks) {
-    if (pair.ratio < minRatio) {
-      failedCount += 1;
-      failures.push({
-        label,
-        target: `#toggle.power-switch (${pair.name})`,
-        summary: `SC 1.4.11 non-text contrast failed: ${pair.fg} vs ${pair.bg} is ${pair.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
-        html: measurement.html,
-      });
-    }
-  }
-
-  if (failedCount > 0) {
-    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 popup switch contrast check(s) failed`);
-  } else {
-    const summary = pairChecks.map((p) => `${p.name} ${p.fg}/${p.bg} (${p.ratio}:1)`).join('; ');
-    console.log(`  [PASS] ${label} [${summary}]`);
-  }
-}
-
-async function runExtensionPopupComposerCheck(page, label, failures, { minRatio = 3.0 } = {}) {
-  await page.waitForTimeout(260);
-
-  const measureComposer = async () =>
-    page.evaluate(() => {
+  const measurement = await page.evaluate(
+    ({ includeFocus }) => {
       function parseRgba(cssColor) {
         if (!cssColor || cssColor === 'transparent') {
           return { r: 0, g: 0, b: 0, a: 0 };
         }
-        const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        const match = cssColor.match(
+          /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+        );
         if (!match) return null;
         return {
           r: Number(match[1]),
@@ -1253,7 +1339,261 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
       }
 
       function relativeLuminance(color) {
-        return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+        return (
+          0.2126 * toLinear(color.r) +
+          0.7152 * toLinear(color.g) +
+          0.0722 * toLinear(color.b)
+        );
+      }
+
+      function contrastRatio(c1, c2) {
+        const l1 = relativeLuminance(c1);
+        const l2 = relativeLuminance(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      }
+
+      function toHex(color) {
+        return (
+          '#' +
+          [color.r, color.g, color.b]
+            .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+            .join('')
+            .toUpperCase()
+        );
+      }
+
+      const row = document.querySelector('.switch-row');
+      const toggle = document.querySelector(
+        '#toggle.power-switch[role="switch"]',
+      );
+      const thumb = toggle ? toggle.querySelector('.switch-thumb') : null;
+      if (!row || !toggle || !thumb) {
+        return { missing: true };
+      }
+
+      const toggleStyle = getComputedStyle(toggle);
+      const rowBg = resolveEffectiveBackground(row);
+      const trackBg = resolveEffectiveBackground(toggle);
+      const thumbBg = resolveEffectiveBackground(thumb);
+      const parsedBorder = parseRgba(toggleStyle.borderTopColor);
+      const borderVisible =
+        toggleStyle.borderTopStyle !== 'none' &&
+        parseFloat(toggleStyle.borderTopWidth) > 0 &&
+        parsedBorder;
+      const borderColor = borderVisible
+        ? compositeOver(parsedBorder, rowBg)
+        : null;
+
+      let focusVisible = false;
+      let outlineHex = null;
+      let outlineVsRow = null;
+      if (includeFocus) {
+        focusVisible = toggle.matches(':focus-visible');
+        const parsedOutline = parseRgba(toggleStyle.outlineColor);
+        const outlineVisible =
+          toggleStyle.outlineStyle !== 'none' &&
+          parseFloat(toggleStyle.outlineWidth) > 0 &&
+          parsedOutline;
+        if (outlineVisible) {
+          const outlineColor = compositeOver(parsedOutline, rowBg);
+          outlineHex = toHex(outlineColor);
+          outlineVsRow = Number(contrastRatio(outlineColor, rowBg).toFixed(2));
+        }
+      }
+
+      return {
+        missing: false,
+        disabled: toggle.disabled,
+        ariaChecked: toggle.getAttribute('aria-checked'),
+        isOn: toggle.classList.contains('is-on'),
+        rowHex: toHex(rowBg),
+        trackHex: toHex(trackBg),
+        thumbHex: toHex(thumbBg),
+        borderHex: borderColor ? toHex(borderColor) : 'none',
+        borderVsRow: borderColor
+          ? Number(contrastRatio(borderColor, rowBg).toFixed(2))
+          : 0,
+        borderVsTrack: borderColor
+          ? Number(contrastRatio(borderColor, trackBg).toFixed(2))
+          : 0,
+        trackVsRow: Number(contrastRatio(trackBg, rowBg).toFixed(2)),
+        thumbVsTrack: Number(contrastRatio(thumbBg, trackBg).toFixed(2)),
+        focusVisible,
+        outlineHex,
+        outlineVsRow,
+        html: toggle.outerHTML,
+      };
+    },
+    { includeFocus: checkFocus },
+  );
+
+  if (measurement.missing) {
+    failures.push({
+      label,
+      target: '#toggle.power-switch[role="switch"]',
+      summary:
+        'Expected .switch-row, #toggle.power-switch[role="switch"], and .switch-thumb in extension popup.',
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: switch elements missing`);
+    return;
+  }
+
+  const pairChecks = [];
+  if (state === 'off') {
+    if (!checkFocus) {
+      pairChecks.push(
+        {
+          name: 'off border vs .switch-row',
+          fg: measurement.borderHex,
+          bg: measurement.rowHex,
+          ratio: measurement.borderVsRow,
+        },
+        {
+          name: 'off border vs off track',
+          fg: measurement.borderHex,
+          bg: measurement.trackHex,
+          ratio: measurement.borderVsTrack,
+        },
+        {
+          name: '.switch-thumb vs off track',
+          fg: measurement.thumbHex,
+          bg: measurement.trackHex,
+          ratio: measurement.thumbVsTrack,
+        },
+      );
+    } else {
+      if (!measurement.focusVisible || measurement.outlineVsRow === null) {
+        failures.push({
+          label,
+          target: '#toggle.power-switch:focus-visible',
+          summary:
+            'Expected #toggle.power-switch to match :focus-visible with a visible outline after keyboard Tab.',
+          html: measurement.html,
+        });
+        console.error(`  [FAIL] ${label}: :focus-visible outline missing`);
+        return;
+      }
+      pairChecks.push({
+        name: ':focus-visible outline vs .switch-row',
+        fg: measurement.outlineHex,
+        bg: measurement.rowHex,
+        ratio: measurement.outlineVsRow,
+      });
+    }
+  } else {
+    pairChecks.push(
+      {
+        name: 'on border vs .switch-row',
+        fg: measurement.borderHex,
+        bg: measurement.rowHex,
+        ratio: measurement.borderVsRow,
+      },
+      {
+        name: 'on track vs .switch-row',
+        fg: measurement.trackHex,
+        bg: measurement.rowHex,
+        ratio: measurement.trackVsRow,
+      },
+      {
+        name: '.switch-thumb vs on track',
+        fg: measurement.thumbHex,
+        bg: measurement.trackHex,
+        ratio: measurement.thumbVsTrack,
+      },
+    );
+  }
+
+  let failedCount = 0;
+  for (const pair of pairChecks) {
+    if (pair.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `#toggle.power-switch (${pair.name})`,
+        summary: `SC 1.4.11 non-text contrast failed: ${pair.fg} vs ${pair.bg} is ${pair.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: measurement.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(
+      `  [FAIL] ${label}: ${failedCount} SC 1.4.11 popup switch contrast check(s) failed`,
+    );
+  } else {
+    const summary = pairChecks
+      .map((p) => `${p.name} ${p.fg}/${p.bg} (${p.ratio}:1)`)
+      .join('; ');
+    console.log(`  [PASS] ${label} [${summary}]`);
+  }
+}
+
+async function runExtensionPopupComposerCheck(
+  page,
+  label,
+  failures,
+  { minRatio = 3.0 } = {},
+) {
+  await page.waitForTimeout(260);
+
+  const measureComposer = async () =>
+    page.evaluate(() => {
+      function parseRgba(cssColor) {
+        if (!cssColor || cssColor === 'transparent') {
+          return { r: 0, g: 0, b: 0, a: 0 };
+        }
+        const match = cssColor.match(
+          /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+        );
+        if (!match) return null;
+        return {
+          r: Number(match[1]),
+          g: Number(match[2]),
+          b: Number(match[3]),
+          a: match[4] !== undefined ? Number(match[4]) : 1,
+        };
+      }
+
+      function compositeOver(fg, bg) {
+        const a = fg.a;
+        return {
+          r: fg.r * a + bg.r * (1 - a),
+          g: fg.g * a + bg.g * (1 - a),
+          b: fg.b * a + bg.b * (1 - a),
+          a: 1,
+        };
+      }
+
+      function resolveEffectiveBackground(element) {
+        const layers = [];
+        let current = element;
+        while (current && current.nodeType === 1) {
+          const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+          if (parsed && parsed.a > 0) {
+            layers.push(parsed);
+            if (parsed.a >= 0.999) break;
+          }
+          current = current.parentElement;
+        }
+        let result = { r: 255, g: 255, b: 255, a: 1 };
+        for (let i = layers.length - 1; i >= 0; i -= 1) {
+          result = compositeOver(layers[i], result);
+        }
+        return result;
+      }
+
+      function toLinear(channel) {
+        const s = channel / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      }
+
+      function relativeLuminance(color) {
+        return (
+          0.2126 * toLinear(color.r) +
+          0.7152 * toLinear(color.g) +
+          0.0722 * toLinear(color.b)
+        );
       }
 
       function contrastRatio(c1, c2) {
@@ -1280,7 +1620,14 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
       const statusEl = document.querySelector('#quick-send-status');
       const statusTextEl = document.querySelector('#quick-send-status-text');
 
-      if (!card || !composerBox || !input || !sendBtn || !statusEl || !statusTextEl) {
+      if (
+        !card ||
+        !composerBox ||
+        !input ||
+        !sendBtn ||
+        !statusEl ||
+        !statusTextEl
+      ) {
         return { missing: true };
       }
 
@@ -1289,15 +1636,23 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
       const boxStyle = getComputedStyle(composerBox);
       const parsedBoxBorder = parseRgba(boxStyle.borderTopColor);
       const boxBorderVisible =
-        boxStyle.borderTopStyle !== 'none' && parseFloat(boxStyle.borderTopWidth) > 0 && parsedBoxBorder;
-      const boxBorderColor = boxBorderVisible ? compositeOver(parsedBoxBorder, cardBg) : null;
+        boxStyle.borderTopStyle !== 'none' &&
+        parseFloat(boxStyle.borderTopWidth) > 0 &&
+        parsedBoxBorder;
+      const boxBorderColor = boxBorderVisible
+        ? compositeOver(parsedBoxBorder, cardBg)
+        : null;
 
       const btnBg = resolveEffectiveBackground(sendBtn);
       const btnStyle = getComputedStyle(sendBtn);
       const parsedBtnBorder = parseRgba(btnStyle.borderTopColor);
       const btnBorderVisible =
-        btnStyle.borderTopStyle !== 'none' && parseFloat(btnStyle.borderTopWidth) > 0 && parsedBtnBorder;
-      const btnBorderColor = btnBorderVisible ? compositeOver(parsedBtnBorder, boxBg) : null;
+        btnStyle.borderTopStyle !== 'none' &&
+        parseFloat(btnStyle.borderTopWidth) > 0 &&
+        parsedBtnBorder;
+      const btnBorderColor = btnBorderVisible
+        ? compositeOver(parsedBtnBorder, boxBg)
+        : null;
 
       let labelVisible = false;
       let labelText = '';
@@ -1321,12 +1676,20 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
         cardHex: toHex(cardBg),
         boxHex: toHex(boxBg),
         boxBorderHex: boxBorderColor ? toHex(boxBorderColor) : 'none',
-        boxBorderVsCard: boxBorderColor ? Number(contrastRatio(boxBorderColor, cardBg).toFixed(2)) : 0,
-        boxBorderVsBox: boxBorderColor ? Number(contrastRatio(boxBorderColor, boxBg).toFixed(2)) : 0,
+        boxBorderVsCard: boxBorderColor
+          ? Number(contrastRatio(boxBorderColor, cardBg).toFixed(2))
+          : 0,
+        boxBorderVsBox: boxBorderColor
+          ? Number(contrastRatio(boxBorderColor, boxBg).toFixed(2))
+          : 0,
         btnHex: toHex(btnBg),
         btnBorderHex: btnBorderColor ? toHex(btnBorderColor) : 'none',
-        btnBorderVsBtn: btnBorderColor ? Number(contrastRatio(btnBorderColor, btnBg).toFixed(2)) : 0,
-        btnBorderVsBox: btnBorderColor ? Number(contrastRatio(btnBorderColor, boxBg).toFixed(2)) : 0,
+        btnBorderVsBtn: btnBorderColor
+          ? Number(contrastRatio(btnBorderColor, btnBg).toFixed(2))
+          : 0,
+        btnBorderVsBox: btnBorderColor
+          ? Number(contrastRatio(btnBorderColor, boxBg).toFixed(2))
+          : 0,
         labelPresent: Boolean(labelEl),
         labelVisible,
         labelText,
@@ -1350,7 +1713,8 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
     failures.push({
       label,
       target: '.quick-send-card .composer-box',
-      summary: 'Expected .quick-send-card, .composer-box, #quick-send-input, #send-note-btn.send-btn, and #quick-send-status in extension popup.',
+      summary:
+        'Expected .quick-send-card, .composer-box, #quick-send-input, #send-note-btn.send-btn, and #quick-send-status in extension popup.',
       html: '',
     });
     console.error(`  [FAIL] ${label}: composer elements missing`);
@@ -1435,7 +1799,8 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
     failures.push({
       label,
       target: 'label[for="quick-send-input"]',
-      summary: 'SC 3.3.2 failed: expected a persistent visible <label for="quick-send-input"> for #quick-send-input.',
+      summary:
+        'SC 3.3.2 failed: expected a persistent visible <label for="quick-send-input"> for #quick-send-input.',
       html: resting.composerHtml,
     });
   }
@@ -1444,7 +1809,8 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
     failures.push({
       label,
       target: '#quick-send-input',
-      summary: 'Expected redundant aria-label to be removed from #quick-send-input now that a visible <label> exists.',
+      summary:
+        'Expected redundant aria-label to be removed from #quick-send-input now that a visible <label> exists.',
       html: resting.composerHtml,
     });
   }
@@ -1489,10 +1855,16 @@ async function runExtensionPopupComposerCheck(page, label, failures, { minRatio 
   }
 
   if (failedCount > 0) {
-    console.error(`  [FAIL] ${label}: ${failedCount} composer accessibility check(s) failed`);
+    console.error(
+      `  [FAIL] ${label}: ${failedCount} composer accessibility check(s) failed`,
+    );
   } else {
-    const summary = pairChecks.map((p) => `${p.name} ${p.fg}/${p.bg} (${p.ratio}:1)`).join('; ');
-    console.log(`  [PASS] ${label} [label="${resting.labelText}"; live-region mounted; ${summary}]`);
+    const summary = pairChecks
+      .map((p) => `${p.name} ${p.fg}/${p.bg} (${p.ratio}:1)`)
+      .join('; ');
+    console.log(
+      `  [PASS] ${label} [label="${resting.labelText}"; live-region mounted; ${summary}]`,
+    );
   }
 }
 
@@ -1534,18 +1906,30 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
     const page = await popupContext.newPage();
 
     // Off state (active interactive switch)
-    await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('#toggle.power-switch[aria-checked="false"]:not([disabled])', { timeout: 5000 });
-    await runContrastCheck(page, 'extension-popup: off state (axe-core color-contrast)', failures);
+    await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, {
+      waitUntil: 'networkidle',
+    });
+    await page.waitForSelector(
+      '#toggle.power-switch[aria-checked="false"]:not([disabled])',
+      { timeout: 5000 },
+    );
+    await runContrastCheck(
+      page,
+      'extension-popup: off state (axe-core color-contrast)',
+      failures,
+    );
     await runExtensionPopupSwitchContrastCheck(
       page,
       'extension-popup: off state (SC 1.4.11 switch contrast)',
       'off',
-      failures
+      failures,
     );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({
-        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off.png'),
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          'extension-popup-off.png',
+        ),
         fullPage: true,
       });
     }
@@ -1554,22 +1938,36 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
     await runExtensionPopupComposerCheck(
       page,
       'extension-popup: composer (SC 1.4.11, SC 3.3.2, SC 4.1.3)',
-      failures
+      failures,
     );
-    await runContrastCheck(page, 'extension-popup: validation feedback (axe-core color-contrast)', failures);
+    await runContrastCheck(
+      page,
+      'extension-popup: validation feedback (axe-core color-contrast)',
+      failures,
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({
-        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-composer-error.png'),
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          'extension-popup-composer-error.png',
+        ),
         fullPage: true,
       });
     }
 
     // Keyboard focus state (:focus-visible outline)
-    await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('#toggle.power-switch[aria-checked="false"]:not([disabled])', { timeout: 5000 });
+    await page.goto(`${baseUrl}/extension-popup/popup.html?running=false`, {
+      waitUntil: 'networkidle',
+    });
+    await page.waitForSelector(
+      '#toggle.power-switch[aria-checked="false"]:not([disabled])',
+      { timeout: 5000 },
+    );
     for (let step = 0; step < 10; step += 1) {
       await page.keyboard.press('Tab');
-      const isToggleFocused = await page.evaluate(() => document.activeElement?.id === 'toggle');
+      const isToggleFocused = await page.evaluate(
+        () => document.activeElement?.id === 'toggle',
+      );
       if (isToggleFocused) break;
     }
     await runExtensionPopupSwitchContrastCheck(
@@ -1577,28 +1975,43 @@ async function auditExtensionPopup(browser, baseUrl, failures) {
       'extension-popup: focus-visible outline (SC 1.4.11 switch contrast)',
       'off',
       failures,
-      { checkFocus: true }
+      { checkFocus: true },
     );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({
-        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-off-focus.png'),
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          'extension-popup-off-focus.png',
+        ),
         fullPage: true,
       });
     }
 
     // On state (.power-switch.is-on)
-    await page.goto(`${baseUrl}/extension-popup/popup.html?running=true`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('#toggle.power-switch.is-on[aria-checked="true"]:not([disabled])', { timeout: 5000 });
-    await runContrastCheck(page, 'extension-popup: on state (axe-core color-contrast)', failures);
+    await page.goto(`${baseUrl}/extension-popup/popup.html?running=true`, {
+      waitUntil: 'networkidle',
+    });
+    await page.waitForSelector(
+      '#toggle.power-switch.is-on[aria-checked="true"]:not([disabled])',
+      { timeout: 5000 },
+    );
+    await runContrastCheck(
+      page,
+      'extension-popup: on state (axe-core color-contrast)',
+      failures,
+    );
     await runExtensionPopupSwitchContrastCheck(
       page,
       'extension-popup: on state (SC 1.4.11 switch contrast)',
       'on',
-      failures
+      failures,
     );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({
-        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, 'extension-popup-on.png'),
+        path: path.join(
+          process.env.CONTRAST_SCREENSHOT_DIR,
+          'extension-popup-on.png',
+        ),
         fullPage: true,
       });
     }
@@ -1623,7 +2036,10 @@ async function main() {
           devServer.middlewares.use(async (req, res, next) => {
             const reqPath = req.url ? req.url.split('?')[0] : '';
             if (reqPath === '/contrast-harness.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -1673,14 +2089,20 @@ async function main() {
   }
 
   if (failures.length > 0) {
-    console.error(`\nContrast audit failed with ${failures.length} violation(s):`);
+    console.error(
+      `\nContrast audit failed with ${failures.length} violation(s):`,
+    );
     for (const f of failures) {
-      console.error(`\n- [${f.label}] ${f.target}\n  ${f.summary}\n  HTML: ${f.html}`);
+      console.error(
+        `\n- [${f.label}] ${f.target}\n  ${f.summary}\n  HTML: ${f.html}`,
+      );
     }
     process.exit(1);
   }
 
-  console.log('\nAll light and dark contrast checks passed with zero color-contrast violations.');
+  console.log(
+    '\nAll light and dark contrast checks passed with zero color-contrast violations.',
+  );
 }
 
 main().catch((err) => {

@@ -18,7 +18,8 @@ import { useTranslation } from '../i18n';
 
 export type OnTheGoTab = 'install' | 'hotspot' | 'usb';
 const ON_THE_GO_TABS: readonly OnTheGoTab[] = ['install', 'hotspot', 'usb'];
-const RELEASES_LATEST_URL = 'https://github.com/ursishant/airbridge/releases/latest';
+const RELEASES_LATEST_URL =
+  'https://github.com/ursishant/airbridge/releases/latest';
 const EASE_OUT_EXPO: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 interface OnTheGoModalProps {
@@ -65,8 +66,16 @@ const CheckableStep: React.FC<CheckableStepProps> = ({
         {checked ? (
           <m.span
             key="check"
-            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.4, rotate: -20 }}
-            animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, scale: 1, rotate: 0 }}
+            initial={
+              shouldReduceMotion
+                ? { opacity: 0 }
+                : { opacity: 0, scale: 0.4, rotate: -20 }
+            }
+            animate={
+              shouldReduceMotion
+                ? { opacity: 1 }
+                : { opacity: 1, scale: 1, rotate: 0 }
+            }
             exit={{ opacity: 0, scale: 0.6 }}
             transition={{ type: 'spring', stiffness: 520, damping: 28 }}
             className="inline-flex"
@@ -127,18 +136,14 @@ const TAB_ICON_META: Record<
 
 const panelVariants = {
   initial: ({ dir, reduced }: { dir: number; reduced: boolean }) =>
-    reduced
-      ? { opacity: 0 }
-      : { opacity: 0, x: dir * 18, scale: 0.99 },
+    reduced ? { opacity: 0 } : { opacity: 0, x: dir * 18, scale: 0.99 },
   animate: {
     opacity: 1,
     x: 0,
     scale: 1,
   },
   exit: ({ dir, reduced }: { dir: number; reduced: boolean }) =>
-    reduced
-      ? { opacity: 0 }
-      : { opacity: 0, x: dir * -14, scale: 0.99 },
+    reduced ? { opacity: 0 } : { opacity: 0, x: dir * -14, scale: 0.99 },
 };
 
 export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
@@ -215,7 +220,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
         className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-ab-textSecondary flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+        <X
+          className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90"
+          aria-hidden="true"
+        />
       </button>
 
       {/* Modal Header */}
@@ -236,9 +244,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
             <AnimatePresence mode="wait" initial={false}>
               <m.span
                 key={activeSubTab}
-                initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, ...headerMeta.enter }}
+                initial={
+                  shouldReduceMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, ...headerMeta.enter }
+                }
                 animate={{ opacity: 1, x: 0, y: 0, rotate: 0, scale: 1 }}
-                exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.85 }}
+                exit={
+                  shouldReduceMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.85 }
+                }
                 transition={
                   shouldReduceMotion
                     ? { duration: 0.12 }
@@ -246,9 +262,15 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 }
                 className="inline-flex"
               >
-                {activeSubTab === 'install' && <Plane className="w-6 h-6" aria-hidden="true" />}
-                {activeSubTab === 'hotspot' && <Radio className="w-6 h-6" aria-hidden="true" />}
-                {activeSubTab === 'usb' && <Cable className="w-6 h-6" aria-hidden="true" />}
+                {activeSubTab === 'install' && (
+                  <Plane className="w-6 h-6" aria-hidden="true" />
+                )}
+                {activeSubTab === 'hotspot' && (
+                  <Radio className="w-6 h-6" aria-hidden="true" />
+                )}
+                {activeSubTab === 'usb' && (
+                  <Cable className="w-6 h-6" aria-hidden="true" />
+                )}
               </m.span>
             </AnimatePresence>
           </div>
@@ -259,7 +281,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
         >
           {t('onTheGo.title')}
         </h2>
-        <p className="text-xs text-ab-textSecondary mt-1">{t('onTheGo.subtitle')}</p>
+        <p className="text-xs text-ab-textSecondary mt-1">
+          {t('onTheGo.subtitle')}
+        </p>
       </div>
 
       {/* Segmented Control with Spring Sliding Pill */}
@@ -325,7 +349,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 
       {/* Sub Tab Views */}
       <div className="relative overflow-hidden">
-        <AnimatePresence mode="wait" custom={{ dir: direction, reduced: shouldReduceMotion }}>
+        <AnimatePresence
+          mode="wait"
+          custom={{ dir: direction, reduced: shouldReduceMotion }}
+        >
           {activeSubTab === 'install' && (
             <m.div
               {...getSubTabPanelProps('install')}
@@ -335,7 +362,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
+              transition={{
+                duration: shouldReduceMotion ? 0.1 : 0.22,
+                ease: EASE_OUT_EXPO,
+              }}
               className="space-y-4"
             >
               {/* Android Card */}
@@ -343,7 +373,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 whileHover={cardHover}
-                transition={{ ...cardTransition, delay: shouldReduceMotion ? 0 : 0.02 }}
+                transition={{
+                  ...cardTransition,
+                  delay: shouldReduceMotion ? 0 : 0.02,
+                }}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#10B981]/30 dark:hover:border-[#10B981]/35 transition-colors space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -372,7 +405,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     </button>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full ab-badge-success">
-                      <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
+                      <span
+                        className="relative flex h-1.5 w-1.5"
+                        aria-hidden="true"
+                      >
                         {!shouldReduceMotion && (
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-70" />
                         )}
@@ -419,8 +455,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     <strong>&quot;Add to Home screen&quot;</strong>.
                   </CheckableStep>
                   <p className="text-ab-textSecondary text-[11px] pt-1.5">
-                    Automatically appears in your Android <strong>Share Sheet</strong>! Beam photos
-                    directly from Gallery.
+                    Automatically appears in your Android{' '}
+                    <strong>Share Sheet</strong>! Beam photos directly from
+                    Gallery.
                   </p>
                 </div>
               </m.div>
@@ -430,7 +467,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 whileHover={cardHover}
-                transition={{ ...cardTransition, delay: shouldReduceMotion ? 0 : 0.08 }}
+                transition={{
+                  ...cardTransition,
+                  delay: shouldReduceMotion ? 0 : 0.08,
+                }}
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#0071E3]/30 dark:hover:border-[#38BDF8]/35 transition-colors space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -449,7 +489,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                   </div>
 
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#0071E3]/10 dark:bg-[#38BDF8]/10 text-ab-accent">
-                    <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
+                    <span
+                      className="relative flex h-1.5 w-1.5"
+                      aria-hidden="true"
+                    >
                       {!shouldReduceMotion && (
                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#0071E3] dark:bg-[#38BDF8] opacity-70" />
                       )}
@@ -471,7 +514,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Download the standalone binary for your OS (under 30 MB, auto-updates enabled).
+                    Download the standalone binary for your OS (under 30 MB,
+                    auto-updates enabled).
                   </CheckableStep>
                   <CheckableStep
                     stepKey="desktop-2"
@@ -481,7 +525,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#0071E3] dark:bg-[#38BDF8] text-white dark:text-[#0B0D11]"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Or double-click <strong>AirBridge.app</strong> in your project directory.
+                    Or double-click <strong>AirBridge.app</strong> in your
+                    project directory.
                   </CheckableStep>
                   <div className="pt-2">
                     <a
@@ -512,7 +557,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
+              transition={{
+                duration: shouldReduceMotion ? 0.1 : 0.22,
+                ease: EASE_OUT_EXPO,
+              }}
               className="space-y-4"
             >
               <m.div
@@ -530,7 +578,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                   <span>Connect Anywhere (Trains, Flights, Parks, Cafes)</span>
                 </div>
                 <p className="text-ab-textSecondary">
-                  You don&apos;t need a Wi-Fi router or home internet to connect Mac &amp; Android.
+                  You don&apos;t need a Wi-Fi router or home internet to connect
+                  Mac &amp; Android.
                 </p>
 
                 <div className="space-y-0.5 mt-2 p-4 rounded-xl bg-white dark:bg-[#181A22] border border-black/[0.05] dark:border-white/[0.06] shadow-sm">
@@ -545,7 +594,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    On your Android phone, turn on <strong>Personal Hotspot</strong>.
+                    On your Android phone, turn on{' '}
+                    <strong>Personal Hotspot</strong>.
                   </CheckableStep>
                   <CheckableStep
                     stepKey="hotspot-2"
@@ -565,7 +615,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#10B981] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    Open AirBridge: everything works at full speed, even with zero cellular data!
+                    Open AirBridge: everything works at full speed, even with
+                    zero cellular data!
                   </CheckableStep>
                 </div>
               </m.div>
@@ -581,7 +632,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={{ duration: shouldReduceMotion ? 0.1 : 0.22, ease: EASE_OUT_EXPO }}
+              transition={{
+                duration: shouldReduceMotion ? 0.1 : 0.22,
+                ease: EASE_OUT_EXPO,
+              }}
               className="space-y-4"
             >
               <m.div
@@ -592,7 +646,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 className="p-4 rounded-2xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] hover:border-[#8B5CF6]/30 dark:hover:border-[#8B5CF6]/40 transition-colors space-y-3 text-xs text-[#0F1115] dark:text-[#F3F4F6]"
               >
                 <div className="flex items-center gap-2 font-bold text-sm text-ab-accentPurple">
-                  <Cable className="w-4 h-4 text-ab-accentPurple" aria-hidden="true" />
+                  <Cable
+                    className="w-4 h-4 text-ab-accentPurple"
+                    aria-hidden="true"
+                  />
                   <span>Zero Wi-Fi USB-C Cable Mode</span>
                 </div>
                 <p className="text-ab-textSecondary">
@@ -622,7 +679,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     shouldReduceMotion={shouldReduceMotion}
                   >
                     On Android, go to{' '}
-                    <strong>Settings &rarr; Network &rarr; Hotspot &amp; tethering &rarr; USB tethering</strong>{' '}
+                    <strong>
+                      Settings &rarr; Network &rarr; Hotspot &amp; tethering
+                      &rarr; USB tethering
+                    </strong>{' '}
                     (toggle ON).
                   </CheckableStep>
                   <CheckableStep
@@ -633,8 +693,8 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     accentClass="bg-[#7C3AED] dark:bg-[#8B5CF6] text-white"
                     shouldReduceMotion={shouldReduceMotion}
                   >
-                    macOS instantly establishes a direct hardware network link at up to 10 Gbps
-                    speeds!
+                    macOS instantly establishes a direct hardware network link
+                    at up to 10 Gbps speeds!
                   </CheckableStep>
                 </div>
               </m.div>

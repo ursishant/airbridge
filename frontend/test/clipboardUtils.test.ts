@@ -20,7 +20,7 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
       logLevel: 'silent',
     });
     clipboardMod = (await vite.ssrLoadModule(
-      '/src/utils/clipboard.ts'
+      '/src/utils/clipboard.ts',
     )) as typeof import('../src/utils/clipboard.ts');
   });
 
@@ -29,8 +29,14 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
   });
 
   describe('readTextFromClipboard', () => {
-    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origWindowDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'window',
+    );
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'navigator',
+    );
 
     const restoreGlobals = () => {
       if (origWindowDesc) {
@@ -86,11 +92,18 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
           configurable: true,
         });
         Object.defineProperty(globalThis, 'navigator', {
-          value: { clipboard: { readText: async () => '  https://airbridge.local/docs  ' } },
+          value: {
+            clipboard: {
+              readText: async () => '  https://airbridge.local/docs  ',
+            },
+          },
           configurable: true,
         });
         const result = await clipboardMod.readTextFromClipboard();
-        assert.deepEqual(result, { ok: true, text: '  https://airbridge.local/docs  ' });
+        assert.deepEqual(result, {
+          ok: true,
+          text: '  https://airbridge.local/docs  ',
+        });
       } finally {
         restoreGlobals();
       }
@@ -141,44 +154,98 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
 
   describe('canDeleteClipboardItem', () => {
     it('allows host to delete any item including legacy entries without fromId', () => {
-      assert.equal(clipboardMod.canDeleteClipboardItem({}, true, 'host-1'), true);
-      assert.equal(clipboardMod.canDeleteClipboardItem({ fromId: 'peer-2' }, true, 'host-1'), true);
+      assert.equal(
+        clipboardMod.canDeleteClipboardItem({}, true, 'host-1'),
+        true,
+      );
+      assert.equal(
+        clipboardMod.canDeleteClipboardItem(
+          { fromId: 'peer-2' },
+          true,
+          'host-1',
+        ),
+        true,
+      );
     });
 
     it('allows peers to delete only items matching their own device ID', () => {
-      assert.equal(clipboardMod.canDeleteClipboardItem({ fromId: 'peer-1' }, false, 'peer-1'), true);
-      assert.equal(clipboardMod.canDeleteClipboardItem({ fromId: 'peer-2' }, false, 'peer-1'), false);
-      assert.equal(clipboardMod.canDeleteClipboardItem({}, false, 'peer-1'), false);
-      assert.equal(clipboardMod.canDeleteClipboardItem({ fromId: 'peer-1' }, false, ''), false);
+      assert.equal(
+        clipboardMod.canDeleteClipboardItem(
+          { fromId: 'peer-1' },
+          false,
+          'peer-1',
+        ),
+        true,
+      );
+      assert.equal(
+        clipboardMod.canDeleteClipboardItem(
+          { fromId: 'peer-2' },
+          false,
+          'peer-1',
+        ),
+        false,
+      );
+      assert.equal(
+        clipboardMod.canDeleteClipboardItem({}, false, 'peer-1'),
+        false,
+      );
+      assert.equal(
+        clipboardMod.canDeleteClipboardItem({ fromId: 'peer-1' }, false, ''),
+        false,
+      );
     });
   });
 
   describe('filterClipboardItems', () => {
     const sampleItems = [
       { id: '1', text: '842916', from: 'Pixel 9', fromId: 'dev-1' },
-      { id: '2', text: 'https://airbridge.local/docs/lan-setup', from: 'MacBook Pro', fromId: 'dev-2' },
-      { id: '3', text: '', from: 'iPhone', fromId: 'dev-3', filename: 'architecture-diagram.png' },
+      {
+        id: '2',
+        text: 'https://airbridge.local/docs/lan-setup',
+        from: 'MacBook Pro',
+        fromId: 'dev-2',
+      },
+      {
+        id: '3',
+        text: '',
+        from: 'iPhone',
+        fromId: 'dev-3',
+        filename: 'architecture-diagram.png',
+      },
     ];
 
     it('returns all items when query is empty or whitespace', () => {
-      assert.equal(clipboardMod.filterClipboardItems(sampleItems, '').length, 3);
-      assert.equal(clipboardMod.filterClipboardItems(sampleItems, '   ').length, 3);
+      assert.equal(
+        clipboardMod.filterClipboardItems(sampleItems, '').length,
+        3,
+      );
+      assert.equal(
+        clipboardMod.filterClipboardItems(sampleItems, '   ').length,
+        3,
+      );
     });
 
     it('matches by text snippet, sender name, or image filename case-insensitively', () => {
       assert.deepEqual(
         clipboardMod.filterClipboardItems(sampleItems, '8429').map((i) => i.id),
-        ['1']
+        ['1'],
       );
       assert.deepEqual(
-        clipboardMod.filterClipboardItems(sampleItems, 'macbook').map((i) => i.id),
-        ['2']
+        clipboardMod
+          .filterClipboardItems(sampleItems, 'macbook')
+          .map((i) => i.id),
+        ['2'],
       );
       assert.deepEqual(
-        clipboardMod.filterClipboardItems(sampleItems, 'DIAGRAM.PNG').map((i) => i.id),
-        ['3']
+        clipboardMod
+          .filterClipboardItems(sampleItems, 'DIAGRAM.PNG')
+          .map((i) => i.id),
+        ['3'],
       );
-      assert.deepEqual(clipboardMod.filterClipboardItems(sampleItems, 'nonexistent'), []);
+      assert.deepEqual(
+        clipboardMod.filterClipboardItems(sampleItems, 'nonexistent'),
+        [],
+      );
     });
   });
 

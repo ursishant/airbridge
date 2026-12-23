@@ -12,8 +12,14 @@ import {
 describe('vaultItemActions utilities', () => {
   describe('normalizeVaultShareRelPath and hasActiveShareLink', () => {
     it('normalizes backslashes, duplicate slashes, and leading/trailing slashes', () => {
-      assert.equal(normalizeVaultShareRelPath('/docs//report.pdf/'), 'docs/report.pdf');
-      assert.equal(normalizeVaultShareRelPath('\\\\folder\\\\sub\\file.txt\\'), 'folder/sub/file.txt');
+      assert.equal(
+        normalizeVaultShareRelPath('/docs//report.pdf/'),
+        'docs/report.pdf',
+      );
+      assert.equal(
+        normalizeVaultShareRelPath('\\\\folder\\\\sub\\file.txt\\'),
+        'folder/sub/file.txt',
+      );
       assert.equal(normalizeVaultShareRelPath('///'), '');
       assert.equal(normalizeVaultShareRelPath('photo.png'), 'photo.png');
     });
@@ -22,8 +28,14 @@ describe('vaultItemActions utilities', () => {
       const activePaths = new Set(['photo.png', 'Design_Assets/hero.png']);
 
       assert.equal(hasActiveShareLink(activePaths, 'photo.png'), true);
-      assert.equal(hasActiveShareLink(activePaths, '/Design_Assets//hero.png/'), true);
-      assert.equal(hasActiveShareLink(activePaths, 'Design_Assets\\hero.png'), true);
+      assert.equal(
+        hasActiveShareLink(activePaths, '/Design_Assets//hero.png/'),
+        true,
+      );
+      assert.equal(
+        hasActiveShareLink(activePaths, 'Design_Assets\\hero.png'),
+        true,
+      );
       assert.equal(hasActiveShareLink(activePaths, 'missing.pdf'), false);
     });
 
@@ -45,7 +57,7 @@ describe('vaultItemActions utilities', () => {
           idleSaveLabel: 'Save',
           queuedLabel: 'Queued',
         }),
-        'Save'
+        'Save',
       );
       assert.equal(
         formatDownloadButtonLabel({
@@ -55,7 +67,7 @@ describe('vaultItemActions utilities', () => {
           idleSaveLabel: 'Save',
           queuedLabel: 'Queued',
         }),
-        'ZIP'
+        'ZIP',
       );
     });
 
@@ -69,7 +81,7 @@ describe('vaultItemActions utilities', () => {
           idleSaveLabel: 'Save',
           queuedLabel: 'Queued',
         }),
-        'Queued'
+        'Queued',
       );
       assert.equal(
         formatDownloadButtonLabel({
@@ -80,7 +92,7 @@ describe('vaultItemActions utilities', () => {
           idleSaveLabel: 'Save',
           queuedLabel: 'Active',
         }),
-        'Active'
+        'Active',
       );
     });
 
@@ -90,11 +102,16 @@ describe('vaultItemActions utilities', () => {
           layout: 'list',
           isDirectory: false,
           isDownloading: true,
-          activeDownload: { status: 'active', percent: 42.6, speedMBs: 18.4, elapsedSecs: 3.5 },
+          activeDownload: {
+            status: 'active',
+            percent: 42.6,
+            speedMBs: 18.4,
+            elapsedSecs: 3.5,
+          },
           idleSaveLabel: 'Save',
           queuedLabel: 'Queued',
         }),
-        '43% · 18.4 MB/s · 3.50s'
+        '43% · 18.4 MB/s · 3.50s',
       );
       assert.equal(
         formatDownloadButtonLabel({
@@ -105,7 +122,7 @@ describe('vaultItemActions utilities', () => {
           idleSaveLabel: 'Save',
           queuedLabel: 'Queued',
         }),
-        '75% · 12.0s'
+        '75% · 12.0s',
       );
     });
 
@@ -115,11 +132,16 @@ describe('vaultItemActions utilities', () => {
           layout: 'folder',
           isDirectory: false,
           isDownloading: true,
-          activeDownload: { status: 'active', percent: 64.2, speedMBs: 22.1, elapsedSecs: 4 },
+          activeDownload: {
+            status: 'active',
+            percent: 64.2,
+            speedMBs: 22.1,
+            elapsedSecs: 4,
+          },
           idleSaveLabel: 'Save',
           queuedLabel: 'Active',
         }),
-        '64%'
+        '64%',
       );
     });
   });
@@ -132,7 +154,7 @@ describe('vaultItemActions utilities', () => {
           isDecrypting: false,
           idleLabel: 'Decrypt & Save',
         }),
-        'Decrypt & Save'
+        'Decrypt & Save',
       );
       assert.equal(
         formatDecryptButtonLabel({
@@ -140,7 +162,7 @@ describe('vaultItemActions utilities', () => {
           isDecrypting: false,
           idleLabel: 'Decrypt & Download',
         }),
-        'Decrypt & Download'
+        'Decrypt & Download',
       );
     });
 
@@ -152,7 +174,7 @@ describe('vaultItemActions utilities', () => {
           decryptStage: 'decrypting',
           idleLabel: 'Decrypt & Save',
         }),
-        'Decrypting file...'
+        'Decrypting file...',
       );
       assert.equal(
         formatDecryptButtonLabel({
@@ -161,7 +183,7 @@ describe('vaultItemActions utilities', () => {
           decryptStage: 'decrypting',
           idleLabel: 'Decrypt & Save',
         }),
-        'Decrypting...'
+        'Decrypting...',
       );
     });
 
@@ -174,7 +196,7 @@ describe('vaultItemActions utilities', () => {
           decryptProgress: { loaded: 524288, total: 1048576, percent: 50 },
           idleLabel: 'Decrypt & Save',
         }),
-        'Downloading 50% · 512 KB / 1 MB'
+        'Downloading 50% · 512 KB / 1 MB',
       );
       assert.equal(
         formatDecryptButtonLabel({
@@ -184,7 +206,7 @@ describe('vaultItemActions utilities', () => {
           decryptProgress: { loaded: 2048, total: 0, percent: null },
           idleLabel: 'Decrypt & Save',
         }),
-        'Downloading 2 KB'
+        'Downloading 2 KB',
       );
       assert.equal(
         formatDecryptButtonLabel({
@@ -194,7 +216,7 @@ describe('vaultItemActions utilities', () => {
           decryptProgress: { loaded: 524288, total: 1048576, percent: 50 },
           idleLabel: 'Decrypt & Save',
         }),
-        '50%'
+        '50%',
       );
       assert.equal(
         formatDecryptButtonLabel({
@@ -204,16 +226,44 @@ describe('vaultItemActions utilities', () => {
           decryptProgress: { loaded: 2048, total: 0, percent: null },
           idleLabel: 'Decrypt & Save',
         }),
-        'Downloading...'
+        'Downloading...',
       );
     });
 
     it('computes clamped progress bar width for decrypt stages', () => {
-      assert.equal(getDecryptProgressBarWidth('decrypting', { loaded: 50, total: 100, percent: 50 }), '100%');
-      assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 50, total: 100, percent: 62 }), '62%');
-      assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 50, total: 0, percent: null }), '15%');
+      assert.equal(
+        getDecryptProgressBarWidth('decrypting', {
+          loaded: 50,
+          total: 100,
+          percent: 50,
+        }),
+        '100%',
+      );
+      assert.equal(
+        getDecryptProgressBarWidth('downloading', {
+          loaded: 50,
+          total: 100,
+          percent: 62,
+        }),
+        '62%',
+      );
+      assert.equal(
+        getDecryptProgressBarWidth('downloading', {
+          loaded: 50,
+          total: 0,
+          percent: null,
+        }),
+        '15%',
+      );
       assert.equal(getDecryptProgressBarWidth('downloading', null), '15%');
-      assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 200, total: 100, percent: 140 }), '100%');
+      assert.equal(
+        getDecryptProgressBarWidth('downloading', {
+          loaded: 200,
+          total: 100,
+          percent: 140,
+        }),
+        '100%',
+      );
     });
   });
 
@@ -252,7 +302,7 @@ describe('vaultItemActions utilities', () => {
           canPreview: false,
           onPreview: () => {},
         }),
-        {}
+        {},
       );
       assert.deepEqual(
         buildVaultItemInteractiveSurfaceProps({
@@ -261,7 +311,7 @@ describe('vaultItemActions utilities', () => {
           canPreview: true,
           onPreview: () => {},
         }),
-        {}
+        {},
       );
       assert.deepEqual(
         buildVaultItemInteractiveSurfaceProps({
@@ -269,7 +319,7 @@ describe('vaultItemActions utilities', () => {
           isDirectory: false,
           canPreview: true,
         }),
-        {}
+        {},
       );
     });
   });

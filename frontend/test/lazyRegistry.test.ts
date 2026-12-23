@@ -41,16 +41,18 @@ describe('lazyRegistry intent-based chunk prefetching', () => {
   it('caches in-flight and resolved promises so preload() is idempotent', async () => {
     let calls = 0;
     let resolveLoader!: (value: { default: typeof DummyComponent }) => void;
-    const loaderPromise = new Promise<{ default: typeof DummyComponent }>((resolve) => {
-      resolveLoader = resolve;
-    });
+    const loaderPromise = new Promise<{ default: typeof DummyComponent }>(
+      (resolve) => {
+        resolveLoader = resolve;
+      },
+    );
 
     const entry = createLazyComponent(
       () => {
         calls += 1;
         return loaderPromise;
       },
-      { shouldSkipPrefetch: () => false }
+      { shouldSkipPrefetch: () => false },
     );
 
     assert.equal(entry.isLoaded(), false);
@@ -58,14 +60,22 @@ describe('lazyRegistry intent-based chunk prefetching', () => {
     const p1 = entry.preload();
     const p2 = entry.preload();
     const p3 = entry.preload();
-    assert.equal(calls, 1, 'Concurrent preload() calls must share a single network request');
+    assert.equal(
+      calls,
+      1,
+      'Concurrent preload() calls must share a single network request',
+    );
 
     resolveLoader({ default: DummyComponent });
     await Promise.all([p1, p2, p3]);
     assert.equal(entry.isLoaded(), true);
 
     await entry.preload();
-    assert.equal(calls, 1, 'Subsequent preload() calls after load must not re-invoke loader');
+    assert.equal(
+      calls,
+      1,
+      'Subsequent preload() calls after load must not re-invoke loader',
+    );
   });
 
   it('skips speculative prefetching when saveData is enabled unless forced', async () => {
@@ -81,11 +91,15 @@ describe('lazyRegistry intent-based chunk prefetching', () => {
         calls += 1;
         return { default: DummyComponent };
       },
-      { shouldSkipPrefetch: () => saveData }
+      { shouldSkipPrefetch: () => saveData },
     );
 
     await entry.preload();
-    assert.equal(calls, 0, 'Speculative preload must be skipped when saveData is enabled');
+    assert.equal(
+      calls,
+      0,
+      'Speculative preload must be skipped when saveData is enabled',
+    );
     assert.equal(entry.isLoaded(), false);
 
     await entry.preload({ force: true });
@@ -103,7 +117,7 @@ describe('lazyRegistry intent-based chunk prefetching', () => {
         }
         return { default: DummyComponent };
       },
-      { shouldSkipPrefetch: () => false }
+      { shouldSkipPrefetch: () => false },
     );
 
     await assert.doesNotReject(async () => {
@@ -113,7 +127,11 @@ describe('lazyRegistry intent-based chunk prefetching', () => {
     assert.equal(entry.isLoaded(), false);
 
     await entry.preload();
-    assert.equal(calls, 2, 'Subsequent load should retry after a failed prefetch');
+    assert.equal(
+      calls,
+      2,
+      'Subsequent load should retry after a failed prefetch',
+    );
     assert.equal(entry.isLoaded(), true);
   });
 
@@ -132,7 +150,11 @@ describe('lazyRegistry intent-based chunk prefetching', () => {
 
 describe('suspenseProgress active loading tracker', () => {
   it('tracks concurrent pending shells and notifies subscribers', () => {
-    const snapshots: Array<{ isLoading: boolean; pendingCount: number; label: string | null }> = [];
+    const snapshots: Array<{
+      isLoading: boolean;
+      pendingCount: number;
+      label: string | null;
+    }> = [];
     const unsubscribe = subscribeSuspenseLoading(() => {
       snapshots.push({ ...getSuspenseLoadingSnapshot() });
     });
@@ -179,48 +201,101 @@ describe('unified loading shells and Suspense guardrails', () => {
     assert.deepEqual(
       offenders,
       [],
-      `Expected zero <Suspense fallback={null}> boundaries, found in: ${offenders.join(', ')}`
+      `Expected zero <Suspense fallback={null}> boundaries, found in: ${offenders.join(', ')}`,
     );
   });
 
   it('announces active loading with role="status" and aria-live="polite" across all loading shells', () => {
     const shellsSrc = fs.readFileSync(
       path.join(SRC_DIR, 'components/LoadingShells.tsx'),
-      'utf8'
+      'utf8',
     );
     const statusMatches = shellsSrc.match(/role="status"/g) || [];
     const liveMatches = shellsSrc.match(/aria-live="polite"/g) || [];
 
-    assert.ok(statusMatches.length >= 4, 'All four loading shell variants must render role="status"');
-    assert.ok(liveMatches.length >= 4, 'All four loading shell variants must render aria-live="polite"');
-    assert.ok(shellsSrc.includes('role="dialog"'), 'ModalLoadingShell must render role="dialog"');
-    assert.ok(shellsSrc.includes('aria-modal="true"'), 'ModalLoadingShell must set aria-modal="true"');
-    assert.ok(shellsSrc.includes("t('common.loading')"), 'Loading shells must reuse localized common.loading');
-    assert.ok(shellsSrc.includes("t('common.close')"), 'ModalLoadingShell must reuse localized common.close');
-    assert.ok(shellsSrc.includes("t('common.cancel')"), 'TabLoadingShell must reuse localized common.cancel');
+    assert.ok(
+      statusMatches.length >= 4,
+      'All four loading shell variants must render role="status"',
+    );
+    assert.ok(
+      liveMatches.length >= 4,
+      'All four loading shell variants must render aria-live="polite"',
+    );
+    assert.ok(
+      shellsSrc.includes('role="dialog"'),
+      'ModalLoadingShell must render role="dialog"',
+    );
+    assert.ok(
+      shellsSrc.includes('aria-modal="true"'),
+      'ModalLoadingShell must set aria-modal="true"',
+    );
+    assert.ok(
+      shellsSrc.includes("t('common.loading')"),
+      'Loading shells must reuse localized common.loading',
+    );
+    assert.ok(
+      shellsSrc.includes("t('common.close')"),
+      'ModalLoadingShell must reuse localized common.close',
+    );
+    assert.ok(
+      shellsSrc.includes("t('common.cancel')"),
+      'TabLoadingShell must reuse localized common.cancel',
+    );
   });
 
   it('disables loading sweep, spinner, and skeleton pulse animations under prefers-reduced-motion: reduce', () => {
     const cssSrc = fs.readFileSync(path.join(SRC_DIR, 'index.css'), 'utf8');
-    const reducedMotionIdx = cssSrc.indexOf('@media (prefers-reduced-motion: reduce)');
-    assert.ok(reducedMotionIdx !== -1, 'Expected prefers-reduced-motion media query in index.css');
+    const reducedMotionIdx = cssSrc.indexOf(
+      '@media (prefers-reduced-motion: reduce)',
+    );
+    assert.ok(
+      reducedMotionIdx !== -1,
+      'Expected prefers-reduced-motion media query in index.css',
+    );
     const reducedBlock = cssSrc.slice(reducedMotionIdx, reducedMotionIdx + 700);
-    assert.ok(reducedBlock.includes('.ab-indeterminate-bar'), 'Reduced motion must override .ab-indeterminate-bar');
-    assert.ok(reducedBlock.includes('.ab-loading-spinner'), 'Reduced motion must override .ab-loading-spinner');
-    assert.ok(reducedBlock.includes('.ab-skeleton-pulse'), 'Reduced motion must override .ab-skeleton-pulse');
+    assert.ok(
+      reducedBlock.includes('.ab-indeterminate-bar'),
+      'Reduced motion must override .ab-indeterminate-bar',
+    );
+    assert.ok(
+      reducedBlock.includes('.ab-loading-spinner'),
+      'Reduced motion must override .ab-loading-spinner',
+    );
+    assert.ok(
+      reducedBlock.includes('.ab-skeleton-pulse'),
+      'Reduced motion must override .ab-skeleton-pulse',
+    );
   });
 
   it('uses DelayedReveal with 150ms default delay and drawer support in LoadingShells.tsx', () => {
     const shellsSrc = fs.readFileSync(
       path.join(SRC_DIR, 'components/LoadingShells.tsx'),
-      'utf8'
+      'utf8',
     );
-    assert.ok(shellsSrc.includes('export const DelayedReveal'), 'LoadingShells must export DelayedReveal');
-    assert.ok(shellsSrc.includes('DEFAULT_SKELETON_DELAY_MS'), 'LoadingShells must default to 150ms delay');
-    assert.ok(shellsSrc.includes('ab-skeleton-pulse'), 'LoadingShells must apply ab-skeleton-pulse to skeleton blocks');
-    assert.ok(shellsSrc.includes('var(--surface-alt)'), 'LoadingShells must use --surface-alt token');
-    assert.ok(shellsSrc.includes('var(--border)'), 'LoadingShells must use --border token');
-    assert.ok(shellsSrc.includes("variant?: 'modal' | 'drawer'"), 'ModalLoadingShell must support drawer variant');
+    assert.ok(
+      shellsSrc.includes('export const DelayedReveal'),
+      'LoadingShells must export DelayedReveal',
+    );
+    assert.ok(
+      shellsSrc.includes('DEFAULT_SKELETON_DELAY_MS'),
+      'LoadingShells must default to 150ms delay',
+    );
+    assert.ok(
+      shellsSrc.includes('ab-skeleton-pulse'),
+      'LoadingShells must apply ab-skeleton-pulse to skeleton blocks',
+    );
+    assert.ok(
+      shellsSrc.includes('var(--surface-alt)'),
+      'LoadingShells must use --surface-alt token',
+    );
+    assert.ok(
+      shellsSrc.includes('var(--border)'),
+      'LoadingShells must use --border token',
+    );
+    assert.ok(
+      shellsSrc.includes("variant?: 'modal' | 'drawer'"),
+      'ModalLoadingShell must support drawer variant',
+    );
   });
 });
 
@@ -246,14 +321,22 @@ describe('delayedReveal 150ms fallback timer', () => {
           return 42 as unknown as ReturnType<typeof setTimeout>;
         },
         clearTimeout: () => {},
-      }
+      },
     );
 
     assert.equal(state.ms, 150, 'Timer must be scheduled for 150ms');
-    assert.equal(state.revealed, false, 'Fallback must stay hidden before 150ms');
+    assert.equal(
+      state.revealed,
+      false,
+      'Fallback must stay hidden before 150ms',
+    );
 
     state.cb?.();
-    assert.equal(state.revealed, true, 'Fallback must reveal once 150ms elapses');
+    assert.equal(
+      state.revealed,
+      true,
+      'Fallback must reveal once 150ms elapses',
+    );
     cleanup();
   });
 
@@ -282,17 +365,25 @@ describe('delayedReveal 150ms fallback timer', () => {
         clearTimeout: (handle) => {
           state.clearedHandle = handle;
         },
-      }
+      },
     );
 
     // Simulate unmount before 150ms elapses
     cleanup();
-    assert.equal(state.clearedHandle, fakeHandle, 'Cleanup must clear the scheduled timeout handle');
+    assert.equal(
+      state.clearedHandle,
+      fakeHandle,
+      'Cleanup must clear the scheduled timeout handle',
+    );
 
     // Calling cleanup twice is a safe no-op, and even a stray callback firing must not reveal
     cleanup();
     state.cb?.();
-    assert.equal(state.revealCount, 0, 'Unmounted fallback must never trigger reveal callback');
+    assert.equal(
+      state.revealCount,
+      0,
+      'Unmounted fallback must never trigger reveal callback',
+    );
   });
 
   it('reveals immediately without scheduling a timer when delayMs is 0', () => {
@@ -310,7 +401,7 @@ describe('delayedReveal 150ms fallback timer', () => {
           return 1 as unknown as ReturnType<typeof setTimeout>;
         },
         clearTimeout: () => {},
-      }
+      },
     );
 
     assert.equal(timerScheduled, false);

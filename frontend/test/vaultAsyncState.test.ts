@@ -60,7 +60,10 @@ describe('vaultAsyncState state machine', () => {
     assert.equal(retrying.files.length, 1);
     assert.equal(retrying.isRefreshing, true);
 
-    const fresh = transitionVaultFetchSuccess([{ name: 'notes.txt' }, { name: 'slides.pdf' }]);
+    const fresh = transitionVaultFetchSuccess([
+      { name: 'notes.txt' },
+      { name: 'slides.pdf' },
+    ]);
     assert.equal(fresh.status, 'ready');
     assert.equal(fresh.error, null);
     assert.equal(fresh.files.length, 2);
@@ -68,42 +71,84 @@ describe('vaultAsyncState state machine', () => {
 
   it('triggers automatic refetch on WebSocket reconnect after disconnect or error', () => {
     // Reconnect after disconnect
-    assert.equal(shouldAutoRefetchOnReconnect(false, true, true, 'ready'), true);
+    assert.equal(
+      shouldAutoRefetchOnReconnect(false, true, true, 'ready'),
+      true,
+    );
     // Initial connect when initial fetch already failed into error / stale_error
-    assert.equal(shouldAutoRefetchOnReconnect(false, true, false, 'error'), true);
-    assert.equal(shouldAutoRefetchOnReconnect(false, true, false, 'stale_error'), true);
+    assert.equal(
+      shouldAutoRefetchOnReconnect(false, true, false, 'error'),
+      true,
+    );
+    assert.equal(
+      shouldAutoRefetchOnReconnect(false, true, false, 'stale_error'),
+      true,
+    );
     // Healthy initial connect does not need redundant double-fetch
-    assert.equal(shouldAutoRefetchOnReconnect(false, true, false, 'ready'), false);
-    assert.equal(shouldAutoRefetchOnReconnect(false, true, false, 'loading'), false);
+    assert.equal(
+      shouldAutoRefetchOnReconnect(false, true, false, 'ready'),
+      false,
+    );
+    assert.equal(
+      shouldAutoRefetchOnReconnect(false, true, false, 'loading'),
+      false,
+    );
     // Staying connected or disconnecting should not trigger reconnect refetch
-    assert.equal(shouldAutoRefetchOnReconnect(true, true, true, 'error'), false);
-    assert.equal(shouldAutoRefetchOnReconnect(true, false, true, 'error'), false);
+    assert.equal(
+      shouldAutoRefetchOnReconnect(true, true, true, 'error'),
+      false,
+    );
+    assert.equal(
+      shouldAutoRefetchOnReconnect(true, false, true, 'error'),
+      false,
+    );
   });
 
   it('extracts JSON error messages from failed responses with status fallback', async () => {
-    const jsonRes = new Response(JSON.stringify({ error: 'Room PIN required' }), {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
-    assert.equal(await extractResponseErrorMessage(jsonRes), 'Room PIN required');
+    const jsonRes = new Response(
+      JSON.stringify({ error: 'Room PIN required' }),
+      {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    );
+    assert.equal(
+      await extractResponseErrorMessage(jsonRes),
+      'Room PIN required',
+    );
 
     const textRes = new Response('Bad Gateway', {
       status: 502,
       headers: { 'Content-Type': 'text/plain' },
     });
     assert.equal(await extractResponseErrorMessage(textRes), 'HTTP 502');
-    assert.equal(await extractResponseErrorMessage(textRes, 'Custom fallback'), 'Custom fallback');
+    assert.equal(
+      await extractResponseErrorMessage(textRes, 'Custom fallback'),
+      'Custom fallback',
+    );
   });
 
   it('verifies useVaultFiles performs immediate initial fetch with AbortController cleanup', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const hookSrc = fs.readFileSync(
       path.resolve(testDir, '../src/hooks/useVaultFiles.ts'),
-      'utf8'
+      'utf8',
     );
-    assert.ok(hookSrc.includes('new AbortController()'), 'useVaultFiles must create an AbortController');
-    assert.ok(hookSrc.includes('abortControllerRef.current?.abort()'), 'useVaultFiles must abort in-flight fetches on unmount');
-    assert.ok(hookSrc.includes('shouldAutoRefetchOnReconnect('), 'useVaultFiles must auto-refetch on WebSocket reconnect');
-    assert.ok(hookSrc.includes('REFRESH_DEBOUNCE_MS = 300'), 'useVaultFiles must preserve 300ms burst coalescing for updates');
+    assert.ok(
+      hookSrc.includes('new AbortController()'),
+      'useVaultFiles must create an AbortController',
+    );
+    assert.ok(
+      hookSrc.includes('abortControllerRef.current?.abort()'),
+      'useVaultFiles must abort in-flight fetches on unmount',
+    );
+    assert.ok(
+      hookSrc.includes('shouldAutoRefetchOnReconnect('),
+      'useVaultFiles must auto-refetch on WebSocket reconnect',
+    );
+    assert.ok(
+      hookSrc.includes('REFRESH_DEBOUNCE_MS = 300'),
+      'useVaultFiles must preserve 300ms burst coalescing for updates',
+    );
   });
 });

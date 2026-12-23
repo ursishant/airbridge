@@ -1,8 +1,13 @@
-import { chunkFileArray, partitionHiddenFiles, type TraversedFile } from './folderUpload';
+import {
+  chunkFileArray,
+  partitionHiddenFiles,
+  type TraversedFile,
+} from './folderUpload';
 
 export const MAX_GUEST_UPLOAD_FILES = 200;
 
-export type GuestUploadItemStatus = 'staged' | 'queued' | 'uploading' | 'completed' | 'canceled';
+export type GuestUploadItemStatus =
+  'staged' | 'queued' | 'uploading' | 'completed' | 'canceled';
 
 export interface GuestUploadProgress {
   loaded: number;
@@ -32,7 +37,17 @@ export interface GuestStageResult {
 export type GuestUploadOutcome =
   | { status: 'ok'; uploadedCount: number }
   | { status: 'aborted'; uploadedCount?: number }
-  | { status: 'gone'; errorStatus: 'not_found' | 'revoked' | 'expired' | 'exhausted' | 'unavailable' | 'error'; message: string }
+  | {
+      status: 'gone';
+      errorStatus:
+        | 'not_found'
+        | 'revoked'
+        | 'expired'
+        | 'exhausted'
+        | 'unavailable'
+        | 'error';
+      message: string;
+    }
   | { status: 'error'; message: string };
 
 export interface GuestUploadXhrHandle {
@@ -54,7 +69,11 @@ export interface UploadGuestFilesBatchedXhrParams {
   items: TraversedFile[];
   accessToken?: string;
   approvalToken?: string;
-  resolveApprovalToken?: (batch: TraversedFile[], batchIndex: number, totalBatches: number) => Promise<string | null>;
+  resolveApprovalToken?: (
+    batch: TraversedFile[],
+    batchIndex: number,
+    totalBatches: number,
+  ) => Promise<string | null>;
   batchSize?: number;
   onProgress?: (progress: GuestUploadProgress) => void;
   onItemStatuses?: (statuses: GuestUploadItemStatus[]) => void;
@@ -65,14 +84,19 @@ export interface UploadGuestFilesBatchedXhrParams {
  * Summarizes staged files with folder count, optional shared root folder name,
  * and total byte count for the staging queue and progress header.
  */
-export function summarizeGuestUploadSelection(items: TraversedFile[]): GuestUploadSelectionSummary {
+export function summarizeGuestUploadSelection(
+  items: TraversedFile[],
+): GuestUploadSelectionSummary {
   let totalBytes = 0;
   const folderPaths = new Set<string>();
   const topLevelFolders = new Set<string>();
 
   for (const item of items) {
     totalBytes += item.file.size;
-    const normalized = (item.relativePath || item.file.name || '').replace(/\\/g, '/');
+    const normalized = (item.relativePath || item.file.name || '').replace(
+      /\\/g,
+      '/',
+    );
     const lastSlash = normalized.lastIndexOf('/');
     if (lastSlash > 0) {
       folderPaths.add(normalized.slice(0, lastSlash));
@@ -82,7 +106,11 @@ export function summarizeGuestUploadSelection(items: TraversedFile[]): GuestUplo
   }
 
   let commonRootFolder: string | null = null;
-  if (items.length > 0 && topLevelFolders.size === 1 && !topLevelFolders.has('')) {
+  if (
+    items.length > 0 &&
+    topLevelFolders.size === 1 &&
+    !topLevelFolders.has('')
+  ) {
     commonRootFolder = [...topLevelFolders][0] || null;
   }
 
@@ -103,12 +131,14 @@ export function deriveGuestUploadItemStatuses(
   activeBatchIndex: number,
   batchSize: number,
   batchLoadedBytes: number,
-  batchTotalBytes: number
+  batchTotalBytes: number,
 ): GuestUploadItemStatus[] {
   const safeBatchSize = Math.max(1, batchSize);
   const activeStart = activeBatchIndex * safeBatchSize;
   const activeEnd = Math.min(items.length, activeStart + safeBatchSize);
-  const statuses: GuestUploadItemStatus[] = new Array(items.length).fill('queued');
+  const statuses: GuestUploadItemStatus[] = new Array(items.length).fill(
+    'queued',
+  );
 
   for (let i = 0; i < Math.min(activeStart, items.length); i++) {
     statuses[i] = 'completed';
@@ -125,7 +155,10 @@ export function deriveGuestUploadItemStatuses(
 
   const effectiveLoaded =
     batchTotalBytes > 0 && activeFilesTotal > 0
-      ? Math.min(activeFilesTotal, (Math.max(0, batchLoadedBytes) / batchTotalBytes) * activeFilesTotal)
+      ? Math.min(
+          activeFilesTotal,
+          (Math.max(0, batchLoadedBytes) / batchTotalBytes) * activeFilesTotal,
+        )
       : Math.max(0, batchLoadedBytes);
 
   let cumulative = 0;
@@ -136,7 +169,11 @@ export function deriveGuestUploadItemStatuses(
     const isLastInBatch = i === activeEnd - 1;
 
     if (!uploadingAssigned) {
-      if (fileSize > 0 && effectiveLoaded >= cumulative + fileSize && !isLastInBatch) {
+      if (
+        fileSize > 0 &&
+        effectiveLoaded >= cumulative + fileSize &&
+        !isLastInBatch
+      ) {
         statuses[i] = 'completed';
       } else {
         statuses[i] = 'uploading';
@@ -160,7 +197,7 @@ export function deriveGuestUploadItemStatuses(
 export function stageGuestUploadFiles(
   existing: TraversedFile[],
   incoming: TraversedFile[],
-  maxFiles: number = MAX_GUEST_UPLOAD_FILES
+  maxFiles: number = MAX_GUEST_UPLOAD_FILES,
 ): GuestStageResult {
   const { shareable, skippedHidden } = partitionHiddenFiles(incoming);
   const attemptedTotal = existing.length + shareable.length;
@@ -193,10 +230,14 @@ function computeSmoothedSpeedBytesPerSec(
   deltaBytes: number,
   deltaMs: number,
   totalLoaded: number,
-  totalElapsedMs: number
+  totalElapsedMs: number,
 ): number | null {
   if (prevSpeed === null) {
-    if (Number.isFinite(totalElapsedMs) && totalElapsedMs >= 100 && totalLoaded > 0) {
+    if (
+      Number.isFinite(totalElapsedMs) &&
+      totalElapsedMs >= 100 &&
+      totalLoaded > 0
+    ) {
       const avg = totalLoaded / (totalElapsedMs / 1000);
       return Number.isFinite(avg) && avg > 0 ? avg : null;
     }
@@ -220,16 +261,23 @@ export function computeGuestUploadProgress(
   loaded: number,
   total: number,
   elapsedMs: number,
-  smoothedSpeedOverride?: number | null
+  smoothedSpeedOverride?: number | null,
 ): GuestUploadProgress {
   const safeLoaded = Number.isFinite(loaded) && loaded > 0 ? loaded : 0;
   const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
-  const percent = safeTotal > 0 ? Math.min(100, Math.max(0, Math.round((safeLoaded / safeTotal) * 100))) : 0;
+  const percent =
+    safeTotal > 0
+      ? Math.min(100, Math.max(0, Math.round((safeLoaded / safeTotal) * 100)))
+      : 0;
 
   let speedBytesPerSec: number | null = null;
   let remainingSeconds: number | null = null;
 
-  if (typeof smoothedSpeedOverride === 'number' && Number.isFinite(smoothedSpeedOverride) && smoothedSpeedOverride > 0) {
+  if (
+    typeof smoothedSpeedOverride === 'number' &&
+    Number.isFinite(smoothedSpeedOverride) &&
+    smoothedSpeedOverride > 0
+  ) {
     speedBytesPerSec = smoothedSpeedOverride;
   } else if (Number.isFinite(elapsedMs) && elapsedMs >= 100 && safeLoaded > 0) {
     const rate = safeLoaded / (elapsedMs / 1000);
@@ -240,7 +288,8 @@ export function computeGuestUploadProgress(
 
   if (speedBytesPerSec !== null && safeTotal > 0) {
     const remainingBytes = Math.max(0, safeTotal - safeLoaded);
-    remainingSeconds = remainingBytes > 0 ? remainingBytes / speedBytesPerSec : 0;
+    remainingSeconds =
+      remainingBytes > 0 ? remainingBytes / speedBytesPerSec : 0;
   }
 
   return {
@@ -256,7 +305,11 @@ export function computeGuestUploadProgress(
  * Formats estimated remaining seconds into compact guest-friendly copy (e.g. "4s left", "1m 12s left").
  */
 export function formatGuestUploadEta(remainingSeconds: number | null): string {
-  if (remainingSeconds === null || !Number.isFinite(remainingSeconds) || remainingSeconds < 0) {
+  if (
+    remainingSeconds === null ||
+    !Number.isFinite(remainingSeconds) ||
+    remainingSeconds < 0
+  ) {
     return '';
   }
   if (remainingSeconds === 0) {
@@ -289,7 +342,8 @@ export function uploadGuestFilesXhr({
   accessToken,
   approvalToken,
   onProgress,
-  now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+  now = () =>
+    typeof performance !== 'undefined' ? performance.now() : Date.now(),
 }: UploadGuestFilesXhrParams): GuestUploadXhrHandle {
   const xhr = new XMLHttpRequest();
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0);
@@ -319,7 +373,8 @@ export function uploadGuestFilesXhr({
       xhr.upload.onprogress = (event) => {
         if (settled || !onProgress) return;
         const currentTime = now();
-        const effectiveTotal = event.lengthComputable && event.total > 0 ? event.total : totalBytes;
+        const effectiveTotal =
+          event.lengthComputable && event.total > 0 ? event.total : totalBytes;
         const deltaBytes = event.loaded - lastSampleLoaded;
         const deltaMs = currentTime - lastSampleTime;
         const nextSpeed = computeSmoothedSpeedBytesPerSec(
@@ -327,7 +382,7 @@ export function uploadGuestFilesXhr({
           deltaBytes,
           deltaMs,
           event.loaded,
-          currentTime - startedAt
+          currentTime - startedAt,
         );
         if (nextSpeed !== null) {
           smoothedSpeed = nextSpeed;
@@ -340,7 +395,7 @@ export function uploadGuestFilesXhr({
           event.loaded,
           effectiveTotal,
           currentTime - startedAt,
-          smoothedSpeed
+          smoothedSpeed,
         );
         onProgress(progress);
       };
@@ -355,7 +410,8 @@ export function uploadGuestFilesXhr({
       }
 
       if (xhr.status === 410 || xhr.status === 404) {
-        const rawStatus = typeof data.status === 'string' ? data.status : undefined;
+        const rawStatus =
+          typeof data.status === 'string' ? data.status : undefined;
         const errorStatus =
           rawStatus === 'not_found' ||
           rawStatus === 'revoked' ||
@@ -370,7 +426,10 @@ export function uploadGuestFilesXhr({
         finish({
           status: 'gone',
           errorStatus,
-          message: typeof data.error === 'string' && data.error ? data.error : 'This share link is no longer active',
+          message:
+            typeof data.error === 'string' && data.error
+              ? data.error
+              : 'This share link is no longer active',
         });
         return;
       }
@@ -378,7 +437,10 @@ export function uploadGuestFilesXhr({
       if (xhr.status < 200 || xhr.status >= 300) {
         finish({
           status: 'error',
-          message: typeof data.error === 'string' && data.error ? data.error : 'Upload failed',
+          message:
+            typeof data.error === 'string' && data.error
+              ? data.error
+              : 'Upload failed',
         });
         return;
       }
@@ -388,7 +450,10 @@ export function uploadGuestFilesXhr({
     };
 
     xhr.onerror = () => {
-      finish({ status: 'error', message: 'Upload failed. Check your connection and try again.' });
+      finish({
+        status: 'error',
+        message: 'Upload failed. Check your connection and try again.',
+      });
     };
 
     xhr.onabort = () => {
@@ -428,7 +493,8 @@ export function uploadGuestFilesBatchedXhr({
   batchSize = MAX_GUEST_UPLOAD_FILES,
   onProgress,
   onItemStatuses,
-  now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+  now = () =>
+    typeof performance !== 'undefined' ? performance.now() : Date.now(),
 }: UploadGuestFilesBatchedXhrParams): GuestUploadXhrHandle {
   const safeBatchSize = Math.max(1, batchSize);
   const batches = chunkFileArray(items, safeBatchSize);
@@ -458,7 +524,11 @@ export function uploadGuestFilesBatchedXhr({
 
       let activeApprovalToken = approvalToken;
       if (resolveApprovalToken) {
-        const resolved = await resolveApprovalToken(batch, batchIndex, batches.length);
+        const resolved = await resolveApprovalToken(
+          batch,
+          batchIndex,
+          batches.length,
+        );
         if (aborted) {
           return { status: 'aborted', uploadedCount: totalUploadedCount };
         }
@@ -468,7 +538,15 @@ export function uploadGuestFilesBatchedXhr({
         activeApprovalToken = resolved;
       }
 
-      onItemStatuses?.(deriveGuestUploadItemStatuses(items, batchIndex, safeBatchSize, 0, batchBytes));
+      onItemStatuses?.(
+        deriveGuestUploadItemStatuses(
+          items,
+          batchIndex,
+          safeBatchSize,
+          0,
+          batchBytes,
+        ),
+      );
 
       const handle = uploadGuestFilesXhr({
         url,
@@ -481,9 +559,15 @@ export function uploadGuestFilesBatchedXhr({
           const currentTime = now();
           const scaledBatchLoaded =
             batchProgress.total > 0 && batchBytes > 0
-              ? Math.min(batchBytes, (batchProgress.loaded / batchProgress.total) * batchBytes)
+              ? Math.min(
+                  batchBytes,
+                  (batchProgress.loaded / batchProgress.total) * batchBytes,
+                )
               : Math.min(batchBytes, batchProgress.loaded);
-          const aggregateLoaded = Math.min(totalBytes, completedBytes + scaledBatchLoaded);
+          const aggregateLoaded = Math.min(
+            totalBytes,
+            completedBytes + scaledBatchLoaded,
+          );
 
           const deltaBytes = aggregateLoaded - lastSampleLoaded;
           const deltaMs = currentTime - lastSampleTime;
@@ -492,7 +576,7 @@ export function uploadGuestFilesBatchedXhr({
             deltaBytes,
             deltaMs,
             aggregateLoaded,
-            currentTime - startedAt
+            currentTime - startedAt,
           );
           if (nextSpeed !== null) {
             smoothedSpeed = nextSpeed;
@@ -506,7 +590,7 @@ export function uploadGuestFilesBatchedXhr({
             aggregateLoaded,
             totalBytes,
             currentTime - startedAt,
-            smoothedSpeed
+            smoothedSpeed,
           );
 
           onProgress?.({
@@ -520,8 +604,8 @@ export function uploadGuestFilesBatchedXhr({
               batchIndex,
               safeBatchSize,
               batchProgress.loaded,
-              batchProgress.total
-            )
+              batchProgress.total,
+            ),
           );
         },
       });
@@ -547,7 +631,7 @@ export function uploadGuestFilesBatchedXhr({
         completedBytes,
         totalBytes,
         currentTime - startedAt,
-        smoothedSpeed
+        smoothedSpeed,
       );
       onProgress?.({
         ...aggregateProgress,
@@ -560,7 +644,7 @@ export function uploadGuestFilesBatchedXhr({
         batchIndex + 1,
         safeBatchSize,
         0,
-        0
+        0,
       );
       onItemStatuses?.(completedStatuses);
     }

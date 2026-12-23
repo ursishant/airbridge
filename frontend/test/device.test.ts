@@ -32,10 +32,19 @@ function createMemoryStorage(): Storage {
 }
 
 describe('appendAuthQueryParams', () => {
-  const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  const originalLocalStorage = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'localStorage',
+  );
+  const originalSessionStorage = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'sessionStorage',
+  );
 
-  function setGlobalStorage(name: 'localStorage' | 'sessionStorage', value: unknown) {
+  function setGlobalStorage(
+    name: 'localStorage' | 'sessionStorage',
+    value: unknown,
+  ) {
     Object.defineProperty(globalThis, name, {
       value,
       configurable: true,
@@ -62,7 +71,11 @@ describe('appendAuthQueryParams', () => {
       delete (globalThis as Record<string, unknown>).localStorage;
     }
     if (originalSessionStorage) {
-      Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+      Object.defineProperty(
+        globalThis,
+        'sessionStorage',
+        originalSessionStorage,
+      );
     } else {
       delete (globalThis as Record<string, unknown>).sessionStorage;
     }
@@ -72,46 +85,56 @@ describe('appendAuthQueryParams', () => {
     setDownloadToken('tok_abc123');
     assert.equal(
       appendAuthQueryParams('http://localhost:5050/api/files/photo.png'),
-      'http://localhost:5050/api/files/photo.png?dlToken=tok_abc123&deviceId=dev_test123'
+      'http://localhost:5050/api/files/photo.png?dlToken=tok_abc123&deviceId=dev_test123',
     );
   });
 
   it('appends only deviceId when no download token is cached', () => {
     assert.equal(
       appendAuthQueryParams('/api/files-raw/video.mp4'),
-      '/api/files-raw/video.mp4?deviceId=dev_test123'
+      '/api/files-raw/video.mp4?deviceId=dev_test123',
     );
   });
 
   it('appends with & when URL already has query parameters', () => {
     setDownloadToken('tok_xyz');
     assert.equal(
-      appendAuthQueryParams('http://localhost:5050/api/files/doc.pdf?download=1'),
-      'http://localhost:5050/api/files/doc.pdf?download=1&dlToken=tok_xyz&deviceId=dev_test123'
+      appendAuthQueryParams(
+        'http://localhost:5050/api/files/doc.pdf?download=1',
+      ),
+      'http://localhost:5050/api/files/doc.pdf?download=1&dlToken=tok_xyz&deviceId=dev_test123',
     );
   });
 
   it('skips dlToken or deviceId when already present in the query string', () => {
     setDownloadToken('tok_new');
     assert.equal(
-      appendAuthQueryParams('http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing'),
-      'http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing&deviceId=dev_test123'
+      appendAuthQueryParams(
+        'http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing',
+      ),
+      'http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing&deviceId=dev_test123',
     );
     assert.equal(
-      appendAuthQueryParams('http://localhost:5050/api/files/doc.pdf?deviceId=dev_existing'),
-      'http://localhost:5050/api/files/doc.pdf?deviceId=dev_existing&dlToken=tok_new'
+      appendAuthQueryParams(
+        'http://localhost:5050/api/files/doc.pdf?deviceId=dev_existing',
+      ),
+      'http://localhost:5050/api/files/doc.pdf?deviceId=dev_existing&dlToken=tok_new',
     );
     assert.equal(
-      appendAuthQueryParams('http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing&deviceId=dev_existing'),
-      'http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing&deviceId=dev_existing'
+      appendAuthQueryParams(
+        'http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing&deviceId=dev_existing',
+      ),
+      'http://localhost:5050/api/files/doc.pdf?dlToken=tok_existing&deviceId=dev_existing',
     );
   });
 
   it('does not confuse similar query parameter names with deviceId or dlToken', () => {
     setDownloadToken('tok_real');
     assert.equal(
-      appendAuthQueryParams('/api/files/doc.pdf?mydeviceId=other&olddlToken=stale'),
-      '/api/files/doc.pdf?mydeviceId=other&olddlToken=stale&dlToken=tok_real&deviceId=dev_test123'
+      appendAuthQueryParams(
+        '/api/files/doc.pdf?mydeviceId=other&olddlToken=stale',
+      ),
+      '/api/files/doc.pdf?mydeviceId=other&olddlToken=stale&dlToken=tok_real&deviceId=dev_test123',
     );
   });
 
@@ -119,7 +142,7 @@ describe('appendAuthQueryParams', () => {
     setDownloadToken('tok_hash');
     assert.equal(
       appendAuthQueryParams('/api/files-raw/manual.pdf#page=3'),
-      '/api/files-raw/manual.pdf?dlToken=tok_hash&deviceId=dev_test123#page=3'
+      '/api/files-raw/manual.pdf?dlToken=tok_hash&deviceId=dev_test123#page=3',
     );
   });
 
@@ -128,7 +151,7 @@ describe('appendAuthQueryParams', () => {
     setDownloadToken('tok+a/b=c&d');
     assert.equal(
       appendAuthQueryParams('/api/files/report.txt'),
-      '/api/files/report.txt?dlToken=tok%2Ba%2Fb%3Dc%26d&deviceId=dev%20id%2B1%262%3D3'
+      '/api/files/report.txt?dlToken=tok%2Ba%2Fb%3Dc%26d&deviceId=dev%20id%2B1%262%3D3',
     );
   });
 
@@ -147,17 +170,27 @@ describe('appendAuthQueryParams', () => {
     });
 
     const result = appendAuthQueryParams('/api/files-raw/image.jpg');
-    assert.match(result, /^\/api\/files-raw\/image\.jpg\?dlToken=tok_safe&deviceId=dev_[a-z0-9]+$/);
+    assert.match(
+      result,
+      /^\/api\/files-raw\/image\.jpg\?dlToken=tok_safe&deviceId=dev_[a-z0-9]+$/,
+    );
   });
 });
 
 describe('getOfficePin', () => {
-  const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  const originalSessionStorage = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'sessionStorage',
+  );
 
   afterEach(() => {
     setOfficePinSession('');
     if (originalSessionStorage) {
-      Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+      Object.defineProperty(
+        globalThis,
+        'sessionStorage',
+        originalSessionStorage,
+      );
     } else {
       delete (globalThis as Record<string, unknown>).sessionStorage;
     }

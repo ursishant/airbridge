@@ -1,4 +1,11 @@
-import React, { useState, useEffect, useMemo, useRef, useId, useCallback } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useId,
+  useCallback,
+} from 'react';
 import {
   Search,
   FolderOpen,
@@ -56,7 +63,11 @@ interface CommandPaletteModalProps {
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenSecurity: () => void;
-  onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
+  onRingDevice: (
+    target: RingTarget,
+    targetDeviceId?: string,
+    targetLabel?: string,
+  ) => void;
   onPingMac: () => void;
   onDownloadFile: (file: VaultFileItem) => void;
   onDecryptFile: (file: VaultFileItem) => void;
@@ -134,7 +145,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             label: t('commandPalette.downloadRawAbenc'),
             subtitle: t('commandPalette.downloadRawAbencDesc'),
             category: vaultCat,
-            icon: <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+            icon: (
+              <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+            ),
             onSelect: () => onDownloadFile(targetFile),
           });
         } else if (kind === 'browse-folder') {
@@ -152,7 +165,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             label: t('commandPalette.downloadAsZip'),
             subtitle: t('commandPalette.downloadAsZipDesc'),
             category: vaultCat,
-            icon: <FolderArchive className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+            icon: (
+              <FolderArchive className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+            ),
             onSelect: () => onDownloadFile(targetFile),
           });
         } else if (kind === 'download') {
@@ -161,7 +176,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             label: t('common.download'),
             subtitle: targetFile.name,
             category: vaultCat,
-            icon: <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+            icon: (
+              <Download className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+            ),
             onSelect: () => onDownloadFile(targetFile),
           });
         } else if (kind === 'preview' && onPreviewFile) {
@@ -170,7 +187,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             label: t('commandPalette.previewFile'),
             subtitle: t('commandPalette.previewFileDesc'),
             category: vaultCat,
-            icon: <Eye className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+            icon: (
+              <Eye className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+            ),
             onSelect: () => onPreviewFile(targetFile),
           });
         }
@@ -180,7 +199,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return subItems.filter(
         (item) =>
           item.label.toLowerCase().includes(q) ||
-          item.subtitle.toLowerCase().includes(q)
+          item.subtitle.toLowerCase().includes(q),
       );
     }
 
@@ -196,7 +215,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onRingDevice(
             device.os === 'iOS' ? 'ios' : 'android',
             device.id,
-            device.name
+            device.name,
           ),
       }));
 
@@ -215,7 +234,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         (item) =>
           item.label.toLowerCase().includes(q) ||
           item.subtitle.toLowerCase().includes(q) ||
-          (item.badge && item.badge.toLowerCase().includes(q))
+          (item.badge && item.badge.toLowerCase().includes(q)),
       );
     }
 
@@ -225,7 +244,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: t('nav.files'),
         subtitle: t('fileTransfer.sharedVault'),
         category: navCat,
-        icon: <FolderOpen className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+        icon: (
+          <FolderOpen className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+        ),
         onSelect: () => onNavigate('files'),
       },
       {
@@ -241,7 +262,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: t('chat.title'),
         subtitle: t('chat.subtitle'),
         category: navCat,
-        icon: <MessageSquare className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />,
+        icon: (
+          <MessageSquare className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+        ),
         onSelect: () => onNavigate('chat'),
       },
       {
@@ -275,7 +298,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: 'act-theme',
         label: t('commandPalette.toggleTheme'),
-        subtitle: theme === 'dark' ? t('header.themeLight') : t('header.themeDark'),
+        subtitle:
+          theme === 'dark' ? t('header.themeLight') : t('header.themeDark'),
         category: actCat,
         icon:
           theme === 'dark' ? (
@@ -309,7 +333,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return {
         id: `file-${f.name}`,
         label: f.name,
-        subtitle: opensSubmenu ? t('commandPalette.subactionsHint') : t('common.download'),
+        subtitle: opensSubmenu
+          ? t('commandPalette.subactionsHint')
+          : t('common.download'),
         category: vaultCat,
         icon: f.isDirectory ? (
           <FolderArchive className="w-4 h-4 text-amber-500" />
@@ -329,7 +355,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
+        item.category.toLowerCase().includes(q),
     );
   }, [
     files,
@@ -351,7 +377,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     view,
   ]);
 
-  const safeActiveIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
+  const safeActiveIndex =
+    items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
 
   const activateItem = useCallback(
     (item: CommandItem) => {
@@ -365,7 +392,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       item.onSelect?.();
       onClose();
     },
-    [onClose]
+    [onClose],
   );
 
   useEffect(() => {
@@ -376,7 +403,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         setActiveIndex((i) => (items.length ? (i + 1) % items.length : 0));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setActiveIndex((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+        setActiveIndex((i) =>
+          items.length ? (i - 1 + items.length) % items.length : 0,
+        );
       } else if (e.key === 'Backspace' && shouldPopPaletteView(view, query)) {
         e.preventDefault();
         popToRoot();
@@ -430,10 +459,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               data-testid="command-palette-back"
               className="inline-flex items-center gap-1 min-h-[28px] px-2 py-1 rounded-lg text-xs font-medium text-[#334155] dark:text-[#E2E8F0] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+              <ArrowLeft
+                className="w-3.5 h-3.5 rtl:rotate-180"
+                aria-hidden="true"
+              />
               <span>{t('commandPalette.back')}</span>
             </button>
-            <span className="text-xs text-ab-textSecondary shrink-0" aria-hidden="true">
+            <span
+              className="text-xs text-ab-textSecondary shrink-0"
+              aria-hidden="true"
+            >
               /
             </span>
             <span className="text-xs font-semibold text-[#0F1115] dark:text-white truncate">
@@ -502,14 +537,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 <div className="flex items-center gap-3 min-w-0">
                   <div
                     className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                      isActive ? 'bg-white/15 dark:bg-[#0B0D11]/10' : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
+                      isActive
+                        ? 'bg-white/15 dark:bg-[#0B0D11]/10'
+                        : 'bg-[#F1F5F9] dark:bg-white/[0.07]'
                     }`}
                   >
                     {item.icon}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
-                      <p className="text-xs font-semibold truncate">{item.label}</p>
+                      <p className="text-xs font-semibold truncate">
+                        {item.label}
+                      </p>
                       {item.badge && (
                         <span
                           className={`font-mono text-[10px] px-1.5 py-0.5 rounded-md shrink-0 ${
@@ -524,7 +563,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     </div>
                     <p
                       className={`text-[10px] truncate ${
-                        isActive ? 'text-white/75 dark:text-[#0B0D11]/75' : 'text-ab-textSecondary'
+                        isActive
+                          ? 'text-white/75 dark:text-[#0B0D11]/75'
+                          : 'text-ab-textSecondary'
                       }`}
                     >
                       {item.category} • {item.subtitle}

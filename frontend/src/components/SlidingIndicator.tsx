@@ -69,7 +69,8 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
           ? target.offsetTop + target.offsetHeight - underlineHeight
           : target.offsetTop;
       const nextW = target.offsetWidth;
-      const nextH = variant === 'underline' ? underlineHeight : target.offsetHeight;
+      const nextH =
+        variant === 'underline' ? underlineHeight : target.offsetHeight;
 
       stopAnimations();
 
@@ -89,7 +90,7 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
         animate(x, nextX, spring),
         animate(y, nextY, spring),
         animate(width, nextW, spring),
-        animate(height, nextH, spring)
+        animate(height, nextH, spring),
       );
     };
 
@@ -146,7 +147,21 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
       observer.disconnect();
       stopAnimations();
     };
-  }, [activeKey, activeSelector, damping, height, measureKey, opacity, shouldReduceMotion, stiffness, underlineHeight, variant, width, x, y]);
+  }, [
+    activeKey,
+    activeSelector,
+    damping,
+    height,
+    measureKey,
+    opacity,
+    shouldReduceMotion,
+    stiffness,
+    underlineHeight,
+    variant,
+    width,
+    x,
+    y,
+  ]);
 
   return (
     <m.div

@@ -161,7 +161,11 @@ function resolveChromiumExecutable() {
   } catch {
     // Fall through to system browsers
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -178,7 +182,9 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
-  console.log('Testing Dynamic Island language picker native radios and Escape focus restoration...');
+  console.log(
+    'Testing Dynamic Island language picker native radios and Escape focus restoration...',
+  );
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     reducedMotion: 'reduce',
@@ -190,37 +196,69 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
       localStorage.removeItem('airbridge_ui_prefs');
     });
     await page.goto(`${baseUrl}/dynamic-island-keyboard.html`);
-    await page.waitForSelector('header button[aria-expanded]', { timeout: 5000 });
+    await page.waitForSelector('header button[aria-expanded]', {
+      timeout: 5000,
+    });
 
     const toggleButtons = page.locator('header button[aria-expanded]');
-    assert.equal(await toggleButtons.count(), 2, 'Expected left and right Dynamic Island toggle buttons');
+    assert.equal(
+      await toggleButtons.count(),
+      2,
+      'Expected left and right Dynamic Island toggle buttons',
+    );
     const leftToggle = toggleButtons.nth(0);
     const rightToggle = toggleButtons.nth(1);
 
     // 1. Open Dynamic Island via the left toggle button and switch to Customize tab
     await leftToggle.click();
-    assert.equal(await leftToggle.getAttribute('aria-expanded'), 'true', 'Dynamic Island must expand');
+    assert.equal(
+      await leftToggle.getAttribute('aria-expanded'),
+      'true',
+      'Dynamic Island must expand',
+    );
     await page.getByRole('tab', { name: 'Customize' }).click();
 
-    const languageFieldset = page.locator('fieldset', { has: page.locator('legend', { hasText: 'Language' }) });
+    const languageFieldset = page.locator('fieldset', {
+      has: page.locator('legend', { hasText: 'Language' }),
+    });
     await languageFieldset.waitFor({ state: 'visible', timeout: 5000 });
 
     const radios = languageFieldset.locator('input[type="radio"]');
-    assert.equal(await radios.count(), 9, 'Expected 9 native radio inputs (Auto + 8 locales)');
+    assert.equal(
+      await radios.count(),
+      9,
+      'Expected 9 native radio inputs (Auto + 8 locales)',
+    );
 
     // All radio inputs must share the same name attribute
-    const radioNames = await radios.evaluateAll((els) => Array.from(new Set(els.map((el) => el.getAttribute('name')))));
-    assert.equal(radioNames.length, 1, 'All language radio inputs must share a single name attribute');
-    assert.ok(radioNames[0] && radioNames[0].endsWith('-language'), 'Radio group name should be scoped with idPrefix');
+    const radioNames = await radios.evaluateAll((els) =>
+      Array.from(new Set(els.map((el) => el.getAttribute('name')))),
+    );
+    assert.equal(
+      radioNames.length,
+      1,
+      'All language radio inputs must share a single name attribute',
+    );
+    assert.ok(
+      radioNames[0] && radioNames[0].endsWith('-language'),
+      'Radio group name should be scoped with idPrefix',
+    );
 
     // Verify zero legacy button[role="radio"] elements remain
-    assert.equal(await page.locator('button[role="radio"]').count(), 0, 'Legacy button[role="radio"] elements must be removed');
+    assert.equal(
+      await page.locator('button[role="radio"]').count(),
+      0,
+      'Legacy button[role="radio"] elements must be removed',
+    );
 
     // 2. Single Tab-stop entry onto the checked radio and single Tab exit to the next control
     // Focus the last accent color button right before the language fieldset
     const accentButtons = page.locator('button[aria-pressed]');
     const lastAccentCount = await accentButtons.count();
-    assert.ok(lastAccentCount > 0, 'Expected accent preset buttons before language picker');
+    assert.ok(
+      lastAccentCount > 0,
+      'Expected accent preset buttons before language picker',
+    );
     await accentButtons.nth(lastAccentCount - 1).focus();
 
     await page.keyboard.press('Tab');
@@ -236,7 +274,7 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     assert.deepEqual(
       activeAfterTabIn,
       { tag: 'INPUT', type: 'radio', value: 'auto', checked: true },
-      'First Tab into fieldset must land on the checked radio input'
+      'First Tab into fieldset must land on the checked radio input',
     );
 
     // 3. Verify visible :focus-visible outline on the wrapping <label> pill
@@ -252,11 +290,30 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
         position: style.position,
       };
     });
-    assert.ok(labelFocusStyle, 'Focused radio input must be wrapped in a <label>');
-    assert.equal(labelFocusStyle.outlineStyle, 'solid', 'Wrapping <label> must show solid focus outline');
-    assert.equal(labelFocusStyle.outlineWidth, '2px', 'Wrapping <label> must show 2px focus outline');
-    assert.equal(labelFocusStyle.outlineOffset, '2px', 'Wrapping <label> must show 2px outline offset');
-    assert.equal(labelFocusStyle.position, 'relative', 'Wrapping <label> must be position: relative');
+    assert.ok(
+      labelFocusStyle,
+      'Focused radio input must be wrapped in a <label>',
+    );
+    assert.equal(
+      labelFocusStyle.outlineStyle,
+      'solid',
+      'Wrapping <label> must show solid focus outline',
+    );
+    assert.equal(
+      labelFocusStyle.outlineWidth,
+      '2px',
+      'Wrapping <label> must show 2px focus outline',
+    );
+    assert.equal(
+      labelFocusStyle.outlineOffset,
+      '2px',
+      'Wrapping <label> must show 2px outline offset',
+    );
+    assert.equal(
+      labelFocusStyle.position,
+      'relative',
+      'Wrapping <label> must be position: relative',
+    );
 
     await maybeScreenshot(page, 'dynamic-island-language-focus-ltr-light.png');
 
@@ -269,79 +326,138 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
         inFieldset: Boolean(el?.closest('fieldset')),
       };
     });
-    assert.equal(exitedGroup.inFieldset, false, 'Second Tab must leave the radio group (single Tab stop)');
+    assert.equal(
+      exitedGroup.inFieldset,
+      false,
+      'Second Tab must leave the radio group (single Tab stop)',
+    );
 
     // Shift+Tab must re-enter on the checked radio input
     await page.keyboard.press('Shift+Tab');
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('value')),
       'auto',
-      'Shift+Tab must re-enter the radio group on the checked radio'
+      'Shift+Tab must re-enter the radio group on the checked radio',
     );
 
     // 4. Native LTR arrow-key navigation and wrap-around
     await page.keyboard.press('ArrowRight');
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'en', 'ArrowRight must select English');
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('value')),
+      'en',
+      'ArrowRight must select English',
+    );
     assert.equal(await page.evaluate(() => window.__selectedLanguage), 'en');
 
     await page.keyboard.press('ArrowDown');
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'es', 'ArrowDown must select Spanish');
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('value')),
+      'es',
+      'ArrowDown must select Spanish',
+    );
     assert.equal(await page.evaluate(() => window.__selectedLanguage), 'es');
 
     await page.keyboard.press('ArrowLeft');
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'en', 'ArrowLeft must move back to English');
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('value')),
+      'en',
+      'ArrowLeft must move back to English',
+    );
 
     await page.keyboard.press('ArrowUp');
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'auto', 'ArrowUp must move back to Auto');
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('value')),
+      'auto',
+      'ArrowUp must move back to Auto',
+    );
 
     // Wrap-around from first item ('auto') backwards to last item ('ar', RTL)
     await page.keyboard.press('ArrowLeft');
-    await page.waitForFunction(() => document.documentElement.dir === 'rtl', { timeout: 3000 });
+    await page.waitForFunction(() => document.documentElement.dir === 'rtl', {
+      timeout: 3000,
+    });
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('value')),
       'ar',
-      'ArrowLeft from first item must wrap to Arabic and retain focus across dir="rtl" switch'
+      'ArrowLeft from first item must wrap to Arabic and retain focus across dir="rtl" switch',
     );
     assert.equal(await page.evaluate(() => window.__selectedLanguage), 'ar');
-    assert.equal(await page.evaluate(() => document.documentElement.dir), 'rtl', 'Selecting Arabic must set document dir="rtl"');
+    assert.equal(
+      await page.evaluate(() => document.documentElement.dir),
+      'rtl',
+      'Selecting Arabic must set document dir="rtl"',
+    );
 
     await maybeScreenshot(page, 'dynamic-island-language-focus-rtl-ar.png');
 
     // 5. RTL arrow-key navigation (in RTL, ArrowLeft advances/wraps forward; ArrowRight moves backward)
     await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.documentElement.dir === 'ltr', { timeout: 3000 });
+    await page.waitForFunction(() => document.documentElement.dir === 'ltr', {
+      timeout: 3000,
+    });
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('value')),
       'hi',
-      'In RTL, ArrowRight from Arabic must move to Hindi'
+      'In RTL, ArrowRight from Arabic must move to Hindi',
     );
 
     // Move back to Arabic via ArrowRight (now in LTR) then test ArrowLeft wrap-around in RTL
     await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.documentElement.dir === 'rtl', { timeout: 3000 });
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'ar');
+    await page.waitForFunction(() => document.documentElement.dir === 'rtl', {
+      timeout: 3000,
+    });
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('value')),
+      'ar',
+    );
 
     await page.keyboard.press('ArrowLeft');
-    await page.waitForFunction(() => document.documentElement.dir === 'ltr', { timeout: 3000 });
+    await page.waitForFunction(() => document.documentElement.dir === 'ltr', {
+      timeout: 3000,
+    });
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('value')),
       'auto',
-      'In RTL, ArrowLeft from last item (Arabic) must wrap to Auto'
+      'In RTL, ArrowLeft from last item (Arabic) must wrap to Auto',
     );
 
     // 6. Escape restores focus to the left toggle button (which opened Dynamic Island)
     await page.keyboard.press('Escape');
-    assert.equal(await leftToggle.getAttribute('aria-expanded'), 'false', 'Escape must collapse Dynamic Island');
-    const focusedLeftToggle = await leftToggle.evaluate((el) => document.activeElement === el);
-    assert.equal(focusedLeftToggle, true, 'Escape must restore focus to the activating left toggle button');
+    assert.equal(
+      await leftToggle.getAttribute('aria-expanded'),
+      'false',
+      'Escape must collapse Dynamic Island',
+    );
+    const focusedLeftToggle = await leftToggle.evaluate(
+      (el) => document.activeElement === el,
+    );
+    assert.equal(
+      focusedLeftToggle,
+      true,
+      'Escape must restore focus to the activating left toggle button',
+    );
 
     // 7. Opening via the right toggle button and pressing Escape restores focus to the right toggle button
     await rightToggle.click();
-    assert.equal(await rightToggle.getAttribute('aria-expanded'), 'true', 'Right toggle must expand Dynamic Island');
+    assert.equal(
+      await rightToggle.getAttribute('aria-expanded'),
+      'true',
+      'Right toggle must expand Dynamic Island',
+    );
     await page.keyboard.press('Escape');
-    assert.equal(await rightToggle.getAttribute('aria-expanded'), 'false', 'Escape must collapse Dynamic Island');
-    const focusedRightToggle = await rightToggle.evaluate((el) => document.activeElement === el);
-    assert.equal(focusedRightToggle, true, 'Escape must restore focus to the activating right toggle button');
+    assert.equal(
+      await rightToggle.getAttribute('aria-expanded'),
+      'false',
+      'Escape must collapse Dynamic Island',
+    );
+    const focusedRightToggle = await rightToggle.evaluate(
+      (el) => document.activeElement === el,
+    );
+    assert.equal(
+      focusedRightToggle,
+      true,
+      'Escape must restore focus to the activating right toggle button',
+    );
 
     // 8. Escape respects e.defaultPrevented
     await rightToggle.click();
@@ -349,14 +465,20 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     const guardInput = page.getByLabel('Prevent-default Escape input');
     await guardInput.focus();
     await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => window.__childEscapeCount), 1, 'Child Escape handler must run');
+    assert.equal(
+      await page.evaluate(() => window.__childEscapeCount),
+      1,
+      'Child Escape handler must run',
+    );
     assert.equal(
       await rightToggle.getAttribute('aria-expanded'),
       'true',
-      'Dynamic Island must remain open when Escape event is defaultPrevented'
+      'Dynamic Island must remain open when Escape event is defaultPrevented',
     );
 
-    console.log('  [PASS] Dynamic Island language picker native radios and Escape focus restoration');
+    console.log(
+      '  [PASS] Dynamic Island language picker native radios and Escape focus restoration',
+    );
   } finally {
     await context.close();
   }
@@ -376,8 +498,14 @@ async function main() {
         name: 'airbridge-dynamic-island-keyboard-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/dynamic-island-keyboard.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+            if (
+              req.url &&
+              req.url.split('?')[0] === '/dynamic-island-keyboard.html'
+            ) {
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -386,7 +514,8 @@ async function main() {
           });
         },
         resolveId(id) {
-          if (id === '/@dynamic-island-keyboard-harness') return '\0dynamic-island-keyboard-harness';
+          if (id === '/@dynamic-island-keyboard-harness')
+            return '\0dynamic-island-keyboard-harness';
           return null;
         },
         load(id) {

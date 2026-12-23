@@ -100,7 +100,11 @@ function resolveChromiumExecutable() {
   } catch {
     // Fall through to system browsers
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -117,7 +121,9 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
-  console.log('Testing UniversalClipboard image lightbox keyboard accessibility...');
+  console.log(
+    'Testing UniversalClipboard image lightbox keyboard accessibility...',
+  );
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     reducedMotion: 'reduce',
@@ -137,7 +143,9 @@ async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
     await thumbnailButton.focus();
     await page.keyboard.press('Enter');
 
-    const dialog = page.getByRole('dialog', { name: 'architecture-diagram.png' });
+    const dialog = page.getByRole('dialog', {
+      name: 'architecture-diagram.png',
+    });
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
 
     // Verify portal rendering and background inert / aria-hidden isolation
@@ -147,25 +155,53 @@ async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
       return {
         dialogExists: Boolean(dlg),
         portaledOutsideRoot: Boolean(dlg && root && !root.contains(dlg)),
-        hasPortalWrapper: Boolean(dlg?.closest('[data-accessible-modal-portal]')),
+        hasPortalWrapper: Boolean(
+          dlg?.closest('[data-accessible-modal-portal]'),
+        ),
         rootInertAttr: root?.hasAttribute('inert') ?? false,
         rootInertProp: Boolean(root && 'inert' in root && root.inert),
         rootAriaHidden: root?.getAttribute('aria-hidden') ?? null,
       };
     });
 
-    assert.equal(portalAndInertState.dialogExists, true, 'Lightbox dialog must render with role="dialog" and aria-modal="true"');
-    assert.equal(portalAndInertState.portaledOutsideRoot, true, 'Lightbox dialog must be portaled outside #root');
-    assert.equal(portalAndInertState.hasPortalWrapper, true, 'Lightbox dialog must be rendered via AccessibleModal portal');
-    assert.equal(portalAndInertState.rootInertAttr, true, 'Background #root must have inert attribute while lightbox is open');
-    assert.equal(portalAndInertState.rootInertProp, true, 'Background #root must have inert property true while lightbox is open');
-    assert.equal(portalAndInertState.rootAriaHidden, 'true', 'Background #root must have aria-hidden="true" while lightbox is open');
+    assert.equal(
+      portalAndInertState.dialogExists,
+      true,
+      'Lightbox dialog must render with role="dialog" and aria-modal="true"',
+    );
+    assert.equal(
+      portalAndInertState.portaledOutsideRoot,
+      true,
+      'Lightbox dialog must be portaled outside #root',
+    );
+    assert.equal(
+      portalAndInertState.hasPortalWrapper,
+      true,
+      'Lightbox dialog must be rendered via AccessibleModal portal',
+    );
+    assert.equal(
+      portalAndInertState.rootInertAttr,
+      true,
+      'Background #root must have inert attribute while lightbox is open',
+    );
+    assert.equal(
+      portalAndInertState.rootInertProp,
+      true,
+      'Background #root must have inert property true while lightbox is open',
+    );
+    assert.equal(
+      portalAndInertState.rootAriaHidden,
+      'true',
+      'Background #root must have aria-hidden="true" while lightbox is open',
+    );
 
     // 1. Verify initial focus lands on the close button
     await page.waitForFunction(
-      () => document.activeElement?.getAttribute('aria-label') === 'Close image preview',
+      () =>
+        document.activeElement?.getAttribute('aria-label') ===
+        'Close image preview',
       null,
-      { timeout: 3000 }
+      { timeout: 3000 },
     );
     await maybeScreenshot(page, 'clipboard-lightbox-open-initial-focus.png');
 
@@ -174,21 +210,23 @@ async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
     assert.equal(
       await page.evaluate(() => document.activeElement?.textContent?.trim()),
       'Copy Image',
-      'First Tab must move focus from Close button to Copy Image button'
+      'First Tab must move focus from Close button to Copy Image button',
     );
 
     await page.keyboard.press('Tab');
     assert.equal(
       await page.evaluate(() => document.activeElement?.textContent?.trim()),
       'Download',
-      'Second Tab must move focus from Copy Image button to Download link'
+      'Second Tab must move focus from Copy Image button to Download link',
     );
 
     await page.keyboard.press('Tab');
     assert.equal(
-      await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      await page.evaluate(() =>
+        document.activeElement?.getAttribute('aria-label'),
+      ),
       'Close image preview',
-      'Third Tab must wrap focus back to Close button'
+      'Third Tab must wrap focus back to Close button',
     );
 
     // 3. Verify Shift+Tab wraps backwards: Close -> Download -> Copy Image -> Close
@@ -196,26 +234,32 @@ async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
     assert.equal(
       await page.evaluate(() => document.activeElement?.textContent?.trim()),
       'Download',
-      'Shift+Tab from Close button must wrap focus to Download link'
+      'Shift+Tab from Close button must wrap focus to Download link',
     );
 
     await page.keyboard.press('Shift+Tab');
     assert.equal(
       await page.evaluate(() => document.activeElement?.textContent?.trim()),
       'Copy Image',
-      'Shift+Tab from Download link must move focus to Copy Image button'
+      'Shift+Tab from Download link must move focus to Copy Image button',
     );
 
     await page.keyboard.press('Shift+Tab');
     assert.equal(
-      await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      await page.evaluate(() =>
+        document.activeElement?.getAttribute('aria-label'),
+      ),
       'Close image preview',
-      'Shift+Tab from Copy Image button must move focus back to Close button'
+      'Shift+Tab from Copy Image button must move focus back to Close button',
     );
 
     // 4. Verify clicking the preview image does NOT dismiss the lightbox
     await dialog.locator('img').click();
-    assert.equal(await dialog.isVisible(), true, 'Clicking the preview image must keep the lightbox open');
+    assert.equal(
+      await dialog.isVisible(),
+      true,
+      'Clicking the preview image must keep the lightbox open',
+    );
 
     // 5. Verify Escape dismisses the lightbox, clears background inert, and restores focus to thumbnail button
     await page.keyboard.press('Escape');
@@ -226,30 +270,47 @@ async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
       return {
         rootInertAttr: root?.hasAttribute('inert') ?? false,
         rootAriaHidden: root?.getAttribute('aria-hidden') ?? null,
-        activeAriaLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+        activeAriaLabel:
+          document.activeElement?.getAttribute('aria-label') ?? null,
         activeTag: document.activeElement?.tagName ?? null,
       };
     });
 
-    assert.equal(afterEscapeState.rootInertAttr, false, 'Background #root inert attribute must be removed after Escape');
-    assert.equal(afterEscapeState.rootAriaHidden, null, 'Background #root aria-hidden must be removed after Escape');
-    assert.equal(afterEscapeState.activeTag, 'BUTTON', 'Focus must return to the thumbnail button after Escape');
+    assert.equal(
+      afterEscapeState.rootInertAttr,
+      false,
+      'Background #root inert attribute must be removed after Escape',
+    );
+    assert.equal(
+      afterEscapeState.rootAriaHidden,
+      null,
+      'Background #root aria-hidden must be removed after Escape',
+    );
+    assert.equal(
+      afterEscapeState.activeTag,
+      'BUTTON',
+      'Focus must return to the thumbnail button after Escape',
+    );
     assert.match(
       afterEscapeState.activeAriaLabel || '',
       /Preview architecture-diagram\.png/i,
-      'Focus must return to the triggering thumbnail button after Escape'
+      'Focus must return to the triggering thumbnail button after Escape',
     );
     await maybeScreenshot(page, 'clipboard-after-escape-focus-restored.png');
 
     // 6. Verify backdrop click dismisses the lightbox and restores focus to thumbnail button
     await thumbnailButton.click();
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
-    await page.locator('.ab-modal-backdrop').click({ position: { x: 12, y: 12 }, force: true });
+    await page
+      .locator('.ab-modal-backdrop')
+      .click({ position: { x: 12, y: 12 }, force: true });
     await dialog.waitFor({ state: 'detached', timeout: 5000 });
     assert.match(
-      (await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) || '',
+      (await page.evaluate(() =>
+        document.activeElement?.getAttribute('aria-label'),
+      )) || '',
       /Preview architecture-diagram\.png/i,
-      'Focus must return to the triggering thumbnail button after backdrop click'
+      'Focus must return to the triggering thumbnail button after backdrop click',
     );
 
     // 7. Edge case: if triggering item is removed while lightbox is open, Escape restores focus safely to fallback container
@@ -265,10 +326,12 @@ async function testClipboardLightboxKeyboardAccessibility(browser, baseUrl) {
     assert.equal(
       fallbackState.tag === 'MAIN' || fallbackState.id === 'root',
       true,
-      `Focus must fall back to <main> or #root when triggering thumbnail is unmounted (got ${fallbackState.tag}#${fallbackState.id})`
+      `Focus must fall back to <main> or #root when triggering thumbnail is unmounted (got ${fallbackState.tag}#${fallbackState.id})`,
     );
 
-    console.log('  [PASS] UniversalClipboard image lightbox keyboard accessibility');
+    console.log(
+      '  [PASS] UniversalClipboard image lightbox keyboard accessibility',
+    );
   } finally {
     await context.close();
   }
@@ -290,7 +353,10 @@ async function main() {
           devServer.middlewares.use(async (req, res, next) => {
             const urlPath = req.url ? req.url.split('?')[0] : '';
             if (urlPath === '/clipboard-lightbox-a11y.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -304,7 +370,8 @@ async function main() {
           });
         },
         resolveId(id) {
-          if (id === '/@clipboard-lightbox-a11y-harness') return '\0clipboard-lightbox-a11y-harness';
+          if (id === '/@clipboard-lightbox-a11y-harness')
+            return '\0clipboard-lightbox-a11y-harness';
           return null;
         },
         load(id) {

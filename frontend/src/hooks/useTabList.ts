@@ -61,7 +61,7 @@ export function useTabList<T extends string>({
 
   const getTabId = useCallback(
     (tabId: T): string => `${baseId}-tab-${tabId}`,
-    [baseId]
+    [baseId],
   );
 
   const getPanelId = useCallback(
@@ -72,7 +72,7 @@ export function useTabList<T extends string>({
       const targetTab = tabId ?? resolvedActiveTab ?? activeTab;
       return `${baseId}-panel-${targetTab}`;
     },
-    [activeTab, baseId, panelMode, resolvedActiveTab]
+    [activeTab, baseId, panelMode, resolvedActiveTab],
   );
 
   const getTabListProps = useCallback((): TabListProps => {
@@ -106,7 +106,7 @@ export function useTabList<T extends string>({
         tabRefs.current.get(nextTab)?.focus();
       }
     },
-    [onChange, tabs]
+    [onChange, tabs],
   );
 
   const getTabProps = useCallback(
@@ -127,24 +127,26 @@ export function useTabList<T extends string>({
         'aria-controls': getPanelId(tabId),
         tabIndex: isSelected ? 0 : -1,
         onClick: () => onChange(tabId),
-        onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => handleKeyDown(e, tabId),
+        onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) =>
+          handleKeyDown(e, tabId),
       };
     },
-    [getPanelId, getTabId, handleKeyDown, onChange, resolvedActiveTab]
+    [getPanelId, getTabId, handleKeyDown, onChange, resolvedActiveTab],
   );
 
   const getTabPanelProps = useCallback(
     (tabId?: T): TabPanelProps => {
-      const targetTab = panelMode === 'shared'
-        ? (resolvedActiveTab ?? activeTab)
-        : (tabId ?? resolvedActiveTab ?? activeTab);
+      const targetTab =
+        panelMode === 'shared'
+          ? (resolvedActiveTab ?? activeTab)
+          : (tabId ?? resolvedActiveTab ?? activeTab);
       return {
         id: getPanelId(targetTab),
         role: 'tabpanel',
         'aria-labelledby': getTabId(targetTab),
       };
     },
-    [activeTab, getPanelId, getTabId, panelMode, resolvedActiveTab]
+    [activeTab, getPanelId, getTabId, panelMode, resolvedActiveTab],
   );
 
   return {

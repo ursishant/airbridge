@@ -86,10 +86,16 @@ export const ShareRequestCard: React.FC<ShareRequestCardProps> = ({
       }}
     >
       <div>
-        <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+        <div
+          className="text-xs font-semibold"
+          style={{ color: 'var(--text-primary)' }}
+        >
           {request.deviceLabel}
         </div>
-        <div className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+        <div
+          className="mt-0.5 text-xs"
+          style={{ color: 'var(--text-secondary)' }}
+        >
           {requestLabel}
         </div>
       </div>

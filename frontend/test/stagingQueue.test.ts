@@ -12,21 +12,37 @@ import {
   NEAR_CAPACITY_THRESHOLD,
 } from '../src/utils/stagingQueue.ts';
 
-function makeFile(name: string, sizeBytes: number, type = 'application/octet-stream'): File {
+function makeFile(
+  name: string,
+  sizeBytes: number,
+  type = 'application/octet-stream',
+): File {
   return new File([new Uint8Array(sizeBytes)], name, { type });
 }
 
 describe('stagingQueue utilities', () => {
   it('normalizes Windows and leading/trailing slashes without regex backtracking', () => {
-    assert.equal(normalizeStagedPath('///design\\assets/hero.png///', 'hero.png'), 'design/assets/hero.png');
+    assert.equal(
+      normalizeStagedPath('///design\\assets/hero.png///', 'hero.png'),
+      'design/assets/hero.png',
+    );
     assert.equal(normalizeStagedPath('', 'notes.md'), 'notes.md');
   });
 
   it('merges multiple batches and deduplicates exact relativePath and size collisions', () => {
-    const first = mergeStagedItems([], [
-      { file: makeFile('Q4-Launch-Deck.pdf', 1024, 'application/pdf'), relativePath: 'Q4-Launch-Deck.pdf' },
-      { file: makeFile('hero.png', 2048, 'image/png'), relativePath: 'design-assets/hero.png' },
-    ]);
+    const first = mergeStagedItems(
+      [],
+      [
+        {
+          file: makeFile('Q4-Launch-Deck.pdf', 1024, 'application/pdf'),
+          relativePath: 'Q4-Launch-Deck.pdf',
+        },
+        {
+          file: makeFile('hero.png', 2048, 'image/png'),
+          relativePath: 'design-assets/hero.png',
+        },
+      ],
+    );
 
     assert.equal(first.addedCount, 2);
     assert.equal(first.duplicateCount, 0);
@@ -39,9 +55,18 @@ describe('stagingQueue utilities', () => {
 
     // Second batch includes an exact duplicate, a same-name file with different size, and a new file
     const second = mergeStagedItems(first.items, [
-      { file: makeFile('hero.png', 2048, 'image/png'), relativePath: 'design-assets/hero.png' },
-      { file: makeFile('hero.png', 4096, 'image/png'), relativePath: 'design-assets/hero.png' },
-      { file: makeFile('meeting-notes.md', 512, 'text/markdown'), relativePath: 'meeting-notes.md' },
+      {
+        file: makeFile('hero.png', 2048, 'image/png'),
+        relativePath: 'design-assets/hero.png',
+      },
+      {
+        file: makeFile('hero.png', 4096, 'image/png'),
+        relativePath: 'design-assets/hero.png',
+      },
+      {
+        file: makeFile('meeting-notes.md', 512, 'text/markdown'),
+        relativePath: 'meeting-notes.md',
+      },
     ]);
 
     assert.equal(second.addedCount, 2);
@@ -90,10 +115,19 @@ describe('stagingQueue utilities', () => {
     ];
 
     assert.equal(formatRecipientSummary([], peers), 'Everyone in room');
-    assert.equal(formatRecipientSummary(['offline-id'], peers), 'Everyone in room');
+    assert.equal(
+      formatRecipientSummary(['offline-id'], peers),
+      'Everyone in room',
+    );
     assert.equal(formatRecipientSummary(['d1'], peers), 'Pixel 9');
-    assert.equal(formatRecipientSummary(['d1', 'd2'], peers), 'Pixel 9, MacBook Pro');
-    assert.equal(formatRecipientSummary(['d1', 'd2', 'd3', 'd4'], peers), 'Pixel 9, MacBook Pro +2 more');
+    assert.equal(
+      formatRecipientSummary(['d1', 'd2'], peers),
+      'Pixel 9, MacBook Pro',
+    );
+    assert.equal(
+      formatRecipientSummary(['d1', 'd2', 'd3', 'd4'], peers),
+      'Pixel 9, MacBook Pro +2 more',
+    );
   });
 
   it('evaluates staging capacity across normal, near-capacity (>=85%), over-capacity, and unknown states', () => {
@@ -111,13 +145,19 @@ describe('stagingQueue utilities', () => {
     assert.equal(normal.availableUploadBytes, available);
 
     // 2. Near-capacity state (exactly 85% and above up to 100%)
-    const atThreshold = evaluateStagingCapacity(available * NEAR_CAPACITY_THRESHOLD, available);
+    const atThreshold = evaluateStagingCapacity(
+      available * NEAR_CAPACITY_THRESHOLD,
+      available,
+    );
     assert.equal(atThreshold.status, 'near');
     assert.equal(atThreshold.isOverCapacity, false);
     assert.equal(atThreshold.isNearCapacity, true);
     assert.equal(Math.round(atThreshold.percentUsed), 85);
     assert.equal(atThreshold.shortfallBytes, 0);
-    assert.equal(atThreshold.remainingBytes, available - available * NEAR_CAPACITY_THRESHOLD);
+    assert.equal(
+      atThreshold.remainingBytes,
+      available - available * NEAR_CAPACITY_THRESHOLD,
+    );
 
     const exactFull = evaluateStagingCapacity(available, available);
     assert.equal(exactFull.status, 'near');

@@ -41,7 +41,7 @@ export function shouldRingCurrentDevice({
 
 export function formatRingToastMessage(
   target: RingTarget,
-  targetLabel?: string
+  targetLabel?: string,
 ): string {
   const label = typeof targetLabel === 'string' ? targetLabel.trim() : '';
   if (label) {
@@ -64,9 +64,9 @@ export function formatRingToastMessage(
 
 export function getConnectedMobilePeers<T extends { id: string; os: string }>(
   devices: T[],
-  myDeviceId: string
+  myDeviceId: string,
 ): T[] {
   return devices.filter(
-    (d) => d.id !== myDeviceId && (d.os === 'Android' || d.os === 'iOS')
+    (d) => d.id !== myDeviceId && (d.os === 'Android' || d.os === 'iOS'),
   );
 }

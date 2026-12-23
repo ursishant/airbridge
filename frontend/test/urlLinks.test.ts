@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
-import { SUPPORTED_LOCALES, loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
+import {
+  SUPPORTED_LOCALES,
+  loadLocaleCatalog,
+  translate,
+} from '../src/i18n/locale.ts';
 import {
   extractFirstSafeUrl,
   formatExternalOpenLinkLabel,
@@ -17,66 +21,92 @@ describe('urlLinks utilities', () => {
     });
 
     it('parses single http and https URLs including LAN IP and port', () => {
-      assert.deepEqual(tokenizeTextWithLinks('https://example.com/docs?tab=1#top'), [
-        {
-          type: 'link',
-          text: 'https://example.com/docs?tab=1#top',
-          href: 'https://example.com/docs?tab=1#top',
-        },
-      ]);
+      assert.deepEqual(
+        tokenizeTextWithLinks('https://example.com/docs?tab=1#top'),
+        [
+          {
+            type: 'link',
+            text: 'https://example.com/docs?tab=1#top',
+            href: 'https://example.com/docs?tab=1#top',
+          },
+        ],
+      );
 
-      assert.deepEqual(tokenizeTextWithLinks('http://192.168.1.42:5050/?ticket=abc'), [
-        {
-          type: 'link',
-          text: 'http://192.168.1.42:5050/?ticket=abc',
-          href: 'http://192.168.1.42:5050/?ticket=abc',
-        },
-      ]);
+      assert.deepEqual(
+        tokenizeTextWithLinks('http://192.168.1.42:5050/?ticket=abc'),
+        [
+          {
+            type: 'link',
+            text: 'http://192.168.1.42:5050/?ticket=abc',
+            href: 'http://192.168.1.42:5050/?ticket=abc',
+          },
+        ],
+      );
     });
 
     it('parses multiple embedded URLs with surrounding plain text', () => {
       assert.deepEqual(
-        tokenizeTextWithLinks('Compare https://example.com and http://localhost:5050/chat now'),
+        tokenizeTextWithLinks(
+          'Compare https://example.com and http://localhost:5050/chat now',
+        ),
         [
           { type: 'text', text: 'Compare ' },
-          { type: 'link', text: 'https://example.com', href: 'https://example.com/' },
+          {
+            type: 'link',
+            text: 'https://example.com',
+            href: 'https://example.com/',
+          },
           { type: 'text', text: ' and ' },
-          { type: 'link', text: 'http://localhost:5050/chat', href: 'http://localhost:5050/chat' },
+          {
+            type: 'link',
+            text: 'http://localhost:5050/chat',
+            href: 'http://localhost:5050/chat',
+          },
           { type: 'text', text: ' now' },
         ],
       );
     });
 
     it('normalizes www. and common bare-domain URLs with https://', () => {
-      assert.deepEqual(tokenizeTextWithLinks('Visit www.example.org/guide today'), [
-        { type: 'text', text: 'Visit ' },
-        {
-          type: 'link',
-          text: 'www.example.org/guide',
-          href: 'https://www.example.org/guide',
-        },
-        { type: 'text', text: ' today' },
-      ]);
+      assert.deepEqual(
+        tokenizeTextWithLinks('Visit www.example.org/guide today'),
+        [
+          { type: 'text', text: 'Visit ' },
+          {
+            type: 'link',
+            text: 'www.example.org/guide',
+            href: 'https://www.example.org/guide',
+          },
+          { type: 'text', text: ' today' },
+        ],
+      );
 
-      assert.deepEqual(tokenizeTextWithLinks('Docs at docs.airbridge.dev/setup:8080 or example.com:8080/api'), [
-        { type: 'text', text: 'Docs at ' },
-        {
-          type: 'link',
-          text: 'docs.airbridge.dev/setup:8080',
-          href: 'https://docs.airbridge.dev/setup:8080',
-        },
-        { type: 'text', text: ' or ' },
-        {
-          type: 'link',
-          text: 'example.com:8080/api',
-          href: 'https://example.com:8080/api',
-        },
-      ]);
+      assert.deepEqual(
+        tokenizeTextWithLinks(
+          'Docs at docs.airbridge.dev/setup:8080 or example.com:8080/api',
+        ),
+        [
+          { type: 'text', text: 'Docs at ' },
+          {
+            type: 'link',
+            text: 'docs.airbridge.dev/setup:8080',
+            href: 'https://docs.airbridge.dev/setup:8080',
+          },
+          { type: 'text', text: ' or ' },
+          {
+            type: 'link',
+            text: 'example.com:8080/api',
+            href: 'https://example.com:8080/api',
+          },
+        ],
+      );
     });
 
     it('strips trailing sentence punctuation and unbalanced wrappers while preserving balanced parentheses', () => {
       assert.deepEqual(
-        tokenizeTextWithLinks('See (https://en.wikipedia.org/wiki/Air_(band)), and [https://example.com/a].'),
+        tokenizeTextWithLinks(
+          'See (https://en.wikipedia.org/wiki/Air_(band)), and [https://example.com/a].',
+        ),
         [
           { type: 'text', text: 'See (' },
           {
@@ -94,11 +124,18 @@ describe('urlLinks utilities', () => {
         ],
       );
 
-      assert.deepEqual(tokenizeTextWithLinks('Check www.example.com! Is it up?'), [
-        { type: 'text', text: 'Check ' },
-        { type: 'link', text: 'www.example.com', href: 'https://www.example.com/' },
-        { type: 'text', text: '! Is it up?' },
-      ]);
+      assert.deepEqual(
+        tokenizeTextWithLinks('Check www.example.com! Is it up?'),
+        [
+          { type: 'text', text: 'Check ' },
+          {
+            type: 'link',
+            text: 'www.example.com',
+            href: 'https://www.example.com/',
+          },
+          { type: 'text', text: '! Is it up?' },
+        ],
+      );
     });
 
     it('rejects javascript:, data:, file:, vbscript:, ftp:, mailto:, and email addresses as plain text', () => {
@@ -117,17 +154,24 @@ describe('urlLinks utilities', () => {
       ];
 
       for (const input of unsafeInputs) {
-        assert.deepEqual(tokenizeTextWithLinks(input), [{ type: 'text', text: input }]);
+        assert.deepEqual(tokenizeTextWithLinks(input), [
+          { type: 'text', text: input },
+        ]);
       }
     });
   });
 
   describe('extractFirstSafeUrl', () => {
     it('returns the first safe URL match with normalized href and display text', () => {
-      assert.deepEqual(extractFirstSafeUrl('Try javascript:alert(1) or www.example.com/path, then https://second.org'), {
-        text: 'www.example.com/path',
-        href: 'https://www.example.com/path',
-      });
+      assert.deepEqual(
+        extractFirstSafeUrl(
+          'Try javascript:alert(1) or www.example.com/path, then https://second.org',
+        ),
+        {
+          text: 'www.example.com/path',
+          href: 'https://www.example.com/path',
+        },
+      );
     });
 
     it('returns the first URL from multi-URL inputs without scanning to later links', () => {
@@ -144,7 +188,9 @@ describe('urlLinks utilities', () => {
 
     it('strips wrappers and trailing punctuation while preserving balanced parentheses', () => {
       assert.deepEqual(
-        extractFirstSafeUrl('See (https://en.wikipedia.org/wiki/Air_(band)), and [https://example.com/a].'),
+        extractFirstSafeUrl(
+          'See (https://en.wikipedia.org/wiki/Air_(band)), and [https://example.com/a].',
+        ),
         {
           text: 'https://en.wikipedia.org/wiki/Air_(band)',
           href: 'https://en.wikipedia.org/wiki/Air_(band)',
@@ -152,7 +198,9 @@ describe('urlLinks utilities', () => {
       );
 
       assert.deepEqual(
-        extractFirstSafeUrl('Quoted "<example.com:8080/api>"! Then https://fallback.dev'),
+        extractFirstSafeUrl(
+          'Quoted "<example.com:8080/api>"! Then https://fallback.dev',
+        ),
         {
           text: 'example.com:8080/api',
           href: 'https://example.com:8080/api',
@@ -182,14 +230,23 @@ describe('urlLinks utilities', () => {
       ];
 
       for (const sample of samples) {
-        const firstLink = tokenizeTextWithLinks(sample).find((segment) => segment.type === 'link');
-        const expected = firstLink ? { text: firstLink.text, href: firstLink.href } : null;
+        const firstLink = tokenizeTextWithLinks(sample).find(
+          (segment) => segment.type === 'link',
+        );
+        const expected = firstLink
+          ? { text: firstLink.text, href: firstLink.href }
+          : null;
         assert.deepEqual(extractFirstSafeUrl(sample), expected);
       }
     });
 
     it('returns null when no safe URL is present', () => {
-      assert.equal(extractFirstSafeUrl('javascript:alert(1) data:text/plain,hi file:///tmp/a'), null);
+      assert.equal(
+        extractFirstSafeUrl(
+          'javascript:alert(1) data:text/plain,hi file:///tmp/a',
+        ),
+        null,
+      );
       assert.equal(extractFirstSafeUrl('just plain text'), null);
       assert.equal(extractFirstSafeUrl(''), null);
     });
@@ -197,7 +254,9 @@ describe('urlLinks utilities', () => {
 
   describe('formatExternalOpenLinkLabel', () => {
     before(async () => {
-      await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+      await Promise.all(
+        SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)),
+      );
     });
 
     it('formats standard HTTP and HTTPS domains without default ports', () => {
@@ -243,16 +302,31 @@ describe('urlLinks utilities', () => {
 
     it('falls back to generic label for invalid, empty, or non-HTTP(S) URLs', () => {
       assert.equal(formatExternalOpenLinkLabel(''), 'Open link in new tab');
-      assert.equal(formatExternalOpenLinkLabel('not a valid url'), 'Open link in new tab');
-      assert.equal(formatExternalOpenLinkLabel('javascript:alert(1)'), 'Open link in new tab');
-      assert.equal(formatExternalOpenLinkLabel('mailto:user@example.com'), 'Open link in new tab');
-      assert.equal(formatExternalOpenLinkLabel('ftp://files.example.com/pub'), 'Open link in new tab');
+      assert.equal(
+        formatExternalOpenLinkLabel('not a valid url'),
+        'Open link in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('javascript:alert(1)'),
+        'Open link in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('mailto:user@example.com'),
+        'Open link in new tab',
+      );
+      assert.equal(
+        formatExternalOpenLinkLabel('ftp://files.example.com/pub'),
+        'Open link in new tab',
+      );
     });
 
     it('localizes labels across all 8 locales while starting with common.open for SC 2.5.3', () => {
       for (const locale of SUPPORTED_LOCALES) {
         const visibleOpen = translate(locale, 'common.open');
-        const hostLabel = formatExternalOpenLinkLabel('https://www.example.com:8443/docs', locale);
+        const hostLabel = formatExternalOpenLinkLabel(
+          'https://www.example.com:8443/docs',
+          locale,
+        );
         const fallbackLabel = formatExternalOpenLinkLabel('', locale);
 
         assert.ok(
@@ -261,7 +335,9 @@ describe('urlLinks utilities', () => {
         );
         assert.equal(
           hostLabel,
-          translate(locale, 'externalLink.openHostInNewTab', { destination: 'example.com:8443' }),
+          translate(locale, 'externalLink.openHostInNewTab', {
+            destination: 'example.com:8443',
+          }),
           `${locale}: host label "${hostLabel}" must match localized template with destination`,
         );
         assert.ok(
@@ -269,7 +345,13 @@ describe('urlLinks utilities', () => {
           `${locale}: fallback label "${fallbackLabel}" must start with "${visibleOpen}"`,
         );
         if (locale !== 'en') {
-          assert.notEqual(hostLabel, formatExternalOpenLinkLabel('https://www.example.com:8443/docs', 'en'));
+          assert.notEqual(
+            hostLabel,
+            formatExternalOpenLinkLabel(
+              'https://www.example.com:8443/docs',
+              'en',
+            ),
+          );
           assert.notEqual(fallbackLabel, formatExternalOpenLinkLabel('', 'en'));
         }
       }

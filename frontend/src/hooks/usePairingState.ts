@@ -74,7 +74,8 @@ export function usePairingState({
   const { t, locale } = useTranslation();
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [protocol, setProtocol] = useState<PairingProtocol>('http');
-  const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
+  const [addressModeOverride, setAddressModeOverride] =
+    useState<PairingAddressMode | null>(null);
 
   const {
     joinTicket,
@@ -123,11 +124,18 @@ export function usePairingState({
 
   const activeIp = resolveActiveIp(serverInfo, selectedIp);
   const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
-  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
+  const fallbackIpPort =
+    activeIp && activePort ? `${activeIp}:${activePort}` : '';
+  const baseUrl = buildPairingBaseUrl(serverInfo, {
+    selectedIp,
+    protocol,
+    addressMode,
+  });
   const joinUrl = buildJoinPathUrl(baseUrl);
-  const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
-  const hasValidCode = Boolean(pairingCode) && codeStatus !== 'expired' && !codeError;
+  const hasValidTicket =
+    Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
+  const hasValidCode =
+    Boolean(pairingCode) && codeStatus !== 'expired' && !codeError;
   const currentUrl = resolvePairingUrl(baseUrl, {
     requiresTicket: enabled,
     ticket: hasValidTicket ? joinTicket : '',

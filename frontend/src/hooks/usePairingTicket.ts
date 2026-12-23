@@ -25,7 +25,9 @@ export interface UsePairingTicketResult {
 }
 
 function isDocumentHidden(): boolean {
-  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  return (
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  );
 }
 
 export function usePairingTicket({
@@ -43,7 +45,9 @@ export function usePairingTicket({
   const [prevSyncKey, setPrevSyncKey] = useState<string | null>(syncKey);
 
   const controllerRef = useRef<AbortController | null>(null);
-  const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const refreshTimerRef = useRef<ReturnType<
+    typeof globalThis.setTimeout
+  > | null>(null);
   const ticketRef = useRef<string>('');
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
@@ -80,71 +84,82 @@ export function usePairingTicket({
     }
   }, []);
 
-  const startTicketMint = useCallback((source: 'manual' | 'auto' = 'manual'): {
-    controller: AbortController;
-    promise: Promise<void>;
-  } => {
-    const hadActiveTicket = Boolean(ticketRef.current);
-    clearRefreshTimer();
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    loadingRef.current = true;
+  const startTicketMint = useCallback(
+    (
+      source: 'manual' | 'auto' = 'manual',
+    ): {
+      controller: AbortController;
+      promise: Promise<void>;
+    } => {
+      const hadActiveTicket = Boolean(ticketRef.current);
+      clearRefreshTimer();
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      loadingRef.current = true;
 
-    const promise = mintJoinTicket(controller.signal).then((result) => {
-      if (controller.signal.aborted || controllerRef.current !== controller) {
+      const promise = mintJoinTicket(controller.signal).then((result) => {
+        if (controller.signal.aborted || controllerRef.current !== controller) {
+          return;
+        }
+
+        loadingRef.current = false;
+        setLoadingTicket(false);
+
+        if (result.ok) {
+          ticketRef.current = result.ticket;
+          expiresAtRef.current = result.expiresAt;
+          ttlMsRef.current = result.expiresInMs;
+          errorRef.current = null;
+          setJoinTicket(result.ticket);
+          setExpiresAt(result.expiresAt);
+          setTtlMs(result.expiresInMs);
+          setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
+          setError(null);
+          if (source === 'auto' && hadActiveTicket) {
+            setAutoRefreshCount((count) => count + 1);
+          }
+        } else {
+          ticketRef.current = '';
+          expiresAtRef.current = null;
+          ttlMsRef.current = undefined;
+          errorRef.current = result.error;
+          setJoinTicket('');
+          setExpiresAt(null);
+          setTtlMs(undefined);
+          setRemainingSeconds(0);
+          setError(result.error);
+        }
+      });
+
+      return { controller, promise };
+    },
+    [clearRefreshTimer],
+  );
+
+  const fetchTicket = useCallback(
+    async (source: 'manual' | 'auto' = 'manual') => {
+      if (!enabled) {
+        clearRefreshTimer();
+        controllerRef.current?.abort();
+        controllerRef.current = null;
+        ticketRef.current = '';
+        resetTicketState(false);
         return;
       }
 
-      loadingRef.current = false;
-      setLoadingTicket(false);
+      setLoadingTicket(true);
+      setError(null);
+      const { promise } = startTicketMint(source);
+      await promise;
+    },
+    [clearRefreshTimer, enabled, resetTicketState, startTicketMint],
+  );
 
-      if (result.ok) {
-        ticketRef.current = result.ticket;
-        expiresAtRef.current = result.expiresAt;
-        ttlMsRef.current = result.expiresInMs;
-        errorRef.current = null;
-        setJoinTicket(result.ticket);
-        setExpiresAt(result.expiresAt);
-        setTtlMs(result.expiresInMs);
-        setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
-        setError(null);
-        if (source === 'auto' && hadActiveTicket) {
-          setAutoRefreshCount((count) => count + 1);
-        }
-      } else {
-        ticketRef.current = '';
-        expiresAtRef.current = null;
-        ttlMsRef.current = undefined;
-        errorRef.current = result.error;
-        setJoinTicket('');
-        setExpiresAt(null);
-        setTtlMs(undefined);
-        setRemainingSeconds(0);
-        setError(result.error);
-      }
-    });
-
-    return { controller, promise };
-  }, [clearRefreshTimer]);
-
-  const fetchTicket = useCallback(async (source: 'manual' | 'auto' = 'manual') => {
-    if (!enabled) {
-      clearRefreshTimer();
-      controllerRef.current?.abort();
-      controllerRef.current = null;
-      ticketRef.current = '';
-      resetTicketState(false);
-      return;
-    }
-
-    setLoadingTicket(true);
-    setError(null);
-    const { promise } = startTicketMint(source);
-    await promise;
-  }, [clearRefreshTimer, enabled, resetTicketState, startTicketMint]);
-
-  const refreshJoinTicket = useCallback(() => fetchTicket('manual'), [fetchTicket]);
+  const refreshJoinTicket = useCallback(
+    () => fetchTicket('manual'),
+    [fetchTicket],
+  );
 
   // Initial fetch and resetKey-triggered fetch
   useEffect(() => {
@@ -203,7 +218,7 @@ export function usePairingTicket({
         expiresAtRef.current,
         Date.now(),
         TICKET_AUTO_REFRESH_LEAD_MS,
-        ttlMsRef.current
+        ttlMsRef.current,
       );
       if (delay === null) return;
 
@@ -232,11 +247,19 @@ export function usePairingTicket({
         currentExpiresAt,
         Date.now(),
         TICKET_AUTO_REFRESH_LEAD_MS,
-        ttlMsRef.current
+        ttlMsRef.current,
       );
 
-      if (errorRef.current || (currentExpiresAt === null && !loadingRef.current) || (delay !== null && delay <= 0)) {
-        void fetchTicket(delay !== null && delay <= 0 && currentExpiresAt !== null ? 'auto' : 'manual');
+      if (
+        errorRef.current ||
+        (currentExpiresAt === null && !loadingRef.current) ||
+        (delay !== null && delay <= 0)
+      ) {
+        void fetchTicket(
+          delay !== null && delay <= 0 && currentExpiresAt !== null
+            ? 'auto'
+            : 'manual',
+        );
       } else {
         scheduleAutoRefresh();
       }
@@ -249,7 +272,10 @@ export function usePairingTicket({
     return () => {
       clearRefreshTimer();
       if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        document.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange,
+        );
       }
     };
   }, [clearRefreshTimer, enabled, error, expiresAt, fetchTicket, ttlMs]);

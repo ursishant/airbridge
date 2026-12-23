@@ -10,7 +10,7 @@ function sha256Hex(data: Uint8Array): string {
 function makePatternBytes(size: number, seed = 29): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(new ArrayBuffer(size));
   for (let i = 0; i < size; i += 4096) {
-    buf[i] = ((i / 4096) + seed) & 0xff;
+    buf[i] = (i / 4096 + seed) & 0xff;
   }
   if (size > 0) {
     buf[0] = (seed + 3) & 0xff;
@@ -23,7 +23,10 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 3000,
+): Promise<void> {
   const start = Date.now();
   while (!predicate()) {
     if (Date.now() - start > timeoutMs) {
@@ -42,12 +45,16 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
   const originalWindow = (globalThis as any).window;
   const originalDocument = (globalThis as any).document;
   const originalFetch = globalThis.fetch;
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'navigator',
+  );
 
   before(async () => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -61,9 +68,15 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
       appType: 'custom',
       logLevel: 'silent',
     });
-    downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
-    managerMod = (await vite.ssrLoadModule('/src/utils/transferManager.ts')) as typeof import('../src/utils/transferManager.ts');
-    shaMod = (await vite.ssrLoadModule('/src/utils/sha256.ts')) as typeof import('../src/utils/sha256.ts');
+    downloadMod = (await vite.ssrLoadModule(
+      '/src/utils/download.ts',
+    )) as typeof import('../src/utils/download.ts');
+    managerMod = (await vite.ssrLoadModule(
+      '/src/utils/transferManager.ts',
+    )) as typeof import('../src/utils/transferManager.ts');
+    shaMod = (await vite.ssrLoadModule(
+      '/src/utils/sha256.ts',
+    )) as typeof import('../src/utils/sha256.ts');
   });
 
   after(async () => {
@@ -79,7 +92,8 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
     windowListeners = new Map();
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -195,7 +209,7 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
         signal: pauseController.signal,
         checkpoint,
         isPauseAbort: () => pauseRequested,
-      }
+      },
     );
     assert.equal(firstAttempt.ok, false);
     assert.equal(checkpoint.completedRanges.has(0), true);
@@ -206,7 +220,8 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
     requestedRanges.length = 0;
     const seenResumeTokens: Array<string | null> = [];
     globalThis.fetch = (async (input: any, init?: RequestInit) => {
-      const urlStr = typeof input === 'string' ? input : String(input?.url || '');
+      const urlStr =
+        typeof input === 'string' ? input : String(input?.url || '');
       if (urlStr.includes('download-token')) {
         return new Response(JSON.stringify({ token: 'dl-tok' }), {
           status: 200,
@@ -238,14 +253,14 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
       {
         checkpoint,
         deferBlobRevocation: true,
-      }
+      },
     );
     assert.equal(resumedAttempt.ok, true);
     assert.equal(resumedAttempt.status, 'saved');
     assert.equal(
       requestedRanges.some((r) => r.startsWith('bytes=0-')),
       false,
-      `Range 0 should have been skipped on resume, got ${JSON.stringify(requestedRanges)}`
+      `Range 0 should have been skipped on resume, got ${JSON.stringify(requestedRanges)}`,
     );
     assert.ok(seenResumeTokens.every((tok) => tok === 'lease-tok-123'));
   });
@@ -266,7 +281,11 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
       async createWritable(opts?: { keepExistingData?: boolean }) {
         createWritableCalls.push(opts ?? null);
         return {
-          async write(chunk: { type: 'write'; position: number; data: Uint8Array }) {
+          async write(chunk: {
+            type: 'write';
+            position: number;
+            data: Uint8Array;
+          }) {
             diskBuffer.set(chunk.data, chunk.position);
           },
           async close() {
@@ -326,8 +345,8 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
         undefined,
         pauseController.signal,
         checkpoint,
-        () => pauseRequested
-      )
+        () => pauseRequested,
+      ),
     );
 
     // Partial write must have been closed (NOT aborted) and range 0 persisted
@@ -362,7 +381,7 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
       undefined,
       undefined,
       undefined,
-      checkpoint
+      checkpoint,
     );
     assert.equal(ok, true);
     assert.deepEqual(createWritableCalls[1], { keepExistingData: true });
@@ -385,7 +404,9 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
     checkpoint.completedRanges.add(0);
     checkpoint.loadedBytes = 4 * 1024 * 1024;
     checkpoint.expectedSha256 = shaV1;
-    checkpoint.rangeBlobs = [new Blob([payloadV1.subarray(0, 4 * 1024 * 1024)])];
+    checkpoint.rangeBlobs = [
+      new Blob([payloadV1.subarray(0, 4 * 1024 * 1024)]),
+    ];
 
     globalThis.fetch = (async (_input: any, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
@@ -407,7 +428,7 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
       fileSize,
       undefined,
       undefined,
-      { checkpoint }
+      { checkpoint },
     );
     assert.equal(res.ok, false);
     assert.equal(res.status, 'failed');
@@ -422,23 +443,42 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
     let releaseSecondRun: (() => void) | undefined;
 
     const manager = managerMod.createTransferManager({
-      downloadFn: async (_path, _filename, _size, onProgress, _onComplete, options) => {
+      downloadFn: async (
+        _path,
+        _filename,
+        _size,
+        onProgress,
+        _onComplete,
+        options,
+      ) => {
         callCount += 1;
         if (callCount === 1) {
           options?.checkpoint?.completedRanges.add(0);
           if (options?.checkpoint) {
             options.checkpoint.loadedBytes = 4 * 1024 * 1024;
           }
-          onProgress?.({ percent: 40, loadedBytes: 4 * 1024 * 1024, speedMBs: 25 });
+          onProgress?.({
+            percent: 40,
+            loadedBytes: 4 * 1024 * 1024,
+            speedMBs: 25,
+          });
           await new Promise<void>((resolve) => {
-            options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+            options?.signal?.addEventListener('abort', () => resolve(), {
+              once: true,
+            });
           });
           return { ok: false, status: 'cancelled' };
         }
-        onProgress?.({ percent: 70, loadedBytes: 7 * 1024 * 1024, speedMBs: 30 });
+        onProgress?.({
+          percent: 70,
+          loadedBytes: 7 * 1024 * 1024,
+          speedMBs: 30,
+        });
         await new Promise<void>((resolve) => {
           releaseSecondRun = resolve;
-          options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+          options?.signal?.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
         });
         if (options?.signal?.aborted) {
           return { ok: false, status: 'cancelled' };
@@ -477,7 +517,11 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
 
       // Manual pause preserves percent & loadedBytes
       manager.pauseTransfer(dlId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === dlId)?.status === 'paused');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === dlId)?.status ===
+          'paused',
+      );
       const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === dlId)!;
       assert.equal(pausedJob.percent, 40);
       assert.equal(pausedJob.loadedBytes, 4 * 1024 * 1024);
@@ -499,11 +543,19 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
 
       // Browser online event auto-resumes offline-paused download
       for (const fn of windowListeners.get('online') ?? []) fn();
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === dlId)?.status === 'active');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === dlId)?.status ===
+          'active',
+      );
       if (releaseSecondRun) {
         releaseSecondRun();
       }
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === dlId)?.status === 'completed');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === dlId)?.status ===
+          'completed',
+      );
     } finally {
       manager.destroy();
     }

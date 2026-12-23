@@ -15,10 +15,22 @@ import {
 
 describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
   it('classifies Android, iOS, macOS, and browser correctly', () => {
-    assert.equal(resolveRingDeviceOs({ isAndroid: true, isIOS: false, isMac: false }), 'android');
-    assert.equal(resolveRingDeviceOs({ isAndroid: false, isIOS: true, isMac: false }), 'ios');
-    assert.equal(resolveRingDeviceOs({ isAndroid: false, isIOS: false, isMac: true }), 'mac');
-    assert.equal(resolveRingDeviceOs({ isAndroid: false, isIOS: false, isMac: false }), 'browser');
+    assert.equal(
+      resolveRingDeviceOs({ isAndroid: true, isIOS: false, isMac: false }),
+      'android',
+    );
+    assert.equal(
+      resolveRingDeviceOs({ isAndroid: false, isIOS: true, isMac: false }),
+      'ios',
+    );
+    assert.equal(
+      resolveRingDeviceOs({ isAndroid: false, isIOS: false, isMac: true }),
+      'mac',
+    );
+    assert.equal(
+      resolveRingDeviceOs({ isAndroid: false, isIOS: false, isMac: false }),
+      'browser',
+    );
   });
 
   it('matches targetDeviceId exclusively when provided', () => {
@@ -29,7 +41,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-iphone-1',
         myRingOs: 'ios',
       }),
-      true
+      true,
     );
 
     // Another iOS device must NOT ring when targetDeviceId belongs to a different peer
@@ -40,7 +52,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-ipad-2',
         myRingOs: 'ios',
       }),
-      false
+      false,
     );
 
     // Even target: 'all' must respect targetDeviceId when present
@@ -51,7 +63,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-iphone-1',
         myRingOs: 'ios',
       }),
-      false
+      false,
     );
   });
 
@@ -63,7 +75,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-iphone-1',
         myRingOs: 'ios',
       }),
-      true
+      true,
     );
     assert.equal(
       shouldRingCurrentDevice({
@@ -72,7 +84,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-pixel-1',
         myRingOs: 'android',
       }),
-      true
+      true,
     );
     assert.equal(
       shouldRingCurrentDevice({
@@ -80,7 +92,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-mac-1',
         myRingOs: 'mac',
       }),
-      false
+      false,
     );
     assert.equal(
       shouldRingCurrentDevice({
@@ -88,7 +100,7 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-iphone-1',
         myRingOs: 'ios',
       }),
-      true
+      true,
     );
     assert.equal(
       shouldRingCurrentDevice({
@@ -96,14 +108,20 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
         myDeviceId: 'dev-browser-1',
         myRingOs: 'browser',
       }),
-      true
+      true,
     );
   });
 
   it('formats ring toast messages for targeted devices and broadcast targets', () => {
-    assert.equal(formatRingToastMessage('ios', 'iPhone 15 Pro'), 'Ringing iPhone 15 Pro...');
+    assert.equal(
+      formatRingToastMessage('ios', 'iPhone 15 Pro'),
+      'Ringing iPhone 15 Pro...',
+    );
     assert.equal(formatRingToastMessage('mobile'), 'Ringing mobile devices...');
-    assert.equal(formatRingToastMessage('android'), 'Ringing Android Device...');
+    assert.equal(
+      formatRingToastMessage('android'),
+      'Ringing Android Device...',
+    );
     assert.equal(formatRingToastMessage('ios'), 'Ringing iOS Device...');
     assert.equal(formatRingToastMessage('mac'), 'Ringing Host Device...');
     assert.equal(formatRingToastMessage('all'), 'Ringing all devices...');
@@ -118,36 +136,59 @@ describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
     ];
     assert.deepEqual(
       getConnectedMobilePeers(devices, 'host-1').map((d) => d.id),
-      ['peer-ios', 'peer-android']
+      ['peer-ios', 'peer-android'],
     );
     assert.deepEqual(
       getConnectedMobilePeers(devices, 'peer-ios').map((d) => d.id),
-      ['peer-android']
+      ['peer-android'],
     );
   });
 });
 
 describe('Command Palette sub-action & navigation helpers', () => {
   it('opens sub-menu for .abenc files with decrypt first and raw download second', () => {
-    const encrypted = { name: 'secret-notes.pdf.abenc', size: 2048, path: '/api/download/secret-notes.pdf.abenc' };
+    const encrypted = {
+      name: 'secret-notes.pdf.abenc',
+      size: 2048,
+      path: '/api/download/secret-notes.pdf.abenc',
+    };
     assert.equal(shouldOpenVaultSubmenu(encrypted), true);
-    assert.deepEqual(getVaultItemActionKinds(encrypted), ['decrypt', 'download-raw']);
+    assert.deepEqual(getVaultItemActionKinds(encrypted), [
+      'decrypt',
+      'download-raw',
+    ]);
     assert.equal(getVaultDownloadFilename(encrypted), 'secret-notes.pdf.abenc');
   });
 
   it('opens sub-menu for folders with browse first and .zip download second', () => {
-    const folder = { name: 'DesignAssets', size: 12000, path: '/api/download/DesignAssets', isDirectory: true };
+    const folder = {
+      name: 'DesignAssets',
+      size: 12000,
+      path: '/api/download/DesignAssets',
+      isDirectory: true,
+    };
     assert.equal(shouldOpenVaultSubmenu(folder), true);
-    assert.deepEqual(getVaultItemActionKinds(folder), ['browse-folder', 'download-zip']);
+    assert.deepEqual(getVaultItemActionKinds(folder), [
+      'browse-folder',
+      'download-zip',
+    ]);
     assert.equal(getVaultDownloadFilename(folder), 'DesignAssets.zip');
   });
 
   it('offers download and preview for previewable files, and direct download for non-previewable files', () => {
-    const image = { name: 'mockup.png', size: 4096, path: '/api/download/mockup.png' };
+    const image = {
+      name: 'mockup.png',
+      size: 4096,
+      path: '/api/download/mockup.png',
+    };
     assert.equal(shouldOpenVaultSubmenu(image), true);
     assert.deepEqual(getVaultItemActionKinds(image), ['download', 'preview']);
 
-    const archive = { name: 'backup.tar.gz', size: 8192, path: '/api/download/backup.tar.gz' };
+    const archive = {
+      name: 'backup.tar.gz',
+      size: 8192,
+      path: '/api/download/backup.tar.gz',
+    };
     assert.equal(shouldOpenVaultSubmenu(archive), false);
     assert.deepEqual(getVaultItemActionKinds(archive), ['download']);
   });
@@ -158,10 +199,13 @@ describe('Command Palette sub-action & navigation helpers', () => {
     assert.equal(shouldPopPaletteView({ kind: 'ring-picker' }, 'iph'), false);
     assert.equal(
       shouldPopPaletteView(
-        { kind: 'vault-item', file: { name: 'a.abenc', size: 10, path: '/api/download/a.abenc' } },
-        ''
+        {
+          kind: 'vault-item',
+          file: { name: 'a.abenc', size: 10, path: '/api/download/a.abenc' },
+        },
+        '',
       ),
-      true
+      true,
     );
   });
 });

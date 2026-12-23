@@ -19,10 +19,11 @@ export interface HostActionResult<T = Record<string, unknown>> {
 export async function requestHostAction<T = Record<string, unknown>>(
   endpoint: string,
   payload: Record<string, unknown>,
-  options: HostActionOptions
+  options: HostActionOptions,
 ): Promise<HostActionResult<T>> {
   const fetchFn = options.fetchImpl ?? fetch;
-  const headers = options.headers ?? getAuthHeaders({ 'Content-Type': 'application/json' });
+  const headers =
+    options.headers ?? getAuthHeaders({ 'Content-Type': 'application/json' });
 
   try {
     const res = await fetchFn(serverUrl(endpoint), {
@@ -42,7 +43,9 @@ export async function requestHostAction<T = Record<string, unknown>>(
     }
 
     const serverError =
-      data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
+      data &&
+      typeof data === 'object' &&
+      typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error.trim()
         : '';
 

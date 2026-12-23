@@ -11,7 +11,8 @@ const MAX_THUMBNAIL_BYTES = 25 * 1024 * 1024; // 25 MB cap for client-side thumb
 function maybeCreateThumbnailUrl(item: StagedItem): string | undefined {
   if (item.kind !== 'image') return undefined;
   if (item.size > MAX_THUMBNAIL_BYTES) return undefined;
-  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return undefined;
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function')
+    return undefined;
   try {
     return URL.createObjectURL(item.file);
   } catch {
@@ -21,7 +22,8 @@ function maybeCreateThumbnailUrl(item: StagedItem): string | undefined {
 
 function safeRevokeObjectUrl(url?: string): void {
   if (!url) return;
-  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function')
+    return;
   try {
     URL.revokeObjectURL(url);
   } catch {}
@@ -46,33 +48,39 @@ export function useStagingQueue() {
     };
   }, []);
 
-  const stageFiles = useCallback((incoming: TraversedFile[]): StageFilesOutcome => {
-    const current = stagedItemsRef.current;
-    const { addedItems, addedCount, duplicateCount } = mergeStagedItems(current, incoming);
+  const stageFiles = useCallback(
+    (incoming: TraversedFile[]): StageFilesOutcome => {
+      const current = stagedItemsRef.current;
+      const { addedItems, addedCount, duplicateCount } = mergeStagedItems(
+        current,
+        incoming,
+      );
 
-    if (addedCount === 0) {
+      if (addedCount === 0) {
+        return {
+          addedCount: 0,
+          duplicateCount,
+          totalCount: current.length,
+        };
+      }
+
+      const hydratedAdded = addedItems.map((item) => {
+        const thumbnailUrl = maybeCreateThumbnailUrl(item);
+        return thumbnailUrl ? { ...item, thumbnailUrl } : item;
+      });
+
+      const next = [...current, ...hydratedAdded];
+      stagedItemsRef.current = next;
+      setStagedItems(next);
+
       return {
-        addedCount: 0,
+        addedCount,
         duplicateCount,
-        totalCount: current.length,
+        totalCount: next.length,
       };
-    }
-
-    const hydratedAdded = addedItems.map((item) => {
-      const thumbnailUrl = maybeCreateThumbnailUrl(item);
-      return thumbnailUrl ? { ...item, thumbnailUrl } : item;
-    });
-
-    const next = [...current, ...hydratedAdded];
-    stagedItemsRef.current = next;
-    setStagedItems(next);
-
-    return {
-      addedCount,
-      duplicateCount,
-      totalCount: next.length,
-    };
-  }, []);
+    },
+    [],
+  );
 
   const removeStagedItem = useCallback((id: string) => {
     const current = stagedItemsRef.current;
@@ -115,7 +123,10 @@ export function useStagingQueue() {
     setStagedItems([]);
   }, []);
 
-  const summary = useMemo(() => summarizeStagedItems(stagedItems), [stagedItems]);
+  const summary = useMemo(
+    () => summarizeStagedItems(stagedItems),
+    [stagedItems],
+  );
 
   return {
     stagedItems,

@@ -68,22 +68,36 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
                 key={idx}
                 className="rounded-xl p-3.5 space-y-3 animate-pulse"
                 style={{
-                  background: isDarkStage ? 'rgba(255, 255, 255, 0.04)' : 'var(--surface-alt)',
+                  background: isDarkStage
+                    ? 'rgba(255, 255, 255, 0.04)'
+                    : 'var(--surface-alt)',
                   border: `1px solid ${isDarkStage ? 'rgba(255, 255, 255, 0.08)' : 'var(--border)'}`,
                 }}
               >
                 <div
                   className="w-full h-28 rounded-lg"
-                  style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.08)' : 'var(--border)' }}
+                  style={{
+                    background: isDarkStage
+                      ? 'rgba(255, 255, 255, 0.08)'
+                      : 'var(--border)',
+                  }}
                 />
                 <div className="space-y-2">
                   <div
                     className="h-3.5 w-3/4 rounded"
-                    style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.1)' : 'var(--border)' }}
+                    style={{
+                      background: isDarkStage
+                        ? 'rgba(255, 255, 255, 0.1)'
+                        : 'var(--border)',
+                    }}
                   />
                   <div
                     className="h-2.5 w-1/2 rounded"
-                    style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.06)' : 'var(--border)' }}
+                    style={{
+                      background: isDarkStage
+                        ? 'rgba(255, 255, 255, 0.06)'
+                        : 'var(--border)',
+                    }}
                   />
                 </div>
               </div>
@@ -93,32 +107,55 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
           <div
             className="rounded-2xl divide-y overflow-hidden"
             style={{
-              background: isDarkStage ? 'rgba(255, 255, 255, 0.03)' : 'var(--surface)',
+              background: isDarkStage
+                ? 'rgba(255, 255, 255, 0.03)'
+                : 'var(--surface)',
               border: `1px solid ${isDarkStage ? 'rgba(255, 255, 255, 0.1)' : 'var(--border)'}`,
-              borderColor: isDarkStage ? 'rgba(255, 255, 255, 0.08)' : 'var(--border)',
+              borderColor: isDarkStage
+                ? 'rgba(255, 255, 255, 0.08)'
+                : 'var(--border)',
             }}
           >
             {items.map((idx) => (
-              <div key={idx} className="px-3 sm:px-4 py-3 flex items-center justify-between gap-3 animate-pulse">
+              <div
+                key={idx}
+                className="px-3 sm:px-4 py-3 flex items-center justify-between gap-3 animate-pulse"
+              >
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div
                     className="w-9 h-9 rounded-lg shrink-0"
-                    style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.08)' : 'var(--surface-alt)' }}
+                    style={{
+                      background: isDarkStage
+                        ? 'rgba(255, 255, 255, 0.08)'
+                        : 'var(--surface-alt)',
+                    }}
                   />
                   <div className="min-w-0 flex-1 space-y-2">
                     <div
                       className="h-3.5 rounded w-2/5 max-w-[220px]"
-                      style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.1)' : 'var(--surface-alt)' }}
+                      style={{
+                        background: isDarkStage
+                          ? 'rgba(255, 255, 255, 0.1)'
+                          : 'var(--surface-alt)',
+                      }}
                     />
                     <div
                       className="h-2.5 rounded w-1/4 max-w-[140px]"
-                      style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.06)' : 'var(--surface-alt)' }}
+                      style={{
+                        background: isDarkStage
+                          ? 'rgba(255, 255, 255, 0.06)'
+                          : 'var(--surface-alt)',
+                      }}
                     />
                   </div>
                 </div>
                 <div
                   className="h-8 w-20 rounded-lg shrink-0"
-                  style={{ background: isDarkStage ? 'rgba(255, 255, 255, 0.08)' : 'var(--surface-alt)' }}
+                  style={{
+                    background: isDarkStage
+                      ? 'rgba(255, 255, 255, 0.08)'
+                      : 'var(--surface-alt)',
+                  }}
                 />
               </div>
             ))}
@@ -135,21 +172,27 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
         data-testid={testId || 'async-state-stale'}
         className={`px-3.5 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2.5 ${className}`}
         style={{
-          background: isDarkStage ? 'rgba(245, 158, 11, 0.14)' : 'rgba(245, 158, 11, 0.1)',
+          background: isDarkStage
+            ? 'rgba(245, 158, 11, 0.14)'
+            : 'rgba(245, 158, 11, 0.1)',
           border: `1px solid ${isDarkStage ? 'rgba(251, 191, 36, 0.35)' : 'rgba(245, 158, 11, 0.3)'}`,
         }}
       >
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
           <AlertTriangle
             className="w-4 h-4 shrink-0 mt-0.5"
-            style={{ color: isDarkStage ? '#FBBF24' : 'var(--status-warning-text)' }}
+            style={{
+              color: isDarkStage ? '#FBBF24' : 'var(--status-warning-text)',
+            }}
             aria-hidden="true"
           />
           <div className="min-w-0">
             {title && (
               <p
                 className="text-xs font-semibold"
-                style={{ color: isDarkStage ? '#FEF3C7' : 'var(--status-warning-text)' }}
+                style={{
+                  color: isDarkStage ? '#FEF3C7' : 'var(--status-warning-text)',
+                }}
               >
                 {title}
               </p>
@@ -157,7 +200,9 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
             {(description || detail) && (
               <p
                 className="text-xs mt-0.5 break-words"
-                style={{ color: isDarkStage ? '#E2E8F0' : 'var(--text-secondary)' }}
+                style={{
+                  color: isDarkStage ? '#E2E8F0' : 'var(--text-secondary)',
+                }}
               >
                 {description}
                 {description && detail ? ` (${detail})` : detail || ''}
@@ -178,7 +223,9 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
                 : 'ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0'
             }
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`}
+            />
             <span>{retryLabel || t('common.retry')}</span>
           </button>
         )}
@@ -224,14 +271,18 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
       data-testid={testId || 'async-state-error'}
       className={`py-8 px-5 text-center rounded-2xl flex flex-col items-center justify-center gap-3 ${className}`}
       style={{
-        background: isDarkStage ? 'rgba(255, 255, 255, 0.03)' : 'var(--surface)',
+        background: isDarkStage
+          ? 'rgba(255, 255, 255, 0.03)'
+          : 'var(--surface)',
         border: `1px solid ${isDarkStage ? 'rgba(248, 113, 113, 0.35)' : 'var(--border)'}`,
       }}
     >
       <div
         className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
         style={{
-          background: isDarkStage ? 'rgba(248, 113, 113, 0.14)' : 'rgba(185, 28, 28, 0.1)',
+          background: isDarkStage
+            ? 'rgba(248, 113, 113, 0.14)'
+            : 'rgba(185, 28, 28, 0.1)',
           color: isDarkStage ? '#FCA5A5' : 'var(--status-danger-text)',
         }}
         aria-hidden="true"
@@ -259,7 +310,9 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
         {detail && (
           <p
             className="text-xs font-mono break-words"
-            style={{ color: isDarkStage ? '#FCA5A5' : 'var(--status-danger-text)' }}
+            style={{
+              color: isDarkStage ? '#FCA5A5' : 'var(--status-danger-text)',
+            }}
           >
             {detail}
           </p>
@@ -280,7 +333,9 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
                   : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
               }
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`}
+              />
               <span>{retryLabel || t('common.retry')}</span>
             </button>
           )}

@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { m, useReducedMotion } from 'framer-motion';
 import {
   Activity,
@@ -24,7 +31,11 @@ import { AccessibleModal } from './AccessibleModal';
 import { useTabList } from '../hooks/useTabList';
 import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
-import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
+import type {
+  ConnectionState,
+  DisconnectInfo,
+  ServerInfo,
+} from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
 import {
   buildDiagnosticReport,
@@ -40,7 +51,12 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
-import { getAuthHeaders, getHostToken, getOfficePin, getSessionAuthToken } from '../utils/device';
+import {
+  getAuthHeaders,
+  getHostToken,
+  getOfficePin,
+  getSessionAuthToken,
+} from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
@@ -54,7 +70,10 @@ interface NetworkTroubleshooterModalProps {
   serverInfo: ServerInfo | null;
   onReconnect: () => void;
   onOpenOnTheGo: (tab: OnTheGoTab) => void;
-  showToast?: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast?: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+  ) => void;
 }
 
 const FIREWALL_OS_TABS: readonly { id: FirewallOsKey; label: string }[] = [
@@ -62,7 +81,11 @@ const FIREWALL_OS_TABS: readonly { id: FirewallOsKey; label: string }[] = [
   { id: 'windows', label: 'Windows' },
   { id: 'linux', label: 'Linux' },
 ];
-const FIREWALL_OS_TAB_IDS: readonly FirewallOsKey[] = ['macos', 'windows', 'linux'];
+const FIREWALL_OS_TAB_IDS: readonly FirewallOsKey[] = [
+  'macos',
+  'windows',
+  'linux',
+];
 
 function inferDefaultOs(serverInfo: ServerInfo | null): FirewallOsKey {
   if (serverInfo?.isWindows) return 'windows';
@@ -76,7 +99,9 @@ function inferDefaultOs(serverInfo: ServerInfo | null): FirewallOsKey {
   return 'macos';
 }
 
-export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProps> = ({
+export const NetworkTroubleshooterModal: React.FC<
+  NetworkTroubleshooterModalProps
+> = ({
   isOpen,
   onClose,
   isConnected,
@@ -91,13 +116,21 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const titleId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const logsPanelId = useId();
-  const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() => createInitialProbes());
-  const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(null);
+  const [probes, setProbes] = useState<DiagnosticProbeResult[]>(() =>
+    createInitialProbes(),
+  );
+  const [serverDiag, setServerDiag] = useState<ServerDiagnosticsPayload | null>(
+    null,
+  );
   const [isRunning, setIsRunning] = useState(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
-  const [lastCompletedAt, setLastCompletedAt] = useState<number>(() => Date.now());
+  const [lastCompletedAt, setLastCompletedAt] = useState<number>(() =>
+    Date.now(),
+  );
   const [runNonce, setRunNonce] = useState(0);
-  const [selectedOs, setSelectedOs] = useState<FirewallOsKey>(() => inferDefaultOs(serverInfo));
+  const [selectedOs, setSelectedOs] = useState<FirewallOsKey>(() =>
+    inferDefaultOs(serverInfo),
+  );
   const [hasUserPickedOs, setHasUserPickedOs] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isOpeningFirewall, setIsOpeningFirewall] = useState(false);
@@ -106,7 +139,11 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
   const [auditLogsUnavailable, setAuditLogsUnavailable] = useState(false);
 
-  const latestStateRef = useRef({ isConnected, connectionState, lastCloseEvent });
+  const latestStateRef = useRef({
+    isConnected,
+    connectionState,
+    lastCloseEvent,
+  });
   useEffect(() => {
     latestStateRef.current = { isConnected, connectionState, lastCloseEvent };
   }, [isConnected, connectionState, lastCloseEvent]);
@@ -123,7 +160,11 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       setDurationMs(null);
       setProbes(createInitialProbes());
 
-      const { isConnected: curConnected, connectionState: curState, lastCloseEvent: curClose } = latestStateRef.current;
+      const {
+        isConnected: curConnected,
+        connectionState: curState,
+        lastCloseEvent: curClose,
+      } = latestStateRef.current;
       void runNetworkDiagnostics({
         isConnected: curConnected,
         connectionState: curState,
@@ -153,11 +194,20 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     };
   }, [isOpen, runNonce]);
 
-  const isHostSession = Boolean(serverDiag ? serverDiag.isHost : serverInfo?.isHost);
+  const isHostSession = Boolean(
+    serverDiag ? serverDiag.isHost : serverInfo?.isHost,
+  );
   const hostOs: FirewallOsKey | null =
     serverDiag?.firewall?.hostOs ??
-    (serverInfo?.isWindows ? 'windows' : serverInfo?.isMac ? 'macos' : serverInfo?.isLinux ? 'linux' : null);
-  const canOpenFirewallSettings = isHostSession && (hostOs === 'macos' || hostOs === 'windows');
+    (serverInfo?.isWindows
+      ? 'windows'
+      : serverInfo?.isMac
+        ? 'macos'
+        : serverInfo?.isLinux
+          ? 'linux'
+          : null);
+  const canOpenFirewallSettings =
+    isHostSession && (hostOs === 'macos' || hostOs === 'windows');
 
   useEffect(() => {
     if (!isOpen || !isHostSession) return;
@@ -182,7 +232,9 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             setAuditLogsUnavailable(true);
             return;
           }
-          const data = (await res.json().catch(() => null)) as { events?: SecurityAuditEvent[] } | null;
+          const data = (await res.json().catch(() => null)) as {
+            events?: SecurityAuditEvent[];
+          } | null;
           if (cancelled || controller.signal.aborted) return;
           setAuditEvents(Array.isArray(data?.events) ? data.events : []);
           setAuditLogsUnavailable(false);
@@ -228,12 +280,17 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   });
 
   const activeHttpPort = serverDiag?.ports?.http ?? serverInfo?.port ?? 5050;
-  const activeHttpsPort = serverDiag?.ports?.https ?? serverInfo?.httpsPort ?? null;
+  const activeHttpsPort =
+    serverDiag?.ports?.https ?? serverInfo?.httpsPort ?? null;
 
-  const firewallCommands = serverDiag?.firewall?.commands ?? buildFallbackFirewallCommands(activeHttpPort, activeHttpsPort);
-  const activeOsCommands = firewallCommands[effectiveOs] || firewallCommands.macos;
+  const firewallCommands =
+    serverDiag?.firewall?.commands ??
+    buildFallbackFirewallCommands(activeHttpPort, activeHttpsPort);
+  const activeOsCommands =
+    firewallCommands[effectiveOs] || firewallCommands.macos;
 
-  const interfaces: DiagnosticsInterface[] = serverDiag?.interfaces ??
+  const interfaces: DiagnosticsInterface[] =
+    serverDiag?.interfaces ??
     (Array.isArray(serverInfo?.allIps)
       ? serverInfo.allIps.map((entry) => ({
           interface: entry.interface,
@@ -249,9 +306,12 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
   const hasFailedProbe = probes.some((p) => p.status === 'fail');
   const hasWarnProbe = probes.some((p) => p.status === 'warn');
-  const httpFailed = probes.find((p) => p.id === 'http_info')?.status === 'fail';
-  const isKicked = connectionState === 'kicked' || lastCloseEvent?.code === 4004;
-  const isRoomFull = connectionState === 'room_full' || lastCloseEvent?.code === 4003;
+  const httpFailed =
+    probes.find((p) => p.id === 'http_info')?.status === 'fail';
+  const isKicked =
+    connectionState === 'kicked' || lastCloseEvent?.code === 4004;
+  const isRoomFull =
+    connectionState === 'room_full' || lastCloseEvent?.code === 4003;
 
   const handleCopy = async (key: string, text: string, label: string) => {
     const ok = await copyToClipboard(text);
@@ -265,8 +325,9 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   };
 
   const getSecretsToRedact = useCallback(
-    () => [getOfficePin(), getHostToken(), getSessionAuthToken()].filter(Boolean),
-    []
+    () =>
+      [getOfficePin(), getHostToken(), getSessionAuthToken()].filter(Boolean),
+    [],
   );
 
   const recentLogs = useMemo<DiagnosticLogEntry[]>(() => {
@@ -286,7 +347,14 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         })
       : [];
     return [...probeLogs, ...hostAuditLogs];
-  }, [probes, lastCompletedAt, isHostSession, auditEvents, locale, getSecretsToRedact]);
+  }, [
+    probes,
+    lastCompletedAt,
+    isHostSession,
+    auditEvents,
+    locale,
+    getSecretsToRedact,
+  ]);
 
   const handleCopyDiagnosticReport = async () => {
     const report = buildDiagnosticReport({
@@ -303,13 +371,21 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       logs: recentLogs,
       secretsToRedact: getSecretsToRedact(),
     });
-    await handleCopy('diagnostic_report', report, t('troubleshooter.reportLabel'));
+    await handleCopy(
+      'diagnostic_report',
+      report,
+      t('troubleshooter.reportLabel'),
+    );
   };
 
   const handleCopyLogs = async () => {
     const formatted = formatDiagnosticLogs(recentLogs, getSecretsToRedact());
     if (!formatted) return;
-    await handleCopy('connection_logs', formatted, t('troubleshooter.logsLabel'));
+    await handleCopy(
+      'connection_logs',
+      formatted,
+      t('troubleshooter.logsLabel'),
+    );
   };
 
   const handleOpenFirewallSettings = async () => {
@@ -327,7 +403,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       } | null;
 
       if (!res.ok) {
-        showToast?.(data?.error || t('troubleshooter.firewallOpenFailed'), 'error');
+        showToast?.(
+          data?.error || t('troubleshooter.firewallOpenFailed'),
+          'error',
+        );
         return;
       }
       if (data?.supported === false) {
@@ -419,10 +498,16 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         type="button"
         onClick={onClose}
         className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-        style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
+        style={{
+          background: 'var(--surface-alt)',
+          color: 'var(--text-secondary)',
+        }}
         aria-label={t('common.close')}
       >
-        <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
+        <X
+          className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90"
+          aria-hidden="true"
+        />
       </button>
 
       {/* Header */}
@@ -440,13 +525,21 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           aria-atomic="true"
         >
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 id={titleId} className="font-display text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+            <h2
+              id={titleId}
+              className="font-display text-lg font-bold"
+              style={{ color: 'var(--text-primary)' }}
+            >
               {t('troubleshooter.title')}
             </h2>
             {!isRunning && (
               <span
                 className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                  hasFailedProbe ? '' : hasWarnProbe ? 'ab-badge-warning' : 'ab-badge-success'
+                  hasFailedProbe
+                    ? ''
+                    : hasWarnProbe
+                      ? 'ab-badge-warning'
+                      : 'ab-badge-success'
                 }`}
                 style={
                   hasFailedProbe
@@ -458,13 +551,22 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     : undefined
                 }
               >
-                {hasFailedProbe ? 'Issues Detected' : hasWarnProbe ? 'Attention Needed' : 'All Checks Passed'}
+                {hasFailedProbe
+                  ? 'Issues Detected'
+                  : hasWarnProbe
+                    ? 'Attention Needed'
+                    : 'All Checks Passed'}
               </span>
             )}
           </div>
-          <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+          <p
+            className="text-xs mt-1"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             {t('troubleshooter.subtitle')}
-            {durationMs !== null ? ` ${t('troubleshooter.completedIn', { seconds: (durationMs / 1000).toFixed(2) })}` : ''}
+            {durationMs !== null
+              ? ` ${t('troubleshooter.completedIn', { seconds: (durationMs / 1000).toFixed(2) })}`
+              : ''}
           </p>
         </div>
       </div>
@@ -478,8 +580,15 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             disabled={isRunning}
             className="ab-btn ab-btn-ghost text-xs h-8 px-3"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{isRunning ? t('troubleshooter.runningChecks') : t('troubleshooter.rerun')}</span>
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>
+              {isRunning
+                ? t('troubleshooter.runningChecks')
+                : t('troubleshooter.rerun')}
+            </span>
           </button>
 
           {!isConnected && (
@@ -492,7 +601,13 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               className="ab-btn ab-btn-primary text-xs h-8 px-3.5"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isKicked ? t('app.rejoin') : isRoomFull ? t('common.retry') : t('troubleshooter.reconnect')}</span>
+              <span>
+                {isKicked
+                  ? t('app.rejoin')
+                  : isRoomFull
+                    ? t('common.retry')
+                    : t('troubleshooter.reconnect')}
+              </span>
             </button>
           )}
 
@@ -502,25 +617,41 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="ab-btn ab-btn-ghost text-xs h-8 px-3"
           >
             {copiedKey === 'diagnostic_report' ? (
-              <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+              <Check
+                className="w-3.5 h-3.5"
+                style={{ color: 'var(--status-success-text)' }}
+                aria-hidden="true"
+              />
             ) : (
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
             )}
-            <span>{copiedKey === 'diagnostic_report' ? t('common.copied') : t('troubleshooter.copyReport')}</span>
+            <span>
+              {copiedKey === 'diagnostic_report'
+                ? t('common.copied')
+                : t('troubleshooter.copyReport')}
+            </span>
           </button>
         </div>
 
         {serverDiag && (
-          <span className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+          <span
+            className="text-[11px] font-mono"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
             HTTP :{serverDiag.ports.http}
-            {serverDiag.ports.https ? ` · HTTPS :${serverDiag.ports.https}` : ''}
+            {serverDiag.ports.https
+              ? ` · HTTPS :${serverDiag.ports.https}`
+              : ''}
             {` · ${serverDiag.websocket.activeClients} WS`}
           </span>
         )}
       </div>
 
       {/* Sequential Probe Results */}
-      <section aria-label={t('troubleshooter.diagnosticChecksAria')} className="space-y-2 mb-5">
+      <section
+        aria-label={t('troubleshooter.diagnosticChecksAria')}
+        className="space-y-2 mb-5"
+      >
         {probes.map((probe) => (
           <div
             key={probe.id}
@@ -528,25 +659,40 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           >
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                <span
+                  className="font-display text-xs font-bold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   {probe.label}
                 </span>
                 {probe.latencyMs !== undefined && (
-                  <span className="text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                  <span
+                    className="text-[10px] font-mono"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
                     {probe.latencyMs}ms
                   </span>
                 )}
               </div>
-              <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              <p
+                className="text-xs font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {probe.summary}
               </p>
               {probe.detail && (
-                <p className="text-[11px] font-mono break-all" style={{ color: 'var(--text-tertiary)' }}>
+                <p
+                  className="text-[11px] font-mono break-all"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
                   {probe.detail}
                 </p>
               )}
               {probe.hint && (
-                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--status-warning-text)' }}>
+                <p
+                  className="text-[11px] leading-relaxed"
+                  style={{ color: 'var(--status-warning-text)' }}
+                >
                   {probe.hint}
                 </p>
               )}
@@ -567,29 +713,80 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           }}
         >
           <div className="flex items-center gap-2">
-            <WifiOff className="w-4 h-4 shrink-0" style={{ color: 'var(--status-danger-text)' }} aria-hidden="true" />
-            <h3 className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+            <WifiOff
+              className="w-4 h-4 shrink-0"
+              style={{ color: 'var(--status-danger-text)' }}
+              aria-hidden="true"
+            />
+            <h3
+              className="font-display text-xs font-bold"
+              style={{ color: 'var(--text-primary)' }}
+            >
               Host Unreachable: Quick Checks
             </h3>
           </div>
-          <ul className="text-xs space-y-1.5 list-disc ps-4" style={{ color: 'var(--text-secondary)' }}>
-            <li>Confirm AirBridge is running on the host computer and listening on port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span>.</li>
-            <li>Ensure both devices are connected to the same Wi-Fi network (guest Wi-Fi often blocks peer-to-peer traffic with AP isolation).</li>
-            <li>Temporarily pause VPN clients (Tailscale, WireGuard, corporate VPN) that reroute local LAN traffic.</li>
-            <li>Allow port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span> in the host firewall using the command below, or switch to Hotspot / USB Cable mode.</li>
+          <ul
+            className="text-xs space-y-1.5 list-disc ps-4"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <li>
+              Confirm AirBridge is running on the host computer and listening on
+              port{' '}
+              <span
+                className="font-mono font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {activeHttpPort}
+              </span>
+              .
+            </li>
+            <li>
+              Ensure both devices are connected to the same Wi-Fi network (guest
+              Wi-Fi often blocks peer-to-peer traffic with AP isolation).
+            </li>
+            <li>
+              Temporarily pause VPN clients (Tailscale, WireGuard, corporate
+              VPN) that reroute local LAN traffic.
+            </li>
+            <li>
+              Allow port{' '}
+              <span
+                className="font-mono font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {activeHttpPort}
+              </span>{' '}
+              in the host firewall using the command below, or switch to Hotspot
+              / USB Cable mode.
+            </li>
           </ul>
         </section>
       )}
 
       {/* Host Network Interfaces */}
       {interfaces.length > 0 && (
-        <section aria-label={t('troubleshooter.hostInterfacesAria')} className="mb-5 space-y-2">
+        <section
+          aria-label={t('troubleshooter.hostInterfacesAria')}
+          className="mb-5 space-y-2"
+        >
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-              <Network className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              <span>{t('troubleshooter.lanAddresses')} ({interfaces.length})</span>
+            <h3
+              className="font-display text-xs font-bold flex items-center gap-1.5"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Network
+                className="w-3.5 h-3.5"
+                style={{ color: 'var(--accent)' }}
+                aria-hidden="true"
+              />
+              <span>
+                {t('troubleshooter.lanAddresses')} ({interfaces.length})
+              </span>
             </h3>
-            <span className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+            <span
+              className="text-[11px] font-mono"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               Port {activeHttpPort}
             </span>
           </div>
@@ -605,7 +802,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-mono font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      <span
+                        className="text-xs font-mono font-semibold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
                         {iface.address}
                       </span>
                       {iface.isPrimary && (
@@ -624,22 +824,34 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                         </span>
                       )}
                       {!iface.isVirtual && iface.isWifi && (
-                        <span className="text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                        <span
+                          className="text-[10px] font-mono"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
                           Wi-Fi
                         </span>
                       )}
                       {!iface.isVirtual && iface.isHotspot && (
-                        <span className="text-[10px] font-mono" style={{ color: 'var(--status-info-text)' }}>
+                        <span
+                          className="text-[10px] font-mono"
+                          style={{ color: 'var(--status-info-text)' }}
+                        >
                           Hotspot
                         </span>
                       )}
                       {!iface.isVirtual && iface.isEthernet && (
-                        <span className="text-[10px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                        <span
+                          className="text-[10px] font-mono"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
                           Ethernet
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    <p
+                      className="text-[11px] font-mono truncate"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
                       {iface.interface}
                     </p>
                   </div>
@@ -651,11 +863,19 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     title={`Copy ${urlToCopy}`}
                   >
                     {copiedKey === copyId ? (
-                      <Check className="w-3 h-3" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+                      <Check
+                        className="w-3 h-3"
+                        style={{ color: 'var(--status-success-text)' }}
+                        aria-hidden="true"
+                      />
                     ) : (
                       <Copy className="w-3 h-3" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === copyId ? t('common.copied') : t('common.copy')}</span>
+                    <span>
+                      {copiedKey === copyId
+                        ? t('common.copied')
+                        : t('common.copy')}
+                    </span>
                   </button>
                 </div>
               );
@@ -665,10 +885,20 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       )}
 
       {/* Copyable OS-Specific Firewall Commands */}
-      <section aria-label={t('troubleshooter.hostFirewallCommandsAria')} className="mb-5 space-y-2.5">
+      <section
+        aria-label={t('troubleshooter.hostFirewallCommandsAria')}
+        className="mb-5 space-y-2.5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-            <Shield className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+          <h3
+            className="font-display text-xs font-bold flex items-center gap-1.5"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <Shield
+              className="w-3.5 h-3.5"
+              style={{ color: 'var(--accent)' }}
+              aria-hidden="true"
+            />
             <span>Host Firewall Commands</span>
           </h3>
 
@@ -681,7 +911,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                 className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px]"
               >
                 {isOpeningFirewall ? (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  <Loader2
+                    className="w-3 h-3 animate-spin"
+                    aria-hidden="true"
+                  />
                 ) : (
                   <ExternalLink className="w-3 h-3" aria-hidden="true" />
                 )}
@@ -695,7 +928,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
             <div
               className="relative inline-flex items-center p-0.5 rounded-lg border text-[11px]"
-              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+              style={{
+                background: 'var(--surface-alt)',
+                borderColor: 'var(--border)',
+              }}
               {...getFirewallTabListProps()}
             >
               <SlidingIndicator
@@ -714,7 +950,9 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                     data-sliding-active={active ? 'true' : undefined}
                     className="apple-press relative z-10 px-2.5 py-1 rounded-md font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
                     style={{
-                      color: active ? 'var(--surface)' : 'var(--text-secondary)',
+                      color: active
+                        ? 'var(--surface)'
+                        : 'var(--text-secondary)',
                     }}
                   >
                     {osTab.label}
@@ -736,32 +974,44 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           {activeOsCommands.map((entry, idx) => {
             const cmdKey = `fw_${effectiveOs}_${idx}`;
             return (
-              <div
-                key={cmdKey}
-                className="ab-card-flush p-3 space-y-1.5"
-              >
+              <div key={cmdKey} className="ab-card-flush p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  <span
+                    className="text-[11px] font-medium flex items-center gap-1.5"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
                     <Terminal className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>{entry.label}</span>
                   </span>
                   <button
                     type="button"
-                    onClick={() => handleCopy(cmdKey, entry.command, 'firewall command')}
+                    onClick={() =>
+                      handleCopy(cmdKey, entry.command, 'firewall command')
+                    }
                     className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
                   >
                     {copiedKey === cmdKey ? (
-                      <Check className="w-3 h-3" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+                      <Check
+                        className="w-3 h-3"
+                        style={{ color: 'var(--status-success-text)' }}
+                        aria-hidden="true"
+                      />
                     ) : (
                       <Copy className="w-3 h-3" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === cmdKey ? t('common.copied') : t('common.copy')}</span>
+                    <span>
+                      {copiedKey === cmdKey
+                        ? t('common.copied')
+                        : t('common.copy')}
+                    </span>
                   </button>
                 </div>
                 <ScrollableRegion
                   as="pre"
                   role="region"
-                  aria-label={t('troubleshooter.commandAria', { label: entry.label })}
+                  aria-label={t('troubleshooter.commandAria', {
+                    label: entry.label,
+                  })}
                   className="text-[11px] font-mono p-2.5 rounded-lg overflow-x-auto select-all"
                   style={{
                     background: 'var(--surface-alt)',
@@ -791,7 +1041,11 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="flex items-center gap-1.5 text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
             style={{ color: 'var(--text-primary)' }}
           >
-            <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+            <Terminal
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: 'var(--text-secondary)' }}
+              aria-hidden="true"
+            />
             <span>{t('troubleshooter.recentLogs')}</span>
             {recentLogs.length > 0 && (
               <span
@@ -806,9 +1060,17 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               </span>
             )}
             {logsExpanded ? (
-              <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              <ChevronUp
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: 'var(--text-tertiary)' }}
+                aria-hidden="true"
+              />
             ) : (
-              <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              <ChevronDown
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: 'var(--text-tertiary)' }}
+                aria-hidden="true"
+              />
             )}
           </button>
 
@@ -819,18 +1081,29 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
           >
             {copiedKey === 'connection_logs' ? (
-              <Check className="w-3 h-3" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+              <Check
+                className="w-3 h-3"
+                style={{ color: 'var(--status-success-text)' }}
+                aria-hidden="true"
+              />
             ) : (
               <Copy className="w-3 h-3" aria-hidden="true" />
             )}
-            <span>{copiedKey === 'connection_logs' ? t('common.copied') : t('troubleshooter.copyLogs')}</span>
+            <span>
+              {copiedKey === 'connection_logs'
+                ? t('common.copied')
+                : t('troubleshooter.copyLogs')}
+            </span>
           </button>
         </div>
 
         {logsExpanded && (
           <div id={logsPanelId} className="space-y-2">
             {isHostSession && isLoadingAuditLogs && (
-              <p className="text-[11px] font-mono flex items-center gap-1.5" style={{ color: 'var(--text-tertiary)' }}>
+              <p
+                className="text-[11px] font-mono flex items-center gap-1.5"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                 <span>{t('troubleshooter.loadingHostLogs')}</span>
               </p>
@@ -859,27 +1132,46 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                         ? 'var(--status-warning-text)'
                         : 'var(--status-success-text)';
                   return (
-                    <p key={`${entry.source}_${idx}_${entry.timestamp}`} className="whitespace-nowrap">
-                      <span style={{ color: 'var(--text-tertiary)' }}>[{timeStr}]</span>{' '}
-                      <span className="font-semibold" style={{ color: levelColor }}>
+                    <p
+                      key={`${entry.source}_${idx}_${entry.timestamp}`}
+                      className="whitespace-nowrap"
+                    >
+                      <span style={{ color: 'var(--text-tertiary)' }}>
+                        [{timeStr}]
+                      </span>{' '}
+                      <span
+                        className="font-semibold"
+                        style={{ color: levelColor }}
+                      >
                         {entry.level.toUpperCase()}
                       </span>{' '}
-                      <span style={{ color: 'var(--text-primary)' }}>{entry.message}</span>
+                      <span style={{ color: 'var(--text-primary)' }}>
+                        {entry.message}
+                      </span>
                       {entry.detail && (
-                        <span style={{ color: 'var(--text-secondary)' }}> - {entry.detail}</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {' '}
+                          - {entry.detail}
+                        </span>
                       )}
                     </p>
                   );
                 })}
               </ScrollableRegion>
             ) : (
-              <p className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+              <p
+                className="text-[11px] font-mono"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {t('troubleshooter.noLogs')}
               </p>
             )}
 
             {isHostSession && auditLogsUnavailable && !isLoadingAuditLogs && (
-              <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              <p
+                className="text-[11px]"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {t('troubleshooter.hostLogsUnavailable')}
               </p>
             )}
@@ -891,14 +1183,24 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       <section
         aria-label={t('troubleshooter.alternativeModesAria')}
         className="rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+        style={{
+          background: 'var(--surface-alt)',
+          borderColor: 'var(--border)',
+        }}
       >
         <div className="min-w-0">
-          <h3 className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+          <h3
+            className="font-display text-xs font-bold"
+            style={{ color: 'var(--text-primary)' }}
+          >
             Still blocked on office Wi-Fi?
           </h3>
-          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Bypass router isolation using a direct phone Hotspot or USB-C tethering cable.
+          <p
+            className="text-[11px] mt-0.5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Bypass router isolation using a direct phone Hotspot or USB-C
+            tethering cable.
           </p>
         </div>
 

@@ -15,7 +15,9 @@ const CATALOG_LOADERS: Record<SupportedLocale, () => Promise<CatalogModule>> = {
   ar: () => import('./locales/ar.json'),
 };
 
-export async function importLocaleCatalog(locale: SupportedLocale): Promise<TranslationCatalog> {
+export async function importLocaleCatalog(
+  locale: SupportedLocale,
+): Promise<TranslationCatalog> {
   try {
     const mod = await CATALOG_LOADERS[locale]();
     return mod.default;
@@ -24,12 +26,19 @@ export async function importLocaleCatalog(locale: SupportedLocale): Promise<Tran
     // when importing `.json` files directly without Vite's module transform.
     if (
       import.meta.url.startsWith('file:') &&
-      (error as { code?: string } | null)?.code === 'ERR_IMPORT_ATTRIBUTE_MISSING'
+      (error as { code?: string } | null)?.code ===
+        'ERR_IMPORT_ATTRIBUTE_MISSING'
     ) {
-      const baseDir = import.meta.url.slice(0, import.meta.url.lastIndexOf('/') + 1);
-      const mod = (await import(/* @vite-ignore */ `${baseDir}locales/${locale}.json`, {
-        with: { type: 'json' },
-      })) as CatalogModule;
+      const baseDir = import.meta.url.slice(
+        0,
+        import.meta.url.lastIndexOf('/') + 1,
+      );
+      const mod = (await import(
+        /* @vite-ignore */ `${baseDir}locales/${locale}.json`,
+        {
+          with: { type: 'json' },
+        }
+      )) as CatalogModule;
       return mod.default;
     }
     throw error;

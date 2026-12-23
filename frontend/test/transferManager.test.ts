@@ -6,7 +6,10 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 3000,
+): Promise<void> {
   const start = Date.now();
   while (!predicate()) {
     if (Date.now() - start > timeoutMs) {
@@ -36,9 +39,15 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       appType: 'custom',
       logLevel: 'error',
     });
-    downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
-    uploadMod = (await vite.ssrLoadModule('/src/utils/chunkedUpload.ts')) as typeof import('../src/utils/chunkedUpload.ts');
-    managerMod = (await vite.ssrLoadModule('/src/utils/transferManager.ts')) as typeof import('../src/utils/transferManager.ts');
+    downloadMod = (await vite.ssrLoadModule(
+      '/src/utils/download.ts',
+    )) as typeof import('../src/utils/download.ts');
+    uploadMod = (await vite.ssrLoadModule(
+      '/src/utils/chunkedUpload.ts',
+    )) as typeof import('../src/utils/chunkedUpload.ts');
+    managerMod = (await vite.ssrLoadModule(
+      '/src/utils/transferManager.ts',
+    )) as typeof import('../src/utils/transferManager.ts');
   });
 
   after(async () => {
@@ -48,7 +57,8 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
   beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -144,18 +154,37 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         globalThis.fetch = (async (input: string | URL | Request) => {
           const url = typeof input === 'string' ? input : input.toString();
           if (url.includes('/api/office/download-token')) {
-            return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+            return new Response(
+              JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+              { status: 200 },
+            );
           }
           return new Response('Terminal error', { status });
         }) as typeof fetch;
 
         const FILE_SIZE = 64 * 1024 * 1024;
-        const result = await downloadMod.downloadFileSafely('/api/files/secret.bin', 'secret.bin', FILE_SIZE);
+        const result = await downloadMod.downloadFileSafely(
+          '/api/files/secret.bin',
+          'secret.bin',
+          FILE_SIZE,
+        );
 
         assert.equal(result.ok, false, `Expected ok=false for HTTP ${status}`);
-        assert.equal(result.status, 'failed', `Expected status=failed for HTTP ${status}`);
-        assert.equal(result.httpStatus, status, `Expected httpStatus=${status}`);
-        assert.equal(anchorClicked, false, `Must NOT fall back to native anchor on HTTP ${status}`);
+        assert.equal(
+          result.status,
+          'failed',
+          `Expected status=failed for HTTP ${status}`,
+        );
+        assert.equal(
+          result.httpStatus,
+          status,
+          `Expected httpStatus=${status}`,
+        );
+        assert.equal(
+          anchorClicked,
+          false,
+          `Must NOT fall back to native anchor on HTTP ${status}`,
+        );
       }
     });
 
@@ -176,9 +205,15 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         throw err;
       };
       globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 })) as typeof fetch;
+        new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), {
+          status: 200,
+        })) as typeof fetch;
 
-      const result = await downloadMod.downloadFileSafely('/api/files/big.bin', 'big.bin', 64 * 1024 * 1024);
+      const result = await downloadMod.downloadFileSafely(
+        '/api/files/big.bin',
+        'big.bin',
+        64 * 1024 * 1024,
+      );
       assert.equal(result.ok, false);
       assert.equal(result.status, 'cancelled');
       assert.equal(anchorClicked, false);
@@ -199,10 +234,16 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       });
 
       const controller = new AbortController();
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
-          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+          return new Response(
+            JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+            { status: 200 },
+          );
         }
         return await new Promise<Response>((_resolve, reject) => {
           const onAbort = () => {
@@ -224,7 +265,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         64 * 1024 * 1024,
         undefined,
         undefined,
-        { signal: controller.signal }
+        { signal: controller.signal },
       );
 
       await delay(30);
@@ -248,10 +289,16 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         },
       });
       globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 })) as typeof fetch;
+        new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), {
+          status: 200,
+        })) as typeof fetch;
 
       // Small file (< 16 MB) uses native browser download handoff
-      const result = await downloadMod.downloadFileSafely('/api/files/report.pdf', 'report.pdf', 1024);
+      const result = await downloadMod.downloadFileSafely(
+        '/api/files/report.pdf',
+        'report.pdf',
+        1024,
+      );
       assert.equal(result.ok, true);
       assert.equal(result.status, 'started_native');
       assert.ok(clickedHref.includes('/api/files/report.pdf'));
@@ -261,7 +308,10 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
   describe('uploadFilesSmartly AbortSignal and server abort notification', () => {
     it('aborts active XHR chunk upload, stops retries, and notifies /api/upload-parallel/abort', async () => {
       const abortCalls: Array<{ url: string; body: string }> = [];
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         abortCalls.push({ url, body: String(init?.body || '') });
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -294,14 +344,16 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
       // Large file (> 20 MB threshold) triggers parallel chunked upload
       const largeContent = new Uint8Array(25 * 1024 * 1024);
-      const largeFile = new File([largeContent], 'huge.bin', { type: 'application/octet-stream' });
+      const largeFile = new File([largeContent], 'huge.bin', {
+        type: 'application/octet-stream',
+      });
 
       const controller = new AbortController();
       const uploadPromise = uploadMod.uploadFilesSmartly(
         [{ file: largeFile, relativePath: 'huge.bin' }],
         'TestMac',
         undefined,
-        { signal: controller.signal }
+        { signal: controller.signal },
       );
 
       await delay(30);
@@ -310,9 +362,16 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       const result = await uploadPromise;
       assert.equal(result.ok, false);
       assert.equal(result.status, 'cancelled');
-      assert.ok(xhrAbortCount >= 1, `Expected at least 1 XHR abort, got ${xhrAbortCount}`);
-      await waitFor(() => abortCalls.some((c) => c.url.includes('/api/upload-parallel/abort')));
-      const abortReq = abortCalls.find((c) => c.url.includes('/api/upload-parallel/abort'));
+      assert.ok(
+        xhrAbortCount >= 1,
+        `Expected at least 1 XHR abort, got ${xhrAbortCount}`,
+      );
+      await waitFor(() =>
+        abortCalls.some((c) => c.url.includes('/api/upload-parallel/abort')),
+      );
+      const abortReq = abortCalls.find((c) =>
+        c.url.includes('/api/upload-parallel/abort'),
+      );
       assert.ok(abortReq, 'Expected server abort notification');
       const parsed = JSON.parse(abortReq!.body);
       assert.ok(typeof parsed.fileId === 'string' && parsed.fileId.length >= 4);
@@ -373,13 +432,25 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.deepEqual(uploadCalls[0], ['a.txt', 'b.txt', 'c.txt']);
 
       manager.retryTransfer(jobId);
-      await waitFor(() => manager.getSnapshot().jobs[0]?.status === 'completed');
+      await waitFor(
+        () => manager.getSnapshot().jobs[0]?.status === 'completed',
+      );
       job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
       assert.equal(job.status, 'completed');
       assert.equal(job.failedCount, 0);
-      assert.deepEqual(uploadCalls[1], ['b.txt'], 'Retry must only re-upload failed items');
-      assert.ok(toasts.some((t) => t.type === 'warning'), 'Partial upload should emit warning toast');
-      assert.ok(toasts.some((t) => t.type === 'success'), 'Successful retry should emit success toast');
+      assert.deepEqual(
+        uploadCalls[1],
+        ['b.txt'],
+        'Retry must only re-upload failed items',
+      );
+      assert.ok(
+        toasts.some((t) => t.type === 'warning'),
+        'Partial upload should emit warning toast',
+      );
+      assert.ok(
+        toasts.some((t) => t.type === 'success'),
+        'Successful retry should emit success toast',
+      );
     });
 
     it('emits zero false Saved toasts for cancelled, failed, and started_native downloads', async () => {
@@ -396,15 +467,29 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
             return { ok: false, status: 'cancelled' };
           }
           if (callIdx === 2) {
-            return { ok: false, status: 'failed', httpStatus: 404, error: 'File not found (404)' };
+            return {
+              ok: false,
+              status: 'failed',
+              httpStatus: 404,
+              error: 'File not found (404)',
+            };
           }
           return { ok: true, status: 'started_native', mode: 'native' };
         },
       });
 
-      const id1 = manager.enqueueDownload({ path: '/api/files/one.bin', filename: 'one.bin' });
-      const id2 = manager.enqueueDownload({ path: '/api/files/two.bin', filename: 'two.bin' });
-      const id3 = manager.enqueueDownload({ path: '/api/files/three.bin', filename: 'three.bin' });
+      const id1 = manager.enqueueDownload({
+        path: '/api/files/one.bin',
+        filename: 'one.bin',
+      });
+      const id2 = manager.enqueueDownload({
+        path: '/api/files/two.bin',
+        filename: 'two.bin',
+      });
+      const id3 = manager.enqueueDownload({
+        path: '/api/files/three.bin',
+        filename: 'three.bin',
+      });
 
       await waitFor(() => manager.getSnapshot().activeCount === 0);
       const jobs = manager.getSnapshot().jobs;
@@ -415,16 +500,18 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       for (const toast of toasts) {
         assert.ok(
           !toast.message.toLowerCase().includes('saved '),
-          `Must NOT emit false Saved toast; got "${toast.message}"`
+          `Must NOT emit false Saved toast; got "${toast.message}"`,
         );
       }
       assert.ok(
-        toasts.some((t) => t.message.includes('Started in browser') && t.type === 'info'),
-        'Native download should emit info toast with "Started in browser"'
+        toasts.some(
+          (t) => t.message.includes('Started in browser') && t.type === 'info',
+        ),
+        'Native download should emit info toast with "Started in browser"',
       );
       assert.ok(
         toasts.some((t) => t.type === 'error' && t.message.includes('404')),
-        'HTTP 404 download should emit error toast'
+        'HTTP 404 download should emit error toast',
       );
     });
 
@@ -435,7 +522,14 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
       const manager = managerMod.createTransferManager({
         maxConcurrentJobs: 2,
-        downloadFn: async (_path, _filename, _size, _onProgress, _onComplete, options) => {
+        downloadFn: async (
+          _path,
+          _filename,
+          _size,
+          _onProgress,
+          _onComplete,
+          options,
+        ) => {
           running++;
           peakRunning = Math.max(peakRunning, running);
           try {
@@ -445,7 +539,9 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
                 onAbort();
                 return;
               }
-              options?.signal?.addEventListener('abort', onAbort, { once: true });
+              options?.signal?.addEventListener('abort', onAbort, {
+                once: true,
+              });
               resolvers.push(() => {
                 options?.signal?.removeEventListener('abort', onAbort);
                 resolve({
@@ -463,20 +559,46 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         },
       });
 
-      const id1 = manager.enqueueDownload({ path: '/api/files/1.bin', filename: '1.bin' });
-      const id2 = manager.enqueueDownload({ path: '/api/files/2.bin', filename: '2.bin' });
-      const id3 = manager.enqueueDownload({ path: '/api/files/3.bin', filename: '3.bin' });
+      const id1 = manager.enqueueDownload({
+        path: '/api/files/1.bin',
+        filename: '1.bin',
+      });
+      const id2 = manager.enqueueDownload({
+        path: '/api/files/2.bin',
+        filename: '2.bin',
+      });
+      const id3 = manager.enqueueDownload({
+        path: '/api/files/3.bin',
+        filename: '3.bin',
+      });
 
       await waitFor(
-        () => manager.getSnapshot().activeCount === 2 && manager.getSnapshot().queuedCount === 1
+        () =>
+          manager.getSnapshot().activeCount === 2 &&
+          manager.getSnapshot().queuedCount === 1,
       );
-      assert.equal(peakRunning, 2, 'Should cap active executions at maxConcurrentJobs=2');
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === id3)?.status, 'queued');
+      assert.equal(
+        peakRunning,
+        2,
+        'Should cap active executions at maxConcurrentJobs=2',
+      );
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === id3)?.status,
+        'queued',
+      );
 
       // Cancel job 1; job 3 should immediately start
       manager.cancelTransfer(id1);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id1)?.status === 'cancelled');
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id3)?.status === 'active');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === id1)?.status ===
+          'cancelled',
+      );
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === id3)?.status ===
+          'active',
+      );
 
       // Complete remaining jobs
       while (resolvers.length > 0) {
@@ -484,8 +606,14 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       }
       await waitFor(() => manager.getSnapshot().activeCount === 0);
 
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === id2)?.status, 'completed');
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === id3)?.status, 'completed');
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === id2)?.status,
+        'completed',
+      );
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === id3)?.status,
+        'completed',
+      );
 
       // Clear completed removes terminal jobs (cancelled + completed)
       manager.clearCompleted();
@@ -495,7 +623,8 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
     it('honors mobileTurboParallel=false on Android HTTPS and runs parallel when true', async () => {
       Object.defineProperty(globalThis, 'navigator', {
         value: {
-          userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+          userAgent:
+            'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
           platform: 'Linux armv8l',
           maxTouchPoints: 5,
         },
@@ -535,21 +664,31 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
       let rangeFetchCount = 0;
       const FILE_SIZE = 4 * 1024 * 1024;
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
-          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+          return new Response(
+            JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+            { status: 200 },
+          );
         }
         rangeFetchCount++;
         const headers = (init?.headers ?? {}) as Record<string, string>;
-        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '');
+        const match = /^bytes=(\d+)-(\d+)$/.exec(
+          headers.Range || headers.range || '',
+        );
         const start = match ? Number(match[1]) : 0;
         const end = match ? Number(match[2]) : FILE_SIZE - 1;
         const buf = new Uint8Array(end - start + 1);
         return {
           ok: true,
           status: 206,
-          headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` }),
+          headers: new Headers({
+            'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}`,
+          }),
           body: null,
           arrayBuffer: async () => buf.buffer,
         } as unknown as Response;
@@ -562,12 +701,16 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         FILE_SIZE,
         undefined,
         undefined,
-        { mobileTurboParallel: false }
+        { mobileTurboParallel: false },
       );
       assert.equal(nativeResult.ok, true);
       assert.equal(nativeResult.status, 'started_native');
       assert.equal(nativeResult.mode, 'native');
-      assert.equal(rangeFetchCount, 0, 'Must NOT fetch parallel ranges when mobileTurboParallel is false on HTTPS');
+      assert.equal(
+        rangeFetchCount,
+        0,
+        'Must NOT fetch parallel ranges when mobileTurboParallel is false on HTTPS',
+      );
       assert.ok(clickedHref.includes('/api/files/clip.mp4'));
 
       // Fast downloads mode (mobileTurboParallel: true) on HTTPS uses parallel download
@@ -577,12 +720,15 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         FILE_SIZE,
         undefined,
         undefined,
-        { mobileTurboParallel: true, deferBlobRevocation: true }
+        { mobileTurboParallel: true, deferBlobRevocation: true },
       );
       assert.equal(parallelResult.ok, true);
       assert.equal(parallelResult.status, 'saved');
       assert.equal(parallelResult.mode, 'parallel');
-      assert.ok(rangeFetchCount >= 1, 'Expected parallel range fetches when mobileTurboParallel is true on HTTPS');
+      assert.ok(
+        rangeFetchCount >= 1,
+        'Expected parallel range fetches when mobileTurboParallel is true on HTTPS',
+      );
       assert.equal(parallelResult.blobUrl, createdBlobUrls[0]);
     });
 
@@ -593,7 +739,14 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       const manager = managerMod.createTransferManager({
         blobUrlTtlMs: 35,
         revokeObjectUrl: (url) => revoked.push(url),
-        downloadFn: async (_path, _filename, _size, _onProgress, _onComplete, options) => {
+        downloadFn: async (
+          _path,
+          _filename,
+          _size,
+          _onProgress,
+          _onComplete,
+          options,
+        ) => {
           assert.equal(options?.deferBlobRevocation, true);
           downloadCall++;
           return {
@@ -608,8 +761,15 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         },
       });
 
-      const id = manager.enqueueDownload({ path: '/api/files/video.mp4', filename: 'video.mp4' });
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+      const id = manager.enqueueDownload({
+        path: '/api/files/video.mp4',
+        filename: 'video.mp4',
+      });
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === id)?.status ===
+          'completed',
+      );
 
       let job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
       assert.equal(job.blobUrl, 'blob:test/file-1');
@@ -617,7 +777,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(job.canRedownload, true);
 
       // Wait for expiry timer to fire
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === undefined);
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl ===
+          undefined,
+      );
       job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
       assert.equal(job.blobUrl, undefined);
       assert.equal(job.blobUrlExpired, true);
@@ -625,7 +789,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
       // Re-downloading creates a fresh blob URL
       manager.redownloadTransfer(id);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === 'blob:test/file-2');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl ===
+          'blob:test/file-2',
+      );
       job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
       assert.equal(job.blobUrlExpired, false);
 
@@ -653,8 +821,14 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         },
       });
 
-      const id1 = manager.enqueueDownload({ path: '/api/files/one.bin', filename: 'one.bin' });
-      const id2 = manager.enqueueDownload({ path: '/api/files/two.bin', filename: 'two.bin' });
+      const id1 = manager.enqueueDownload({
+        path: '/api/files/one.bin',
+        filename: 'one.bin',
+      });
+      const id2 = manager.enqueueDownload({
+        path: '/api/files/two.bin',
+        filename: 'two.bin',
+      });
       await waitFor(() => manager.getSnapshot().completedCount === 2);
 
       manager.dismissTransfer(id1);
@@ -707,7 +881,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       });
 
       // Wait for expiry
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl === undefined);
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === id)?.blobUrl ===
+          undefined,
+      );
       job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
       assert.equal(job.blobUrlExpired, true);
       assert.deepEqual(revoked, ['blob:test/decrypted-report']);
@@ -732,15 +910,37 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       };
       const id1 = uploadMod.generateTransferFileId(baseParams);
       const id2 = uploadMod.generateTransferFileId({ ...baseParams });
-      assert.equal(id1, id2, 'Identical inputs must produce identical deterministic fileId');
+      assert.equal(
+        id1,
+        id2,
+        'Identical inputs must produce identical deterministic fileId',
+      );
       assert.match(id1, strictRe, 'fileId must match STRICT_FILE_ID_RE');
 
-      const diffSize = uploadMod.generateTransferFileId({ ...baseParams, fileSize: baseParams.fileSize + 1 });
-      const diffPath = uploadMod.generateTransferFileId({ ...baseParams, relativePath: 'Videos/Other.mov' });
-      const diffMod = uploadMod.generateTransferFileId({ ...baseParams, lastModified: baseParams.lastModified + 1000 });
-      const diffChunk = uploadMod.generateTransferFileId({ ...baseParams, chunkSize: 16 * 1024 * 1024 });
-      const e2eeNonceA = uploadMod.generateTransferFileId({ ...baseParams, encryptionSessionNonce: 'aaaa1111bbbb2222' });
-      const e2eeNonceB = uploadMod.generateTransferFileId({ ...baseParams, encryptionSessionNonce: 'cccc3333dddd4444' });
+      const diffSize = uploadMod.generateTransferFileId({
+        ...baseParams,
+        fileSize: baseParams.fileSize + 1,
+      });
+      const diffPath = uploadMod.generateTransferFileId({
+        ...baseParams,
+        relativePath: 'Videos/Other.mov',
+      });
+      const diffMod = uploadMod.generateTransferFileId({
+        ...baseParams,
+        lastModified: baseParams.lastModified + 1000,
+      });
+      const diffChunk = uploadMod.generateTransferFileId({
+        ...baseParams,
+        chunkSize: 16 * 1024 * 1024,
+      });
+      const e2eeNonceA = uploadMod.generateTransferFileId({
+        ...baseParams,
+        encryptionSessionNonce: 'aaaa1111bbbb2222',
+      });
+      const e2eeNonceB = uploadMod.generateTransferFileId({
+        ...baseParams,
+        encryptionSessionNonce: 'cccc3333dddd4444',
+      });
 
       assert.notEqual(id1, diffSize);
       assert.notEqual(id1, diffPath);
@@ -764,7 +964,9 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/upload-preflight')) {
-          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+          return new Response(JSON.stringify({ status: 'approved' }), {
+            status: 200,
+          });
         }
         if (url.includes('/api/upload-parallel/') && url.endsWith('/status')) {
           statusRequested = true;
@@ -778,7 +980,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
               fileSize,
               paused: true,
             }),
-            { status: 200 }
+            { status: 200 },
           );
         }
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -807,8 +1009,12 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
             this.status = 200;
             this.responseText = JSON.stringify(
               isLast
-                ? { success: true, completed: true, file: { name: 'big.bin', size: fileSize } }
-                : { success: true, completed: false, chunkIndex: idx }
+                ? {
+                    success: true,
+                    completed: true,
+                    file: { name: 'big.bin', size: fileSize },
+                  }
+                : { success: true, completed: false, chunkIndex: idx },
             );
             this.onload?.();
           }, 5);
@@ -819,39 +1025,69 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       }
       (globalThis as any).XMLHttpRequest = MockResumeXHR;
 
-      const file = new File([new Uint8Array(fileSize)], 'big.bin', { lastModified: 1700000001000 });
+      const file = new File([new Uint8Array(fileSize)], 'big.bin', {
+        lastModified: 1700000001000,
+      });
       const progressPercents: number[] = [];
 
       const result = await uploadMod.uploadFilesSmartly(
         [{ file, relativePath: 'big.bin' }],
         'TestMac',
-        (info) => progressPercents.push(info.percent)
+        (info) => progressPercents.push(info.percent),
       );
 
-      assert.equal(statusRequested, true, 'Expected status endpoint to be queried');
+      assert.equal(
+        statusRequested,
+        true,
+        'Expected status endpoint to be queried',
+      );
       assert.equal(result.ok, true);
       assert.equal(result.status, 'completed');
-      assert.deepEqual(uploadedChunkIndices.sort((a, b) => a - b), [3, 4], 'Must skip chunks 0, 1, 2 and upload only 3 and 4');
-      assert.ok(progressPercents[0] >= 60, `Expected initial resumed progress >= 60%, got ${progressPercents[0]}%`);
+      assert.deepEqual(
+        uploadedChunkIndices.sort((a, b) => a - b),
+        [3, 4],
+        'Must skip chunks 0, 1, 2 and upload only 3 and 4',
+      );
+      assert.ok(
+        progressPercents[0] >= 60,
+        `Expected initial resumed progress >= 60%, got ${progressPercents[0]}%`,
+      );
     });
 
     it('separates pause abort from cancel abort: calls /pause and NEVER /abort on pause', async () => {
       const calls: Array<{ url: string; method: string }> = [];
 
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         calls.push({ url, method: init?.method || 'GET' });
         if (url.includes('/api/upload-preflight')) {
-          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+          return new Response(JSON.stringify({ status: 'approved' }), {
+            status: 200,
+          });
         }
         if (url.includes('/status')) {
-          return new Response(JSON.stringify({ exists: false, completed: false, receivedChunks: [] }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              exists: false,
+              completed: false,
+              receivedChunks: [],
+            }),
+            { status: 200 },
+          );
         }
-        return new Response(JSON.stringify({ success: true, paused: true }), { status: 200 });
+        return new Response(JSON.stringify({ success: true, paused: true }), {
+          status: 200,
+        });
       }) as typeof fetch;
 
       class HangingXHR {
-        upload: Record<string, any> = { addEventListener() {}, removeEventListener() {} };
+        upload: Record<string, any> = {
+          addEventListener() {},
+          removeEventListener() {},
+        };
         status = 0;
         responseText = '';
         onload: (() => void) | null = null;
@@ -874,7 +1110,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         [{ file, relativePath: 'pause-me.bin' }],
         'TestMac',
         undefined,
-        { signal: controller.signal }
+        { signal: controller.signal },
       );
 
       await delay(30);
@@ -884,16 +1120,26 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(result.ok, false);
       assert.equal(result.status, 'paused');
       await waitFor(() => calls.some((c) => c.url.includes('/pause')));
-      assert.equal(calls.some((c) => c.url.includes('/api/upload-parallel/abort')), false, 'Pause must NEVER call /abort');
+      assert.equal(
+        calls.some((c) => c.url.includes('/api/upload-parallel/abort')),
+        false,
+        'Pause must NEVER call /abort',
+      );
     });
 
     it('preserves progress on pause/resume, aborts server .part on cancel-while-paused, and auto-pauses/resumes on offline/online', async () => {
       const listeners = new Map<string, Set<() => void>>();
-      (globalThis as any).window.addEventListener = (evt: string, fn: () => void) => {
+      (globalThis as any).window.addEventListener = (
+        evt: string,
+        fn: () => void,
+      ) => {
         if (!listeners.has(evt)) listeners.set(evt, new Set());
         listeners.get(evt)!.add(fn);
       };
-      (globalThis as any).window.removeEventListener = (evt: string, fn: () => void) => {
+      (globalThis as any).window.removeEventListener = (
+        evt: string,
+        fn: () => void,
+      ) => {
         listeners.get(evt)?.delete(fn);
       };
       const fireWindowEvent = (evt: string) => {
@@ -901,7 +1147,10 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       };
 
       const abortRequests: string[] = [];
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/upload-parallel/abort')) {
           abortRequests.push(String(init?.body || ''));
@@ -964,7 +1213,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
                   failures: [],
                 });
               },
-              { once: true }
+              { once: true },
             );
           });
         },
@@ -978,7 +1227,10 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         items: [{ file: smallFile, relativePath: 'small.txt' }],
         sender: 'MacBook',
       });
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === smallId)?.canPause, false);
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === smallId)?.canPause,
+        false,
+      );
 
       // Large file should be pausable
       uploadAttempt = 0;
@@ -986,12 +1238,23 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         items: [{ file: bigFile, relativePath: 'big.mov' }],
         sender: 'MacBook',
       });
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === bigId)?.percent === 50);
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === bigId)?.canPause, true);
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === bigId)?.percent ===
+          50,
+      );
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === bigId)?.canPause,
+        true,
+      );
 
       // Simulate offline -> auto-pauses active chunked upload preserving 50%
       fireWindowEvent('offline');
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === bigId)?.status === 'paused');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === bigId)?.status ===
+          'paused',
+      );
       const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === bigId)!;
       assert.equal(pausedJob.percent, 50);
       assert.equal(pausedJob.pausedReason, 'offline');
@@ -1003,8 +1266,15 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         if (j?.status === 'active') seenPercentsOnStart.push(j.percent);
       });
       fireWindowEvent('online');
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === bigId)?.status === 'completed');
-      assert.ok(seenPercentsOnStart.every((p) => p >= 50), `Resume must never reset percent to 0, saw: ${seenPercentsOnStart}`);
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === bigId)?.status ===
+          'completed',
+      );
+      assert.ok(
+        seenPercentsOnStart.every((p) => p >= 50),
+        `Resume must never reset percent to 0, saw: ${seenPercentsOnStart}`,
+      );
 
       // Manual pause + cancel while paused must call /api/upload-parallel/abort
       uploadAttempt = 0;
@@ -1012,21 +1282,41 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         items: [{ file: bigFile, relativePath: 'big2.mov' }],
         sender: 'MacBook',
       });
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.percent === 50);
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)
+            ?.percent === 50,
+      );
       manager.pauseTransfer(cancelWhilePausedId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.status === 'paused');
-      assert.equal(abortRequests.length, 0, 'Pause must not trigger server abort');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)
+            ?.status === 'paused',
+      );
+      assert.equal(
+        abortRequests.length,
+        0,
+        'Pause must not trigger server abort',
+      );
 
       // Online event must NOT auto-resume a manually paused upload
       fireWindowEvent('online');
       await delay(30);
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.status, 'paused');
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)
+          ?.status,
+        'paused',
+      );
 
       // Cancel while paused triggers server abort for tracked fileId
       manager.cancelTransfer(cancelWhilePausedId);
       await waitFor(() => abortRequests.length === 1);
       assert.equal(JSON.parse(abortRequests[0]).fileId, 'chunk_tracked_123456');
-      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)?.status, 'cancelled');
+      assert.equal(
+        manager.getSnapshot().jobs.find((j) => j.id === cancelWhilePausedId)
+          ?.status,
+        'cancelled',
+      );
 
       manager.destroy();
     });
@@ -1037,23 +1327,37 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
       const mockEncrypt = async (file: File): Promise<File> => {
         encryptCalls++;
-        return new File([new Uint8Array(file.size)], `${file.name}.abenc`, { lastModified: file.lastModified });
+        return new File([new Uint8Array(file.size)], `${file.name}.abenc`, {
+          lastModified: file.lastModified,
+        });
       };
 
       let shouldHang = true;
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/upload-preflight')) {
-          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+          return new Response(JSON.stringify({ status: 'approved' }), {
+            status: 200,
+          });
         }
         if (url.includes('/status')) {
-          return new Response(JSON.stringify({ exists: false, completed: false, receivedChunks: [] }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              exists: false,
+              completed: false,
+              receivedChunks: [],
+            }),
+            { status: 200 },
+          );
         }
         return new Response(JSON.stringify({ success: true }), { status: 200 });
       }) as typeof fetch;
 
       class E2eeMockXHR {
-        upload: Record<string, any> = { addEventListener() {}, removeEventListener() {} };
+        upload: Record<string, any> = {
+          addEventListener() {},
+          removeEventListener() {},
+        };
         status = 200;
         responseText = '';
         onload: (() => void) | null = null;
@@ -1074,8 +1378,12 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
             this.status = 200;
             this.responseText = JSON.stringify(
               idx === total - 1
-                ? { success: true, completed: true, file: { name: 'secret.bin.abenc', size: fileSize } }
-                : { success: true, completed: false, chunkIndex: idx }
+                ? {
+                    success: true,
+                    completed: true,
+                    file: { name: 'secret.bin.abenc', size: fileSize },
+                  }
+                : { success: true, completed: false, chunkIndex: idx },
             );
             this.onload?.();
           }, 5);
@@ -1087,7 +1395,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       (globalThis as any).XMLHttpRequest = E2eeMockXHR;
 
       const manager = managerMod.createTransferManager();
-      const bigSecret = new File([new Uint8Array(18 * 1024 * 1024)], 'secret.bin', { lastModified: 1700000005000 });
+      const bigSecret = new File(
+        [new Uint8Array(18 * 1024 * 1024)],
+        'secret.bin',
+        { lastModified: 1700000005000 },
+      );
       const jobId = manager.enqueueUpload({
         items: [{ file: bigSecret, relativePath: 'secret.bin' }],
         sender: 'MacBook',
@@ -1104,14 +1416,29 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       const firstFileId = seenFileIds[0];
 
       manager.pauseTransfer(jobId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'paused');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'paused',
+      );
 
       shouldHang = false;
       manager.resumeTransfer(jobId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'completed',
+      );
 
-      assert.equal(encryptCalls, 1, 'In-session pause/resume must reuse cached encrypted file without re-encrypting');
-      assert.ok(seenFileIds.every((id) => id === firstFileId), 'Resumed E2EE upload must keep the exact same fileId');
+      assert.equal(
+        encryptCalls,
+        1,
+        'In-session pause/resume must reuse cached encrypted file without re-encrypting',
+      );
+      assert.ok(
+        seenFileIds.every((id) => id === firstFileId),
+        'Resumed E2EE upload must keep the exact same fileId',
+      );
       manager.destroy();
     });
 
@@ -1124,7 +1451,10 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
           attempt++;
           capturedCaches.push(options?.digestCache);
           const cache = options?.digestCache;
-          assert.ok(cache instanceof Map, 'transferManager must provide a digestCache Map');
+          assert.ok(
+            cache instanceof Map,
+            'transferManager must provide a digestCache Map',
+          );
 
           if (attempt === 1) {
             cache.set('big.bin\u001f100\u001f0', 'cached-sha256-digest');
@@ -1143,7 +1473,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
                     failures: [],
                   });
                 },
-                { once: true }
+                { once: true },
               );
             });
           }
@@ -1151,7 +1481,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
           assert.equal(
             cache.get('big.bin\u001f100\u001f0'),
             'cached-sha256-digest',
-            'digestCache must persist across pause/resume'
+            'digestCache must persist across pause/resume',
           );
           return {
             ok: true,
@@ -1177,11 +1507,23 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(jobCache.size, 1);
 
       manager.pauseTransfer(jobId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'paused');
-      assert.equal(jobCache.size, 1, 'Pause must preserve cached digests for resume');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'paused',
+      );
+      assert.equal(
+        jobCache.size,
+        1,
+        'Pause must preserve cached digests for resume',
+      );
 
       manager.resumeTransfer(jobId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'completed',
+      );
       assert.equal(jobCache.size, 0, 'Completion must clear cached digests');
 
       // Cancel while paused must clear digestCache
@@ -1205,18 +1547,27 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
                   failures: [],
                 });
               },
-              { once: true }
+              { once: true },
             );
           });
         },
       });
       const cancelJobId = manager2.enqueueUpload({
-        items: [{ file: new File([new Uint8Array(18 * 1024 * 1024)], 'cancel.bin'), relativePath: 'cancel.bin' }],
+        items: [
+          {
+            file: new File([new Uint8Array(18 * 1024 * 1024)], 'cancel.bin'),
+            relativePath: 'cancel.bin',
+          },
+        ],
         sender: 'MacBook',
       });
       await waitFor(() => Boolean(cancelCache && cancelCache.size === 1));
       manager2.pauseTransfer(cancelJobId);
-      await waitFor(() => manager2.getSnapshot().jobs.find((j) => j.id === cancelJobId)?.status === 'paused');
+      await waitFor(
+        () =>
+          manager2.getSnapshot().jobs.find((j) => j.id === cancelJobId)
+            ?.status === 'paused',
+      );
       manager2.cancelTransfer(cancelJobId);
       assert.equal(cancelCache!.size, 0, 'Cancel must clear cached digests');
 
@@ -1241,18 +1592,27 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
                   failures: [],
                 });
               },
-              { once: true }
+              { once: true },
             );
           });
         },
       });
       const dismissJobId = manager3.enqueueUpload({
-        items: [{ file: new File([new Uint8Array(18 * 1024 * 1024)], 'dismiss.bin'), relativePath: 'dismiss.bin' }],
+        items: [
+          {
+            file: new File([new Uint8Array(18 * 1024 * 1024)], 'dismiss.bin'),
+            relativePath: 'dismiss.bin',
+          },
+        ],
         sender: 'MacBook',
       });
       await waitFor(() => Boolean(dismissCache && dismissCache.size === 1));
       manager3.pauseTransfer(dismissJobId);
-      await waitFor(() => manager3.getSnapshot().jobs.find((j) => j.id === dismissJobId)?.status === 'paused');
+      await waitFor(
+        () =>
+          manager3.getSnapshot().jobs.find((j) => j.id === dismissJobId)
+            ?.status === 'paused',
+      );
       manager3.dismissTransfer(dismissJobId);
       assert.equal(dismissCache!.size, 0, 'Dismiss must clear cached digests');
 
@@ -1265,14 +1625,22 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/upload-preflight')) {
-          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+          return new Response(JSON.stringify({ status: 'approved' }), {
+            status: 200,
+          });
         }
         return new Response(JSON.stringify({ success: true }), { status: 200 });
       }) as typeof fetch;
 
       class ProgressMockXHR {
         upload: Record<string, any> = {
-          onprogress: null as ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null,
+          onprogress: null as
+            | ((e: {
+                lengthComputable: boolean;
+                loaded: number;
+                total: number;
+              }) => void)
+            | null,
           addEventListener() {},
           removeEventListener() {},
         };
@@ -1288,7 +1656,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         send() {
           // Fire 20 synchronous progress events rapidly to verify throttling/batching
           for (let i = 1; i <= 20; i++) {
-            this.upload.onprogress?.({ lengthComputable: true, loaded: i * 50, total: 1000 });
+            this.upload.onprogress?.({
+              lengthComputable: true,
+              loaded: i * 50,
+              total: 1000,
+            });
           }
           setTimeout(() => {
             this.onload?.();
@@ -1300,9 +1672,17 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       }
       (globalThis as any).XMLHttpRequest = ProgressMockXHR;
 
-      const fileA = { file: new File([new Uint8Array(500)], 'a.bin'), relativePath: 'folder/a.bin' };
-      const fileB = { file: new File([new Uint8Array(500)], 'b.bin'), relativePath: 'folder/b.bin' };
-      const batchCalls: Array<Array<{ fileKey: string; status: string; percent: number }>> = [];
+      const fileA = {
+        file: new File([new Uint8Array(500)], 'a.bin'),
+        relativePath: 'folder/a.bin',
+      };
+      const fileB = {
+        file: new File([new Uint8Array(500)], 'b.bin'),
+        relativePath: 'folder/b.bin',
+      };
+      const batchCalls: Array<
+        Array<{ fileKey: string; status: string; percent: number }>
+      > = [];
 
       const result = await uploadMod.uploadFilesSmartly(
         [fileA, fileB],
@@ -1311,24 +1691,38 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         {
           onFileProgress: (updates) => {
             batchCalls.push(
-              updates.map((u) => ({ fileKey: u.fileKey, status: u.status, percent: u.percent }))
+              updates.map((u) => ({
+                fileKey: u.fileKey,
+                status: u.status,
+                percent: u.percent,
+              })),
             );
           },
-        }
+        },
       );
 
       assert.equal(result.ok, true);
       const allUpdates = batchCalls.flat();
-      const statusesForA = allUpdates.filter((u) => u.fileKey === 'folder/a.bin').map((u) => u.status);
-      const statusesForB = allUpdates.filter((u) => u.fileKey === 'folder/b.bin').map((u) => u.status);
+      const statusesForA = allUpdates
+        .filter((u) => u.fileKey === 'folder/a.bin')
+        .map((u) => u.status);
+      const statusesForB = allUpdates
+        .filter((u) => u.fileKey === 'folder/b.bin')
+        .map((u) => u.status);
 
-      assert.ok(statusesForA.includes('uploading'), 'Expected uploading status for a.bin');
+      assert.ok(
+        statusesForA.includes('uploading'),
+        'Expected uploading status for a.bin',
+      );
       assert.equal(statusesForA[statusesForA.length - 1], 'completed');
-      assert.ok(statusesForB.includes('uploading'), 'Expected uploading status for b.bin');
+      assert.ok(
+        statusesForB.includes('uploading'),
+        'Expected uploading status for b.bin',
+      );
       assert.equal(statusesForB[statusesForB.length - 1], 'completed');
       assert.ok(
         batchCalls.length < 15,
-        `Expected rapid progress events to be throttled/batched, got ${batchCalls.length} callbacks`
+        `Expected rapid progress events to be throttled/batched, got ${batchCalls.length} callbacks`,
       );
     });
 
@@ -1363,7 +1757,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         label: 'Design-Assets (5 files)',
       });
 
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'partial',
+      );
       const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
 
       assert.equal(job.files?.length, 5);
@@ -1379,10 +1777,22 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
     it('supports per-file retryTransferFile and skipTransferFile and completes when no failed files remain', async () => {
       const uploadCalls: string[][] = [];
-      const fileA = { file: new File(['aaa'], 'hero.png'), relativePath: 'Assets/hero.png' };
-      const fileB = { file: new File(['bbb'], 'reel.mp4'), relativePath: 'Assets/reel.mp4' };
-      const fileC = { file: new File(['ccc'], 'raw.psd'), relativePath: 'Assets/raw.psd' };
-      const fileD = { file: new File(['ddd'], 'locked.xlsx'), relativePath: 'Assets/locked.xlsx' };
+      const fileA = {
+        file: new File(['aaa'], 'hero.png'),
+        relativePath: 'Assets/hero.png',
+      };
+      const fileB = {
+        file: new File(['bbb'], 'reel.mp4'),
+        relativePath: 'Assets/reel.mp4',
+      };
+      const fileC = {
+        file: new File(['ccc'], 'raw.psd'),
+        relativePath: 'Assets/raw.psd',
+      };
+      const fileD = {
+        file: new File(['ddd'], 'locked.xlsx'),
+        relativePath: 'Assets/locked.xlsx',
+      };
 
       const manager = managerMod.createTransferManager({
         uploadFn: async (items) => {
@@ -1422,7 +1832,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         label: 'Assets (4 files)',
       });
 
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'partial',
+      );
 
       // 1. Skip locked.xlsx -> should not be included in future retries, job stays partial with 2 failed
       manager.skipTransferFile(jobId, 'Assets/locked.xlsx');
@@ -1430,8 +1844,14 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(job.status, 'partial');
       assert.equal(job.failedCount, 2);
       assert.equal(job.skippedCount, 1);
-      assert.equal(job.files?.find((f) => f.fileKey === 'Assets/locked.xlsx')?.status, 'skipped');
-      assert.equal(job.files?.find((f) => f.fileKey === 'Assets/locked.xlsx')?.canRetry, false);
+      assert.equal(
+        job.files?.find((f) => f.fileKey === 'Assets/locked.xlsx')?.status,
+        'skipped',
+      );
+      assert.equal(
+        job.files?.find((f) => f.fileKey === 'Assets/locked.xlsx')?.canRetry,
+        false,
+      );
 
       // 2. Retry ONLY reel.mp4 -> should upload only reel.mp4 and keep raw.psd failed
       manager.retryTransferFile(jobId, 'Assets/reel.mp4');
@@ -1439,20 +1859,32 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         const current = manager.getSnapshot().jobs.find((j) => j.id === jobId);
         return (
           current?.status === 'partial' &&
-          current.files?.find((f) => f.fileKey === 'Assets/reel.mp4')?.status === 'completed'
+          current.files?.find((f) => f.fileKey === 'Assets/reel.mp4')
+            ?.status === 'completed'
         );
       });
       assert.deepEqual(uploadCalls[1], ['Assets/reel.mp4']);
       job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
-      assert.equal(job.totalFiles, 4, 'totalFiles must remain original batch size');
+      assert.equal(
+        job.totalFiles,
+        4,
+        'totalFiles must remain original batch size',
+      );
       assert.equal(job.uploadedCount, 2);
       assert.equal(job.failedCount, 1);
       assert.equal(job.skippedCount, 1);
-      assert.equal(job.files?.find((f) => f.fileKey === 'Assets/raw.psd')?.status, 'failed');
+      assert.equal(
+        job.files?.find((f) => f.fileKey === 'Assets/raw.psd')?.status,
+        'failed',
+      );
 
       // 3. Job-level Retry should upload ONLY remaining non-skipped failed file (raw.psd)
       manager.retryTransfer(jobId);
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'completed',
+      );
       assert.deepEqual(uploadCalls[2], ['Assets/raw.psd']);
       job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
       assert.equal(job.status, 'completed');
@@ -1485,7 +1917,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         sender: 'MacBook',
       });
 
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'partial',
+      );
       manager.skipTransferFile(jobId, 'b.txt');
 
       const job = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
@@ -1509,17 +1945,34 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         file: new File(['x'], `file-${idx}.txt`, { type: 'text/plain' }),
         relativePath: `Bulk/file-${idx}.txt`,
       }));
-      const calls: Array<Array<{ fileKey: string; status: string; error?: string }>> = [];
+      const calls: Array<
+        Array<{ fileKey: string; status: string; error?: string }>
+      > = [];
 
-      const result = await uploadMod.uploadFilesSmartly(items, 'MacBook', undefined, {
-        onFileProgress: (updates) => {
-          calls.push(updates.map((u) => ({ fileKey: u.fileKey, status: u.status, error: u.error })));
+      const result = await uploadMod.uploadFilesSmartly(
+        items,
+        'MacBook',
+        undefined,
+        {
+          onFileProgress: (updates) => {
+            calls.push(
+              updates.map((u) => ({
+                fileKey: u.fileKey,
+                status: u.status,
+                error: u.error,
+              })),
+            );
+          },
         },
-      });
+      );
 
       assert.equal(result.ok, false);
       assert.equal(result.status, 'failed');
-      assert.equal(calls.length, 1, 'Expected all 2,000 preflight failures to coalesce into one flush');
+      assert.equal(
+        calls.length,
+        1,
+        'Expected all 2,000 preflight failures to coalesce into one flush',
+      );
       assert.equal(calls[0].length, 2000);
       assert.equal(calls[0][0].status, 'failed');
       assert.equal(calls[0][0].error, 'Disk full on host');
@@ -1534,7 +1987,10 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.endsWith('/api/upload-preflight')) {
-          return new Response(JSON.stringify({ status: 'pending', sessionId: 'sess-skip' }), { status: 200 });
+          return new Response(
+            JSON.stringify({ status: 'pending', sessionId: 'sess-skip' }),
+            { status: 200 },
+          );
         }
         return new Response(
           JSON.stringify({
@@ -1544,7 +2000,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
               'SkipDir/b.txt': 'skip',
             },
           }),
-          { status: 200 }
+          { status: 200 },
         );
       }) as typeof fetch;
 
@@ -1554,15 +2010,26 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       ];
       const calls: Array<Array<{ fileKey: string; status: string }>> = [];
 
-      const result = await uploadMod.uploadFilesSmartly(items, 'MacBook', undefined, {
-        onFileProgress: (updates) => {
-          calls.push(updates.map((u) => ({ fileKey: u.fileKey, status: u.status })));
+      const result = await uploadMod.uploadFilesSmartly(
+        items,
+        'MacBook',
+        undefined,
+        {
+          onFileProgress: (updates) => {
+            calls.push(
+              updates.map((u) => ({ fileKey: u.fileKey, status: u.status })),
+            );
+          },
         },
-      });
+      );
 
       assert.equal(result.ok, true);
       assert.equal(result.status, 'completed');
-      assert.equal(calls.length, 1, 'Expected all skipped transitions to flush in one batch before return');
+      assert.equal(
+        calls.length,
+        1,
+        'Expected all skipped transitions to flush in one batch before return',
+      );
       assert.deepEqual(calls[0], [
         { fileKey: 'SkipDir/a.txt', status: 'skipped' },
         { fileKey: 'SkipDir/b.txt', status: 'skipped' },
@@ -1576,7 +2043,9 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/upload-preflight')) {
-          return new Response(JSON.stringify({ status: 'approved' }), { status: 200 });
+          return new Response(JSON.stringify({ status: 'approved' }), {
+            status: 200,
+          });
         }
         return new Response(JSON.stringify({ success: true }), { status: 200 });
       }) as typeof fetch;
@@ -1586,7 +2055,13 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       let callsAfterAbort = 0;
       class AbortingMockXHR {
         upload: Record<string, any> = {
-          onprogress: null as ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null,
+          onprogress: null as
+            | ((e: {
+                lengthComputable: boolean;
+                loaded: number;
+                total: number;
+              }) => void)
+            | null,
           addEventListener() {},
           removeEventListener() {},
         };
@@ -1603,7 +2078,11 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
           // Wait past FILE_PROGRESS_FLUSH_MS (80ms) so onprogress triggers shouldFlushNow -> queueMicrotask,
           // then abort synchronously in the same turn before the queued microtask runs.
           setTimeout(() => {
-            this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 });
+            this.upload.onprogress?.({
+              lengthComputable: true,
+              loaded: 50,
+              total: 100,
+            });
             activeAbortController?.abort();
           }, 95);
         }
@@ -1620,20 +2099,33 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
 
       // 1. Direct uploadFilesSmartly abort
       activeAbortController = new AbortController();
-      const directResult = await uploadMod.uploadFilesSmartly(items, 'MacBook', undefined, {
-        signal: activeAbortController.signal,
-        onFileProgress: () => {
-          if (activeAbortController?.signal.aborted) {
-            callsAfterAbort++;
-          } else {
-            callsBeforeAbort++;
-          }
+      const directResult = await uploadMod.uploadFilesSmartly(
+        items,
+        'MacBook',
+        undefined,
+        {
+          signal: activeAbortController.signal,
+          onFileProgress: () => {
+            if (activeAbortController?.signal.aborted) {
+              callsAfterAbort++;
+            } else {
+              callsBeforeAbort++;
+            }
+          },
         },
-      });
+      );
       await delay(20);
       assert.equal(directResult.status, 'cancelled');
-      assert.equal(callsBeforeAbort, 1, 'Expected initial batch-start flush before abort');
-      assert.equal(callsAfterAbort, 0, 'Expected queued microtask flush to cancel when aborted');
+      assert.equal(
+        callsBeforeAbort,
+        1,
+        'Expected initial batch-start flush before abort',
+      );
+      assert.equal(
+        callsAfterAbort,
+        0,
+        'Expected queued microtask flush to cancel when aborted',
+      );
 
       // 2. TransferManager pause path ignores any post-pause updates and stays paused
       let pauseJobId = '';
@@ -1689,10 +2181,16 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         sender: 'MacBook',
       });
 
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === pauseJobId)?.status === 'paused');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === pauseJobId)
+            ?.status === 'paused',
+      );
       await delay(20);
       assert.equal(emittedAfterPause, true);
-      const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === pauseJobId)!;
+      const pausedJob = manager
+        .getSnapshot()
+        .jobs.find((j) => j.id === pauseJobId)!;
       assert.equal(pausedJob.status, 'paused');
       assert.equal(pausedJob.uploadedCount, 0);
       assert.equal(pausedJob.files?.[0].status, 'uploading');
@@ -1700,9 +2198,18 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
     });
 
     it('updates per-file entries via indexed lookup and incremental count deltas across completion, failure, skip, and retry', async () => {
-      const fileA = { file: new File(['aaa'], 'a.txt'), relativePath: 'Indexed/a.txt' };
-      const fileB = { file: new File(['bbb'], 'b.txt'), relativePath: 'Indexed/b.txt' };
-      const fileC = { file: new File(['ccc'], 'c.txt'), relativePath: 'Indexed/c.txt' };
+      const fileA = {
+        file: new File(['aaa'], 'a.txt'),
+        relativePath: 'Indexed/a.txt',
+      };
+      const fileB = {
+        file: new File(['bbb'], 'b.txt'),
+        relativePath: 'Indexed/b.txt',
+      };
+      const fileC = {
+        file: new File(['ccc'], 'c.txt'),
+        relativePath: 'Indexed/c.txt',
+      };
       let runCount = 0;
       let untouchedRefBefore: unknown;
       let untouchedRefAfter: unknown;
@@ -1836,15 +2343,23 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
         sender: 'MacBook',
       });
 
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'partial');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'partial',
+      );
       assert.strictEqual(
         untouchedRefBefore,
         untouchedRefAfter,
-        'Expected indexed lookup to preserve object identity of untouched file entries'
+        'Expected indexed lookup to preserve object identity of untouched file entries',
       );
 
       manager.retryTransferFile(jobId, 'Indexed/b.txt');
-      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      await waitFor(
+        () =>
+          manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status ===
+          'completed',
+      );
 
       const finalJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
       assert.equal(finalJob.uploadedCount, 2);

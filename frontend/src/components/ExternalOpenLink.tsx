@@ -3,8 +3,10 @@ import { ExternalLink } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { formatExternalOpenLinkLabel } from '../utils/urlLinks';
 
-export interface ExternalOpenLinkProps
-  extends Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'target' | 'rel' | 'aria-label'> {
+export interface ExternalOpenLinkProps extends Omit<
+  React.AnchorHTMLAttributes<HTMLAnchorElement>,
+  'href' | 'target' | 'rel' | 'aria-label'
+> {
   href: string;
   showIcon?: boolean;
   iconClassName?: string;
@@ -29,7 +31,9 @@ export const ExternalOpenLink: React.FC<ExternalOpenLinkProps> = ({
       aria-label={formatExternalOpenLinkLabel(href, locale)}
       {...rest}
     >
-      {showIcon && <ExternalLink className={iconClassName} aria-hidden="true" />}
+      {showIcon && (
+        <ExternalLink className={iconClassName} aria-hidden="true" />
+      )}
       {label}
     </a>
   );

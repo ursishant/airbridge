@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   useShareLinks,
   type ShareLinkRevokeResult,
@@ -24,7 +30,9 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
   children,
 }) => {
   const { t } = useTranslation();
-  const [overrideEnabled, setOverrideEnabled] = useState<boolean | undefined>(undefined);
+  const [overrideEnabled, setOverrideEnabled] = useState<boolean | undefined>(
+    undefined,
+  );
   const effectiveEnabled = overrideEnabled ?? enabled;
 
   const {
@@ -36,9 +44,13 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
     decideRequest,
   } = useShareLinks(effectiveEnabled);
 
-  const [decidingShareRequestId, setDecidingShareRequestId] = useState<string | null>(null);
+  const [decidingShareRequestId, setDecidingShareRequestId] = useState<
+    string | null
+  >(null);
   const decidingRequestIdRef = useRef<string | null>(null);
-  const [openShareModalLinkId, setOpenShareModalLinkId] = useState<string | null>(null);
+  const [openShareModalLinkId, setOpenShareModalLinkId] = useState<
+    string | null
+  >(null);
 
   const showToastRef = useRef<ShareToastFn | undefined>(showToast);
   useEffect(() => {
@@ -54,7 +66,10 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
   }, []);
 
   const revokeShareLink = useCallback(
-    async (id: string, options?: ShareMutationOptions): Promise<ShareLinkRevokeResult> => {
+    async (
+      id: string,
+      options?: ShareMutationOptions,
+    ): Promise<ShareLinkRevokeResult> => {
       const result = await revokeLink(id);
       const toast = options?.showToast ?? showToastRef.current;
       if (result.ok) {
@@ -64,7 +79,7 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
       }
       return result;
     },
-    [revokeLink, t]
+    [revokeLink, t],
   );
 
   const decideShareRequest = useCallback(
@@ -72,7 +87,7 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
       linkId: string,
       requestId: string,
       decision: 'accept' | 'decline',
-      options?: ShareMutationOptions
+      options?: ShareMutationOptions,
     ): Promise<ShareRequestDecisionResult> => {
       if (decidingRequestIdRef.current) {
         return { ok: false };
@@ -83,7 +98,11 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
         const result = await decideRequest(linkId, requestId, decision);
         const toast = options?.showToast ?? showToastRef.current;
         if (result.ok) {
-          toast?.(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
+          toast?.(
+            decision === 'accept'
+              ? 'Guest request accepted'
+              : 'Guest request declined',
+          );
         } else {
           toast?.(result.error || 'Could not process guest request', 'error');
         }
@@ -95,7 +114,7 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
         setDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
       }
     },
-    [decideRequest]
+    [decideRequest],
   );
 
   const value = useMemo<ShareLinksContextValue>(
@@ -124,7 +143,7 @@ export const ShareLinksProvider: React.FC<ShareLinksProviderProps> = ({
       openShareModalLinkId,
       setEnabled,
       setShowToast,
-    ]
+    ],
   );
 
   return (

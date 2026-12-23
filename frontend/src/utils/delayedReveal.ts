@@ -1,7 +1,10 @@
 export const DEFAULT_SKELETON_DELAY_MS = 150;
 
 export interface TimerScheduler {
-  setTimeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  setTimeout: (
+    callback: () => void,
+    ms: number,
+  ) => ReturnType<typeof setTimeout>;
   clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
@@ -17,7 +20,7 @@ const defaultTimerScheduler: TimerScheduler = {
 export function scheduleDelayedReveal(
   delayMs: number,
   onReveal: () => void,
-  timers: TimerScheduler = defaultTimerScheduler
+  timers: TimerScheduler = defaultTimerScheduler,
 ): () => void {
   if (delayMs <= 0) {
     onReveal();

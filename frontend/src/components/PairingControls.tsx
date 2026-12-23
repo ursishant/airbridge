@@ -58,7 +58,10 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
           data-testid={errorTestId}
           className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${softBg} ${border}`}
         >
-          <AlertCircle className="w-4 h-4 text-ab-statusDanger shrink-0" aria-hidden="true" />
+          <AlertCircle
+            className="w-4 h-4 text-ab-statusDanger shrink-0"
+            aria-hidden="true"
+          />
           <span className="text-[10px] font-medium text-ab-statusDanger leading-tight">
             {t('pairing.ticketError')}
           </span>
@@ -77,7 +80,10 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
           data-testid={loadingTestId}
           className={`w-[110px] h-[110px] rounded-xl border shrink-0 flex flex-col items-center justify-center text-center gap-1.5 p-2 ${softBg} ${border}`}
         >
-          <RefreshCw className="w-4 h-4 text-ab-accent animate-spin" aria-hidden="true" />
+          <RefreshCw
+            className="w-4 h-4 text-ab-accent animate-spin"
+            aria-hidden="true"
+          />
           <span className={`text-[10px] leading-tight ${muted}`}>
             {t('pairing.ticketRefreshing')}
           </span>
@@ -142,8 +148,13 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
         data-testid={loadingTestId}
         className={innerSizeClass}
       >
-        <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
-        <span className={`${isModal ? 'text-xs' : 'text-[11px]'} text-ab-textSecondary`}>
+        <RefreshCw
+          className="w-5 h-5 text-ab-accent animate-spin"
+          aria-hidden="true"
+        />
+        <span
+          className={`${isModal ? 'text-xs' : 'text-[11px]'} text-ab-textSecondary`}
+        >
           {t('pairing.ticketLoading')}
         </span>
       </LiveStatusRegion>
@@ -245,7 +256,9 @@ export const PairingProtocolToggle: React.FC<PairingProtocolToggleProps> = ({
           key: 'https',
           pressed: useHttps,
           onClick: () => onSelectProtocol('https'),
-          extraClassName: isIsland ? 'gap-1' : 'inline-flex items-center gap-1.5',
+          extraClassName: isIsland
+            ? 'gap-1'
+            : 'inline-flex items-center gap-1.5',
           content: (
             <>
               <Lock className={isIsland ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
@@ -272,7 +285,9 @@ interface PairingAddressModeToggleProps {
   islandTheme?: IslandThemeClasses;
 }
 
-export const PairingAddressModeToggle: React.FC<PairingAddressModeToggleProps> = ({
+export const PairingAddressModeToggle: React.FC<
+  PairingAddressModeToggleProps
+> = ({
   useMdns,
   onSelectAddressMode,
   ariaLabel,
@@ -312,14 +327,9 @@ interface PairingTicketRefreshButtonProps {
   variant: 'modal' | 'stage' | 'island';
 }
 
-export const PairingTicketRefreshButton: React.FC<PairingTicketRefreshButtonProps> = ({
-  loading,
-  status,
-  label,
-  onRefresh,
-  testId,
-  variant,
-}) => {
+export const PairingTicketRefreshButton: React.FC<
+  PairingTicketRefreshButtonProps
+> = ({ loading, status, label, onRefresh, testId, variant }) => {
   const { t } = useTranslation();
   const layoutClass =
     variant === 'modal'
@@ -342,7 +352,10 @@ export const PairingTicketRefreshButton: React.FC<PairingTicketRefreshButtonProp
       className={`${layoutClass} ${toneClass}`}
       title={t('pairing.ticketTitle')}
     >
-      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+      <RefreshCw
+        className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`}
+        aria-hidden="true"
+      />
       <span>{label}</span>
     </button>
   );

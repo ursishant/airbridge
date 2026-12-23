@@ -13,12 +13,16 @@ describe('Service Worker parallel range download streaming', () => {
   const originalWindow = globalThis.window;
   const originalDocument = globalThis.document;
   const originalFetch = globalThis.fetch;
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'navigator',
+  );
 
   before(async () => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -32,7 +36,9 @@ describe('Service Worker parallel range download streaming', () => {
       appType: 'custom',
       logLevel: 'silent',
     });
-    downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
+    downloadMod = (await vite.ssrLoadModule(
+      '/src/utils/download.ts',
+    )) as typeof import('../src/utils/download.ts');
   });
 
   after(async () => {
@@ -45,7 +51,8 @@ describe('Service Worker parallel range download streaming', () => {
   beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -63,13 +70,15 @@ describe('Service Worker parallel range download streaming', () => {
     }
   });
 
-  function setupSwStreamEnv(options: {
-    userAgent?: string;
-    platform?: string;
-    maxTouchPoints?: number;
-    startDelayMs?: number;
-    cancelDelayMs?: number;
-  } = {}) {
+  function setupSwStreamEnv(
+    options: {
+      userAgent?: string;
+      platform?: string;
+      maxTouchPoints?: number;
+      startDelayMs?: number;
+      cancelDelayMs?: number;
+    } = {},
+  ) {
     const receivedChunks: Uint8Array[] = [];
     let clickedHref = '';
     let swEnded = false;
@@ -91,7 +100,9 @@ describe('Service Worker parallel range download streaming', () => {
             swPort?.close();
           }
         };
-        queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+        queueMicrotask(() =>
+          swPort?.postMessage({ type: 'ready', id: msg.id }),
+        );
       },
     };
 
@@ -140,7 +151,10 @@ describe('Service Worker parallel range download streaming', () => {
                 swPort?.postMessage({ type: 'cancel' });
                 swPort?.close();
               }, options.cancelDelayMs);
-            } else if (options.startDelayMs !== undefined && options.startDelayMs > 0) {
+            } else if (
+              options.startDelayMs !== undefined &&
+              options.startDelayMs > 0
+            ) {
               setTimeout(() => {
                 swPort?.postMessage({ type: 'start' });
               }, options.startDelayMs);
@@ -174,13 +188,21 @@ describe('Service Worker parallel range download streaming', () => {
     const SLICE_SIZE = 8 * 1024 * 1024;
     const env = setupSwStreamEnv();
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(
+        headers.Range || headers.range || '',
+      )!;
       const start = Number(match[1]);
       const end = Number(match[2]);
       const sliceIndex = Math.floor(start / SLICE_SIZE);
@@ -191,27 +213,42 @@ describe('Service Worker parallel range download streaming', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => buf.buffer,
       } as unknown as Response;
     }) as typeof fetch;
 
     const startedAt = performance.now();
-    const result = await downloadMod.downloadFileSafely('/api/files/big-video.mp4', 'big-video.mp4', TOTAL_SIZE);
+    const result = await downloadMod.downloadFileSafely(
+      '/api/files/big-video.mp4',
+      'big-video.mp4',
+      TOTAL_SIZE,
+    );
     const elapsedMs = performance.now() - startedAt;
 
     assert.equal(result.ok, true);
     assert.equal(result.status, 'saved');
     assert.equal(result.mode, 'parallel');
     assert.equal(env.isSwEnded(), true);
-    assert.ok(elapsedMs < 1000, `Expected fast completion well below 3000ms swDone stall, took ${elapsedMs.toFixed(1)}ms`);
-    assert.match(env.getClickedHref(), /^\/sw-download\/[^/]+\/big-video\.mp4$/);
+    assert.ok(
+      elapsedMs < 1000,
+      `Expected fast completion well below 3000ms swDone stall, took ${elapsedMs.toFixed(1)}ms`,
+    );
+    assert.match(
+      env.getClickedHref(),
+      /^\/sw-download\/[^/]+\/big-video\.mp4$/,
+    );
     assert.equal(env.receivedChunks.length, 9);
     for (let i = 0; i < 9; i++) {
       assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
       assert.equal(env.receivedChunks[i][0], (i + 17) & 0xff);
-      assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 17) & 0xff);
+      assert.equal(
+        env.receivedChunks[i][env.receivedChunks[i].byteLength - 1],
+        (i + 17) & 0xff,
+      );
     }
   });
 
@@ -220,13 +257,21 @@ describe('Service Worker parallel range download streaming', () => {
     const SLICE_SIZE = 8 * 1024 * 1024;
     const env = setupSwStreamEnv();
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(
+        headers.Range || headers.range || '',
+      )!;
       const start = Number(match[1]);
       const end = Number(match[2]);
       const sliceIndex = Math.floor(start / SLICE_SIZE);
@@ -239,26 +284,38 @@ describe('Service Worker parallel range download streaming', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => buf.buffer,
       } as unknown as Response;
     }) as typeof fetch;
 
     const startedAt = performance.now();
-    const result = await downloadMod.downloadFileSafely('/api/files/desktop-80mb.mp4', 'desktop-80mb.mp4', TOTAL_SIZE);
+    const result = await downloadMod.downloadFileSafely(
+      '/api/files/desktop-80mb.mp4',
+      'desktop-80mb.mp4',
+      TOTAL_SIZE,
+    );
     const elapsedMs = performance.now() - startedAt;
 
     assert.equal(result.ok, true);
     assert.equal(result.status, 'saved');
     assert.equal(result.mode, 'parallel');
     assert.equal(env.isSwEnded(), true);
-    assert.ok(elapsedMs < 500, `Expected desktop 80 MiB transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`);
+    assert.ok(
+      elapsedMs < 500,
+      `Expected desktop 80 MiB transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`,
+    );
     assert.equal(env.receivedChunks.length, 10);
     for (let i = 0; i < 10; i++) {
       assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
       assert.equal(env.receivedChunks[i][0], (i + 31) & 0xff);
-      assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 31) & 0xff);
+      assert.equal(
+        env.receivedChunks[i][env.receivedChunks[i].byteLength - 1],
+        (i + 31) & 0xff,
+      );
     }
   });
 
@@ -267,13 +324,21 @@ describe('Service Worker parallel range download streaming', () => {
     const SLICE_SIZE = 8 * 1024 * 1024;
     const env = setupSwStreamEnv({ startDelayMs: 45 });
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(
+        headers.Range || headers.range || '',
+      )!;
       const start = Number(match[1]);
       const end = Number(match[2]);
       const sliceIndex = Math.floor(start / SLICE_SIZE);
@@ -285,26 +350,38 @@ describe('Service Worker parallel range download streaming', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => buf.buffer,
       } as unknown as Response;
     }) as typeof fetch;
 
     const startedAt = performance.now();
-    const result = await downloadMod.downloadFileSafely('/api/files/delayed-start.mp4', 'delayed-start.mp4', TOTAL_SIZE);
+    const result = await downloadMod.downloadFileSafely(
+      '/api/files/delayed-start.mp4',
+      'delayed-start.mp4',
+      TOTAL_SIZE,
+    );
     const elapsedMs = performance.now() - startedAt;
 
     assert.equal(result.ok, true);
     assert.equal(result.status, 'saved');
     assert.equal(result.mode, 'parallel');
     assert.equal(env.isSwEnded(), true);
-    assert.ok(elapsedMs < 500, `Expected delayed-start transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`);
+    assert.ok(
+      elapsedMs < 500,
+      `Expected delayed-start transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`,
+    );
     assert.equal(env.receivedChunks.length, 9);
     for (let i = 0; i < 9; i++) {
       assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
       assert.equal(env.receivedChunks[i][0], (i + 53) & 0xff);
-      assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 53) & 0xff);
+      assert.equal(
+        env.receivedChunks[i][env.receivedChunks[i].byteLength - 1],
+        (i + 53) & 0xff,
+      );
     }
   });
 
@@ -327,17 +404,25 @@ describe('Service Worker parallel range download streaming', () => {
 
     try {
       const mobileDownloadMod = (await mobileVite.ssrLoadModule(
-        '/src/utils/download.ts'
+        '/src/utils/download.ts',
       )) as typeof import('../src/utils/download.ts');
       assert.equal(mobileDownloadMod.isMobileDevice(), true);
 
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/api/office/download-token')) {
-          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+          return new Response(
+            JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+            { status: 200 },
+          );
         }
         const headers = (init?.headers ?? {}) as Record<string, string>;
-        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+        const match = /^bytes=(\d+)-(\d+)$/.exec(
+          headers.Range || headers.range || '',
+        )!;
         const start = Number(match[1]);
         const end = Number(match[2]);
         const sliceIndex = Math.floor(start / SLICE_SIZE);
@@ -350,7 +435,9 @@ describe('Service Worker parallel range download streaming', () => {
         return {
           ok: true,
           status: 206,
-          headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+          headers: new Headers({
+            'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}`,
+          }),
           body: null,
           arrayBuffer: async () => buf.buffer,
         } as unknown as Response;
@@ -363,7 +450,7 @@ describe('Service Worker parallel range download streaming', () => {
         TOTAL_SIZE,
         undefined,
         undefined,
-        { mobileTurboParallel: true }
+        { mobileTurboParallel: true },
       );
       const elapsedMs = performance.now() - startedAt;
 
@@ -371,12 +458,18 @@ describe('Service Worker parallel range download streaming', () => {
       assert.equal(result.status, 'saved');
       assert.equal(result.mode, 'parallel');
       assert.equal(env.isSwEnded(), true);
-      assert.ok(elapsedMs < 500, `Expected mobile 12 MiB transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(
+        elapsedMs < 500,
+        `Expected mobile 12 MiB transfer < 500ms, took ${elapsedMs.toFixed(1)}ms`,
+      );
       assert.equal(env.receivedChunks.length, 6);
       for (let i = 0; i < 6; i++) {
         assert.equal(env.receivedChunks[i].byteLength, SLICE_SIZE);
         assert.equal(env.receivedChunks[i][0], (i + 71) & 0xff);
-        assert.equal(env.receivedChunks[i][env.receivedChunks[i].byteLength - 1], (i + 71) & 0xff);
+        assert.equal(
+          env.receivedChunks[i][env.receivedChunks[i].byteLength - 1],
+          (i + 71) & 0xff,
+        );
       }
     } finally {
       await mobileVite.close();
@@ -388,10 +481,16 @@ describe('Service Worker parallel range download streaming', () => {
     let abortedFetchCount = 0;
     setupSwStreamEnv({ cancelDelayMs: 25 });
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       return await new Promise<Response>((_resolve, reject) => {
         const onAbort = () => {
@@ -404,11 +503,18 @@ describe('Service Worker parallel range download streaming', () => {
       });
     }) as typeof fetch;
 
-    const result = await downloadMod.downloadFileSafely('/api/files/huge.mp4', 'huge.mp4', TOTAL_SIZE);
+    const result = await downloadMod.downloadFileSafely(
+      '/api/files/huge.mp4',
+      'huge.mp4',
+      TOTAL_SIZE,
+    );
 
     assert.equal(result.ok, false);
     assert.equal(result.status, 'cancelled');
-    assert.ok(abortedFetchCount >= 1, 'Expected active range fetches to abort on SW stream cancel');
+    assert.ok(
+      abortedFetchCount >= 1,
+      'Expected active range fetches to abort on SW stream cancel',
+    );
   });
 
   it('releases pending beforeRangeFetch waiters cleanly when aborted via external AbortSignal', async () => {
@@ -433,13 +539,21 @@ describe('Service Worker parallel range download streaming', () => {
       }, 10);
     };
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.Range || headers.range || '')!;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(
+        headers.Range || headers.range || '',
+      )!;
       const start = Number(match[1]);
       const end = Number(match[2]);
       const sliceIndex = Math.floor(start / SLICE_SIZE);
@@ -469,7 +583,9 @@ describe('Service Worker parallel range download streaming', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${TOTAL_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => {
           completedSlicesCount++;
@@ -486,15 +602,21 @@ describe('Service Worker parallel range download streaming', () => {
         TOTAL_SIZE,
         undefined,
         undefined,
-        { signal: abortController.signal }
+        { signal: abortController.signal },
       );
-      assert.ok(abortedAt > 0, 'Expected abort to trigger after slice 0 stalled and slices 1..7 completed');
+      assert.ok(
+        abortedAt > 0,
+        'Expected abort to trigger after slice 0 stalled and slices 1..7 completed',
+      );
       const elapsedMs = performance.now() - abortedAt;
 
       assert.equal(result.ok, false);
       assert.equal(result.status, 'cancelled');
       assert.equal(stalledSlice0Aborted, true);
-      assert.ok(elapsedMs < 500, `Expected abort to release pending waiters promptly, took ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(
+        elapsedMs < 500,
+        `Expected abort to release pending waiters promptly, took ${elapsedMs.toFixed(1)}ms`,
+      );
     } finally {
       if (abortTimer) clearTimeout(abortTimer);
       env.closePort();

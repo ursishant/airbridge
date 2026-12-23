@@ -26,11 +26,17 @@ export const UploadEncryptionToggle: React.FC<UploadEncryptionToggleProps> = ({
       onClick={onToggle}
       aria-pressed={encryptEnabled}
       className={`apple-press inline-flex items-center gap-1.5 px-3 rounded-full border transition-colors ${
-        isSmall ? 'py-1 text-[11px] font-semibold' : 'py-1.5 text-xs font-medium'
+        isSmall
+          ? 'py-1 text-[11px] font-semibold'
+          : 'py-1.5 text-xs font-medium'
       }`}
       style={{
-        background: encryptionActive ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-        borderColor: encryptionActive ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
+        background: encryptionActive
+          ? 'rgba(16, 185, 129, 0.12)'
+          : 'var(--surface-alt)',
+        borderColor: encryptionActive
+          ? 'rgba(16, 185, 129, 0.35)'
+          : 'var(--border)',
         color: encryptionActive ? 'var(--success)' : 'var(--text-secondary)',
       }}
       title={t('stagingQueue.e2eeTitle')}
@@ -42,7 +48,9 @@ export const UploadEncryptionToggle: React.FC<UploadEncryptionToggleProps> = ({
         <Unlock className={iconClass} aria-hidden="true" />
       )}
       <span>
-        {encryptionActive ? t('stagingQueue.e2eeOn') : t('fileTransfer.encryptUpload')}
+        {encryptionActive
+          ? t('stagingQueue.e2eeOn')
+          : t('fileTransfer.encryptUpload')}
       </span>
     </button>
   );
@@ -83,7 +91,10 @@ export const UploadEncryptionPanel: React.FC<UploadEncryptionPanelProps> = ({
         }
         style={
           isStaging
-            ? { background: 'var(--surface-alt)', border: '1px solid var(--border)' }
+            ? {
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+              }
             : undefined
         }
         data-testid="upload-encrypt-passphrase-panel"
@@ -135,7 +146,10 @@ export const UploadEncryptionPanel: React.FC<UploadEncryptionPanelProps> = ({
           <Lock className="w-4 h-4" aria-hidden="true" />
         </div>
         <div className="min-w-0">
-          <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+          <p
+            className="text-xs font-semibold"
+            style={{ color: 'var(--text-primary)' }}
+          >
             {t('fileTransfer.encryptUpload')}
           </p>
           <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>

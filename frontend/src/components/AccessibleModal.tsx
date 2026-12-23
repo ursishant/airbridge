@@ -127,7 +127,12 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
               exit={panelExit}
               transition={panelTransition}
               onClick={(e) => {
-                if (barePanel && e.target === e.currentTarget && dismissible && onClose) {
+                if (
+                  barePanel &&
+                  e.target === e.currentTarget &&
+                  dismissible &&
+                  onClose
+                ) {
                   onClose();
                 } else {
                   e.stopPropagation();
@@ -141,6 +146,6 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
         )}
       </AnimatePresence>
     </div>,
-    document.body
+    document.body,
   );
 };

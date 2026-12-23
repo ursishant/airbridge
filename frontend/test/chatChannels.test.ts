@@ -16,7 +16,10 @@ import {
   sanitizeChatMessages,
   sanitizeOutboxMessages,
 } from '../src/utils/historyStore.ts';
-import type { ChatMessage, ConnectedDevice } from '../src/hooks/useWebSocket.ts';
+import type {
+  ChatMessage,
+  ConnectedDevice,
+} from '../src/hooks/useWebSocket.ts';
 
 describe('chatChannels & historyStore target metadata', () => {
   const myId = 'device-me';
@@ -63,21 +66,37 @@ describe('chatChannels & historyStore target metadata', () => {
   it('classifies broadcast vs private messages and resolves channel IDs', () => {
     assert.equal(isPrivateChatMessage(sampleMessages[0]), false);
     assert.equal(isPrivateChatMessage(sampleMessages[1]), true);
-    assert.equal(getMessageChannelId(sampleMessages[0], myId), ROOM_BROADCAST_CHANNEL);
+    assert.equal(
+      getMessageChannelId(sampleMessages[0], myId),
+      ROOM_BROADCAST_CHANNEL,
+    );
     assert.equal(getMessageChannelId(sampleMessages[1], myId), peerA);
     assert.equal(getMessageChannelId(sampleMessages[2], myId), peerA);
     assert.equal(getMessageChannelId(sampleMessages[3], myId), peerB);
   });
 
   it('filters messages strictly per active channel', () => {
-    const broadcastMsgs = filterMessagesForChannel(sampleMessages, ROOM_BROADCAST_CHANNEL, myId);
-    assert.deepEqual(broadcastMsgs.map((m) => m.id), ['m1']);
+    const broadcastMsgs = filterMessagesForChannel(
+      sampleMessages,
+      ROOM_BROADCAST_CHANNEL,
+      myId,
+    );
+    assert.deepEqual(
+      broadcastMsgs.map((m) => m.id),
+      ['m1'],
+    );
 
     const pixelThread = filterMessagesForChannel(sampleMessages, peerA, myId);
-    assert.deepEqual(pixelThread.map((m) => m.id), ['m2', 'm3']);
+    assert.deepEqual(
+      pixelThread.map((m) => m.id),
+      ['m2', 'm3'],
+    );
 
     const macThread = filterMessagesForChannel(sampleMessages, peerB, myId);
-    assert.deepEqual(macThread.map((m) => m.id), ['m4']);
+    assert.deepEqual(
+      macThread.map((m) => m.id),
+      ['m4'],
+    );
   });
 
   it('preserves targetId and targetName in sanitizeChatMessages and strips blank target metadata', () => {
@@ -115,27 +134,49 @@ describe('chatChannels & historyStore target metadata', () => {
   it('attributes ownership strictly by fromId when present, avoiding shared default name collisions', () => {
     // Two devices both named "MacBook"
     assert.equal(
-      isOwnChatMessage({ fromId: 'peer-mac-2', from: 'MacBook' }, 'my-mac-1', 'MacBook'),
-      false
+      isOwnChatMessage(
+        { fromId: 'peer-mac-2', from: 'MacBook' },
+        'my-mac-1',
+        'MacBook',
+      ),
+      false,
     );
     assert.equal(
-      isOwnChatMessage({ fromId: 'my-mac-1', from: 'MacBook' }, 'my-mac-1', 'MacBook'),
-      true
+      isOwnChatMessage(
+        { fromId: 'my-mac-1', from: 'MacBook' },
+        'my-mac-1',
+        'MacBook',
+      ),
+      true,
     );
     // Legacy messages without fromId fall back to case-insensitive name match
     assert.equal(
-      isOwnChatMessage({ fromId: '', from: 'android phone' }, 'my-phone-1', 'Android Phone'),
-      true
+      isOwnChatMessage(
+        { fromId: '', from: 'android phone' },
+        'my-phone-1',
+        'Android Phone',
+      ),
+      true,
     );
     assert.equal(
-      isOwnChatMessage({ fromId: '', from: 'iPad' }, 'my-phone-1', 'Android Phone'),
-      false
+      isOwnChatMessage(
+        { fromId: '', from: 'iPad' },
+        'my-phone-1',
+        'Android Phone',
+      ),
+      false,
     );
   });
 
   it('builds DM channels from online peers, offline history, unread counts, and queued outbox items with dismiss support', () => {
     const onlineDevices: ConnectedDevice[] = [
-      { id: 'peer-ipad', name: 'iPad', os: 'iOS', ip: '192.168.1.5', connectedAt: 500 },
+      {
+        id: 'peer-ipad',
+        name: 'iPad',
+        os: 'iOS',
+        ip: '192.168.1.5',
+        connectedAt: 500,
+      },
     ];
     const outbox: PendingOutboxMessage[] = [
       {
@@ -177,7 +218,7 @@ describe('chatChannels & historyStore target metadata', () => {
         { id: peerB, isOnline: false, name: 'MacBook' },
         { id: 'peer-android', isOnline: false, name: 'Android Phone' },
         { id: peerA, isOnline: false, name: 'Pixel 9 Pro' },
-      ]
+      ],
     );
     assert.equal(channels[1].queuedCount, 1);
     assert.equal(channels[2].unreadCount, 2);
@@ -194,7 +235,7 @@ describe('chatChannels & historyStore target metadata', () => {
     });
     assert.deepEqual(
       afterDismiss.map((c) => c.id),
-      ['peer-ipad', peerB, 'peer-android']
+      ['peer-ipad', peerB, 'peer-android'],
     );
 
     const activityIds = getOfflineDmActivityIds({

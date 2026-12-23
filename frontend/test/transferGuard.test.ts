@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { getActiveTransferCount, withTransferGuard } from '../src/utils/transferGuard.ts';
+import {
+  getActiveTransferCount,
+  withTransferGuard,
+} from '../src/utils/transferGuard.ts';
 
 type Listener = (event: any) => void;
 
@@ -59,7 +62,10 @@ describe('transferGuard', () => {
 
   const originalWindow = globalThis.window;
   const originalDocument = globalThis.document;
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'navigator',
+  );
 
   function setMockNavigator(nav: unknown) {
     Object.defineProperty(globalThis, 'navigator', {
@@ -116,7 +122,8 @@ describe('transferGuard', () => {
         return visibilityState;
       },
       addEventListener(type: string, listener: Listener) {
-        if (!documentListeners.has(type)) documentListeners.set(type, new Set());
+        if (!documentListeners.has(type))
+          documentListeners.set(type, new Set());
         documentListeners.get(type)!.add(listener);
       },
       removeEventListener(type: string, listener: Listener) {
@@ -128,7 +135,9 @@ describe('transferGuard', () => {
       wakeLock: {
         request: (type: string) => {
           if (!wakeLockBehavior) {
-            return Promise.reject(new Error('No wake lock behavior configured'));
+            return Promise.reject(
+              new Error('No wake lock behavior configured'),
+            );
           }
           return wakeLockBehavior(type);
         },
@@ -221,7 +230,7 @@ describe('transferGuard', () => {
           await Promise.resolve();
           throw abortErr;
         }),
-      (err: any) => err?.name === 'AbortError'
+      (err: any) => err?.name === 'AbortError',
     );
 
     assert.equal(getActiveTransferCount(), 0);

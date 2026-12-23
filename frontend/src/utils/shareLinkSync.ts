@@ -31,7 +31,7 @@ export interface ShareItemPreviewEligibility {
  */
 export function buildShareQrUrl(
   shareUrl: string,
-  { requirePin, pin, embedPin }: BuildShareQrUrlOptions
+  { requirePin, pin, embedPin }: BuildShareQrUrlOptions,
 ): string {
   const trimmedUrl = shareUrl.trim();
   const trimmedPin = typeof pin === 'string' ? pin.trim() : '';
@@ -55,7 +55,9 @@ export function buildShareQrUrl(
  * Extracts `?pin=` from a full URL or relative path+search string and returns
  * a cleaned path+search+hash suitable for `window.history.replaceState`.
  */
-export function extractAndStripSharePinFromUrl(urlOrPath: string): ExtractedSharePinUrl {
+export function extractAndStripSharePinFromUrl(
+  urlOrPath: string,
+): ExtractedSharePinUrl {
   try {
     const parsed = new URL(urlOrPath, 'http://airbridge.local');
     const rawPin = parsed.searchParams.get('pin');
@@ -110,8 +112,14 @@ export interface ShareLinkPollEligibility {
 }
 
 export interface ShareLinkSyncEventTarget {
-  addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
-  removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
+  addEventListener: (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+  ) => void;
+  removeEventListener: (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+  ) => void;
 }
 
 export interface ShareLinkSyncDocumentTarget extends ShareLinkSyncEventTarget {
@@ -123,7 +131,10 @@ export type ShareLinkIntervalHandle = ReturnType<typeof globalThis.setInterval>;
 export interface ShareLinkSyncControllerOptions {
   activeLinkId: string;
   autoAccept: boolean;
-  fetchLink: (linkId: string, signal: AbortSignal) => Promise<ShareLinkRecord | null>;
+  fetchLink: (
+    linkId: string,
+    signal: AbortSignal,
+  ) => Promise<ShareLinkRecord | null>;
   onLink: (record: ShareLinkRecord) => void;
   pollIntervalMs?: number;
   eventTarget?: ShareLinkSyncEventTarget | null;
@@ -144,10 +155,14 @@ export interface ShareLinkSyncController {
  */
 export function shouldRefreshShareLinkForEvent(
   detail: ShareLinksUpdatedEventDetail | null | undefined,
-  activeLinkId: string | null | undefined
+  activeLinkId: string | null | undefined,
 ): boolean {
   if (!activeLinkId) return false;
-  if (!detail || typeof detail.id !== 'string' || detail.id.trim().length === 0) {
+  if (
+    !detail ||
+    typeof detail.id !== 'string' ||
+    detail.id.trim().length === 0
+  ) {
     return true;
   }
   return detail.id === activeLinkId;
@@ -171,7 +186,7 @@ export function shouldPollShareLink({
  */
 export function areShareLinkRecordsEqual(
   prev: ShareLinkRecord | null,
-  next: ShareLinkRecord | null
+  next: ShareLinkRecord | null,
 ): boolean {
   if (prev === next) return true;
   if (!prev || !next) return false;
@@ -184,7 +199,7 @@ export function areShareLinkRecordsEqual(
  */
 export function mergeShareLinkRecord(
   prev: ShareLinkRecord | null,
-  next: ShareLinkRecord
+  next: ShareLinkRecord,
 ): ShareLinkRecord {
   return areShareLinkRecordsEqual(prev, next) && prev ? prev : next;
 }
@@ -195,7 +210,7 @@ export function mergeShareLinkRecord(
  * refresh, and AbortController cleanup.
  */
 export function createShareLinkSyncController(
-  options: ShareLinkSyncControllerOptions
+  options: ShareLinkSyncControllerOptions,
 ): ShareLinkSyncController {
   const {
     activeLinkId,
@@ -269,7 +284,9 @@ export function createShareLinkSyncController(
   };
 
   const handleShareLinksUpdated: EventListener = (event) => {
-    const detail = (event as CustomEvent<ShareLinksUpdatedEventDetail | undefined>).detail;
+    const detail = (
+      event as CustomEvent<ShareLinksUpdatedEventDetail | undefined>
+    ).detail;
     if (shouldRefreshShareLinkForEvent(detail, activeLinkId)) {
       void refresh();
     }
@@ -282,7 +299,10 @@ export function createShareLinkSyncController(
     }
   };
 
-  eventTarget?.addEventListener(SHARE_LINK_UPDATED_EVENT, handleShareLinksUpdated);
+  eventTarget?.addEventListener(
+    SHARE_LINK_UPDATED_EVENT,
+    handleShareLinksUpdated,
+  );
   documentTarget?.addEventListener('visibilitychange', handleVisibilityChange);
   syncPollingTimer();
 
@@ -291,8 +311,14 @@ export function createShareLinkSyncController(
     disposed = true;
     pendingTrailingRefresh = false;
     stopPolling();
-    eventTarget?.removeEventListener(SHARE_LINK_UPDATED_EVENT, handleShareLinksUpdated);
-    documentTarget?.removeEventListener('visibilitychange', handleVisibilityChange);
+    eventTarget?.removeEventListener(
+      SHARE_LINK_UPDATED_EVENT,
+      handleShareLinksUpdated,
+    );
+    documentTarget?.removeEventListener(
+      'visibilitychange',
+      handleVisibilityChange,
+    );
     if (activeController) {
       activeController.abort();
       activeController = null;

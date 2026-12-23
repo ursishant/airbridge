@@ -14,7 +14,12 @@ import {
 
 const ADAPTERS = [
   { interface: 'en0', address: '192.168.1.42', isWifi: true, isVirtual: false },
-  { interface: 'eth0', address: '10.0.0.15', isEthernet: true, isVirtual: false },
+  {
+    interface: 'eth0',
+    address: '10.0.0.15',
+    isEthernet: true,
+    isVirtual: false,
+  },
   { interface: 'docker0', address: '172.17.0.1', isVirtual: true },
   { interface: 'utun3', address: '100.64.0.8', isVirtual: true, isVpn: true },
 ];
@@ -67,31 +72,73 @@ describe('networkInterfaceFilter', () => {
   });
 
   it('evaluates blocklist and allowlist live previews with all-ignored fallback', () => {
-    const blocked = evaluateAdapterPreview(ADAPTERS, 'blocklist', ['172.17.*', 'utun3']);
+    const blocked = evaluateAdapterPreview(ADAPTERS, 'blocklist', [
+      '172.17.*',
+      'utun3',
+    ]);
     assert.equal(blocked.primaryIp, '192.168.1.42');
     assert.equal(blocked.allIgnored, false);
-    assert.equal(blocked.adapters.find((a) => a.interface === 'en0')?.isPrimary, true);
-    assert.equal(blocked.adapters.find((a) => a.interface === 'docker0')?.ignored, true);
-    assert.equal(blocked.adapters.find((a) => a.interface === 'utun3')?.ignored, true);
+    assert.equal(
+      blocked.adapters.find((a) => a.interface === 'en0')?.isPrimary,
+      true,
+    );
+    assert.equal(
+      blocked.adapters.find((a) => a.interface === 'docker0')?.ignored,
+      true,
+    );
+    assert.equal(
+      blocked.adapters.find((a) => a.interface === 'utun3')?.ignored,
+      true,
+    );
 
     const allowed = evaluateAdapterPreview(ADAPTERS, 'allowlist', ['eth0']);
     assert.equal(allowed.primaryIp, '10.0.0.15');
     assert.equal(allowed.allIgnored, false);
-    assert.equal(allowed.adapters.find((a) => a.interface === 'eth0')?.isPrimary, true);
-    assert.equal(allowed.adapters.find((a) => a.interface === 'en0')?.ignored, true);
+    assert.equal(
+      allowed.adapters.find((a) => a.interface === 'eth0')?.isPrimary,
+      true,
+    );
+    assert.equal(
+      allowed.adapters.find((a) => a.interface === 'en0')?.ignored,
+      true,
+    );
 
-    const allExcluded = evaluateAdapterPreview(ADAPTERS, 'allowlist', ['198.51.100.*']);
+    const allExcluded = evaluateAdapterPreview(ADAPTERS, 'allowlist', [
+      '198.51.100.*',
+    ]);
     assert.equal(allExcluded.allIgnored, true);
     assert.equal(allExcluded.primaryIp, '192.168.1.42');
   });
 
   it('detects restart requirements and formats restart summary with active and pending ports', () => {
     const runtime = { httpPort: 5050, httpsPort: 5443, httpsEnabled: true };
-    assert.equal(isPortRestartRequired({ httpPort: 5050, httpsEnabled: true, httpsPort: 5443 }, runtime), false);
-    assert.equal(isPortRestartRequired({ httpPort: 5055, httpsEnabled: true, httpsPort: 5443 }, runtime), true);
-    assert.equal(isPortRestartRequired({ httpPort: 5050, httpsEnabled: false, httpsPort: 5443 }, runtime), true);
+    assert.equal(
+      isPortRestartRequired(
+        { httpPort: 5050, httpsEnabled: true, httpsPort: 5443 },
+        runtime,
+      ),
+      false,
+    );
+    assert.equal(
+      isPortRestartRequired(
+        { httpPort: 5055, httpsEnabled: true, httpsPort: 5443 },
+        runtime,
+      ),
+      true,
+    );
+    assert.equal(
+      isPortRestartRequired(
+        { httpPort: 5050, httpsEnabled: false, httpsPort: 5443 },
+        runtime,
+      ),
+      true,
+    );
 
-    const msg = formatRestartSummary({ httpPort: 5055, httpsEnabled: false, httpsPort: 5443 }, runtime, '192.168.1.42');
+    const msg = formatRestartSummary(
+      { httpPort: 5055, httpsEnabled: false, httpsPort: 5443 },
+      runtime,
+      '192.168.1.42',
+    );
     assert.match(msg, /HTTP 5050/);
     assert.match(msg, /HTTP 5055/);
     assert.match(msg, /http:\/\/192\.168\.1\.42:5055/);
@@ -99,9 +146,12 @@ describe('networkInterfaceFilter', () => {
   });
 
   it('supports localized validation errors and restart summaries via translator callback', () => {
-    const arT = (key: TranslationKey, params?: TranslationParams) => translate('ar', key, params);
-    const deT = (key: TranslationKey, params?: TranslationParams) => translate('de', key, params);
-    const jaT = (key: TranslationKey, params?: TranslationParams) => translate('ja', key, params);
+    const arT = (key: TranslationKey, params?: TranslationParams) =>
+      translate('ar', key, params);
+    const deT = (key: TranslationKey, params?: TranslationParams) =>
+      translate('de', key, params);
+    const jaT = (key: TranslationKey, params?: TranslationParams) =>
+      translate('ja', key, params);
 
     const arInvalidPort = validateNetworkSettingsDraft(
       {
@@ -111,7 +161,7 @@ describe('networkInterfaceFilter', () => {
         interfaceFilterMode: 'none',
         interfacePatterns: [],
       },
-      arT
+      arT,
     );
     assert.equal(arInvalidPort.ok, false);
     if (!arInvalidPort.ok) {
@@ -128,7 +178,7 @@ describe('networkInterfaceFilter', () => {
         interfaceFilterMode: 'none',
         interfacePatterns: [],
       },
-      deT
+      deT,
     );
     assert.equal(deSamePorts.ok, false);
     if (!deSamePorts.ok) {
@@ -143,7 +193,7 @@ describe('networkInterfaceFilter', () => {
         interfaceFilterMode: 'blocklist',
         interfacePatterns: ['**'],
       },
-      jaT
+      jaT,
     );
     assert.equal(jaInvalidPattern.ok, false);
     if (!jaInvalidPattern.ok) {
@@ -156,7 +206,7 @@ describe('networkInterfaceFilter', () => {
       { httpPort: 5055, httpsEnabled: true, httpsPort: 5444 },
       runtime,
       '192.168.1.42',
-      arT
+      arT,
     );
     assert.match(arSummary, /النشط: HTTP 5050/);
     assert.match(arSummary, /http:\/\/192\.168\.1\.42:5055/);
@@ -166,7 +216,7 @@ describe('networkInterfaceFilter', () => {
       { httpPort: 5055, httpsEnabled: false, httpsPort: 5443 },
       runtime,
       '192.168.1.42',
-      deT
+      deT,
     );
     assert.match(deSummary, /Aktiv: HTTP 5050/);
     assert.match(deSummary, /deaktiviertem HTTPS/);

@@ -3,7 +3,7 @@ import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
 
 export type NetworkSettingsTranslator = (
   key: TranslationKey,
-  params?: TranslationParams
+  params?: TranslationParams,
 ) => string;
 
 const defaultTranslator: NetworkSettingsTranslator = (key, params) =>
@@ -39,7 +39,9 @@ export interface NetworkAdapterEntry {
 export interface AdapterPreviewResult {
   primaryIp: string;
   allIgnored: boolean;
-  adapters: Array<NetworkAdapterEntry & { ignored: boolean; isPrimary: boolean }>;
+  adapters: Array<
+    NetworkAdapterEntry & { ignored: boolean; isPrimary: boolean }
+  >;
 }
 
 const MIN_NETWORK_PORT = 1024;
@@ -52,7 +54,9 @@ export function isValidNetworkPort(value: number | string): boolean {
   const str = String(value).trim();
   if (!str || !/^\d+$/.test(str)) return false;
   const num = Number(str);
-  return Number.isInteger(num) && num >= MIN_NETWORK_PORT && num <= MAX_NETWORK_PORT;
+  return (
+    Number.isInteger(num) && num >= MIN_NETWORK_PORT && num <= MAX_NETWORK_PORT
+  );
 }
 
 export function isValidInterfacePattern(pattern: string): boolean {
@@ -67,7 +71,9 @@ export function isValidInterfacePattern(pattern: string): boolean {
 
 export function matchWildcard(text: string, pattern: string): boolean {
   const s = String(text || '').toLowerCase();
-  const p = String(pattern || '').trim().toLowerCase();
+  const p = String(pattern || '')
+    .trim()
+    .toLowerCase();
   if (!p) return false;
 
   let si = 0;
@@ -101,13 +107,16 @@ export function matchWildcard(text: string, pattern: string): boolean {
 
 function matchesAnyInterfacePattern(
   entry: Pick<NetworkAdapterEntry, 'interface' | 'address'>,
-  patterns: readonly string[]
+  patterns: readonly string[],
 ): boolean {
   if (!Array.isArray(patterns) || patterns.length === 0) return false;
   for (const rawPattern of patterns) {
     const pattern = rawPattern.trim();
     if (!pattern) continue;
-    if (matchWildcard(entry.address, pattern) || matchWildcard(entry.interface, pattern)) {
+    if (
+      matchWildcard(entry.address, pattern) ||
+      matchWildcard(entry.interface, pattern)
+    ) {
       return true;
     }
   }
@@ -117,10 +126,11 @@ function matchesAnyInterfacePattern(
 export function evaluateAdapterPreview(
   adapters: readonly NetworkAdapterEntry[],
   mode: InterfaceFilterMode,
-  patterns: readonly string[]
+  patterns: readonly string[],
 ): AdapterPreviewResult {
   const list = Array.isArray(adapters) ? adapters : [];
-  const hasActiveFilter = (mode === 'allowlist' || mode === 'blocklist') && patterns.length > 0;
+  const hasActiveFilter =
+    (mode === 'allowlist' || mode === 'blocklist') && patterns.length > 0;
 
   const evaluated = list.map((entry) => {
     let ignored = false;
@@ -138,9 +148,10 @@ export function evaluateAdapterPreview(
   const active = evaluated.filter((entry) => !entry.ignored);
   const allIgnored = evaluated.length > 0 && active.length === 0;
 
-  const primaryEntry = active.length > 0
-    ? (active.find((entry) => !entry.isVirtual) || active[0])
-    : (evaluated.find((entry) => !entry.isVirtual) || evaluated[0]);
+  const primaryEntry =
+    active.length > 0
+      ? active.find((entry) => !entry.isVirtual) || active[0]
+      : evaluated.find((entry) => !entry.isVirtual) || evaluated[0];
 
   const primaryIp = primaryEntry?.address || 'localhost';
 
@@ -149,7 +160,11 @@ export function evaluateAdapterPreview(
     allIgnored,
     adapters: evaluated.map((entry) => ({
       ...entry,
-      isPrimary: Boolean(primaryEntry && entry.interface === primaryEntry.interface && entry.address === primaryEntry.address),
+      isPrimary: Boolean(
+        primaryEntry &&
+        entry.interface === primaryEntry.interface &&
+        entry.address === primaryEntry.address,
+      ),
     })),
   };
 }
@@ -162,7 +177,7 @@ export function validateNetworkSettingsDraft(
     interfaceFilterMode: InterfaceFilterMode;
     interfacePatterns: readonly string[];
   },
-  t: NetworkSettingsTranslator = defaultTranslator
+  t: NetworkSettingsTranslator = defaultTranslator,
 ): { ok: true; settings: NetworkSettings } | { ok: false; error: string } {
   if (!isValidNetworkPort(draft.httpPort)) {
     return {
@@ -217,12 +232,13 @@ export function validateNetworkSettingsDraft(
 
 export function isPortRestartRequired(
   pending: Pick<NetworkSettings, 'httpPort' | 'httpsEnabled' | 'httpsPort'>,
-  activeRuntime: NetworkRuntimeInfo | null
+  activeRuntime: NetworkRuntimeInfo | null,
 ): boolean {
   if (!activeRuntime) return false;
   if (pending.httpPort !== activeRuntime.httpPort) return true;
   if (pending.httpsEnabled !== activeRuntime.httpsEnabled) return true;
-  if (pending.httpsEnabled && pending.httpsPort !== activeRuntime.httpsPort) return true;
+  if (pending.httpsEnabled && pending.httpsPort !== activeRuntime.httpsPort)
+    return true;
   return false;
 }
 
@@ -230,7 +246,7 @@ export function formatRestartSummary(
   pending: Pick<NetworkSettings, 'httpPort' | 'httpsEnabled' | 'httpsPort'>,
   activeRuntime: NetworkRuntimeInfo | null,
   primaryIp: string,
-  t: NetworkSettingsTranslator = defaultTranslator
+  t: NetworkSettingsTranslator = defaultTranslator,
 ): string {
   const host = primaryIp || 'localhost';
   const url = `http://${host}:${pending.httpPort}`;
@@ -244,7 +260,7 @@ export function formatRestartSummary(
           })
         : t('networkSettings.restartActiveHttpsOff', {
             httpPort: activeRuntime.httpPort,
-          })
+          }),
     );
   }
   parts.push(
@@ -257,7 +273,7 @@ export function formatRestartSummary(
       : t('networkSettings.restartNextHttpsDisabled', {
           httpPort: pending.httpPort,
           url,
-        })
+        }),
   );
   parts.push(t('networkSettings.restartFiltersImmediate'));
   return parts.join(' ');

@@ -72,7 +72,7 @@ export function normalizeVaultShareRelPath(relPath: string): string {
  */
 export function hasActiveShareLink(
   activeLinkPaths: ReadonlySet<string> | null | undefined,
-  relPath: string
+  relPath: string,
 ): boolean {
   if (!activeLinkPaths || activeLinkPaths.size === 0) return false;
   const normalized = normalizeVaultShareRelPath(relPath);
@@ -97,7 +97,9 @@ export function formatDownloadButtonLabel({
     if (layout === 'folder') {
       return pct;
     }
-    const speedSuffix = activeDownload.speedMBs ? ` · ${activeDownload.speedMBs} MB/s` : '';
+    const speedSuffix = activeDownload.speedMBs
+      ? ` · ${activeDownload.speedMBs} MB/s`
+      : '';
     const elapsedSuffix =
       activeDownload.elapsedSecs !== undefined
         ? ` · ${formatSecondsCompact(activeDownload.elapsedSecs)}`
@@ -142,7 +144,7 @@ export function formatDecryptButtonLabel({
  */
 export function getDecryptProgressBarWidth(
   decryptStage: VaultDecryptStage = 'idle',
-  decryptProgress?: VaultDecryptProgressState | null
+  decryptProgress?: VaultDecryptProgressState | null,
 ): string {
   if (decryptStage === 'decrypting') {
     return '100%';

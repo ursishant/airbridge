@@ -1,6 +1,9 @@
 import React, { Suspense } from 'react';
 import { RouteLoadingShell } from './components/LoadingShells';
-import { LazyRoomDashboardApp, LazyShareDownloadPage } from './utils/lazyRegistry';
+import {
+  LazyRoomDashboardApp,
+  LazyShareDownloadPage,
+} from './utils/lazyRegistry';
 import { useTranslation } from './i18n';
 
 const RoomDashboardApp = LazyRoomDashboardApp.Component;
@@ -22,7 +25,9 @@ export const App: React.FC = () => {
   const shareToken = getScopedShareTokenFromLocation();
   if (shareToken) {
     return (
-      <Suspense fallback={<RouteLoadingShell statusText={t('shareDownload.loading')} />}>
+      <Suspense
+        fallback={<RouteLoadingShell statusText={t('shareDownload.loading')} />}
+      >
         <ShareDownloadPage token={shareToken} />
       </Suspense>
     );

@@ -13,15 +13,16 @@ import {
 
 function createMockMenuItem(id: string) {
   let focusCalls = 0;
-  const item: FocusableMenuItem & { id: string; getFocusCalls: () => number } = {
-    id,
-    focus() {
-      focusCalls += 1;
-    },
-    getFocusCalls() {
-      return focusCalls;
-    },
-  };
+  const item: FocusableMenuItem & { id: string; getFocusCalls: () => number } =
+    {
+      id,
+      focus() {
+        focusCalls += 1;
+      },
+      getFocusCalls() {
+        return focusCalls;
+      },
+    };
   return item;
 }
 
@@ -85,10 +86,22 @@ describe('encryptedFileOverflowMenu navigation helpers', () => {
 
   describe('getMenuKeyAction', () => {
     it('returns focus actions for ArrowDown, ArrowUp, Home, and End', () => {
-      assert.deepEqual(getMenuKeyAction('ArrowDown', 0, 2), { type: 'focus', index: 1 });
-      assert.deepEqual(getMenuKeyAction('ArrowUp', 0, 2), { type: 'focus', index: 1 });
-      assert.deepEqual(getMenuKeyAction('Home', 1, 2), { type: 'focus', index: 0 });
-      assert.deepEqual(getMenuKeyAction('End', 0, 2), { type: 'focus', index: 1 });
+      assert.deepEqual(getMenuKeyAction('ArrowDown', 0, 2), {
+        type: 'focus',
+        index: 1,
+      });
+      assert.deepEqual(getMenuKeyAction('ArrowUp', 0, 2), {
+        type: 'focus',
+        index: 1,
+      });
+      assert.deepEqual(getMenuKeyAction('Home', 1, 2), {
+        type: 'focus',
+        index: 0,
+      });
+      assert.deepEqual(getMenuKeyAction('End', 0, 2), {
+        type: 'focus',
+        index: 1,
+      });
     });
 
     it('closes, stops propagation, and restores trigger focus on Escape', () => {

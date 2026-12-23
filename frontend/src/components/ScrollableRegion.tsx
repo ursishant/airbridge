@@ -46,7 +46,8 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
   'aria-describedby': ariaDescribedBy,
   children,
 }) => {
-  const resolvedClassName = `${SCROLLABLE_REGION_FOCUS_RING_CLASS} ${className}`.trim();
+  const resolvedClassName =
+    `${SCROLLABLE_REGION_FOCUS_RING_CLASS} ${className}`.trim();
 
   if (as === 'pre') {
     return (

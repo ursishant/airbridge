@@ -6,7 +6,10 @@ interface HeaderQuickQrProps {
   label: string;
 }
 
-export const HeaderQuickQr: React.FC<HeaderQuickQrProps> = ({ value, label }) => {
+export const HeaderQuickQr: React.FC<HeaderQuickQrProps> = ({
+  value,
+  label,
+}) => {
   return (
     <div className="p-2 bg-white rounded-xl border border-black/10 shrink-0">
       <QRCodeSVG

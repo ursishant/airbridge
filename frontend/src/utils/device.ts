@@ -33,7 +33,10 @@ try {
 
 function generateCryptographicSuffix(length = 10): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.getRandomValues === 'function'
+  ) {
     const bytes = new Uint8Array(length);
     crypto.getRandomValues(bytes);
     let out = '';
@@ -42,7 +45,9 @@ function generateCryptographicSuffix(length = 10): string {
     }
     return out;
   }
-  return Math.random().toString(36).substring(2, 2 + length);
+  return Math.random()
+    .toString(36)
+    .substring(2, 2 + length);
 }
 
 export function getDeviceId(): string {
@@ -201,7 +206,9 @@ export async function ensureDownloadToken(): Promise<string> {
   return dlTokenInFlight;
 }
 
-export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+export function getAuthHeaders(
+  extra?: Record<string, string>,
+): Record<string, string> {
   const headers: Record<string, string> = {
     'x-airbridge-device-id': getDeviceId(),
     ...extra,
@@ -247,9 +254,7 @@ export function appendAuthQueryParams(url: string): string {
   const queryIndex = base.indexOf('?');
   const existingQuery = queryIndex >= 0 ? base.slice(queryIndex + 1) : '';
   const hasParam = (key: string) =>
-    existingQuery
-      .split('&')
-      .some((part) => part.startsWith(`${key}=`));
+    existingQuery.split('&').some((part) => part.startsWith(`${key}=`));
 
   const additions: string[] = [];
   if (dlToken && !hasParam('dlToken')) {
@@ -263,6 +268,11 @@ export function appendAuthQueryParams(url: string): string {
     return url;
   }
 
-  const separator = queryIndex >= 0 ? (base.endsWith('?') || base.endsWith('&') ? '' : '&') : '?';
+  const separator =
+    queryIndex >= 0
+      ? base.endsWith('?') || base.endsWith('&')
+        ? ''
+        : '&'
+      : '?';
   return `${base}${separator}${additions.join('&')}${hash}`;
 }

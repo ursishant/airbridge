@@ -14,7 +14,9 @@ import {
   shouldRefreshShareLinkForEvent,
 } from '../src/utils/shareLinkSync.ts';
 
-function makeShareLink(overrides: Partial<ShareLinkRecord> = {}): ShareLinkRecord {
+function makeShareLink(
+  overrides: Partial<ShareLinkRecord> = {},
+): ShareLinkRecord {
   return {
     id: 'link-1',
     token: 'tok-abc',
@@ -59,16 +61,31 @@ class FakeDocumentTarget extends EventTarget {
 describe('shareLinkSync', () => {
   describe('shouldRefreshShareLinkForEvent', () => {
     it('returns false when there is no active link', () => {
-      assert.equal(shouldRefreshShareLinkForEvent({ id: 'link-1' }, null), false);
+      assert.equal(
+        shouldRefreshShareLinkForEvent({ id: 'link-1' }, null),
+        false,
+      );
       assert.equal(shouldRefreshShareLinkForEvent(undefined, ''), false);
     });
 
     it('matches when detail.id equals activeLinkId', () => {
-      assert.equal(shouldRefreshShareLinkForEvent({ id: 'link-1', action: 'request' }, 'link-1'), true);
+      assert.equal(
+        shouldRefreshShareLinkForEvent(
+          { id: 'link-1', action: 'request' },
+          'link-1',
+        ),
+        true,
+      );
     });
 
     it('ignores events targeting a different link ID', () => {
-      assert.equal(shouldRefreshShareLinkForEvent({ id: 'link-2', action: 'request' }, 'link-1'), false);
+      assert.equal(
+        shouldRefreshShareLinkForEvent(
+          { id: 'link-2', action: 'request' },
+          'link-1',
+        ),
+        false,
+      );
     });
 
     it('falls back to true when detail or detail.id is absent', () => {
@@ -76,27 +93,46 @@ describe('shareLinkSync', () => {
       assert.equal(shouldRefreshShareLinkForEvent(null, 'link-1'), true);
       assert.equal(shouldRefreshShareLinkForEvent({}, 'link-1'), true);
       assert.equal(shouldRefreshShareLinkForEvent({ id: '' }, 'link-1'), true);
-      assert.equal(shouldRefreshShareLinkForEvent({ action: 'updated' }, 'link-1'), true);
+      assert.equal(
+        shouldRefreshShareLinkForEvent({ action: 'updated' }, 'link-1'),
+        true,
+      );
     });
   });
 
   describe('shouldPollShareLink', () => {
     it('enables polling only when activeLinkId exists, autoAccept is false, and tab is visible', () => {
       assert.equal(
-        shouldPollShareLink({ activeLinkId: 'link-1', autoAccept: false, isDocumentHidden: false }),
-        true
+        shouldPollShareLink({
+          activeLinkId: 'link-1',
+          autoAccept: false,
+          isDocumentHidden: false,
+        }),
+        true,
       );
       assert.equal(
-        shouldPollShareLink({ activeLinkId: 'link-1', autoAccept: true, isDocumentHidden: false }),
-        false
+        shouldPollShareLink({
+          activeLinkId: 'link-1',
+          autoAccept: true,
+          isDocumentHidden: false,
+        }),
+        false,
       );
       assert.equal(
-        shouldPollShareLink({ activeLinkId: 'link-1', autoAccept: false, isDocumentHidden: true }),
-        false
+        shouldPollShareLink({
+          activeLinkId: 'link-1',
+          autoAccept: false,
+          isDocumentHidden: true,
+        }),
+        false,
       );
       assert.equal(
-        shouldPollShareLink({ activeLinkId: null, autoAccept: false, isDocumentHidden: false }),
-        false
+        shouldPollShareLink({
+          activeLinkId: null,
+          autoAccept: false,
+          isDocumentHidden: false,
+        }),
+        false,
       );
     });
   });
@@ -146,7 +182,10 @@ describe('shareLinkSync', () => {
         documentTarget: docTarget,
         fetchLink: async (linkId) => {
           fetchedIds.push(linkId);
-          return makeShareLink({ autoAccept: true, downloadCount: fetchedIds.length });
+          return makeShareLink({
+            autoAccept: true,
+            downloadCount: fetchedIds.length,
+          });
         },
         onLink: (fresh) => {
           const merged = mergeShareLinkRecord(currentLink, fresh);
@@ -158,19 +197,23 @@ describe('shareLinkSync', () => {
       });
 
       windowTarget.dispatchEvent(
-        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'other-link' } })
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, {
+          detail: { id: 'other-link' },
+        }),
       );
       await Promise.resolve();
       assert.deepEqual(fetchedIds, []);
 
       windowTarget.dispatchEvent(
-        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } }),
       );
       await new Promise((r) => setTimeout(r, 0));
       assert.deepEqual(fetchedIds, ['link-1']);
       assert.equal(stateUpdates, 1);
 
-      windowTarget.dispatchEvent(new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: {} }));
+      windowTarget.dispatchEvent(
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: {} }),
+      );
       await new Promise((r) => setTimeout(r, 0));
       assert.deepEqual(fetchedIds, ['link-1', 'link-1']);
       assert.equal(stateUpdates, 2);
@@ -208,13 +251,13 @@ describe('shareLinkSync', () => {
 
       // Dispatch 3 WebSocket events while the first fetch is still pending
       windowTarget.dispatchEvent(
-        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } }),
       );
       windowTarget.dispatchEvent(
-        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } }),
       );
       windowTarget.dispatchEvent(
-        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } })
+        new CustomEvent(SHARE_LINK_UPDATED_EVENT, { detail: { id: 'link-1' } }),
       );
 
       assert.equal(totalCalls, 1);
@@ -349,7 +392,10 @@ describe('shareLinkSync', () => {
         documentTarget: docTarget,
         fetchLink: async (_id, signal) => {
           activeRequests += 1;
-          maxConcurrentRequests = Math.max(maxConcurrentRequests, activeRequests);
+          maxConcurrentRequests = Math.max(
+            maxConcurrentRequests,
+            activeRequests,
+          );
           try {
             await new Promise<void>((resolve) => {
               const timeout = setTimeout(resolve, 2200);
@@ -393,20 +439,32 @@ describe('shareLinkSync', () => {
     it('omits ?pin= when embedPin is false, requirePin is false, or pin is empty', () => {
       const shareUrl = 'http://192.168.1.42:5050/s/tok-abc';
       assert.equal(
-        buildShareQrUrl(shareUrl, { requirePin: true, pin: '8546', embedPin: false }),
-        shareUrl
+        buildShareQrUrl(shareUrl, {
+          requirePin: true,
+          pin: '8546',
+          embedPin: false,
+        }),
+        shareUrl,
       );
       assert.equal(
-        buildShareQrUrl(shareUrl, { requirePin: false, pin: '8546', embedPin: true }),
-        shareUrl
+        buildShareQrUrl(shareUrl, {
+          requirePin: false,
+          pin: '8546',
+          embedPin: true,
+        }),
+        shareUrl,
       );
       assert.equal(
-        buildShareQrUrl(shareUrl, { requirePin: true, pin: null, embedPin: true }),
-        shareUrl
+        buildShareQrUrl(shareUrl, {
+          requirePin: true,
+          pin: null,
+          embedPin: true,
+        }),
+        shareUrl,
       );
       assert.equal(
         buildShareQrUrl('', { requirePin: true, pin: '8546', embedPin: true }),
-        ''
+        '',
       );
     });
 
@@ -417,7 +475,7 @@ describe('shareLinkSync', () => {
           pin: '1234',
           embedPin: true,
         }),
-        'http://192.168.1.42:5050/s/tok-abc?foo=1&pin=1234#top'
+        'http://192.168.1.42:5050/s/tok-abc?foo=1&pin=1234#top',
       );
     });
   });
@@ -425,12 +483,16 @@ describe('shareLinkSync', () => {
   describe('extractAndStripSharePinFromUrl', () => {
     it('extracts ?pin= and strips only pin from full URLs and relative paths', () => {
       assert.deepEqual(
-        extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc?pin=8546'),
-        { pin: '8546', cleanPath: '/s/tok-abc' }
+        extractAndStripSharePinFromUrl(
+          'http://192.168.1.42:5050/s/tok-abc?pin=8546',
+        ),
+        { pin: '8546', cleanPath: '/s/tok-abc' },
       );
       assert.deepEqual(
-        extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc?foo=1&pin=8546&bar=2#sec'),
-        { pin: '8546', cleanPath: '/s/tok-abc?foo=1&bar=2#sec' }
+        extractAndStripSharePinFromUrl(
+          'http://192.168.1.42:5050/s/tok-abc?foo=1&pin=8546&bar=2#sec',
+        ),
+        { pin: '8546', cleanPath: '/s/tok-abc?foo=1&bar=2#sec' },
       );
       assert.deepEqual(extractAndStripSharePinFromUrl('/s/tok-abc?pin=0420'), {
         pin: '0420',
@@ -439,14 +501,22 @@ describe('shareLinkSync', () => {
     });
 
     it('returns null pin and clean path when ?pin= is absent or empty', () => {
-      assert.deepEqual(extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc'), {
-        pin: null,
-        cleanPath: '/s/tok-abc',
-      });
-      assert.deepEqual(extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc?pin=  '), {
-        pin: null,
-        cleanPath: '/s/tok-abc',
-      });
+      assert.deepEqual(
+        extractAndStripSharePinFromUrl('http://192.168.1.42:5050/s/tok-abc'),
+        {
+          pin: null,
+          cleanPath: '/s/tok-abc',
+        },
+      );
+      assert.deepEqual(
+        extractAndStripSharePinFromUrl(
+          'http://192.168.1.42:5050/s/tok-abc?pin=  ',
+        ),
+        {
+          pin: null,
+          cleanPath: '/s/tok-abc',
+        },
+      );
     });
   });
 
@@ -462,21 +532,57 @@ describe('shareLinkSync', () => {
 
     it('allows verified, auto-accepted, non-single-use, non-encrypted previewable files', () => {
       assert.equal(canPreviewSharedItem(baseEligible), true);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'clip.mp4' }), true);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'track.mp3' }), true);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'report.pdf' }), true);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'notes.md' }), true);
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'clip.mp4' }),
+        true,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'track.mp3' }),
+        true,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'report.pdf' }),
+        true,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'notes.md' }),
+        true,
+      );
     });
 
     it('blocks unverified, approval-gated, single-use, receive-mode, directory, encrypted, and unsupported files', () => {
-      assert.equal(canPreviewSharedItem({ ...baseEligible, verified: false }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, autoAccept: false }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, singleUse: true }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, mode: 'receive' }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, isDirectory: true }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'photo.png.abenc' }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'archive.zip' }), false);
-      assert.equal(canPreviewSharedItem({ ...baseEligible, name: 'page.html' }), false);
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, verified: false }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, autoAccept: false }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, singleUse: true }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, mode: 'receive' }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, isDirectory: true }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'photo.png.abenc' }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'archive.zip' }),
+        false,
+      );
+      assert.equal(
+        canPreviewSharedItem({ ...baseEligible, name: 'page.html' }),
+        false,
+      );
     });
   });
 });

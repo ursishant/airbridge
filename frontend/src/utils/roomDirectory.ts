@@ -22,7 +22,11 @@ export const ROOM_DIRECTORY_UNDO_WINDOW_MS = 5000;
 export function sanitizeAliasInput(value: string): string {
   // Strip ASCII and C1 control characters and cap length
   let cleaned = '';
-  for (let i = 0; i < value.length && cleaned.length < MAX_ROOM_ALIAS_LENGTH; i++) {
+  for (
+    let i = 0;
+    i < value.length && cleaned.length < MAX_ROOM_ALIAS_LENGTH;
+    i++
+  ) {
     const code = value.charCodeAt(i);
     if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
       continue;
@@ -32,25 +36,33 @@ export function sanitizeAliasInput(value: string): string {
   return cleaned;
 }
 
-export function resolveNextRoomAlias(draft: string, lastKnownName: string): string | null {
+export function resolveNextRoomAlias(
+  draft: string,
+  lastKnownName: string,
+): string | null {
   const cleaned = sanitizeAliasInput(draft).trim();
-  const originalName = typeof lastKnownName === 'string' ? lastKnownName.trim() : '';
+  const originalName =
+    typeof lastKnownName === 'string' ? lastKnownName.trim() : '';
   if (!cleaned || cleaned === originalName) {
     return null;
   }
   return cleaned;
 }
 
-export function markRoomDirectoryOffline(entries: RoomDirectoryEntry[]): RoomDirectoryEntry[] {
+export function markRoomDirectoryOffline(
+  entries: RoomDirectoryEntry[],
+): RoomDirectoryEntry[] {
   if (entries.length === 0 || entries.every((entry) => !entry.isOnline)) {
     return entries;
   }
-  return entries.map((entry) => (entry.isOnline ? { ...entry, isOnline: false } : entry));
+  return entries.map((entry) =>
+    entry.isOnline ? { ...entry, isOnline: false } : entry,
+  );
 }
 
 export function reconcileRoomDirectoryWithPendingRemovals(
   entries: RoomDirectoryEntry[],
-  pendingIds: ReadonlySet<string>
+  pendingIds: ReadonlySet<string>,
 ): RoomDirectoryEntry[] {
   if (pendingIds.size === 0 || entries.length === 0) {
     return entries;
@@ -60,7 +72,7 @@ export function reconcileRoomDirectoryWithPendingRemovals(
 
 export function restoreRemovedRoomDirectoryEntry(
   entries: RoomDirectoryEntry[],
-  restored: RoomDirectoryEntry
+  restored: RoomDirectoryEntry,
 ): RoomDirectoryEntry[] {
   if (entries.some((entry) => entry.deviceId === restored.deviceId)) {
     return entries;
@@ -70,7 +82,10 @@ export function restoreRemovedRoomDirectoryEntry(
 
 export interface DeferredRemovalQueueOptions {
   delayMs?: number;
-  onCommit: (deviceId: string, entry: RoomDirectoryEntry) => void | Promise<void>;
+  onCommit: (
+    deviceId: string,
+    entry: RoomDirectoryEntry,
+  ) => void | Promise<void>;
   onFlush?: (deviceId: string, entry: RoomDirectoryEntry) => void;
 }
 
@@ -84,7 +99,7 @@ export interface DeferredRemovalQueue {
 }
 
 export function createDeferredRemovalQueue(
-  options: DeferredRemovalQueueOptions
+  options: DeferredRemovalQueueOptions,
 ): DeferredRemovalQueue {
   const delayMs = options.delayMs ?? ROOM_DIRECTORY_UNDO_WINDOW_MS;
   const pending = new Map<
@@ -159,7 +174,8 @@ export function getResolvedDeviceName(entry: {
   lastKnownName?: string | null;
   name?: string | null;
 }): string {
-  const alias = typeof entry.roomAlias === 'string' ? entry.roomAlias.trim() : '';
+  const alias =
+    typeof entry.roomAlias === 'string' ? entry.roomAlias.trim() : '';
   if (alias) return alias;
   const fallback =
     (typeof entry.lastKnownName === 'string' && entry.lastKnownName.trim()) ||
@@ -171,10 +187,10 @@ export function getResolvedDeviceName(entry: {
 export function formatLastSeen(
   lastSeenAt: number,
   now: number = Date.now(),
-  locale?: SupportedLocale
+  locale?: SupportedLocale,
 ): string {
   const useLocalized = Boolean(
-    locale && (isLocaleCatalogLoaded(locale) || isLocaleCatalogLoaded('en'))
+    locale && (isLocaleCatalogLoaded(locale) || isLocaleCatalogLoaded('en')),
   );
 
   if (!Number.isFinite(lastSeenAt) || lastSeenAt <= 0) {
@@ -192,13 +208,17 @@ export function formatLastSeen(
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) {
     return useLocalized && locale
-      ? translate(locale, 'roomDirectory.lastSeenMinutesAgo', { count: diffMin })
+      ? translate(locale, 'roomDirectory.lastSeenMinutesAgo', {
+          count: diffMin,
+        })
       : `${diffMin}m ago`;
   }
   const diffHours = Math.floor(diffMin / 60);
   if (diffHours < 24) {
     return useLocalized && locale
-      ? translate(locale, 'roomDirectory.lastSeenHoursAgo', { count: diffHours })
+      ? translate(locale, 'roomDirectory.lastSeenHoursAgo', {
+          count: diffHours,
+        })
       : `${diffHours}h ago`;
   }
   const diffDays = Math.floor(diffHours / 24);
@@ -224,7 +244,9 @@ function sortEntries(entries: RoomDirectoryEntry[]): RoomDirectoryEntry[] {
   return [...entries].sort((a, b) => {
     if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
     if (a.isOnline) {
-      return getResolvedDeviceName(a).toLowerCase().localeCompare(getResolvedDeviceName(b).toLowerCase());
+      return getResolvedDeviceName(a)
+        .toLowerCase()
+        .localeCompare(getResolvedDeviceName(b).toLowerCase());
     }
     return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
   });
@@ -232,7 +254,7 @@ function sortEntries(entries: RoomDirectoryEntry[]): RoomDirectoryEntry[] {
 
 export function partitionRoomDirectory(
   entries: RoomDirectoryEntry[],
-  options?: { excludeDeviceId?: string }
+  options?: { excludeDeviceId?: string },
 ): PartitionedRoomDirectory {
   const excludeId = options?.excludeDeviceId?.trim() || '';
   const filtered = excludeId

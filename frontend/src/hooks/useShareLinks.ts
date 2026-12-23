@@ -23,7 +23,10 @@ export interface ShareLinkRevokeResult {
 }
 
 export function normalizeShareRelPath(relPath: string): string {
-  return relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+  return relPath
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\/+/g, '/');
 }
 
 export function formatShareCountdown(expiresAt: number, nowMs: number): string {
@@ -42,7 +45,9 @@ export function formatShareCountdown(expiresAt: number, nowMs: number): string {
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
-async function fetchShareLinksList(signal?: AbortSignal): Promise<ShareLinkRecord[] | null> {
+async function fetchShareLinksList(
+  signal?: AbortSignal,
+): Promise<ShareLinkRecord[] | null> {
   try {
     const res = await fetch(serverUrl('/api/share-links'), {
       headers: getAuthHeaders({ Accept: 'application/json' }),
@@ -52,22 +57,37 @@ async function fetchShareLinksList(signal?: AbortSignal): Promise<ShareLinkRecor
     const data = (await res.json()) as { links?: ShareLinkRecord[] };
     return Array.isArray(data.links) ? data.links : null;
   } catch (err: unknown) {
-    if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as { name?: string }).name === 'AbortError'
+    ) {
       return null;
     }
     return null;
   }
 }
 
-export async function revokeShareLinkApi(id: string): Promise<ShareLinkRevokeResult> {
+export async function revokeShareLinkApi(
+  id: string,
+): Promise<ShareLinkRevokeResult> {
   try {
-    const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(id)}`), {
-      method: 'DELETE',
-      headers: getAuthHeaders(),
-    });
+    const res = await fetch(
+      serverUrl(`/api/share-links/${encodeURIComponent(id)}`),
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      },
+    );
     if (!res.ok) {
-      const errData = (await res.json().catch(() => ({}))) as { error?: string };
-      return { ok: false, error: errData.error || 'Could not revoke share link' };
+      const errData = (await res.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      return {
+        ok: false,
+        error: errData.error || 'Could not revoke share link',
+      };
     }
     return { ok: true };
   } catch (err) {
@@ -81,29 +101,35 @@ export async function revokeShareLinkApi(id: string): Promise<ShareLinkRevokeRes
 export async function decideShareRequestApi(
   linkId: string,
   requestId: string,
-  decision: 'accept' | 'decline'
+  decision: 'accept' | 'decline',
 ): Promise<ShareRequestDecisionResult> {
   try {
     const res = await fetch(
       serverUrl(
-        `/api/share-links/${encodeURIComponent(linkId)}/requests/${encodeURIComponent(requestId)}/decision`
+        `/api/share-links/${encodeURIComponent(linkId)}/requests/${encodeURIComponent(requestId)}/decision`,
       ),
       {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ decision }),
-      }
+      },
     );
     if (!res.ok) {
-      const errData = (await res.json().catch(() => ({}))) as { error?: string };
-      return { ok: false, error: errData.error || 'Could not process guest request' };
+      const errData = (await res.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      return {
+        ok: false,
+        error: errData.error || 'Could not process guest request',
+      };
     }
     const data = (await res.json()) as { link?: ShareLinkRecord };
     return data.link ? { ok: true, link: data.link } : { ok: true };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Could not process guest request',
+      error:
+        err instanceof Error ? err.message : 'Could not process guest request',
     };
   }
 }
@@ -157,19 +183,22 @@ export function useShareLinks(enabled = true) {
     };
   }, [enabled, refresh]);
 
-  const revokeLink = useCallback(async (id: string): Promise<ShareLinkRevokeResult> => {
-    const result = await revokeShareLinkApi(id);
-    if (result.ok) {
-      setLinks((prev) => prev.filter((item) => item.id !== id));
-    }
-    return result;
-  }, []);
+  const revokeLink = useCallback(
+    async (id: string): Promise<ShareLinkRevokeResult> => {
+      const result = await revokeShareLinkApi(id);
+      if (result.ok) {
+        setLinks((prev) => prev.filter((item) => item.id !== id));
+      }
+      return result;
+    },
+    [],
+  );
 
   const decideRequest = useCallback(
     async (
       linkId: string,
       requestId: string,
-      decision: 'accept' | 'decline'
+      decision: 'accept' | 'decline',
     ): Promise<ShareRequestDecisionResult> => {
       const result = await decideShareRequestApi(linkId, requestId, decision);
       if (!result.ok) {
@@ -178,7 +207,7 @@ export function useShareLinks(enabled = true) {
       if (result.link) {
         const updatedLink = result.link;
         setLinks((prev) =>
-          prev.map((item) => (item.id === updatedLink.id ? updatedLink : item))
+          prev.map((item) => (item.id === updatedLink.id ? updatedLink : item)),
         );
         return result;
       }
@@ -187,14 +216,16 @@ export function useShareLinks(enabled = true) {
           item.id === linkId
             ? {
                 ...item,
-                pendingRequests: (item.pendingRequests || []).filter((req) => req.id !== requestId),
+                pendingRequests: (item.pendingRequests || []).filter(
+                  (req) => req.id !== requestId,
+                ),
               }
-            : item
-        )
+            : item,
+        ),
       );
       return result;
     },
-    []
+    [],
   );
 
   const linksByPath = useMemo(() => {
@@ -222,7 +253,10 @@ export function useShareLinks(enabled = true) {
     return map;
   }, [links]);
 
-  const activeLinkPaths = useMemo(() => new Set(linksByPath.keys()), [linksByPath]);
+  const activeLinkPaths = useMemo(
+    () => new Set(linksByPath.keys()),
+    [linksByPath],
+  );
 
   return {
     links,

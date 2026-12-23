@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { renameVaultItem, selectRenameInput } from '../src/utils/vaultRename.ts';
+import {
+  renameVaultItem,
+  selectRenameInput,
+} from '../src/utils/vaultRename.ts';
 
 function createMockInput() {
   const calls: Array<{ method: string; args?: unknown[] }> = [];
@@ -36,10 +39,7 @@ describe('vaultRename', () => {
     it('selects full name for directories even when name contains a dot', () => {
       const { input, calls } = createMockInput();
       selectRenameInput(input, 'release.v2', true);
-      assert.deepEqual(calls, [
-        { method: 'focus' },
-        { method: 'select' },
-      ]);
+      assert.deepEqual(calls, [{ method: 'focus' }, { method: 'select' }]);
     });
 
     it('selects full name for dotfiles and extensionless files', () => {
@@ -88,7 +88,10 @@ describe('vaultRename', () => {
     it('posts to /api/files/rename and returns server newName on success', async () => {
       let capturedUrl = '';
       let capturedInit: RequestInit | undefined;
-      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = (async (
+        url: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         capturedUrl = String(url);
         capturedInit = init;
         return new Response(JSON.stringify({ newName: 'renamed (1).txt' }), {
@@ -108,7 +111,8 @@ describe('vaultRename', () => {
     });
 
     it('falls back to requested newName when server response omits newName', async () => {
-      globalThis.fetch = (async () => new Response('{}', { status: 200 })) as typeof fetch;
+      globalThis.fetch = (async () =>
+        new Response('{}', { status: 200 })) as typeof fetch;
 
       const result = await renameVaultItem('draft.txt', 'final.txt');
       assert.deepEqual(result, { ok: true, newName: 'final.txt' });

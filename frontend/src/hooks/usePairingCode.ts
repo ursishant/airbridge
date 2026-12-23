@@ -24,7 +24,9 @@ export interface UsePairingCodeResult {
 }
 
 function isDocumentHidden(): boolean {
-  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  return (
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  );
 }
 
 export function usePairingCode({
@@ -41,7 +43,9 @@ export function usePairingCode({
   const [prevSyncKey, setPrevSyncKey] = useState<string | null>(syncKey);
 
   const controllerRef = useRef<AbortController | null>(null);
-  const refreshTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const refreshTimerRef = useRef<ReturnType<
+    typeof globalThis.setTimeout
+  > | null>(null);
   const expiresAtRef = useRef<number | null>(null);
   const ttlMsRef = useRef<number | undefined>(undefined);
   const errorRef = useRef<string | null>(null);
@@ -75,62 +79,73 @@ export function usePairingCode({
     }
   }, []);
 
-  const startCodeMint = useCallback((force: boolean = false): {
-    controller: AbortController;
-    promise: Promise<void>;
-  } => {
-    clearRefreshTimer();
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    loadingRef.current = true;
+  const startCodeMint = useCallback(
+    (
+      force: boolean = false,
+    ): {
+      controller: AbortController;
+      promise: Promise<void>;
+    } => {
+      clearRefreshTimer();
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      loadingRef.current = true;
 
-    const promise = mintPairingCode({ force, signal: controller.signal }).then((result) => {
-      if (controller.signal.aborted || controllerRef.current !== controller) {
+      const promise = mintPairingCode({
+        force,
+        signal: controller.signal,
+      }).then((result) => {
+        if (controller.signal.aborted || controllerRef.current !== controller) {
+          return;
+        }
+
+        loadingRef.current = false;
+        setLoadingCode(false);
+
+        if (result.ok) {
+          expiresAtRef.current = result.expiresAt;
+          ttlMsRef.current = result.expiresInMs;
+          errorRef.current = null;
+          setPairingCode(result.code);
+          setExpiresAt(result.expiresAt);
+          setTtlMs(result.expiresInMs);
+          setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
+          setError(null);
+        } else {
+          expiresAtRef.current = null;
+          ttlMsRef.current = undefined;
+          errorRef.current = result.error;
+          setPairingCode('');
+          setExpiresAt(null);
+          setTtlMs(undefined);
+          setRemainingSeconds(0);
+          setError(result.error);
+        }
+      });
+
+      return { controller, promise };
+    },
+    [clearRefreshTimer],
+  );
+
+  const fetchCode = useCallback(
+    async (force: boolean = false) => {
+      if (!enabled) {
+        clearRefreshTimer();
+        controllerRef.current?.abort();
+        controllerRef.current = null;
+        resetCodeState(false);
         return;
       }
 
-      loadingRef.current = false;
-      setLoadingCode(false);
-
-      if (result.ok) {
-        expiresAtRef.current = result.expiresAt;
-        ttlMsRef.current = result.expiresInMs;
-        errorRef.current = null;
-        setPairingCode(result.code);
-        setExpiresAt(result.expiresAt);
-        setTtlMs(result.expiresInMs);
-        setRemainingSeconds(computeRemainingSeconds(result.expiresAt));
-        setError(null);
-      } else {
-        expiresAtRef.current = null;
-        ttlMsRef.current = undefined;
-        errorRef.current = result.error;
-        setPairingCode('');
-        setExpiresAt(null);
-        setTtlMs(undefined);
-        setRemainingSeconds(0);
-        setError(result.error);
-      }
-    });
-
-    return { controller, promise };
-  }, [clearRefreshTimer]);
-
-  const fetchCode = useCallback(async (force: boolean = false) => {
-    if (!enabled) {
-      clearRefreshTimer();
-      controllerRef.current?.abort();
-      controllerRef.current = null;
-      resetCodeState(false);
-      return;
-    }
-
-    setLoadingCode(true);
-    setError(null);
-    const { promise } = startCodeMint(force);
-    await promise;
-  }, [clearRefreshTimer, enabled, resetCodeState, startCodeMint]);
+      setLoadingCode(true);
+      setError(null);
+      const { promise } = startCodeMint(force);
+      await promise;
+    },
+    [clearRefreshTimer, enabled, resetCodeState, startCodeMint],
+  );
 
   const refreshPairingCode = useCallback(() => fetchCode(true), [fetchCode]);
 
@@ -183,7 +198,7 @@ export function usePairingCode({
         expiresAtRef.current,
         Date.now(),
         TICKET_AUTO_REFRESH_LEAD_MS,
-        ttlMsRef.current
+        ttlMsRef.current,
       );
       if (delay === null) return;
 
@@ -212,11 +227,17 @@ export function usePairingCode({
         currentExpiresAt,
         Date.now(),
         TICKET_AUTO_REFRESH_LEAD_MS,
-        ttlMsRef.current
+        ttlMsRef.current,
       );
 
-      if (errorRef.current || (currentExpiresAt === null && !loadingRef.current) || (delay !== null && delay <= 0)) {
-        void fetchCode(delay !== null && delay <= 0 && currentExpiresAt !== null);
+      if (
+        errorRef.current ||
+        (currentExpiresAt === null && !loadingRef.current) ||
+        (delay !== null && delay <= 0)
+      ) {
+        void fetchCode(
+          delay !== null && delay <= 0 && currentExpiresAt !== null,
+        );
       } else {
         scheduleAutoRefresh();
       }
@@ -229,7 +250,10 @@ export function usePairingCode({
     return () => {
       clearRefreshTimer();
       if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        document.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange,
+        );
       }
     };
   }, [clearRefreshTimer, enabled, error, expiresAt, fetchCode, ttlMs]);

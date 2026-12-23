@@ -247,7 +247,11 @@ function resolveChromiumExecutable() {
   } catch {
     // Fall through to system browsers
   }
-  const fallbacks = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const fallbacks = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
   for (const candidate of fallbacks) {
     if (fs.existsSync(candidate)) {
       return candidate;
@@ -283,30 +287,52 @@ async function assertTabState(page, expectedActiveIndex, expectedTabCount) {
     };
   });
 
-  assert.equal(state.tablistLabel, 'Chat channels', 'Tablist must expose localized aria-label');
-  assert.equal(state.tabs.length, expectedTabCount, `Expected ${expectedTabCount} tabs`);
+  assert.equal(
+    state.tablistLabel,
+    'Chat channels',
+    'Tablist must expose localized aria-label',
+  );
+  assert.equal(
+    state.tabs.length,
+    expectedTabCount,
+    `Expected ${expectedTabCount} tabs`,
+  );
   assert.ok(state.panelId, 'Tabpanel must have an id');
 
   for (let i = 0; i < state.tabs.length; i++) {
     const tab = state.tabs[i];
     const isActive = i === expectedActiveIndex;
     assert.ok(tab.id, `Tab ${i} must have an id`);
-    assert.equal(tab.selected, isActive ? 'true' : 'false', `Tab ${i} aria-selected mismatch`);
-    assert.equal(tab.tabIndex, isActive ? '0' : '-1', `Tab ${i} roving tabIndex mismatch`);
-    assert.equal(tab.controls, state.panelId, `Tab ${i} aria-controls must reference tabpanel id`);
+    assert.equal(
+      tab.selected,
+      isActive ? 'true' : 'false',
+      `Tab ${i} aria-selected mismatch`,
+    );
+    assert.equal(
+      tab.tabIndex,
+      isActive ? '0' : '-1',
+      `Tab ${i} roving tabIndex mismatch`,
+    );
+    assert.equal(
+      tab.controls,
+      state.panelId,
+      `Tab ${i} aria-controls must reference tabpanel id`,
+    );
   }
 
   const activeTab = state.tabs[expectedActiveIndex];
   assert.equal(
     state.panelLabelledBy,
     activeTab.id,
-    'Tabpanel aria-labelledby must reference the active tab id'
+    'Tabpanel aria-labelledby must reference the active tab id',
   );
   return state;
 }
 
 async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
-  console.log('Testing PeerChat useTabList keyboard navigation, tabpanel wiring, and unread labels...');
+  console.log(
+    'Testing PeerChat useTabList keyboard navigation, tabpanel wiring, and unread labels...',
+  );
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     reducedMotion: 'reduce',
@@ -315,7 +341,9 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
   try {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=chat`);
-    await page.waitForSelector('[role="tablist"][aria-label="Chat channels"]', { timeout: 5000 });
+    await page.waitForSelector('[role="tablist"][aria-label="Chat channels"]', {
+      timeout: 5000,
+    });
 
     // 1. Initial state: Room (2) active, Pixel 8 has 2 unread, iPad Air active=false
     await assertTabState(page, 0, 3);
@@ -324,22 +352,25 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     assert.equal(
       await page.locator('[role="tablist"] span[aria-label]').count(),
       0,
-      'Unread dot spans must not carry aria-label on roleless <span> elements'
+      'Unread dot spans must not carry aria-label on roleless <span> elements',
     );
 
     // Verify unread accessible name on Pixel 8 tab has proper spacing (not merged)
-    const pixelTab = page.getByRole('tab', { name: 'Pixel 8 2 unread', exact: true });
+    const pixelTab = page.getByRole('tab', {
+      name: 'Pixel 8 2 unread',
+      exact: true,
+    });
     assert.equal(
       await pixelTab.count(),
       1,
-      'Unread peer tab must expose spaced accessible name "Pixel 8 2 unread"'
+      'Unread peer tab must expose spaced accessible name "Pixel 8 2 unread"',
     );
 
     // Verify unread dot is aria-hidden="true"
     assert.equal(
       await pixelTab.locator('span[aria-hidden="true"]').count(),
       1,
-      'Unread dot indicator must be marked aria-hidden="true"'
+      'Unread dot indicator must be marked aria-hidden="true"',
     );
 
     // 2. Focus active tab and test ArrowRight, ArrowLeft, Home, End with wraparound
@@ -348,49 +379,79 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
 
     await page.keyboard.press('ArrowRight');
     const afterRight1 = await assertTabState(page, 1, 3);
-    assert.equal(afterRight1.activeElementId, afterRight1.tabs[1].id, 'ArrowRight must focus Pixel 8 tab');
+    assert.equal(
+      afterRight1.activeElementId,
+      afterRight1.tabs[1].id,
+      'ArrowRight must focus Pixel 8 tab',
+    );
 
     // Now that Room Broadcast is unselected, verify its unread accessible name has proper spacing
-    const roomTabWithUnread = page.getByRole('tab', { name: 'Room Broadcast (2) 3 unread', exact: true });
+    const roomTabWithUnread = page.getByRole('tab', {
+      name: 'Room Broadcast (2) 3 unread',
+      exact: true,
+    });
     assert.equal(
       await roomTabWithUnread.count(),
       1,
-      'Unselected broadcast tab must expose spaced accessible name "Room Broadcast (2) 3 unread"'
+      'Unselected broadcast tab must expose spaced accessible name "Room Broadcast (2) 3 unread"',
     );
 
     await maybeScreenshot(page, 'peerchat-tablist-unread-focus.png');
 
     await page.keyboard.press('ArrowRight');
     const afterRight2 = await assertTabState(page, 2, 3);
-    assert.equal(afterRight2.activeElementId, afterRight2.tabs[2].id, 'ArrowRight must focus iPad Air tab');
+    assert.equal(
+      afterRight2.activeElementId,
+      afterRight2.tabs[2].id,
+      'ArrowRight must focus iPad Air tab',
+    );
 
     // Wraparound: ArrowRight from last tab -> first tab
     await page.keyboard.press('ArrowRight');
     const afterWrapRight = await assertTabState(page, 0, 3);
-    assert.equal(afterWrapRight.activeElementId, afterWrapRight.tabs[0].id, 'ArrowRight must wrap to first tab');
+    assert.equal(
+      afterWrapRight.activeElementId,
+      afterWrapRight.tabs[0].id,
+      'ArrowRight must wrap to first tab',
+    );
 
     // Wraparound: ArrowLeft from first tab -> last tab
     await page.keyboard.press('ArrowLeft');
     const afterWrapLeft = await assertTabState(page, 2, 3);
-    assert.equal(afterWrapLeft.activeElementId, afterWrapLeft.tabs[2].id, 'ArrowLeft must wrap to last tab');
+    assert.equal(
+      afterWrapLeft.activeElementId,
+      afterWrapLeft.tabs[2].id,
+      'ArrowLeft must wrap to last tab',
+    );
 
     // Home -> first tab
     await page.keyboard.press('Home');
     const afterHome = await assertTabState(page, 0, 3);
-    assert.equal(afterHome.activeElementId, afterHome.tabs[0].id, 'Home must focus first tab');
+    assert.equal(
+      afterHome.activeElementId,
+      afterHome.tabs[0].id,
+      'Home must focus first tab',
+    );
 
     // End -> last tab (iPad Air)
     await page.keyboard.press('End');
     const afterEnd = await assertTabState(page, 2, 3);
-    assert.equal(afterEnd.activeElementId, afterEnd.tabs[2].id, 'End must focus last tab');
+    assert.equal(
+      afterEnd.activeElementId,
+      afterEnd.tabs[2].id,
+      'End must focus last tab',
+    );
 
     // 3. Offline peer tab focus transition:
     // iPad Air (peer-2) is currently selected and focused. Disconnect it while viewing its thread.
     await page.evaluate(() => window.__disconnectPeer('peer-2'));
     await page.waitForFunction(
-      () => document.querySelector('[role="tabpanel"]')?.textContent?.includes('Offline'),
+      () =>
+        document
+          .querySelector('[role="tabpanel"]')
+          ?.textContent?.includes('Offline'),
       null,
-      { timeout: 3000 }
+      { timeout: 3000 },
     );
     // Offline peer tab remains trailing in tablist (index 2 of 3)
     await assertTabState(page, 2, 3);
@@ -401,26 +462,35 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     assert.equal(
       afterLeaveOffline.activeElementId,
       afterLeaveOffline.tabs[1].id,
-      'Leaving offline peer tab via ArrowLeft must move focus to target tab while retaining offline thread with history'
+      'Leaving offline peer tab via ArrowLeft must move focus to target tab while retaining offline thread with history',
     );
 
     // 4. axe-core ARIA check on PeerChat (while offline channel pill with dismiss button is visible)
     const axeResults = await new AxeBuilder({ page })
-      .withRules(['aria-prohibited-attr', 'aria-required-children', 'aria-valid-attr-value', 'aria-roles'])
+      .withRules([
+        'aria-prohibited-attr',
+        'aria-required-children',
+        'aria-valid-attr-value',
+        'aria-roles',
+      ])
       .analyze();
     assert.deepEqual(
       axeResults.violations,
       [],
-      `Expected zero ARIA violations in PeerChat, got: ${JSON.stringify(axeResults.violations, null, 2)}`
+      `Expected zero ARIA violations in PeerChat, got: ${JSON.stringify(axeResults.violations, null, 2)}`,
     );
 
     // Navigate back to offline iPad Air tab and dismiss via the accessible header button (2 tabs left)
     await page.keyboard.press('ArrowRight');
     await assertTabState(page, 2, 3);
-    await page.getByRole('button', { name: 'Dismiss iPad Air channel' }).click();
+    await page
+      .getByRole('button', { name: 'Dismiss iPad Air channel' })
+      .click();
     await assertTabState(page, 0, 2);
 
-    console.log('  [PASS] PeerChat useTabList keyboard navigation, tabpanel wiring, offline tab focus, and unread labels');
+    console.log(
+      '  [PASS] PeerChat useTabList keyboard navigation, tabpanel wiring, offline tab focus, and unread labels',
+    );
   } finally {
     await context.close();
   }
@@ -436,11 +506,15 @@ async function testHeaderPinnedBadge(browser, baseUrl) {
   try {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=header`);
-    await page.waitForSelector('header button[aria-expanded]', { timeout: 5000 });
+    await page.waitForSelector('header button[aria-expanded]', {
+      timeout: 5000,
+    });
 
     // Open Dynamic Island to reveal the Devices list with pinned Pixel 8
     await page.locator('header button[aria-expanded]').first().click();
-    await page.waitForSelector('span[title="Pinned in room"]', { timeout: 5000 });
+    await page.waitForSelector('span[title="Pinned in room"]', {
+      timeout: 5000,
+    });
 
     const pinnedInfo = await page.evaluate(() => {
       const badge = document.querySelector('span[title="Pinned in room"]');
@@ -453,9 +527,21 @@ async function testHeaderPinnedBadge(browser, baseUrl) {
       };
     });
 
-    assert.equal(pinnedInfo.hasAriaLabel, false, 'Pinned badge span must not have aria-label');
-    assert.equal(pinnedInfo.svgAriaHidden, 'true', 'Pinned icon SVG must keep aria-hidden="true"');
-    assert.equal(pinnedInfo.srOnlyText, 'Pinned in room', 'Pinned badge must expose sr-only text');
+    assert.equal(
+      pinnedInfo.hasAriaLabel,
+      false,
+      'Pinned badge span must not have aria-label',
+    );
+    assert.equal(
+      pinnedInfo.svgAriaHidden,
+      'true',
+      'Pinned icon SVG must keep aria-hidden="true"',
+    );
+    assert.equal(
+      pinnedInfo.srOnlyText,
+      'Pinned in room',
+      'Pinned badge must expose sr-only text',
+    );
 
     const axeResults = await new AxeBuilder({ page })
       .withRules(['aria-prohibited-attr'])
@@ -463,7 +549,7 @@ async function testHeaderPinnedBadge(browser, baseUrl) {
     assert.deepEqual(
       axeResults.violations,
       [],
-      `Expected zero aria-prohibited-attr violations in Header, got: ${JSON.stringify(axeResults.violations, null, 2)}`
+      `Expected zero aria-prohibited-attr violations in Header, got: ${JSON.stringify(axeResults.violations, null, 2)}`,
     );
 
     console.log('  [PASS] Header pinned device badge sr-only replacement');
@@ -473,7 +559,9 @@ async function testHeaderPinnedBadge(browser, baseUrl) {
 }
 
 async function testIncomingTransferQueuePill(browser, baseUrl) {
-  console.log('Testing IncomingTransferModal queue pill sr-only replacement...');
+  console.log(
+    'Testing IncomingTransferModal queue pill sr-only replacement...',
+  );
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     reducedMotion: 'reduce',
@@ -486,26 +574,39 @@ async function testIncomingTransferQueuePill(browser, baseUrl) {
 
     const pillInfo = await page.evaluate(() => {
       const dialog = document.querySelector('[role="dialog"]');
-      const srOnly = Array.from(dialog?.querySelectorAll('.sr-only') || []).find((el) =>
-        el.textContent?.includes('transfers queued for review')
-      );
+      const srOnly = Array.from(
+        dialog?.querySelectorAll('.sr-only') || [],
+      ).find((el) => el.textContent?.includes('transfers queued for review'));
       const pill = srOnly?.parentElement || null;
       const hiddenVisual = pill?.querySelector('span[aria-hidden="true"]');
       return {
-        rolelessSpanAriaLabels: dialog?.querySelectorAll('span[aria-label]').length ?? -1,
+        rolelessSpanAriaLabels:
+          dialog?.querySelectorAll('span[aria-label]').length ?? -1,
         pillHasAriaLabel: pill?.hasAttribute('aria-label') ?? true,
         visualText: hiddenVisual?.textContent?.trim() ?? null,
         srOnlyText: srOnly?.textContent?.trim() ?? null,
       };
     });
 
-    assert.equal(pillInfo.rolelessSpanAriaLabels, 0, 'IncomingTransferModal must have zero roleless span[aria-label]');
-    assert.equal(pillInfo.pillHasAriaLabel, false, 'Queue pill span must not have aria-label');
-    assert.equal(pillInfo.visualText, '1 / 3', 'Visual queue count must be wrapped in aria-hidden="true"');
+    assert.equal(
+      pillInfo.rolelessSpanAriaLabels,
+      0,
+      'IncomingTransferModal must have zero roleless span[aria-label]',
+    );
+    assert.equal(
+      pillInfo.pillHasAriaLabel,
+      false,
+      'Queue pill span must not have aria-label',
+    );
+    assert.equal(
+      pillInfo.visualText,
+      '1 / 3',
+      'Visual queue count must be wrapped in aria-hidden="true"',
+    );
     assert.equal(
       pillInfo.srOnlyText,
       '3 transfers queued for review',
-      'Queue pill must expose sr-only text'
+      'Queue pill must expose sr-only text',
     );
 
     await maybeScreenshot(page, 'incoming-transfer-queue-pill.png');
@@ -516,10 +617,12 @@ async function testIncomingTransferQueuePill(browser, baseUrl) {
     assert.deepEqual(
       axeResults.violations,
       [],
-      `Expected zero aria-prohibited-attr violations in IncomingTransferModal, got: ${JSON.stringify(axeResults.violations, null, 2)}`
+      `Expected zero aria-prohibited-attr violations in IncomingTransferModal, got: ${JSON.stringify(axeResults.violations, null, 2)}`,
     );
 
-    console.log('  [PASS] IncomingTransferModal queue pill sr-only replacement');
+    console.log(
+      '  [PASS] IncomingTransferModal queue pill sr-only replacement',
+    );
   } finally {
     await context.close();
   }
@@ -539,8 +642,14 @@ async function main() {
         name: 'airbridge-peerchat-badges-a11y-harness',
         configureServer(devServer) {
           devServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/peerchat-badges-a11y.html') {
-              const transformed = await devServer.transformIndexHtml(req.url, HARNESS_HTML);
+            if (
+              req.url &&
+              req.url.split('?')[0] === '/peerchat-badges-a11y.html'
+            ) {
+              const transformed = await devServer.transformIndexHtml(
+                req.url,
+                HARNESS_HTML,
+              );
               res.setHeader('Content-Type', 'text/html');
               res.end(transformed);
               return;
@@ -549,7 +658,8 @@ async function main() {
           });
         },
         resolveId(id) {
-          if (id === '/@peerchat-badges-a11y-harness') return '\0peerchat-badges-a11y-harness';
+          if (id === '/@peerchat-badges-a11y-harness')
+            return '\0peerchat-badges-a11y-harness';
           return null;
         },
         load(id) {

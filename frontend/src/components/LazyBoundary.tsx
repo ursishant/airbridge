@@ -32,7 +32,9 @@ const LazyFallback: React.FC<LazyFallbackProps> = ({
   className,
   'data-testid': dataTestId,
 }) => {
-  const [showVisual, setShowVisual] = useState(() => !visuallyHidden && delayMs <= 0);
+  const [showVisual, setShowVisual] = useState(
+    () => !visuallyHidden && delayMs <= 0,
+  );
 
   useEffect(() => {
     if (visuallyHidden || visualFallback || delayMs <= 0) {

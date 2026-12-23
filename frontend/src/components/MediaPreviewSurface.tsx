@@ -2,7 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { ScrollableRegion } from './ScrollableRegion';
-import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
+import {
+  appendRetryNonce,
+  preflightPreviewUrl,
+} from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
 import { useTranslation } from '../i18n';
 
@@ -36,7 +39,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   const { t } = useTranslation();
   const [retryNonce, setRetryNonce] = useState(0);
   const [mediaStatus, setMediaStatus] = useState<SurfaceStatus>(() =>
-    kind === 'code' || kind === 'unknown' ? 'ready' : 'loading'
+    kind === 'code' || kind === 'unknown' ? 'ready' : 'loading',
   );
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [pdfPreflightPassed, setPdfPreflightPassed] = useState(false);
@@ -63,10 +66,15 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
         }
       })
       .catch((err) => {
-        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        if (cancelled || (err instanceof Error && err.name === 'AbortError'))
+          return;
         setPdfPreflightPassed(false);
         setMediaStatus('error');
-        setMediaError(err instanceof Error && err.message ? err.message : t('filePreview.loadError'));
+        setMediaError(
+          err instanceof Error && err.message
+            ? err.message
+            : t('filePreview.loadError'),
+        );
       });
 
     return () => {
@@ -161,17 +169,25 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0B0E14]/80 backdrop-blur-sm text-slate-200"
         >
           <Loader2 className="w-6 h-6 animate-spin text-[#60A5FA]" />
-          <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
+          <span className="text-xs font-medium">
+            {t('filePreview.loadingMedia')}
+          </span>
         </div>
       )}
 
       {kind === 'image' && (
-        <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
+        <div
+          className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}
+        >
           <button
             type="button"
             onClick={onToggleZoom}
             aria-pressed={zoomed}
-            aria-label={zoomed ? `${t('filePreview.zoomOut')} ${fileName}` : `${t('filePreview.zoomIn')} ${fileName}`}
+            aria-label={
+              zoomed
+                ? `${t('filePreview.zoomOut')} ${fileName}`
+                : `${t('filePreview.zoomIn')} ${fileName}`
+            }
             className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
               zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
             }`}
@@ -189,7 +205,9 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
                 setMediaError(t('filePreview.loadError'));
               }}
               className={`transition-transform duration-300 ${
-                zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
+                zoomed
+                  ? 'scale-150 max-w-none'
+                  : 'max-w-full max-h-[76vh] object-contain'
               }`}
             />
           </button>
@@ -223,15 +241,31 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
         <div className="w-full max-w-md p-8 text-center space-y-6">
           <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
             <div className="flex items-end gap-1.5 h-10">
-              <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-              <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-              <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-              <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+              <span
+                className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar"
+                style={{ animationDelay: '0ms' }}
+              />
+              <span
+                className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar"
+                style={{ animationDelay: '180ms' }}
+              />
+              <span
+                className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar"
+                style={{ animationDelay: '340ms' }}
+              />
+              <span
+                className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar"
+                style={{ animationDelay: '120ms' }}
+              />
             </div>
           </div>
           <div>
-            <h4 className="font-display text-base font-bold text-white truncate">{fileName}</h4>
-            <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
+            <h4 className="font-display text-base font-bold text-white truncate">
+              {fileName}
+            </h4>
+            <p className="font-mono text-xs text-slate-400 mt-1">
+              Streaming directly over local Wi-Fi
+            </p>
           </div>
           <audio
             key={`audio:${retryNonce}`}

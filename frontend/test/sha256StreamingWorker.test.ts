@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { createServer, type ViteDevServer } from 'vite';
-import type { Sha256WorkerRequest, Sha256WorkerResponse } from '../src/utils/sha256.worker.ts';
+import type {
+  Sha256WorkerRequest,
+  Sha256WorkerResponse,
+} from '../src/utils/sha256.worker.ts';
 
 function nodeSha256(data: Uint8Array | string): string {
   return crypto.createHash('sha256').update(data).digest('hex');
@@ -13,10 +16,16 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
   let shaMod: typeof import('../src/utils/sha256.ts');
 
   const originalWindow = (globalThis as any).window;
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'navigator',
+  );
   const originalWorker = (globalThis as any).Worker;
   const originalSelf = (globalThis as any).self;
-  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'crypto',
+  );
 
   before(async () => {
     vite = await createServer({
@@ -25,7 +34,9 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
       appType: 'custom',
       logLevel: 'silent',
     });
-    shaMod = (await vite.ssrLoadModule('/src/utils/sha256.ts')) as typeof import('../src/utils/sha256.ts');
+    shaMod = (await vite.ssrLoadModule(
+      '/src/utils/sha256.ts',
+    )) as typeof import('../src/utils/sha256.ts');
   });
 
   after(async () => {
@@ -35,7 +46,8 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
   beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -81,11 +93,15 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
     });
 
     const responses: Sha256WorkerResponse[] = [];
-    let messageListener: ((event: MessageEvent<Sha256WorkerRequest>) => void) | null = null;
+    let messageListener:
+      ((event: MessageEvent<Sha256WorkerRequest>) => void) | null = null;
 
     (globalThis as any).self = {
       location: { origin: 'http://192.168.1.50:5050' },
-      addEventListener(type: string, listener: (event: MessageEvent<Sha256WorkerRequest>) => void) {
+      addEventListener(
+        type: string,
+        listener: (event: MessageEvent<Sha256WorkerRequest>) => void,
+      ) {
         if (type === 'message') messageListener = listener;
       },
       postMessage(msg: Sha256WorkerResponse) {
@@ -97,7 +113,10 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
       await workerVite.ssrLoadModule('/src/utils/sha256.worker.ts');
       assert.ok(messageListener, 'Worker should register message listener');
       const send = (data: Sha256WorkerRequest) => {
-        messageListener!({ origin: '', data } as MessageEvent<Sha256WorkerRequest>);
+        messageListener!({
+          origin: '',
+          data,
+        } as MessageEvent<Sha256WorkerRequest>);
       };
 
       // 1. Multi-chunk streaming session with irregular chunk sizes and byteOffset/byteLength
@@ -105,7 +124,14 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
       send({ type: 'init', id: 10 });
       const padded = new Uint8Array(payload.length + 10);
       padded.set(payload, 5);
-      send({ type: 'update', id: 10, seq: 1, data: padded.buffer, byteOffset: 5, byteLength: 65_537 });
+      send({
+        type: 'update',
+        id: 10,
+        seq: 1,
+        data: padded.buffer,
+        byteOffset: 5,
+        byteLength: 65_537,
+      });
       send({
         type: 'update',
         id: 10,
@@ -150,7 +176,9 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
       const blobPayload = crypto.randomBytes(16_384);
       send({ type: 'hash', id: 13, file: new Blob([blobPayload]) });
       await new Promise((r) => setTimeout(r, 20));
-      assert.deepEqual(responses, [{ type: 'result', id: 13, digest: nodeSha256(blobPayload) }]);
+      assert.deepEqual(responses, [
+        { type: 'result', id: 13, digest: nodeSha256(blobPayload) },
+      ]);
     } finally {
       await workerVite.close();
     }
@@ -164,7 +192,10 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
 
     class BackpressureMockWorker {
       private listeners = new Map<string, Set<(event: any) => void>>();
-      private sessions = new Map<number, InstanceType<typeof shaMod.Sha256Hasher>>();
+      private sessions = new Map<
+        number,
+        InstanceType<typeof shaMod.Sha256Hasher>
+      >();
 
       constructor() {
         spawnedWorkers++;
@@ -193,8 +224,15 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
           }
           const hasher = this.sessions.get(msg.id);
           assert.ok(hasher, `Expected active session ${msg.id}`);
-          hasher.update(new Uint8Array(msg.data, msg.byteOffset ?? 0, msg.byteLength ?? msg.data.byteLength));
-          const sendAck = () => this.emit({ type: 'ack', id: msg.id, seq: msg.seq });
+          hasher.update(
+            new Uint8Array(
+              msg.data,
+              msg.byteOffset ?? 0,
+              msg.byteLength ?? msg.data.byteLength,
+            ),
+          );
+          const sendAck = () =>
+            this.emit({ type: 'ack', id: msg.id, seq: msg.seq });
           if (holdAcks) {
             deferredAcks.push(sendAck);
           } else {
@@ -206,7 +244,13 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
           const hasher = this.sessions.get(msg.id);
           this.sessions.delete(msg.id);
           assert.ok(hasher, `Expected active session ${msg.id} for digest`);
-          queueMicrotask(() => this.emit({ type: 'result', id: msg.id, digest: hasher.digestHex() }));
+          queueMicrotask(() =>
+            this.emit({
+              type: 'result',
+              id: msg.id,
+              digest: hasher.digestHex(),
+            }),
+          );
           return;
         }
         if (msg.type === 'abort') {
@@ -219,7 +263,9 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
 
     (globalThis as any).Worker = BackpressureMockWorker;
 
-    const session = shaMod.createStreamingSha256Session({ maxInFlightChunks: 2 });
+    const session = shaMod.createStreamingSha256Session({
+      maxInFlightChunks: 2,
+    });
     const c1 = new Uint8Array([1, 2, 3, 4]).buffer;
     const c2 = new Uint8Array([5, 6, 7, 8]).buffer;
     const c3 = new Uint8Array([9, 10, 11, 12]).buffer;
@@ -228,8 +274,16 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
     await session.update(c1, { transfer: true });
     await session.update(c2, { transfer: false });
     assert.equal(deferredAcks.length, 2);
-    assert.equal(transferredBuffers[0], c1, 'transfer: true should transfer original ArrayBuffer');
-    assert.notEqual(transferredBuffers[1], c2, 'transfer: false should transfer a cloned ArrayBuffer');
+    assert.equal(
+      transferredBuffers[0],
+      c1,
+      'transfer: true should transfer original ArrayBuffer',
+    );
+    assert.notEqual(
+      transferredBuffers[1],
+      c2,
+      'transfer: false should transfer a cloned ArrayBuffer',
+    );
 
     // Third chunk must block on backpressure until an ack arrives
     let thirdResolved = false;
@@ -237,7 +291,11 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
       thirdResolved = true;
     });
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(thirdResolved, false, '3rd update should wait on bounded backpressure');
+    assert.equal(
+      thirdResolved,
+      false,
+      '3rd update should wait on bounded backpressure',
+    );
 
     // Release first ack -> 3rd update proceeds
     deferredAcks.shift()!();
@@ -250,20 +308,32 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
       deferredAcks.shift()!();
     }
     const digest = await session.digest();
-    assert.equal(digest, nodeSha256(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])));
+    assert.equal(
+      digest,
+      nodeSha256(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])),
+    );
 
     // Multiplex 6 concurrent sessions onto desktop cap of 2 workers without deadlock
-    const payloads = Array.from({ length: 6 }, (_, i) => crypto.randomBytes(8192 + i * 31));
+    const payloads = Array.from({ length: 6 }, (_, i) =>
+      crypto.randomBytes(8192 + i * 31),
+    );
     const digests = await Promise.all(
       payloads.map(async (buf) => {
         const s = shaMod.createStreamingSha256Session();
         await s.update(buf.subarray(0, 4096));
         await s.update(buf.subarray(4096));
         return s.digest();
-      })
+      }),
     );
-    assert.deepEqual(digests, payloads.map((b) => nodeSha256(b)));
-    assert.equal(spawnedWorkers, 2, 'Pool must stay capped at 2 workers on desktop');
+    assert.deepEqual(
+      digests,
+      payloads.map((b) => nodeSha256(b)),
+    );
+    assert.equal(
+      spawnedWorkers,
+      2,
+      'Pool must stay capped at 2 workers on desktop',
+    );
   });
 
   it('falls back to main-thread Sha256Hasher when Worker fails during init without detaching buffers', async () => {
@@ -327,8 +397,14 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
           async digest(algo: string, data: ArrayBuffer) {
             subtleCalls++;
             assert.equal(algo, 'SHA-256');
-            const out = crypto.createHash('sha256').update(new Uint8Array(data)).digest();
-            return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+            const out = crypto
+              .createHash('sha256')
+              .update(new Uint8Array(data))
+              .digest();
+            return out.buffer.slice(
+              out.byteOffset,
+              out.byteOffset + out.byteLength,
+            );
           },
         },
       },
@@ -337,8 +413,16 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
 
     const webCryptoDigest = await shaMod.computeBufferSha256(payload);
     assert.equal(webCryptoDigest, expected);
-    assert.equal(subtleCalls, 1, 'Should invoke crypto.subtle.digest when WebCrypto is available');
-    assert.equal(workerSpawned, 0, 'Should not spawn workers when WebCrypto fast path handles buffer');
+    assert.equal(
+      subtleCalls,
+      1,
+      'Should invoke crypto.subtle.digest when WebCrypto is available',
+    );
+    assert.equal(
+      workerSpawned,
+      0,
+      'Should not spawn workers when WebCrypto fast path handles buffer',
+    );
 
     // Case 2: Plain HTTP (crypto.subtle unavailable) -> delegates to worker pool
     Object.defineProperty(globalThis, 'crypto', {
@@ -352,7 +436,10 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
     let workerUpdates = 0;
     (globalThis as any).Worker = class PlainHttpMockWorker {
       private listeners = new Map<string, Set<(event: any) => void>>();
-      private sessions = new Map<number, InstanceType<typeof shaMod.Sha256Hasher>>();
+      private sessions = new Map<
+        number,
+        InstanceType<typeof shaMod.Sha256Hasher>
+      >();
       constructor() {
         workerSpawned++;
       }
@@ -371,12 +458,24 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
           queueMicrotask(() => this.emit({ type: 'ack', id: msg.id, seq: 0 }));
         } else if (msg.type === 'update') {
           workerUpdates++;
-          this.sessions.get(msg.id)!.update(new Uint8Array(msg.data, msg.byteOffset ?? 0, msg.byteLength ?? msg.data.byteLength));
-          queueMicrotask(() => this.emit({ type: 'ack', id: msg.id, seq: msg.seq }));
+          this.sessions
+            .get(msg.id)!
+            .update(
+              new Uint8Array(
+                msg.data,
+                msg.byteOffset ?? 0,
+                msg.byteLength ?? msg.data.byteLength,
+              ),
+            );
+          queueMicrotask(() =>
+            this.emit({ type: 'ack', id: msg.id, seq: msg.seq }),
+          );
         } else if (msg.type === 'digest') {
           const digest = this.sessions.get(msg.id)!.digestHex();
           this.sessions.delete(msg.id);
-          queueMicrotask(() => this.emit({ type: 'result', id: msg.id, digest }));
+          queueMicrotask(() =>
+            this.emit({ type: 'result', id: msg.id, digest }),
+          );
         }
       }
       terminate() {}
@@ -385,6 +484,10 @@ describe('SHA-256 worker streaming sessions and computeBufferSha256', () => {
     const workerDigest = await shaMod.computeBufferSha256(payload);
     assert.equal(workerDigest, expected);
     assert.equal(workerSpawned, 1, 'Plain HTTP should spawn worker pool');
-    assert.equal(workerUpdates, 1, 'Plain HTTP should hash buffer inside worker');
+    assert.equal(
+      workerUpdates,
+      1,
+      'Plain HTTP should hash buffer inside worker',
+    );
   });
 });

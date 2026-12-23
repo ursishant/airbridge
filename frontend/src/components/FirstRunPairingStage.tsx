@@ -41,7 +41,10 @@ interface FirstRunPairingStageProps {
   onSkipToDropzone: () => void;
   onOpenDiagnostics?: () => void;
   onOpenOnTheGo?: (tab?: OnTheGoTab) => void;
-  showToast?: (message: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast?: (
+    message: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+  ) => void;
 }
 
 export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
@@ -97,15 +100,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     resetKey: officePin,
   });
 
-  const { getTabListProps, getTabProps, getTabPanelProps } = useTabList<PairingMethodTab>({
-    tabs: PAIRING_METHOD_TABS,
-    activeTab,
-    onChange: setActiveTab,
-    label: t('pairing.methodAriaLabel'),
-    panelMode: 'per-tab',
-  });
+  const { getTabListProps, getTabProps, getTabPanelProps } =
+    useTabList<PairingMethodTab>({
+      tabs: PAIRING_METHOD_TABS,
+      activeTab,
+      onChange: setActiveTab,
+      label: t('pairing.methodAriaLabel'),
+      panelMode: 'per-tab',
+    });
 
-  const linkToCopy = activeTab === 'code' ? (joinUrl || baseUrl) : currentUrl;
+  const linkToCopy = activeTab === 'code' ? joinUrl || baseUrl : currentUrl;
 
   const handleCopy = async () => {
     if (!linkToCopy) return;
@@ -237,11 +241,12 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   style={{
                     background: 'var(--surface)',
                     border: '1px solid var(--border)',
-                    color: shouldFetchTicket && !hasValidTicket && ticketError
-                      ? 'var(--status-danger-text)'
-                      : shouldFetchTicket && !hasValidTicket
-                        ? 'var(--text-secondary)'
-                        : 'var(--text-primary)',
+                    color:
+                      shouldFetchTicket && !hasValidTicket && ticketError
+                        ? 'var(--status-danger-text)'
+                        : shouldFetchTicket && !hasValidTicket
+                          ? 'var(--text-secondary)'
+                          : 'var(--text-primary)',
                   }}
                   title={currentUrl || undefined}
                 >
@@ -280,8 +285,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               }}
             >
               {codeError ? (
-                <div className="flex flex-col items-center gap-2.5 py-4" role="alert">
-                  <AlertCircle className="w-6 h-6 text-ab-statusDanger" aria-hidden="true" />
+                <div
+                  className="flex flex-col items-center gap-2.5 py-4"
+                  role="alert"
+                >
+                  <AlertCircle
+                    className="w-6 h-6 text-ab-statusDanger"
+                    aria-hidden="true"
+                  />
                   <p className="text-xs font-medium text-ab-statusDanger">
                     {t('pairing.codeError')}
                   </p>
@@ -295,8 +306,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </button>
                 </div>
               ) : !hasValidCode ? (
-                <div className="flex flex-col items-center gap-2.5 py-6" role="status">
-                  <RefreshCw className="w-5 h-5 text-ab-accent animate-spin" aria-hidden="true" />
+                <div
+                  className="flex flex-col items-center gap-2.5 py-6"
+                  role="status"
+                >
+                  <RefreshCw
+                    className="w-5 h-5 text-ab-accent animate-spin"
+                    aria-hidden="true"
+                  />
                   <p className="text-xs text-ab-textSecondary">
                     {t('pairing.codeLoading')}
                   </p>
@@ -364,8 +381,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                  <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
+                  <Check
+                    className="w-3.5 h-3.5"
+                    style={{ color: 'var(--status-success-text)' }}
+                    aria-hidden="true"
+                  />
+                  <span style={{ color: 'var(--status-success-text)' }}>
+                    {t('common.copied')}
+                  </span>
                 </>
               ) : (
                 <>
@@ -386,7 +409,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               }}
             >
               <div className="min-w-0">
-                <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                <span
+                  className="font-semibold block"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   {t('pairing.tlsFingerprint')}
                 </span>
                 <span
@@ -428,7 +454,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               >
                 {t('pairing.heading')}
               </h1>
-              <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <p
+                className="text-sm leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {t('pairing.subheading')}
               </p>
             </div>
@@ -438,7 +467,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               className="apple-press ab-target-min inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium shrink-0 transition-colors text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white"
             >
               <span>{t('pairing.skipToDropzone')}</span>
-              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+              <ArrowRight
+                className="w-3.5 h-3.5 rtl:rotate-180"
+                aria-hidden="true"
+              />
             </button>
           </div>
 
@@ -465,9 +497,15 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 {t('pairing.troubleHeading')}
               </span>
               {isRecoveryOpen ? (
-                <ChevronUp className="w-4 h-4 text-ab-textSecondary shrink-0" aria-hidden="true" />
+                <ChevronUp
+                  className="w-4 h-4 text-ab-textSecondary shrink-0"
+                  aria-hidden="true"
+                />
               ) : (
-                <ChevronDown className="w-4 h-4 text-ab-textSecondary shrink-0" aria-hidden="true" />
+                <ChevronDown
+                  className="w-4 h-4 text-ab-textSecondary shrink-0"
+                  aria-hidden="true"
+                />
               )}
             </button>
 

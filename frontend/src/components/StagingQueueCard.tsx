@@ -27,7 +27,10 @@ import {
 import { M3PhotosIcon } from './M3Icons';
 import { useTranslation } from '../i18n';
 import { LiveStatusRegion } from './LiveStatusRegion';
-import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
+import {
+  UploadEncryptionPanel,
+  UploadEncryptionToggle,
+} from './UploadEncryptionControls';
 
 const EXPANDED_GROUP_PAGE_SIZE = 50;
 
@@ -58,7 +61,10 @@ const StagedItemIcon: React.FC<{ item: StagedItem }> = ({ item }) => {
     return (
       <div
         className="w-9 h-9 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
-        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+        style={{
+          background: 'var(--surface-alt)',
+          border: '1px solid var(--border)',
+        }}
       >
         <img
           src={item.thumbnailUrl}
@@ -146,11 +152,18 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   onSend,
 }) => {
   const { t, locale } = useTranslation();
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
-  const [groupVisibleCounts, setGroupVisibleCounts] = useState<Map<string, number>>(() => new Map());
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [groupVisibleCounts, setGroupVisibleCounts] = useState<
+    Map<string, number>
+  >(() => new Map());
   const webCryptoReady = isWebCryptoAvailable();
 
-  const { fileCount, totalBytes } = useMemo(() => summarizeStagedItems(items), [items]);
+  const { fileCount, totalBytes } = useMemo(
+    () => summarizeStagedItems(items),
+    [items],
+  );
   const isGroupedMode = items.length > LARGE_BATCH_GROUP_THRESHOLD;
   const groups = useMemo(
     () => (isGroupedMode ? groupStagedItems(items) : []),
@@ -193,9 +206,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
     fileCount,
     isOverCapacity: capacity.isOverCapacity,
   });
-  const formattedAvailableSpace = capacity.availableUploadBytes !== null
-    ? formatByteCount(capacity.availableUploadBytes)
-    : null;
+  const formattedAvailableSpace =
+    capacity.availableUploadBytes !== null
+      ? formatByteCount(capacity.availableUploadBytes)
+      : null;
   const formattedShortfall = capacity.isOverCapacity
     ? formatByteCount(capacity.shortfallBytes)
     : null;
@@ -261,7 +275,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             disabled={uploadsDisabled}
             className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
           >
-            <M3PhotosIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+            <M3PhotosIcon
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: 'var(--success)' }}
+            />
             <span>{t('stagingQueue.photos')}</span>
           </button>
           <button
@@ -287,7 +304,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           data-capacity-status={capacity.status}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <span
+              className="text-xs font-medium"
+              style={{ color: 'var(--text-secondary)' }}
+            >
               {hostName
                 ? t('stagingQueue.hostStorageOn', { host: hostName })
                 : t('stagingQueue.hostStorage')}
@@ -333,8 +353,11 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         >
           {groups.map((group) => {
             const isExpanded = expandedGroups.has(group.key);
-            const visibleLimit = groupVisibleCounts.get(group.key) ?? EXPANDED_GROUP_PAGE_SIZE;
-            const visibleItems = isExpanded ? group.items.slice(0, visibleLimit) : [];
+            const visibleLimit =
+              groupVisibleCounts.get(group.key) ?? EXPANDED_GROUP_PAGE_SIZE;
+            const visibleItems = isExpanded
+              ? group.items.slice(0, visibleLimit)
+              : [];
             const remainingCount = group.items.length - visibleItems.length;
 
             return (
@@ -351,33 +374,65 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                     className="flex items-center gap-2.5 min-w-0 flex-1 text-start py-1 rounded-lg hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
                   >
                     {isExpanded ? (
-                      <ChevronDown className="w-4 h-4 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+                      <ChevronDown
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        aria-hidden="true"
+                      />
                     ) : (
-                      <ChevronRight className="w-4 h-4 shrink-0 rtl:rotate-180" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+                      <ChevronRight
+                        className="w-4 h-4 shrink-0 rtl:rotate-180"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        aria-hidden="true"
+                      />
                     )}
                     <div
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                      style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                      style={{
+                        background: 'var(--surface-alt)',
+                        border: '1px solid var(--border)',
+                      }}
                     >
                       {group.isFolder ? (
-                        <Folder className="w-4 h-4 text-amber-500" aria-hidden="true" />
+                        <Folder
+                          className="w-4 h-4 text-amber-500"
+                          aria-hidden="true"
+                        />
                       ) : (
-                        <FileIcon className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                        <FileIcon
+                          className="w-4 h-4"
+                          style={{ color: 'var(--text-secondary)' }}
+                          aria-hidden="true"
+                        />
                       )}
                     </div>
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      <span
+                        className="text-sm font-semibold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
                         {group.label}
                       </span>
-                      <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                        · {group.items.length.toLocaleString(locale)} {group.items.length === 1 ? t('common.file') : t('common.files')} · {formatByteCount(group.totalBytes)}
+                      <span
+                        className="text-xs tabular-nums shrink-0"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        · {group.items.length.toLocaleString(locale)}{' '}
+                        {group.items.length === 1
+                          ? t('common.file')
+                          : t('common.files')}{' '}
+                        · {formatByteCount(group.totalBytes)}
                       </span>
                     </div>
                   </button>
                   <button
                     type="button"
-                    onClick={() => onRemoveItems(new Set(group.items.map((i) => i.id)))}
-                    aria-label={t('stagingQueue.removeItem', { name: group.label })}
+                    onClick={() =>
+                      onRemoveItems(new Set(group.items.map((i) => i.id)))
+                    }
+                    aria-label={t('stagingQueue.removeItem', {
+                      name: group.label,
+                    })}
                     className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
@@ -386,9 +441,15 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                 </div>
 
                 {isExpanded && (
-                  <ul className="mt-1 ms-7 ps-3 space-y-1 border-s" style={{ borderColor: 'var(--border)' }}>
+                  <ul
+                    className="mt-1 ms-7 ps-3 space-y-1 border-s"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
                     {visibleItems.map((item) => (
-                      <li key={item.id} className="flex items-center justify-between gap-2 py-1.5 px-1">
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 py-1.5 px-1"
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <StagedItemIcon item={item} />
                           <div className="flex items-center gap-2 min-w-0">
@@ -410,7 +471,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                         <button
                           type="button"
                           onClick={() => onRemoveItem(item.id)}
-                          aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
+                          aria-label={t('stagingQueue.removeItem', {
+                            name: item.relativePath,
+                          })}
                           className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
                           style={{ color: 'var(--text-tertiary)' }}
                         >
@@ -427,7 +490,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                           style={{ color: 'var(--accent)' }}
                         >
                           {t('stagingQueue.showMore', {
-                            count: Math.min(remainingCount, EXPANDED_GROUP_PAGE_SIZE),
+                            count: Math.min(
+                              remainingCount,
+                              EXPANDED_GROUP_PAGE_SIZE,
+                            ),
                             remaining: remainingCount.toLocaleString(locale),
                           })}
                         </button>
@@ -462,7 +528,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                   >
                     {item.folderPath ? (
                       <>
-                        <span style={{ color: 'var(--text-secondary)' }}>{item.folderPath}/</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {item.folderPath}/
+                        </span>
                         <span>{item.name}</span>
                       </>
                     ) : (
@@ -480,7 +548,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               <button
                 type="button"
                 onClick={() => onRemoveItem(item.id)}
-                aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
+                aria-label={t('stagingQueue.removeItem', {
+                  name: item.relativePath,
+                })}
                 className="apple-press p-1.5 rounded-lg transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] shrink-0"
                 style={{ color: 'var(--text-tertiary)' }}
               >
@@ -499,7 +569,12 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           background: isDraggingStage ? 'var(--accent-soft)' : 'transparent',
         }}
       >
-        <p className="text-xs" style={{ color: isDraggingStage ? 'var(--accent)' : 'var(--text-tertiary)' }}>
+        <p
+          className="text-xs"
+          style={{
+            color: isDraggingStage ? 'var(--accent)' : 'var(--text-tertiary)',
+          }}
+        >
           {isDraggingStage
             ? t('stagingQueue.dropHintRelease')
             : t('stagingQueue.dropHintIdle')}
@@ -531,8 +606,13 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               style={{ color: 'var(--status-danger-text)' }}
               aria-hidden="true"
             />
-            <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-danger-text)' }}>
-              {t('stagingQueue.overCapacityAlert', { shortfall: formattedShortfall })}
+            <p
+              className="text-xs sm:text-sm font-medium"
+              style={{ color: 'var(--status-danger-text)' }}
+            >
+              {t('stagingQueue.overCapacityAlert', {
+                shortfall: formattedShortfall,
+              })}
             </p>
           </div>
         )}
@@ -550,7 +630,10 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
               style={{ color: 'var(--status-warning-text)' }}
               aria-hidden="true"
             />
-            <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--status-warning-text)' }}>
+            <p
+              className="text-xs sm:text-sm font-medium"
+              style={{ color: 'var(--status-warning-text)' }}
+            >
               {t('stagingQueue.nearCapacityWarning', {
                 percent: Math.round(capacity.percentUsed),
                 remaining: formattedRemaining,
@@ -575,9 +658,16 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
             />
           )}
 
-          <span className="text-xs" style={{ color: 'var(--text-secondary)' }} data-testid="staging-recipient-summary">
+          <span
+            className="text-xs"
+            style={{ color: 'var(--text-secondary)' }}
+            data-testid="staging-recipient-summary"
+          >
             {t('stagingQueue.targetPeers')}:{' '}
-            <strong className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+            <strong
+              className="font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
               {recipientSummary}
             </strong>
           </span>
@@ -590,7 +680,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           className="ab-btn ab-btn-primary h-10 px-4 sm:px-5 text-xs sm:text-sm tabular-nums w-full sm:w-auto"
           data-testid="staging-send-btn"
         >
-          {isSending ? t('shareDownload.sendingFiles') : `${t('stagingQueue.sendNow')} (${fileCountLabel} · ${formattedTotalSize})`}
+          {isSending
+            ? t('shareDownload.sendingFiles')
+            : `${t('stagingQueue.sendNow')} (${fileCountLabel} · ${formattedTotalSize})`}
         </button>
       </div>
     </div>

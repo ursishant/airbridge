@@ -18,12 +18,9 @@ export interface EncryptedFileOverflowMenuProps {
   closeSignal?: number;
 }
 
-export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps> = ({
-  fileName,
-  disabled = false,
-  onDownloadEncrypted,
-  closeSignal = 0,
-}) => {
+export const EncryptedFileOverflowMenu: React.FC<
+  EncryptedFileOverflowMenuProps
+> = ({ fileName, disabled = false, onDownloadEncrypted, closeSignal = 0 }) => {
   const { t } = useTranslation();
   const [openedAtSignal, setOpenedAtSignal] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -43,7 +40,10 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
     focusMenuItem(getMenuItems(menuRef.current), target);
 
     const handlePointerDown = (event: MouseEvent) => {
-      if (event.target instanceof Node && containerRef.current?.contains(event.target)) {
+      if (
+        event.target instanceof Node &&
+        containerRef.current?.contains(event.target)
+      ) {
         return;
       }
       setOpenedAtSignal(null);
@@ -83,7 +83,9 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
     openMenu('first');
   };
 
-  const handleTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+  const handleTriggerKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) => {
     const focusTarget = getTriggerOpenFocusTarget(event.key);
     if (!focusTarget) return;
     event.preventDefault();
@@ -172,7 +174,10 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
             className="w-full text-start px-3 py-2 text-xs flex items-center gap-2 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
             style={{ color: 'var(--text-primary)' }}
           >
-            <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+            <Download
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: 'var(--text-secondary)' }}
+            />
             <span>{t('encryptedMenu.downloadRaw')}</span>
           </button>
         </div>

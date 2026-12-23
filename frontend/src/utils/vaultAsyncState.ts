@@ -7,7 +7,9 @@ export interface VaultAsyncState<T> {
   isRefreshing: boolean;
 }
 
-export function createInitialVaultState<T>(cachedFiles: T[]): VaultAsyncState<T> {
+export function createInitialVaultState<T>(
+  cachedFiles: T[],
+): VaultAsyncState<T> {
   const hasCachedFiles = cachedFiles.length > 0;
   return {
     status: hasCachedFiles ? 'ready' : 'loading',
@@ -17,7 +19,9 @@ export function createInitialVaultState<T>(cachedFiles: T[]): VaultAsyncState<T>
   };
 }
 
-export function transitionVaultFetchStart<T>(state: VaultAsyncState<T>): VaultAsyncState<T> {
+export function transitionVaultFetchStart<T>(
+  state: VaultAsyncState<T>,
+): VaultAsyncState<T> {
   if (state.files.length === 0) {
     return {
       ...state,
@@ -43,7 +47,7 @@ export function transitionVaultFetchSuccess<T>(files: T[]): VaultAsyncState<T> {
 
 export function transitionVaultFetchError<T>(
   state: VaultAsyncState<T>,
-  errorMessage: string
+  errorMessage: string,
 ): VaultAsyncState<T> {
   const normalizedError = errorMessage.trim() || 'Unable to load shared files';
   return {
@@ -58,7 +62,7 @@ export function shouldAutoRefetchOnReconnect(
   wasConnected: boolean,
   isConnected: boolean,
   hasDisconnected: boolean,
-  status: VaultAsyncStatus
+  status: VaultAsyncStatus,
 ): boolean {
   if (wasConnected || !isConnected) {
     return false;
@@ -68,13 +72,17 @@ export function shouldAutoRefetchOnReconnect(
 
 export async function extractResponseErrorMessage(
   res: Response,
-  fallbackMessage?: string
+  fallbackMessage?: string,
 ): Promise<string> {
   try {
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json') || contentType === '') {
       const data = await res.json().catch(() => null);
-      if (data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string') {
+      if (
+        data &&
+        typeof data === 'object' &&
+        typeof (data as { error?: unknown }).error === 'string'
+      ) {
         const trimmed = (data as { error: string }).error.trim();
         if (trimmed) return trimmed;
       }

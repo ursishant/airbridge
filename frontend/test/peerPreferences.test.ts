@@ -23,7 +23,10 @@ import {
 
 function createMockIndexedDB() {
   let openedVersion = 0;
-  const stores = new Map<string, { keyPath: string; records: Map<string, any> }>();
+  const stores = new Map<
+    string,
+    { keyPath: string; records: Map<string, any> }
+  >();
 
   const makeRequest = <T>(getResult: () => T) => {
     const req: any = { result: undefined, onsuccess: null, onerror: null };
@@ -65,7 +68,10 @@ function createMockIndexedDB() {
             return makeRequest(() =>
               Array.from(entry.records.values())
                 .map((v) => structuredClone(v))
-                .sort((a, b) => Number(a?.[indexName] ?? 0) - Number(b?.[indexName] ?? 0))
+                .sort(
+                  (a, b) =>
+                    Number(a?.[indexName] ?? 0) - Number(b?.[indexName] ?? 0),
+                ),
             );
           },
           openKeyCursor() {
@@ -138,14 +144,18 @@ function createMockIndexedDB() {
   return {
     fakeIndexedDB,
     getOpenedVersion: () => openedVersion,
-    getStoreRecords: (name: string) => Array.from(stores.get(name)?.records.values() ?? []),
+    getStoreRecords: (name: string) =>
+      Array.from(stores.get(name)?.records.values() ?? []),
   };
 }
 
 describe('peerPreferences pure utilities', () => {
   it('sanitizes and normalizes local nicknames (control chars, 40-char cap, trim, null on empty)', () => {
     assert.equal(MAX_PEER_NICKNAME_LENGTH, 40);
-    assert.equal(sanitizePeerNickname('Maya\x00 iPhone\r\n\x7f'), 'Maya iPhone');
+    assert.equal(
+      sanitizePeerNickname('Maya\x00 iPhone\r\n\x7f'),
+      'Maya iPhone',
+    );
     assert.equal(sanitizePeerNickname('A'.repeat(65)), 'A'.repeat(40));
     assert.equal(normalizePeerNickname('  Maya iPhone  '), 'Maya iPhone');
     assert.equal(normalizePeerNickname('   \t\n  '), null);
@@ -165,7 +175,7 @@ describe('peerPreferences pure utilities', () => {
 
     const withLocal = resolvePeerLabel(
       { id: 'dev_maya', name: 'iPhone', roomAlias: 'Shared iPhone' },
-      pref
+      pref,
     );
     assert.deepEqual(withLocal, {
       displayName: "Maya's iPhone",
@@ -176,7 +186,7 @@ describe('peerPreferences pure utilities', () => {
 
     const clearedLocal = resolvePeerLabel(
       { id: 'dev_maya', name: 'iPhone', roomAlias: null },
-      { ...pref, nickname: null }
+      { ...pref, nickname: null },
     );
     assert.deepEqual(clearedLocal, {
       displayName: 'iPhone',
@@ -187,7 +197,7 @@ describe('peerPreferences pure utilities', () => {
 
     const roomAliasFallback = resolvePeerLabel(
       { id: 'dev_studio', name: 'MacBook', roomAlias: 'Studio Mac' },
-      null
+      null,
     );
     assert.deepEqual(roomAliasFallback, {
       displayName: 'Studio Mac',
@@ -229,7 +239,7 @@ describe('peerPreferences pure utilities', () => {
     const sorted = sortPeersWithFavorites(peers, prefs);
     assert.deepEqual(
       sorted.map((p) => p.id),
-      ['dev_3', 'dev_2', 'dev_1', 'dev_4']
+      ['dev_3', 'dev_2', 'dev_1', 'dev_4'],
     );
   });
 
@@ -267,14 +277,18 @@ describe('peerPreferences pure utilities', () => {
     const allOffline = getOfflineFavorites(new Set(), prefs, 'self_id');
     assert.deepEqual(
       allOffline.map((p) => p.deviceId),
-      ['dev_ipad', 'dev_linux']
+      ['dev_ipad', 'dev_linux'],
     );
 
     // Reconnecting dev_ipad moves it out of offline favorites automatically
-    const afterReconnect = getOfflineFavorites(new Set(['dev_ipad']), prefs, 'self_id');
+    const afterReconnect = getOfflineFavorites(
+      new Set(['dev_ipad']),
+      prefs,
+      'self_id',
+    );
     assert.deepEqual(
       afterReconnect.map((p) => p.deviceId),
-      ['dev_linux']
+      ['dev_linux'],
     );
   });
 

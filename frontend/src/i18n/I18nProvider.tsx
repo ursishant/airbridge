@@ -1,9 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formatDurationLocalized,
   getBrowserLanguages,
@@ -35,19 +30,30 @@ function readSavedLanguagePreference(): LanguagePreference {
   return 'auto';
 }
 
-function applyDocumentLocale(locale: SupportedLocale, dir: TextDirection): void {
+function applyDocumentLocale(
+  locale: SupportedLocale,
+  dir: TextDirection,
+): void {
   if (typeof document === 'undefined') return;
   document.documentElement.lang = locale;
   document.documentElement.dir = dir;
 }
 
-export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [languagePreference, setLanguagePreferenceState] = useState<LanguagePreference>(
-    readSavedLanguagePreference
-  );
-  const [browserLanguages, setBrowserLanguages] = useState<readonly string[]>(getBrowserLanguages);
-  const [activeState, setActiveState] = useState<{ locale: SupportedLocale; version: number }>(() => {
-    const initial = resolveLocale(readSavedLanguagePreference(), getBrowserLanguages());
+export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const [languagePreference, setLanguagePreferenceState] =
+    useState<LanguagePreference>(readSavedLanguagePreference);
+  const [browserLanguages, setBrowserLanguages] =
+    useState<readonly string[]>(getBrowserLanguages);
+  const [activeState, setActiveState] = useState<{
+    locale: SupportedLocale;
+    version: number;
+  }>(() => {
+    const initial = resolveLocale(
+      readSavedLanguagePreference(),
+      getBrowserLanguages(),
+    );
     const initialLocale = isLocaleCatalogLoaded(initial)
       ? initial
       : isLocaleCatalogLoaded('en')
@@ -61,10 +67,15 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const handleLanguageChange = () => {
       const nextLangs = getBrowserLanguages();
       setBrowserLanguages(nextLangs);
-      const nextLocale = resolveLocale(readSavedLanguagePreference(), nextLangs);
+      const nextLocale = resolveLocale(
+        readSavedLanguagePreference(),
+        nextLangs,
+      );
       if (isLocaleCatalogLoaded(nextLocale)) {
         setActiveState((prev) =>
-          prev.locale === nextLocale ? prev : { locale: nextLocale, version: prev.version + 1 }
+          prev.locale === nextLocale
+            ? prev
+            : { locale: nextLocale, version: prev.version + 1 },
         );
       }
     };
@@ -75,7 +86,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const nextLocale = resolveLocale(nextPref, getBrowserLanguages());
         if (isLocaleCatalogLoaded(nextLocale)) {
           setActiveState((prev) =>
-            prev.locale === nextLocale ? prev : { locale: nextLocale, version: prev.version + 1 }
+            prev.locale === nextLocale
+              ? prev
+              : { locale: nextLocale, version: prev.version + 1 },
           );
         }
       }
@@ -90,7 +103,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const requestedLocale = useMemo(
     () => resolveLocale(languagePreference, browserLanguages),
-    [languagePreference, browserLanguages]
+    [languagePreference, browserLanguages],
   );
 
   useEffect(() => {
@@ -101,7 +114,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     loadLocaleCatalog(requestedLocale)
       .then(() => {
         if (!cancelled) {
-          setActiveState((prev) => ({ locale: requestedLocale, version: prev.version + 1 }));
+          setActiveState((prev) => ({
+            locale: requestedLocale,
+            version: prev.version + 1,
+          }));
         }
       })
       .catch(() => {
@@ -127,13 +143,15 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const existing = raw ? JSON.parse(raw) : {};
       localStorage.setItem(
         'airbridge_ui_prefs',
-        JSON.stringify({ ...existing, language: normalized })
+        JSON.stringify({ ...existing, language: normalized }),
       );
     } catch {}
     const nextLocale = resolveLocale(normalized, getBrowserLanguages());
     if (isLocaleCatalogLoaded(nextLocale)) {
       setActiveState((prev) =>
-        prev.locale === nextLocale ? prev : { locale: nextLocale, version: prev.version + 1 }
+        prev.locale === nextLocale
+          ? prev
+          : { locale: nextLocale, version: prev.version + 1 },
       );
     }
   }, []);
@@ -143,18 +161,18 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void version;
       return translate(locale, key, params);
     },
-    [locale, version]
+    [locale, version],
   );
 
   const formatDuration = useCallback(
     (totalSeconds: number) => formatDurationLocalized(locale, totalSeconds),
-    [locale]
+    [locale],
   );
 
   const translatePreflightError = useCallback(
     (errorCode?: string | null, fallbackMessage?: string | null) =>
       translatePreflightErrorForLocale(locale, errorCode, fallbackMessage),
-    [locale]
+    [locale],
   );
 
   const value = useMemo<I18nContextValue>(
@@ -175,7 +193,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       t,
       formatDuration,
       translatePreflightError,
-    ]
+    ],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

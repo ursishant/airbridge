@@ -13,5 +13,7 @@ export function serverUrl(path: string): string {
 }
 
 export function isLoopbackServer(): boolean {
-  return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(serverOrigin()).hostname);
+  return ['localhost', '127.0.0.1', '[::1]'].includes(
+    new URL(serverOrigin()).hostname,
+  );
 }

@@ -29,8 +29,10 @@ const SIZE_VARIANT_CLASSES: Record<
   },
 };
 
-export interface PassphraseInputProps
-  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'size'> {
+export interface PassphraseInputProps extends Omit<
+  React.InputHTMLAttributes<HTMLInputElement>,
+  'type' | 'size'
+> {
   size?: PassphraseInputSize;
   containerClassName?: string;
   visible?: boolean;

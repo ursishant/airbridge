@@ -112,7 +112,11 @@ function resolveChromiumExecutable() {
   if (bundled && fs.existsSync(bundled)) {
     return undefined;
   }
-  for (const candidate of ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
+  for (const candidate of [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ]) {
     if (fs.existsSync(candidate)) return candidate;
   }
   return undefined;
@@ -126,7 +130,8 @@ const vite = await createServer({
     {
       name: 'pairing-stage-harness',
       resolveId(id) {
-        if (id === '/pairing-stage-harness.js') return '\0pairing-stage-harness.js';
+        if (id === '/pairing-stage-harness.js')
+          return '\0pairing-stage-harness.js';
       },
       load(id) {
         if (id === '\0pairing-stage-harness.js') return HARNESS_JS;
@@ -170,7 +175,11 @@ try {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ success: true, ticket: 'tkt_test_1', expiresInMs: 300000 }),
+      body: JSON.stringify({
+        success: true,
+        ticket: 'tkt_test_1',
+        expiresInMs: 300000,
+      }),
     });
   });
   await page.route('**/api/office/pairing-code', async (route) => {
@@ -191,21 +200,38 @@ try {
   });
 
   // 1. Test FirstRunPairingStage (dark mode)
-  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'networkidle' });
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`,
+    { waitUntil: 'networkidle' },
+  );
 
   // Switch to 6-Digit Code tab
   await page.getByRole('tab', { name: '6-Digit Code' }).click();
-  await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
-  assert.equal((await page.getByTestId('first-run-pairing-code').textContent())?.trim(), '482 917');
+  await page
+    .getByTestId('first-run-pairing-code')
+    .waitFor({ state: 'visible' });
+  assert.equal(
+    (await page.getByTestId('first-run-pairing-code').textContent())?.trim(),
+    '482 917',
+  );
 
   // Switch protocol to HTTPS (PWA) and verify TLS SHA-256 fingerprint + cert download
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
-  await page.getByText('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99').waitFor({ state: 'visible' });
-  const certLinks = await page.locator('a[href*="/api/office/tls-cert"]').count();
-  assert.ok(certLinks >= 2, 'Expected TLS cert download link in both fingerprint card and recovery drawer');
+  await page
+    .getByText('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99')
+    .waitFor({ state: 'visible' });
+  const certLinks = await page
+    .locator('a[href*="/api/office/tls-cert"]')
+    .count();
+  assert.ok(
+    certLinks >= 2,
+    'Expected TLS cert download link in both fingerprint card and recovery drawer',
+  );
 
   if (SCREENSHOT_DIR) {
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-dark.png') });
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-dark.png'),
+    });
   }
 
   // Click refresh code -> rotates to 903 154
@@ -230,32 +256,55 @@ try {
 
   // Switch back to Scan QR tab
   await page.getByRole('tab', { name: 'Scan QR' }).click();
-  await page.locator('svg[aria-label*="QR code"]').waitFor({ state: 'visible' });
+  await page
+    .locator('svg[aria-label*="QR code"]')
+    .waitFor({ state: 'visible' });
 
   // 2. Capture Light Mode screenshot of FirstRunPairingStage
   if (SCREENSHOT_DIR) {
     currentCode = '482917';
-    await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light`, { waitUntil: 'networkidle' });
+    await page.goto(
+      `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light`,
+      { waitUntil: 'networkidle' },
+    );
     await page.getByRole('tab', { name: '6-Digit Code' }).click();
-    await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png') });
+    await page
+      .getByTestId('first-run-pairing-code')
+      .waitFor({ state: 'visible' });
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png'),
+    });
   }
 
   // 3. Test DevicePairingQR modal displays the same live 6-digit code & recovery link
   currentCode = '482917';
-  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'networkidle' });
-  await page.getByTestId('pairing-modal-code-value').waitFor({ state: 'visible' });
-  assert.equal((await page.getByTestId('pairing-modal-code-value').textContent())?.trim(), '482 917');
-  await page.getByRole('button', { name: /Connection trouble\? Run diagnostics/i }).click();
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`,
+    { waitUntil: 'networkidle' },
+  );
+  await page
+    .getByTestId('pairing-modal-code-value')
+    .waitFor({ state: 'visible' });
+  assert.equal(
+    (await page.getByTestId('pairing-modal-code-value').textContent())?.trim(),
+    '482 917',
+  );
+  await page
+    .getByRole('button', { name: /Connection trouble\? Run diagnostics/i })
+    .click();
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);
 
   if (SCREENSHOT_DIR) {
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png') });
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png'),
+    });
   }
 
   await context.close();
-  console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');
+  console.log(
+    '[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests',
+  );
 } finally {
   await browser.close();
   await vite.close();

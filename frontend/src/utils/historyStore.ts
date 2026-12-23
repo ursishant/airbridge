@@ -1,4 +1,8 @@
-import type { ChatMessage, ClipboardItem, ConnectedDevice } from '../hooks/useWebSocket';
+import type {
+  ChatMessage,
+  ClipboardItem,
+  ConnectedDevice,
+} from '../hooks/useWebSocket';
 import {
   PEER_PREFERENCES_LIMIT,
   sanitizePeerPreferences,
@@ -69,25 +73,47 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
         try {
           const db = request.result;
           if (!db.objectStoreNames.contains(STORE_CHAT)) {
-            const chatStore = db.createObjectStore(STORE_CHAT, { keyPath: 'id' });
-            chatStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+            const chatStore = db.createObjectStore(STORE_CHAT, {
+              keyPath: 'id',
+            });
+            chatStore.createIndex(INDEX_TIMESTAMP, 'timestamp', {
+              unique: false,
+            });
           }
           if (!db.objectStoreNames.contains(STORE_CLIPBOARD)) {
-            const clipboardStore = db.createObjectStore(STORE_CLIPBOARD, { keyPath: 'id' });
-            clipboardStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
+            const clipboardStore = db.createObjectStore(STORE_CLIPBOARD, {
+              keyPath: 'id',
+            });
+            clipboardStore.createIndex(INDEX_TIMESTAMP, 'timestamp', {
+              unique: false,
+            });
           }
           if (!db.objectStoreNames.contains(STORE_DEVICES)) {
-            const devicesStore = db.createObjectStore(STORE_DEVICES, { keyPath: 'id' });
-            devicesStore.createIndex(INDEX_CONNECTED_AT, 'connectedAt', { unique: false });
+            const devicesStore = db.createObjectStore(STORE_DEVICES, {
+              keyPath: 'id',
+            });
+            devicesStore.createIndex(INDEX_CONNECTED_AT, 'connectedAt', {
+              unique: false,
+            });
           }
           if (!db.objectStoreNames.contains(STORE_PEER_PREFERENCES)) {
-            const prefStore = db.createObjectStore(STORE_PEER_PREFERENCES, { keyPath: 'deviceId' });
-            prefStore.createIndex(INDEX_LAST_SEEN_AT, 'lastSeenAt', { unique: false });
+            const prefStore = db.createObjectStore(STORE_PEER_PREFERENCES, {
+              keyPath: 'deviceId',
+            });
+            prefStore.createIndex(INDEX_LAST_SEEN_AT, 'lastSeenAt', {
+              unique: false,
+            });
           }
           if (!db.objectStoreNames.contains(STORE_OUTBOX)) {
-            const outboxStore = db.createObjectStore(STORE_OUTBOX, { keyPath: 'id' });
-            outboxStore.createIndex(INDEX_TIMESTAMP, 'timestamp', { unique: false });
-            outboxStore.createIndex(INDEX_TARGET_ID, 'targetId', { unique: false });
+            const outboxStore = db.createObjectStore(STORE_OUTBOX, {
+              keyPath: 'id',
+            });
+            outboxStore.createIndex(INDEX_TIMESTAMP, 'timestamp', {
+              unique: false,
+            });
+            outboxStore.createIndex(INDEX_TARGET_ID, 'targetId', {
+              unique: false,
+            });
           }
         } catch {
           // Schema upgrade errors will surface via request.onerror/onabort
@@ -128,7 +154,10 @@ function openHistoryDB(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
-function safeReadLegacyArray(key: string): { exists: boolean; items: unknown[] } {
+function safeReadLegacyArray(key: string): {
+  exists: boolean;
+  items: unknown[];
+} {
   try {
     const raw = localStorage.getItem(key);
     if (raw === null) {
@@ -156,15 +185,19 @@ export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
     const candidate = item as Partial<ChatMessage>;
     if (typeof candidate.id !== 'string' || !candidate.id) continue;
     const timestamp =
-      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+      typeof candidate.timestamp === 'number' &&
+      Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
         : 0;
     const targetId =
-      typeof candidate.targetId === 'string' && candidate.targetId.trim().length > 0
+      typeof candidate.targetId === 'string' &&
+      candidate.targetId.trim().length > 0
         ? candidate.targetId.trim()
         : undefined;
     const targetName =
-      targetId && typeof candidate.targetName === 'string' && candidate.targetName.trim().length > 0
+      targetId &&
+      typeof candidate.targetName === 'string' &&
+      candidate.targetName.trim().length > 0
         ? candidate.targetName.trim()
         : undefined;
     map.set(candidate.id, {
@@ -177,35 +210,46 @@ export function sanitizeChatMessages(items: unknown[]): ChatMessage[] {
       ...(targetName ? { targetName } : {}),
     });
   }
-  const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
-  return sorted.length > CHAT_HISTORY_LIMIT ? sorted.slice(-CHAT_HISTORY_LIMIT) : sorted;
+  const sorted = Array.from(map.values()).sort(
+    (a, b) => a.timestamp - b.timestamp,
+  );
+  return sorted.length > CHAT_HISTORY_LIMIT
+    ? sorted.slice(-CHAT_HISTORY_LIMIT)
+    : sorted;
 }
 
-export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[] {
+export function sanitizeOutboxMessages(
+  items: unknown[],
+): PendingOutboxMessage[] {
   const map = new Map<string, PendingOutboxMessage>();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const candidate = item as Partial<PendingOutboxMessage>;
     if (typeof candidate.id !== 'string' || !candidate.id.trim()) continue;
     const targetId =
-      typeof candidate.targetId === 'string' && candidate.targetId.trim().length > 0
+      typeof candidate.targetId === 'string' &&
+      candidate.targetId.trim().length > 0
         ? candidate.targetId.trim()
         : '';
     if (!targetId) continue;
-    const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
+    const text =
+      typeof candidate.text === 'string' ? candidate.text.trim() : '';
     if (!text) continue;
     const timestamp =
-      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+      typeof candidate.timestamp === 'number' &&
+      Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
         : 0;
     const targetName =
-      typeof candidate.targetName === 'string' && candidate.targetName.trim().length > 0
+      typeof candidate.targetName === 'string' &&
+      candidate.targetName.trim().length > 0
         ? candidate.targetName.trim()
         : undefined;
     // Normalize in-flight 'sending' items back to 'queued' on hydration
     const status = candidate.status === 'rejected' ? 'rejected' : 'queued';
     const errorReason =
-      typeof candidate.errorReason === 'string' && candidate.errorReason.trim().length > 0
+      typeof candidate.errorReason === 'string' &&
+      candidate.errorReason.trim().length > 0
         ? candidate.errorReason.trim()
         : undefined;
 
@@ -222,7 +266,9 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
     });
   }
 
-  const sorted = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+  const sorted = Array.from(map.values()).sort(
+    (a, b) => a.timestamp - b.timestamp,
+  );
   const perPeerCounts = new Map<string, number>();
   const capped: PendingOutboxMessage[] = [];
   for (const msg of sorted) {
@@ -241,26 +287,46 @@ export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
     const candidate = item as Partial<ClipboardItem>;
     if (typeof candidate.id !== 'string' || !candidate.id) continue;
     const timestamp =
-      typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+      typeof candidate.timestamp === 'number' &&
+      Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
         : 0;
     const fromId =
       typeof candidate.fromId === 'string' && candidate.fromId.trim().length > 0
         ? candidate.fromId.trim()
         : undefined;
-    const isImage = candidate.kind === 'image' && typeof candidate.imageUrl === 'string' && candidate.imageUrl.length > 0;
+    const isImage =
+      candidate.kind === 'image' &&
+      typeof candidate.imageUrl === 'string' &&
+      candidate.imageUrl.length > 0;
     map.set(candidate.id, {
       id: candidate.id,
       kind: isImage ? 'image' : 'text',
       text: typeof candidate.text === 'string' ? candidate.text : '',
       ...(isImage
         ? {
-            imageId: typeof candidate.imageId === 'string' ? candidate.imageId : undefined,
+            imageId:
+              typeof candidate.imageId === 'string'
+                ? candidate.imageId
+                : undefined,
             imageUrl: candidate.imageUrl,
-            mimeType: typeof candidate.mimeType === 'string' ? candidate.mimeType : undefined,
-            size: typeof candidate.size === 'number' && Number.isFinite(candidate.size) ? candidate.size : undefined,
-            filename: typeof candidate.filename === 'string' ? candidate.filename : undefined,
-            sha256: typeof candidate.sha256 === 'string' ? candidate.sha256 : undefined,
+            mimeType:
+              typeof candidate.mimeType === 'string'
+                ? candidate.mimeType
+                : undefined,
+            size:
+              typeof candidate.size === 'number' &&
+              Number.isFinite(candidate.size)
+                ? candidate.size
+                : undefined,
+            filename:
+              typeof candidate.filename === 'string'
+                ? candidate.filename
+                : undefined,
+            sha256:
+              typeof candidate.sha256 === 'string'
+                ? candidate.sha256
+                : undefined,
           }
         : {}),
       from: typeof candidate.from === 'string' ? candidate.from : '',
@@ -270,7 +336,9 @@ export function sanitizeClipboardItems(items: unknown[]): ClipboardItem[] {
       isPhone: Boolean(candidate.isPhone),
     });
   }
-  const sorted = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+  const sorted = Array.from(map.values()).sort(
+    (a, b) => b.timestamp - a.timestamp,
+  );
   return sorted.slice(0, CLIPBOARD_HISTORY_LIMIT);
 }
 
@@ -281,7 +349,8 @@ function sanitizeDevices(items: unknown[]): ConnectedDevice[] {
     const candidate = item as Partial<ConnectedDevice>;
     if (typeof candidate.id !== 'string' || !candidate.id) continue;
     const connectedAt =
-      typeof candidate.connectedAt === 'number' && Number.isFinite(candidate.connectedAt)
+      typeof candidate.connectedAt === 'number' &&
+      Number.isFinite(candidate.connectedAt)
         ? candidate.connectedAt
         : 0;
     map.set(candidate.id, {
@@ -299,7 +368,7 @@ function sanitizeDevices(items: unknown[]): ConnectedDevice[] {
 function pruneStoreByIndex(
   store: IDBObjectStore,
   indexName: string,
-  limit: number
+  limit: number,
 ): void {
   try {
     const countReq = store.count();
@@ -332,7 +401,11 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
     const legacyClipboard = safeReadLegacyArray(LEGACY_CLIPBOARD_KEY);
     const legacyDevices = safeReadLegacyArray(LEGACY_DEVICES_KEY);
 
-    if (!legacyChat.exists && !legacyClipboard.exists && !legacyDevices.exists) {
+    if (
+      !legacyChat.exists &&
+      !legacyClipboard.exists &&
+      !legacyDevices.exists
+    ) {
       return;
     }
 
@@ -344,9 +417,15 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
       outbox: storeGenerations.outbox,
     };
 
-    const chatToMigrate = legacyChat.exists ? sanitizeChatMessages(legacyChat.items) : [];
-    const clipboardToMigrate = legacyClipboard.exists ? sanitizeClipboardItems(legacyClipboard.items) : [];
-    const devicesToMigrate = legacyDevices.exists ? sanitizeDevices(legacyDevices.items) : [];
+    const chatToMigrate = legacyChat.exists
+      ? sanitizeChatMessages(legacyChat.items)
+      : [];
+    const clipboardToMigrate = legacyClipboard.exists
+      ? sanitizeClipboardItems(legacyClipboard.items)
+      : [];
+    const devicesToMigrate = legacyDevices.exists
+      ? sanitizeDevices(legacyDevices.items)
+      : [];
 
     const db = await openHistoryDB();
     if (!db) {
@@ -354,9 +433,14 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
     }
 
     const storesToOpen: string[] = [];
-    const migrateChat = legacyChat.exists && storeGenerations.chat === capturedGenerations.chat;
-    const migrateClipboard = legacyClipboard.exists && storeGenerations.clipboard === capturedGenerations.clipboard;
-    const migrateDevices = legacyDevices.exists && storeGenerations.devices === capturedGenerations.devices;
+    const migrateChat =
+      legacyChat.exists && storeGenerations.chat === capturedGenerations.chat;
+    const migrateClipboard =
+      legacyClipboard.exists &&
+      storeGenerations.clipboard === capturedGenerations.clipboard;
+    const migrateDevices =
+      legacyDevices.exists &&
+      storeGenerations.devices === capturedGenerations.devices;
 
     if (migrateChat) storesToOpen.push(STORE_CHAT);
     if (migrateClipboard) storesToOpen.push(STORE_CLIPBOARD);
@@ -383,7 +467,11 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
           for (const item of clipboardToMigrate) {
             clipboardStore.put(item);
           }
-          pruneStoreByIndex(clipboardStore, INDEX_TIMESTAMP, CLIPBOARD_HISTORY_LIMIT);
+          pruneStoreByIndex(
+            clipboardStore,
+            INDEX_TIMESTAMP,
+            CLIPBOARD_HISTORY_LIMIT,
+          );
         }
 
         if (migrateDevices) {
@@ -391,7 +479,11 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
           for (const device of devicesToMigrate) {
             devicesStore.put(device);
           }
-          pruneStoreByIndex(devicesStore, INDEX_CONNECTED_AT, CACHED_DEVICES_LIMIT);
+          pruneStoreByIndex(
+            devicesStore,
+            INDEX_CONNECTED_AT,
+            CACHED_DEVICES_LIMIT,
+          );
         }
 
         tx.oncomplete = () => {
@@ -415,13 +507,14 @@ function migrateLegacyStorageIfNeeded(): Promise<void> {
 function readAllByIndex<T>(
   tx: IDBTransaction,
   storeName: string,
-  indexName: string
+  indexName: string,
 ): Promise<T[]> {
   return new Promise<T[]>((resolve) => {
     try {
       const store = tx.objectStore(storeName);
       const req = store.index(indexName).getAll();
-      req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as T[]) : []);
+      req.onsuccess = () =>
+        resolve(Array.isArray(req.result) ? (req.result as T[]) : []);
       req.onerror = () => resolve([]);
     } catch {
       resolve([]);
@@ -442,12 +535,20 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
 
   const db = await openHistoryDB();
   if (!db) {
-    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [], outboxMessages: [] };
+    return {
+      chatMessages: [],
+      clipboardItems: [],
+      devices: [],
+      peerPreferences: [],
+      outboxMessages: [],
+    };
   }
 
   try {
     const stores = [STORE_CHAT, STORE_CLIPBOARD, STORE_DEVICES];
-    const hasPeerPrefsStore = db.objectStoreNames.contains(STORE_PEER_PREFERENCES);
+    const hasPeerPrefsStore = db.objectStoreNames.contains(
+      STORE_PEER_PREFERENCES,
+    );
     const hasOutboxStore = db.objectStoreNames.contains(STORE_OUTBOX);
     if (hasPeerPrefsStore) {
       stores.push(STORE_PEER_PREFERENCES);
@@ -457,17 +558,26 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
     }
 
     const tx = db.transaction(stores, 'readonly');
-    const [chatRaw, clipboardRaw, devicesRaw, peerPrefsRaw, outboxRaw] = await Promise.all([
-      readAllByIndex<ChatMessage>(tx, STORE_CHAT, INDEX_TIMESTAMP),
-      readAllByIndex<ClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
-      readAllByIndex<ConnectedDevice>(tx, STORE_DEVICES, INDEX_CONNECTED_AT),
-      hasPeerPrefsStore
-        ? readAllByIndex<PeerPreference>(tx, STORE_PEER_PREFERENCES, INDEX_LAST_SEEN_AT)
-        : Promise.resolve<PeerPreference[]>([]),
-      hasOutboxStore
-        ? readAllByIndex<PendingOutboxMessage>(tx, STORE_OUTBOX, INDEX_TIMESTAMP)
-        : Promise.resolve<PendingOutboxMessage[]>([]),
-    ]);
+    const [chatRaw, clipboardRaw, devicesRaw, peerPrefsRaw, outboxRaw] =
+      await Promise.all([
+        readAllByIndex<ChatMessage>(tx, STORE_CHAT, INDEX_TIMESTAMP),
+        readAllByIndex<ClipboardItem>(tx, STORE_CLIPBOARD, INDEX_TIMESTAMP),
+        readAllByIndex<ConnectedDevice>(tx, STORE_DEVICES, INDEX_CONNECTED_AT),
+        hasPeerPrefsStore
+          ? readAllByIndex<PeerPreference>(
+              tx,
+              STORE_PEER_PREFERENCES,
+              INDEX_LAST_SEEN_AT,
+            )
+          : Promise.resolve<PeerPreference[]>([]),
+        hasOutboxStore
+          ? readAllByIndex<PendingOutboxMessage>(
+              tx,
+              STORE_OUTBOX,
+              INDEX_TIMESTAMP,
+            )
+          : Promise.resolve<PendingOutboxMessage[]>([]),
+      ]);
 
     const chatMessages =
       storeGenerations.chat === capturedGenerations.chat
@@ -490,9 +600,21 @@ export async function hydrateHistory(): Promise<HydratedHistory> {
         ? sanitizeOutboxMessages(outboxRaw)
         : [];
 
-    return { chatMessages, clipboardItems, devices, peerPreferences, outboxMessages };
+    return {
+      chatMessages,
+      clipboardItems,
+      devices,
+      peerPreferences,
+      outboxMessages,
+    };
   } catch {
-    return { chatMessages: [], clipboardItems: [], devices: [], peerPreferences: [], outboxMessages: [] };
+    return {
+      chatMessages: [],
+      clipboardItems: [],
+      devices: [],
+      peerPreferences: [],
+      outboxMessages: [],
+    };
   }
 }
 
@@ -524,7 +646,9 @@ export async function putChatMessages(messages: ChatMessage[]): Promise<void> {
 
   const trimmed =
     messages.length > CHAT_HISTORY_LIMIT
-      ? [...messages].sort((a, b) => a.timestamp - b.timestamp).slice(-CHAT_HISTORY_LIMIT)
+      ? [...messages]
+          .sort((a, b) => a.timestamp - b.timestamp)
+          .slice(-CHAT_HISTORY_LIMIT)
       : messages;
 
   await new Promise<void>((resolve) => {
@@ -574,7 +698,9 @@ export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
 
   const trimmed =
     items.length > CLIPBOARD_HISTORY_LIMIT
-      ? [...items].sort((a, b) => b.timestamp - a.timestamp).slice(0, CLIPBOARD_HISTORY_LIMIT)
+      ? [...items]
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, CLIPBOARD_HISTORY_LIMIT)
       : items;
 
   await new Promise<void>((resolve) => {
@@ -596,7 +722,9 @@ export async function putClipboardItems(items: ClipboardItem[]): Promise<void> {
   });
 }
 
-export async function replaceCachedDevices(devices: ConnectedDevice[]): Promise<void> {
+export async function replaceCachedDevices(
+  devices: ConnectedDevice[],
+): Promise<void> {
   storeGenerations.devices += 1;
   const gen = storeGenerations.devices;
   safeRemoveLegacyKey(LEGACY_DEVICES_KEY);
@@ -662,7 +790,11 @@ export async function clearBroadcastChatHistory(): Promise<void> {
         const cursor = cursorReq.result;
         if (!cursor) return;
         const msg = cursor.value as Partial<ChatMessage> | undefined;
-        const isPrivate = Boolean(msg && typeof msg.targetId === 'string' && msg.targetId.trim().length > 0);
+        const isPrivate = Boolean(
+          msg &&
+          typeof msg.targetId === 'string' &&
+          msg.targetId.trim().length > 0,
+        );
         if (!isPrivate) {
           cursor.delete();
         }
@@ -677,7 +809,9 @@ export async function clearBroadcastChatHistory(): Promise<void> {
   });
 }
 
-export async function replaceCachedClipboard(items: ClipboardItem[]): Promise<void> {
+export async function replaceCachedClipboard(
+  items: ClipboardItem[],
+): Promise<void> {
   storeGenerations.clipboard += 1;
   const gen = storeGenerations.clipboard;
   safeRemoveLegacyKey(LEGACY_CLIPBOARD_KEY);
@@ -754,15 +888,26 @@ export async function getAllPeerPreferences(): Promise<PeerPreference[]> {
 
   try {
     const tx = db.transaction(STORE_PEER_PREFERENCES, 'readonly');
-    const raw = await readAllByIndex<PeerPreference>(tx, STORE_PEER_PREFERENCES, INDEX_LAST_SEEN_AT);
+    const raw = await readAllByIndex<PeerPreference>(
+      tx,
+      STORE_PEER_PREFERENCES,
+      INDEX_LAST_SEEN_AT,
+    );
     return sanitizePeerPreferences(raw);
   } catch {
     return [];
   }
 }
 
-export async function putPeerPreference(preference: PeerPreference): Promise<void> {
-  if (!preference || typeof preference.deviceId !== 'string' || !preference.deviceId.trim()) return;
+export async function putPeerPreference(
+  preference: PeerPreference,
+): Promise<void> {
+  if (
+    !preference ||
+    typeof preference.deviceId !== 'string' ||
+    !preference.deviceId.trim()
+  )
+    return;
   const sanitized = sanitizePeerPreferences([preference])[0];
   if (!sanitized) {
     await deletePeerPreference(preference.deviceId);
@@ -788,10 +933,17 @@ export async function putPeerPreference(preference: PeerPreference): Promise<voi
   });
 }
 
-export async function putOutboxMessage(message: PendingOutboxMessage): Promise<void> {
+export async function putOutboxMessage(
+  message: PendingOutboxMessage,
+): Promise<void> {
   const gen = storeGenerations.outbox;
   const db = await openHistoryDB();
-  if (!db || storeGenerations.outbox !== gen || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
+  if (
+    !db ||
+    storeGenerations.outbox !== gen ||
+    !db.objectStoreNames.contains(STORE_OUTBOX)
+  )
+    return;
 
   await new Promise<void>((resolve) => {
     try {
@@ -832,7 +984,12 @@ export async function deleteOutboxMessage(id: string): Promise<void> {
   if (!id) return;
   const gen = storeGenerations.outbox;
   const db = await openHistoryDB();
-  if (!db || storeGenerations.outbox !== gen || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
+  if (
+    !db ||
+    storeGenerations.outbox !== gen ||
+    !db.objectStoreNames.contains(STORE_OUTBOX)
+  )
+    return;
 
   await new Promise<void>((resolve) => {
     try {

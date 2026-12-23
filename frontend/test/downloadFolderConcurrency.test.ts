@@ -40,16 +40,16 @@ function createMockWritable(options?: {
     aborted: false,
     async write(chunk: any) {
       writeCount++;
-      const bytes =
-        chunk?.data?.byteLength ??
-        chunk?.byteLength ??
-        0;
+      const bytes = chunk?.data?.byteLength ?? chunk?.byteLength ?? 0;
       options?.onWriteStart?.(bytes);
       try {
         if (options?.writeDelayMs) {
           await delay(options.writeDelayMs);
         }
-        if (options?.failOnWriteNumber && writeCount === options.failOnWriteNumber) {
+        if (
+          options?.failOnWriteNumber &&
+          writeCount === options.failOnWriteNumber
+        ) {
           throw new Error('Simulated disk write failure (ENOSPC)');
         }
         writable.writes.push({ position: chunk?.position, size: bytes });
@@ -69,7 +69,7 @@ function createMockWritable(options?: {
 
 function createMockFileHandle(
   name: string,
-  writableOptions?: Parameters<typeof createMockWritable>[0]
+  writableOptions?: Parameters<typeof createMockWritable>[0],
 ): MockFileHandle {
   const writable = createMockWritable(writableOptions);
   return {
@@ -88,9 +88,12 @@ function createMockDirectoryHandle(
   options?: {
     dirDelayMs?: number;
     writableOptions?: Parameters<typeof createMockWritable>[0];
-  }
+  },
 ) {
-  const subdirs = new Map<string, ReturnType<typeof createMockDirectoryHandle>>();
+  const subdirs = new Map<
+    string,
+    ReturnType<typeof createMockDirectoryHandle>
+  >();
   const handle = {
     name: pathPrefix || 'root',
     async getDirectoryHandle(name: string, _opts?: { create?: boolean }) {
@@ -106,7 +109,12 @@ function createMockDirectoryHandle(
         }
         let child = subdirs.get(name);
         if (!child) {
-          child = createMockDirectoryHandle(fullPath, stats, filesCreated, options);
+          child = createMockDirectoryHandle(
+            fullPath,
+            stats,
+            filesCreated,
+            options,
+          );
           subdirs.set(name, child);
         }
         return child;
@@ -130,12 +138,16 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
   const originalWindow = globalThis.window;
   const originalDocument = globalThis.document;
   const originalFetch = globalThis.fetch;
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'navigator',
+  );
 
   before(async () => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0',
         platform: 'MacIntel',
         maxTouchPoints: 0,
       },
@@ -149,7 +161,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       appType: 'custom',
       logLevel: 'silent',
     });
-    downloadMod = (await vite.ssrLoadModule('/src/utils/download.ts')) as typeof import('../src/utils/download.ts');
+    downloadMod = (await vite.ssrLoadModule(
+      '/src/utils/download.ts',
+    )) as typeof import('../src/utils/download.ts');
   });
 
   after(async () => {
@@ -193,7 +207,11 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     };
   }
 
-  async function runLargeFolderScenario(fileCount: number, fileSizeBytes: number, expectedChunkSize: number) {
+  async function runLargeFolderScenario(
+    fileCount: number,
+    fileSizeBytes: number,
+    expectedChunkSize: number,
+  ) {
     const manifestFiles = Array.from({ length: fileCount }, (_, i) => ({
       relativePath: `video_${i}.bin`,
       size: fileSizeBytes,
@@ -239,10 +257,16 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       showDirectoryPicker: async () => pickedDir,
     });
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       if (url.includes('/api/folder-manifest')) {
         return new Response(JSON.stringify(manifest), {
@@ -281,7 +305,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
         }),
         body: null,
         arrayBuffer: async () =>
-          len === expectedChunkSize ? reusableSliceBuffer : new ArrayBuffer(len),
+          len === expectedChunkSize
+            ? reusableSliceBuffer
+            : new ArrayBuffer(len),
       } as unknown as Response;
     }) as typeof fetch;
 
@@ -296,7 +322,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       },
       (stats) => {
         completedMode = stats.mode;
-      }
+      },
     );
 
     assert.equal(res.ok, true);
@@ -304,7 +330,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     assert.equal(completedMode, 'disk');
     assert.equal(lastPercent, 100);
     assert.equal(filesCreated.length, fileCount);
-    assert.ok(filesCreated.every((fh) => fh.writable.closed && !fh.writable.aborted));
+    assert.ok(
+      filesCreated.every((fh) => fh.writable.closed && !fh.writable.aborted),
+    );
     assert.equal(activeHttp, 0);
     assert.equal(bufferedSlices, 0);
     assert.equal(bufferedBytes, 0);
@@ -323,15 +351,22 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     const metrics = await runLargeFolderScenario(6, TWO_GIB, SLICE_64M);
 
     assert.equal(metrics.rangeRequests, 6 * 32);
-    assert.ok(metrics.peakHttp <= 6, `Expected peakHttp <= 6, got ${metrics.peakHttp}`);
-    assert.equal(metrics.peakHttp, 6, `Expected full 6-socket utilization, got ${metrics.peakHttp}`);
+    assert.ok(
+      metrics.peakHttp <= 6,
+      `Expected peakHttp <= 6, got ${metrics.peakHttp}`,
+    );
+    assert.equal(
+      metrics.peakHttp,
+      6,
+      `Expected full 6-socket utilization, got ${metrics.peakHttp}`,
+    );
     assert.ok(
       metrics.peakBufferedSlices <= 9,
-      `Expected peakBufferedSlices <= 9, got ${metrics.peakBufferedSlices}`
+      `Expected peakBufferedSlices <= 9, got ${metrics.peakBufferedSlices}`,
     );
     assert.ok(
       metrics.peakBufferedBytes <= 576 * 1024 * 1024,
-      `Expected peakBufferedBytes <= 576 MiB, got ${metrics.peakBufferedBytes / (1024 * 1024)} MiB`
+      `Expected peakBufferedBytes <= 576 MiB, got ${metrics.peakBufferedBytes / (1024 * 1024)} MiB`,
     );
   });
 
@@ -341,14 +376,17 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     const metrics = await runLargeFolderScenario(6, HALF_GIB, SLICE_32M);
 
     assert.equal(metrics.rangeRequests, 6 * 16);
-    assert.ok(metrics.peakHttp <= 6, `Expected peakHttp <= 6, got ${metrics.peakHttp}`);
+    assert.ok(
+      metrics.peakHttp <= 6,
+      `Expected peakHttp <= 6, got ${metrics.peakHttp}`,
+    );
     assert.ok(
       metrics.peakBufferedSlices <= 9,
-      `Expected peakBufferedSlices <= 9, got ${metrics.peakBufferedSlices}`
+      `Expected peakBufferedSlices <= 9, got ${metrics.peakBufferedSlices}`,
     );
     assert.ok(
       metrics.peakBufferedBytes <= 288 * 1024 * 1024,
-      `Expected peakBufferedBytes <= 288 MiB, got ${metrics.peakBufferedBytes / (1024 * 1024)} MiB`
+      `Expected peakBufferedBytes <= 288 MiB, got ${metrics.peakBufferedBytes / (1024 * 1024)} MiB`,
     );
   });
 
@@ -393,10 +431,16 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       }),
     });
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       if (url.includes('/api/folder-manifest')) {
         return new Response(JSON.stringify(manifest), { status: 200 });
@@ -420,9 +464,12 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
         return {
           ok: true,
           status: 206,
-          headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${LARGE_SIZE}` }),
+          headers: new Headers({
+            'Content-Range': `bytes ${start}-${end}/${LARGE_SIZE}`,
+          }),
           body: null,
-          arrayBuffer: async () => (len === 8 * 1024 * 1024 ? buf8M : new ArrayBuffer(len)),
+          arrayBuffer: async () =>
+            len === 8 * 1024 * 1024 ? buf8M : new ArrayBuffer(len),
         } as unknown as Response;
       }
 
@@ -435,11 +482,17 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       } as unknown as Response;
     }) as typeof fetch;
 
-    const res = await downloadMod.downloadFileSafely('/api/download-folder/MixedFolder', 'MixedFolder.zip');
+    const res = await downloadMod.downloadFileSafely(
+      '/api/download-folder/MixedFolder',
+      'MixedFolder.zip',
+    );
     assert.equal(res.ok, true);
     assert.equal(res.status, 'saved');
     assert.equal(filesCreated.length, manifestFiles.length);
-    assert.ok(peakHttp <= 6, `Expected peakHttp <= 6 across mixed files, got ${peakHttp}`);
+    assert.ok(
+      peakHttp <= 6,
+      `Expected peakHttp <= 6 across mixed files, got ${peakHttp}`,
+    );
     assert.equal(activeHttp, 0);
   });
 
@@ -494,7 +547,10 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       if (url.includes('/api/folder-manifest')) {
         return new Response(JSON.stringify(manifest), { status: 200 });
@@ -514,12 +570,23 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       }
     }) as typeof fetch;
 
-    const res = await downloadMod.downloadFileSafely('/api/download-folder/DeepProject', 'DeepProject.zip');
+    const res = await downloadMod.downloadFileSafely(
+      '/api/download-folder/DeepProject',
+      'DeepProject.zip',
+    );
     assert.equal(res.ok, true);
     assert.equal(res.status, 'saved');
     assert.equal(filesCreated.length, 1000);
-    assert.equal(dirStats.subdirCalls, 82, `Expected exactly 82 getDirectoryHandle calls, got ${dirStats.subdirCalls}`);
-    assert.equal(dirStats.concurrentRaces, 0, `Expected 0 concurrent creation races, got ${dirStats.concurrentRaces}`);
+    assert.equal(
+      dirStats.subdirCalls,
+      82,
+      `Expected exactly 82 getDirectoryHandle calls, got ${dirStats.subdirCalls}`,
+    );
+    assert.equal(
+      dirStats.concurrentRaces,
+      0,
+      `Expected 0 concurrent creation races, got ${dirStats.concurrentRaces}`,
+    );
     assert.ok(peakHttp <= 6, `Expected peakHttp <= 6, got ${peakHttp}`);
   });
 
@@ -549,12 +616,16 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     const cache = new Map<string, Promise<any>>();
     await assert.rejects(
       () => downloadMod.getOrCreateSubdir(rootDir, ['a', 'b'], cache),
-      /Transient IPC failure/
+      /Transient IPC failure/,
     );
     assert.equal(cache.has('a'), true);
     assert.equal(cache.has('a/b'), false);
 
-    const resolved = await downloadMod.getOrCreateSubdir(rootDir, ['a', 'b'], cache);
+    const resolved = await downloadMod.getOrCreateSubdir(
+      rootDir,
+      ['a', 'b'],
+      cache,
+    );
     assert.equal(resolved, dirB);
     assert.equal(aCalls, 1, 'Parent directory handle should remain cached');
     assert.equal(bCalls, 2, 'Evicted child directory should be retried once');
@@ -566,7 +637,10 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     const FILE_SIZE = 32 * 1024 * 1024; // 4 ranges of 8 MiB
     const buf8M = new ArrayBuffer(8 * 1024 * 1024);
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const rangeHeader = headers.Range || headers.range || '';
@@ -581,7 +655,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => buf8M,
       } as unknown as Response;
@@ -599,7 +675,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
         FILE_SIZE,
         undefined,
         transferSemaphore,
-        writeSemaphore
+        writeSemaphore,
       ),
       downloadMod.downloadParallelToDisk(
         'http://192.168.1.50:5050/api/files/good.bin',
@@ -607,7 +683,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
         FILE_SIZE,
         undefined,
         transferSemaphore,
-        writeSemaphore
+        writeSemaphore,
       ),
     ]);
 
@@ -631,7 +707,10 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     const FILE_SIZE = 32 * 1024 * 1024; // 4 ranges of 8 MiB
     const buf8M = new ArrayBuffer(8 * 1024 * 1024);
 
-    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      _input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const rangeHeader = headers.Range || headers.range || '';
       const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader)!;
@@ -641,7 +720,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => buf8M,
       } as unknown as Response;
@@ -662,7 +743,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
         FILE_SIZE,
         undefined,
         transferSemaphore,
-        writeSemaphore
+        writeSemaphore,
       ),
       downloadMod.downloadParallelToDisk(
         'http://192.168.1.50:5050/api/files/good.bin',
@@ -670,7 +751,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
         FILE_SIZE,
         undefined,
         transferSemaphore,
-        writeSemaphore
+        writeSemaphore,
       ),
     ]);
 
@@ -697,10 +778,16 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       showSaveFilePicker: async () => fileHandle,
     });
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const rangeHeader = headers.Range || headers.range || '';
@@ -710,7 +797,9 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       return {
         ok: true,
         status: 206,
-        headers: new Headers({ 'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}` }),
+        headers: new Headers({
+          'Content-Range': `bytes ${start}-${end}/${FILE_SIZE}`,
+        }),
         body: null,
         arrayBuffer: async () => buf8M,
       } as unknown as Response;
@@ -727,7 +816,7 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       },
       (stats) => {
         mode = stats.mode;
-      }
+      },
     );
 
     assert.equal(res.ok, true);
@@ -777,12 +866,22 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
           name,
           writable: {
             writes,
-            get closed() { return closed; },
-            set closed(v: boolean) { closed = v; },
-            get aborted() { return aborted; },
-            set aborted(v: boolean) { aborted = v; },
+            get closed() {
+              return closed;
+            },
+            set closed(v: boolean) {
+              closed = v;
+            },
+            get aborted() {
+              return aborted;
+            },
+            set aborted(v: boolean) {
+              aborted = v;
+            },
             async write(chunk: any) {
-              writes.push({ size: chunk?.byteLength ?? chunk?.data?.byteLength ?? 0 });
+              writes.push({
+                size: chunk?.byteLength ?? chunk?.data?.byteLength ?? 0,
+              });
             },
             async close() {
               activeCloses++;
@@ -816,7 +915,10 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/office/download-token')) {
-        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        return new Response(
+          JSON.stringify({ token: 'tok', expiresInMs: 120000 }),
+          { status: 200 },
+        );
       }
       if (url.includes('/api/folder-manifest')) {
         return new Response(JSON.stringify(manifest), { status: 200 });
@@ -858,15 +960,27 @@ describe('downloadFolderDirect shared semaphore and directory cache', () => {
       manifest.totalBytes,
       undefined,
       undefined,
-      { socketSemaphore: sharedSem }
+      { socketSemaphore: sharedSem },
     );
 
     assert.equal(res.ok, true);
     assert.equal(res.status, 'saved');
     assert.equal(filesCreated.length, 12);
-    assert.ok(filesCreated.every((fh) => fh.writable.closed && !fh.writable.aborted));
-    assert.equal(peakHttp, 6, `Expected shared desktop socket semaphore to utilize all 6 sockets, got ${peakHttp}`);
-    assert.ok(pipePreventCloseFlags.length === 6 && pipePreventCloseFlags.every((v) => v === true));
-    assert.ok(overlapHttpDuringClose > 0, 'Expected subsequent HTTP fetches to overlap with slow writable.close() flushes');
+    assert.ok(
+      filesCreated.every((fh) => fh.writable.closed && !fh.writable.aborted),
+    );
+    assert.equal(
+      peakHttp,
+      6,
+      `Expected shared desktop socket semaphore to utilize all 6 sockets, got ${peakHttp}`,
+    );
+    assert.ok(
+      pipePreventCloseFlags.length === 6 &&
+        pipePreventCloseFlags.every((v) => v === true),
+    );
+    assert.ok(
+      overlapHttpDuringClose > 0,
+      'Expected subsequent HTTP fetches to overlap with slow writable.close() flushes',
+    );
   });
 });

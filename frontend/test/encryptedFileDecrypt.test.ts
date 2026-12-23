@@ -32,9 +32,11 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       appType: 'custom',
       logLevel: 'error',
     });
-    e2eeMod = (await vite.ssrLoadModule('/src/utils/e2ee.ts')) as typeof import('../src/utils/e2ee.ts');
+    e2eeMod = (await vite.ssrLoadModule(
+      '/src/utils/e2ee.ts',
+    )) as typeof import('../src/utils/e2ee.ts');
     hookMod = (await vite.ssrLoadModule(
-      '/src/hooks/useEncryptedFileDecrypt.ts'
+      '/src/hooks/useEncryptedFileDecrypt.ts',
     )) as typeof import('../src/hooks/useEncryptedFileDecrypt.ts');
   });
 
@@ -100,7 +102,11 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     let cache: { key: string; bytes: Uint8Array<ArrayBuffer> } | null = null;
     const isDecryptingHistory: boolean[] = [];
     const stageHistory: string[] = [];
-    const progressHistory: Array<{ loaded: number; total: number; percent: number | null } | null> = [];
+    const progressHistory: Array<{
+      loaded: number;
+      total: number;
+      percent: number | null;
+    } | null> = [];
     const errorHistory: string[] = [];
     let passphraseCleared = 0;
 
@@ -117,7 +123,9 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       },
       callbacks: {
         getCache: () => cache,
-        setCache: (entry: { key: string; bytes: Uint8Array<ArrayBuffer> } | null) => {
+        setCache: (
+          entry: { key: string; bytes: Uint8Array<ArrayBuffer> } | null,
+        ) => {
           cache = entry;
         },
         setIsDecrypting: (val: boolean) => {
@@ -126,7 +134,13 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         setDecryptStage: (stage: 'idle' | 'downloading' | 'decrypting') => {
           stageHistory.push(stage);
         },
-        setDecryptProgress: (progress: { loaded: number; total: number; percent: number | null } | null) => {
+        setDecryptProgress: (
+          progress: {
+            loaded: number;
+            total: number;
+            percent: number | null;
+          } | null,
+        ) => {
           progressHistory.push(progress);
         },
         setDecryptError: (err: string) => {
@@ -154,12 +168,14 @@ describe('useEncryptedFileDecrypt pipeline', () => {
           return new Response(new Uint8Array(0));
         },
       },
-      harness.callbacks
+      harness.callbacks,
     );
 
     assert.equal(result.status, 'error');
     assert.equal(fetchCalls, 0);
-    assert.deepEqual(harness.errorHistory, ['Enter the passphrase used to encrypt this file.']);
+    assert.deepEqual(harness.errorHistory, [
+      'Enter the passphrase used to encrypt this file.',
+    ]);
     assert.deepEqual(harness.isDecryptingHistory, []);
   });
 
@@ -174,7 +190,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         passphrase: 'correct-passphrase',
         fetchCiphertext: async () => hookMod.DECRYPT_FETCH_ABORT,
       },
-      harness.callbacks
+      harness.callbacks,
     );
 
     assert.equal(result.status, 'aborted');
@@ -187,8 +203,13 @@ describe('useEncryptedFileDecrypt pipeline', () => {
 
   it('caches ciphertext across retries, decrypts, triggers anchor download, and respects revokeAfterMs', async () => {
     const plaintext = new TextEncoder().encode('Confidential LAN payload');
-    const originalFile = new File([plaintext], 'notes.txt', { type: 'text/plain' });
-    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'right-pass');
+    const originalFile = new File([plaintext], 'notes.txt', {
+      type: 'text/plain',
+    });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(
+      originalFile,
+      'right-pass',
+    );
     const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
 
     const harness = createHarness();
@@ -209,7 +230,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
           });
         },
       },
-      harness.callbacks
+      harness.callbacks,
     );
 
     assert.equal(failedResult.status, 'error');
@@ -220,7 +241,11 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(harness.passphraseCleared, 0);
 
     // 2. Retry with right passphrase reuses cached ciphertext without re-fetching
-    const onSuccessPayloads: Array<{ name: string; blobUrl: string; durationMs: number }> = [];
+    const onSuccessPayloads: Array<{
+      name: string;
+      blobUrl: string;
+      durationMs: number;
+    }> = [];
     const okResult = await hookMod.executeEncryptedFileDecrypt(
       {
         cacheKey: 'tok-1',
@@ -235,11 +260,15 @@ describe('useEncryptedFileDecrypt pipeline', () => {
           onSuccessPayloads.push({ name: decrypted.name, blobUrl, durationMs });
         },
       },
-      harness.callbacks
+      harness.callbacks,
     );
 
     assert.equal(okResult.status, 'success');
-    assert.equal(fetchCalls, 1, 'Retry with matching cacheKey must reuse cached ciphertext');
+    assert.equal(
+      fetchCalls,
+      1,
+      'Retry with matching cacheKey must reuse cached ciphertext',
+    );
     assert.equal(createdAnchors.length, 1);
     assert.equal(createdAnchors[0].download, 'notes.txt');
     assert.equal(createdAnchors[0].href, 'blob:mock-1');
@@ -273,7 +302,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
           });
         },
       },
-      harness.callbacks
+      harness.callbacks,
     );
 
     assert.equal(okRevokeResult.status, 'success');
