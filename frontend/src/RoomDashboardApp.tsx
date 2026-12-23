@@ -18,6 +18,7 @@ import {
   Activity,
   WifiOff,
   Link2,
+  FileText,
 } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
@@ -26,6 +27,7 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
+import { StageTextModal } from './components/StageTextModal';
 import {
   FileTransfer,
   type TransferTimingRecord,
@@ -43,6 +45,7 @@ import {
   extractFilesFromClipboardData,
   extractImageFilesFromClipboardData,
   isEditableElement,
+  readTextFromClipboard,
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
@@ -81,7 +84,14 @@ const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
 const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
-import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import {
+  useWebSocket,
+  deduplicateDevices,
+  type ChatAttachment,
+} from './hooks/useWebSocket';
+import { sanitizeChatAttachments } from './utils/chatAttachments';
+import { serverUrl } from './utils/serverUrl';
+import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites } from './utils/peerPreferences';
 import {
@@ -252,6 +262,7 @@ const RoomDashboardContent: React.FC = () => {
     clipboardItems,
     chatMessages,
     outboxMessages,
+    hydratedPeerPreferences,
     isRinging,
     ringSource,
     recentUploadedFiles,
@@ -261,6 +272,7 @@ const RoomDashboardContent: React.FC = () => {
     activeToast,
     sendClipboard,
     sendClipboardImage,
+    toggleClipboardPin,
     deleteClipboardItem,
     clearClipboard,
     ringDevice,
@@ -474,11 +486,91 @@ const RoomDashboardContent: React.FC = () => {
   const {
     stagedItems,
     stageFiles,
+    stageTextSnippet,
+    updateStagedTextSnippet,
     removeStagedItem,
     removeStagedItems,
     clearStagedItems,
   } = useStagingQueue();
   const [isSendingStaged, setIsSendingStaged] = useState(false);
+  const [stageTextModal, setStageTextModal] = useState<{
+    isOpen: boolean;
+    initialText: string;
+    editingItemId: string | null;
+    editingItemName: string | null;
+    fallbackHint: string | null;
+  }>({
+    isOpen: false,
+    initialText: '',
+    editingItemId: null,
+    editingItemName: null,
+    fallbackHint: null,
+  });
+
+  const handleOpenStageTextModal = useCallback(
+    (initialText = '', fallbackHint: string | null = null) => {
+      setStageTextModal({
+        isOpen: true,
+        initialText,
+        editingItemId: null,
+        editingItemName: null,
+        fallbackHint,
+      });
+    },
+    [],
+  );
+
+  const handleEditStagedTextItem = useCallback(
+    (item: { id: string; name: string; textSnippet?: string }) => {
+      setStageTextModal({
+        isOpen: true,
+        initialText: item.textSnippet ?? '',
+        editingItemId: item.id,
+        editingItemName: item.name,
+        fallbackHint: null,
+      });
+    },
+    [],
+  );
+
+  const handleSubmitStageTextModal = useCallback(
+    (text: string) => {
+      const { editingItemId } = stageTextModal;
+      if (editingItemId) {
+        const updated = updateStagedTextSnippet(editingItemId, text);
+        if (updated) {
+          showToast(t('stagingQueue.updatedTextToast'), 'success');
+        }
+      } else {
+        const created = stageTextSnippet(text);
+        if (created) {
+          showToast(t('stagingQueue.stagedTextToast'), 'success');
+        }
+      }
+      setStageTextModal((prev) => ({
+        ...prev,
+        isOpen: false,
+        fallbackHint: null,
+      }));
+    },
+    [stageTextModal, stageTextSnippet, updateStagedTextSnippet, showToast, t],
+  );
+
+  const handlePickClipboardForStaging = useCallback(async () => {
+    const result = await readTextFromClipboard();
+    if (result.ok) {
+      const staged = stageTextSnippet(result.text);
+      if (staged) {
+        showToast(t('stagingQueue.stagedTextToast'), 'success');
+      }
+      return;
+    }
+    if (result.reason === 'empty') {
+      showToast(t('clipboard.clipboardEmpty'), 'info');
+      return;
+    }
+    handleOpenStageTextModal('', t('stagingQueue.clipboardFallbackHint'));
+  }, [stageTextSnippet, showToast, t, handleOpenStageTextModal]);
 
   const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
     try {
@@ -837,6 +929,114 @@ const RoomDashboardContent: React.FC = () => {
     }
   }, [visiblePendingShareRequests, announceAssertive]);
 
+  const chatPasteHandlerRef = useRef<((files: File[]) => boolean) | null>(null);
+  const registerChatPasteHandler = useCallback(
+    (handler: ((files: File[]) => boolean) | null) => {
+      chatPasteHandlerRef.current = handler;
+    },
+    [],
+  );
+
+  const handleUploadChatAttachments = useCallback(
+    async (
+      files: File[],
+      targetId?: string | null,
+    ): Promise<ChatAttachment[] | null> => {
+      if (!files || files.length === 0) return null;
+
+      if (isOfficeLocked) {
+        showToast('Room is locked. Unlock to stage files for upload.', 'error');
+        return null;
+      }
+      if (!isConnected) {
+        showToast('Not connected to the room', 'error');
+        return null;
+      }
+      if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+        showToast('File uploads are disabled by the room host', 'error');
+        return null;
+      }
+      if (!serverInfo?.isHost && roomSettings.allowChat === false) {
+        showToast('Peer chat is disabled by the room host', 'error');
+        return null;
+      }
+
+      const normalized: TraversedFile[] = files.map((file) => ({
+        file,
+        relativePath: file.name,
+      }));
+      const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
+      if (shareable.length === 0) {
+        showToast(
+          'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.',
+          'error',
+        );
+        return null;
+      }
+      if (skippedHidden.length > 0) {
+        showToast(
+          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+          'info',
+        );
+      }
+
+      const formData = new FormData();
+      formData.append('sender', deviceName || 'Unknown Device');
+      const cleanTargetId =
+        typeof targetId === 'string' &&
+        targetId.trim().length > 0 &&
+        targetId !== ROOM_BROADCAST_CHANNEL
+          ? targetId.trim()
+          : null;
+      if (cleanTargetId) {
+        formData.append('recipients', JSON.stringify([cleanTargetId]));
+      }
+      formData.append(
+        'paths',
+        JSON.stringify(shareable.map((item) => item.relativePath)),
+      );
+      for (const item of shareable) {
+        formData.append('files', item.file, item.file.name);
+      }
+
+      try {
+        const res = await fetch(serverUrl('/api/upload'), {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: formData,
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          showToast(
+            data?.error || 'Failed to upload chat attachments',
+            'error',
+          );
+          return null;
+        }
+        const uploaded = sanitizeChatAttachments(data?.files);
+        if (uploaded.length === 0) {
+          showToast('No files were uploaded', 'error');
+          return null;
+        }
+        void refreshInfo();
+        return uploaded;
+      } catch {
+        showToast('Network error while uploading attachments', 'error');
+        return null;
+      }
+    },
+    [
+      isOfficeLocked,
+      isConnected,
+      serverInfo?.isHost,
+      roomSettings.allowUploads,
+      roomSettings.allowChat,
+      deviceName,
+      refreshInfo,
+      showToast,
+    ],
+  );
+
   const handleClipboardFilePaste = (
     clipboardData: DataTransfer | null,
   ): boolean => {
@@ -854,6 +1054,12 @@ const RoomDashboardContent: React.FC = () => {
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
       showToast('File uploads are disabled by the room host', 'error');
       return true;
+    }
+
+    if (activeTabRef.current === 'chat' && chatPasteHandlerRef.current) {
+      if (chatPasteHandlerRef.current(pastedFiles)) {
+        return true;
+      }
     }
 
     handleGlobalUpload(pastedFiles);
@@ -1011,7 +1217,7 @@ const RoomDashboardContent: React.FC = () => {
 
   const cleanDevices = deduplicateDevices(devices);
   const { peerPreferences, toggleFavoritePeer, setPeerNickname } =
-    usePeerPreferences(cleanDevices);
+    usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set(remoteDevices.map((d) => d.id)),
@@ -1757,6 +1963,9 @@ const RoomDashboardContent: React.FC = () => {
                     onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
                     onChangeEncryptPassphrase={setEncryptPassphrase}
                     stagedItems={stagedItems}
+                    onPickText={() => handleOpenStageTextModal('')}
+                    onPickClipboard={() => void handlePickClipboardForStaging()}
+                    onEditStagedTextItem={handleEditStagedTextItem}
                     onRemoveStagedItem={removeStagedItem}
                     onRemoveStagedItems={removeStagedItems}
                     onClearStagedItems={clearStagedItems}
@@ -1918,6 +2127,38 @@ const RoomDashboardContent: React.FC = () => {
                         }
                         className="ab-input h-9 text-xs flex-1 min-w-0"
                       />
+                      {(serverInfo?.isHost ||
+                        roomSettings.allowUploads !== false) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (quickPasteDraft.trim()) {
+                              const staged = stageTextSnippet(quickPasteDraft);
+                              if (staged) {
+                                setQuickPasteDraft('');
+                                showToast(
+                                  t('stagingQueue.stagedTextToast'),
+                                  'success',
+                                );
+                              }
+                            } else {
+                              handleOpenStageTextModal('');
+                            }
+                          }}
+                          className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
+                          title={t('app.stageForPeer')}
+                          data-testid="quick-paste-stage-btn"
+                        >
+                          <FileText
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: 'var(--accent)' }}
+                            aria-hidden="true"
+                          />
+                          <span className="hidden md:inline">
+                            {t('app.stageForPeer')}
+                          </span>
+                        </button>
+                      )}
                       {clipboardItems[0] && (
                         <button
                           type="button"
@@ -2021,6 +2262,7 @@ const RoomDashboardContent: React.FC = () => {
                     onSendClipboard={sendClipboard}
                     onSendClipboardImage={sendClipboardImage}
                     onPasteFiles={handleClipboardFilePaste}
+                    onTogglePinClipboardItem={toggleClipboardPin}
                     onDeleteClipboardItem={deleteClipboardItem}
                     onClearClipboard={
                       serverInfo?.isHost ? clearClipboard : undefined
@@ -2066,7 +2308,18 @@ const RoomDashboardContent: React.FC = () => {
                     onUpdateOutboxMessage={updateOutboxMessage}
                     onCancelOutboxMessage={cancelOutboxMessage}
                     onRetryOutboxMessage={retryOutboxMessage}
-                    onPasteFiles={handleClipboardFilePaste}
+                    onUploadChatAttachments={handleUploadChatAttachments}
+                    onRegisterPasteHandler={registerChatPasteHandler}
+                    allowUploads={
+                      Boolean(serverInfo?.isHost) ||
+                      roomSettings.allowUploads !== false
+                    }
+                    allowChat={
+                      Boolean(serverInfo?.isHost) ||
+                      roomSettings.allowChat !== false
+                    }
+                    isOfficeLocked={isOfficeLocked}
+                    isConnected={isConnected}
                     onRingDevice={ringDevice}
                     onOpenPairing={handleReopenPairingStage}
                     onClearChat={serverInfo?.isHost ? clearChat : undefined}
@@ -2463,6 +2716,21 @@ const RoomDashboardContent: React.FC = () => {
               />
             </Suspense>
           )}
+
+          <StageTextModal
+            isOpen={stageTextModal.isOpen}
+            initialText={stageTextModal.initialText}
+            editingItemName={stageTextModal.editingItemName}
+            fallbackHint={stageTextModal.fallbackHint}
+            onSubmit={handleSubmitStageTextModal}
+            onClose={() =>
+              setStageTextModal((prev) => ({
+                ...prev,
+                isOpen: false,
+                fallbackHint: null,
+              }))
+            }
+          />
         </div>
       </LazyMotion>
     </MotionConfig>
