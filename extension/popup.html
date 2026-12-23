@@ -80,6 +80,53 @@
         </div>
       </section>
 
+      <section class="server-card" aria-label="Server connection">
+        <div class="server-header">
+          <span class="server-title">Server</span>
+          <div class="mode-switch" role="group" aria-label="Server mode">
+            <button
+              id="server-mode-local"
+              class="mode-btn is-active"
+              type="button"
+              aria-pressed="true"
+            >
+              Local auto
+            </button>
+            <button
+              id="server-mode-custom"
+              class="mode-btn"
+              type="button"
+              aria-pressed="false"
+            >
+              Custom LAN
+            </button>
+          </div>
+        </div>
+
+        <form id="custom-server-form" class="server-form" hidden novalidate>
+          <label for="custom-server-url" class="server-input-label">LAN server URL</label>
+          <div class="server-input-row">
+            <input
+              id="custom-server-url"
+              class="server-input"
+              type="url"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="http://192.168.1.42:5050"
+            />
+            <button id="save-server-url-btn" class="send-btn" type="submit">Save</button>
+          </div>
+          <div
+            id="server-url-status"
+            class="server-url-status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          ></div>
+        </form>
+      </section>
+
       <div class="switch-row">
         <div class="switch-copy">
           <span class="switch-title">Local network sharing</span>

@@ -6,6 +6,7 @@ import { LiveAnnouncerProvider } from './components/LiveAnnouncer.tsx'
 import { I18nProvider } from './i18n/I18nProvider.tsx'
 import { RouteLoadingShell } from './components/LoadingShells.tsx'
 import { LazyExtensionHostGate } from './utils/lazyRegistry.ts'
+import { resolveServerOrigin } from './utils/serverUrl.ts'
 import {
   getBrowserLanguages,
   getSavedLanguagePreference,
@@ -42,6 +43,14 @@ async function loadWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
 }
 
 async function bootstrap(): Promise<void> {
+  if (window.location.protocol === 'chrome-extension:') {
+    try {
+      await loadWithTimeout(resolveServerOrigin(), 2500)
+    } catch {
+      // Proceed with fallback origin so the dashboard never hangs.
+    }
+  }
+
   const initialLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages())
   try {
     await loadWithTimeout(loadLocaleCatalog(initialLocale), BOOTSTRAP_CATALOG_TIMEOUT_MS)

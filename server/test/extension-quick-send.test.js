@@ -65,6 +65,7 @@ function createMockChrome({
   activeTabs = [],
   tabsUpdateImpl,
   windowsUpdateImpl,
+  permissionsRequestImpl,
   initialStorage = {},
 } = {}) {
   const createdMenus = [];
@@ -77,6 +78,7 @@ function createMockChrome({
   const updatedTabs = [];
   const updatedWindows = [];
   const getContextsCalls = [];
+  const permissionRequests = [];
   const storageData = { ...initialStorage };
 
   const chromeApi = {
@@ -127,6 +129,13 @@ function createMockChrome({
           if (typeof key === 'string') {
             return key in storageData ? { [key]: storageData[key] } : {};
           }
+          if (Array.isArray(key)) {
+            const result = {};
+            for (const k of key) {
+              if (k in storageData) result[k] = storageData[k];
+            }
+            return result;
+          }
           return { ...storageData };
         },
         set: async (items) => {
@@ -135,6 +144,15 @@ function createMockChrome({
         remove: async (key) => {
           delete storageData[key];
         },
+      },
+    },
+    permissions: {
+      request: async (details) => {
+        permissionRequests.push(details);
+        if (typeof permissionsRequestImpl === 'function') {
+          return permissionsRequestImpl(details);
+        }
+        return true;
       },
     },
     tabs: {
@@ -174,6 +192,7 @@ function createMockChrome({
     updatedTabs,
     updatedWindows,
     getContextsCalls,
+    permissionRequests,
     storageData,
   };
 }
@@ -243,6 +262,14 @@ function createMockPopupDocument() {
       className: 'quick-send-status is-empty',
     }),
     'quick-send-status-text': createMockElement('quick-send-status-text'),
+    'server-mode-local': createMockElement('server-mode-local'),
+    'server-mode-custom': createMockElement('server-mode-custom'),
+    'custom-server-form': createMockElement('custom-server-form', {
+      hidden: true,
+    }),
+    'custom-server-url': createMockElement('custom-server-url', { value: '' }),
+    'save-server-url-btn': createMockElement('save-server-url-btn'),
+    'server-url-status': createMockElement('server-url-status'),
   };
 
   return {
@@ -272,11 +299,22 @@ describe('Extension manifest and quick-send helpers', () => {
     assert.ok(manifest.permissions.includes('clipboardWrite'));
     assert.ok(manifest.permissions.includes('nativeMessaging'));
     assert.ok(manifest.host_permissions.includes('http://localhost/*'));
+    assert.ok(manifest.host_permissions.includes('http://127.0.0.1/*'));
+    assert.equal(
+      manifest.host_permissions.includes('http://*/*'),
+      false,
+      'Wildcard origins must not be in required host_permissions',
+    );
     assert.ok(
-      manifest.content_security_policy.extension_pages.includes(
-        'http://localhost:5050',
-      ),
-      'CSP should preserve localhost:5050 connect-src',
+      Array.isArray(manifest.optional_host_permissions) &&
+        manifest.optional_host_permissions.includes('http://*/*') &&
+        manifest.optional_host_permissions.includes('https://*/*'),
+      'Manifest should declare optional_host_permissions for http and https',
+    );
+    assert.match(
+      manifest.content_security_policy.extension_pages,
+      /connect-src 'self' http: https: ws: wss:/,
+      'CSP connect-src should allow dynamic local and LAN origins',
     );
   });
 
@@ -911,5 +949,212 @@ describe('Extension error recovery, tab reuse, and composer state hardening', ()
     elements['quick-send-input'].value = '';
     await elements['quick-send-input'].dispatch('input');
     assert.equal(elements['send-note-btn'].disabled, true);
+  });
+});
+
+describe('Extension dynamic port discovery and custom LAN server URL', () => {
+  it('validates custom server URLs for http/https protocols and port bounds 1..65535', () => {
+    const okHttp = popup.validateCustomServerUrl('http://192.168.1.42:5050/');
+    assert.equal(okHttp.valid, true);
+    assert.equal(okHttp.origin, 'http://192.168.1.42:5050');
+    assert.equal(okHttp.permissionOrigin, 'http://192.168.1.42/*');
+    assert.equal(okHttp.port, 5050);
+
+    const okHttps = popup.validateCustomServerUrl('https://studio.local:5443');
+    assert.equal(okHttps.valid, true);
+    assert.equal(okHttps.origin, 'https://studio.local:5443');
+    assert.equal(okHttps.permissionOrigin, 'https://studio.local/*');
+
+    assert.equal(popup.validateCustomServerUrl('').valid, false);
+    assert.equal(
+      popup.validateCustomServerUrl('ftp://192.168.1.42:21').valid,
+      false,
+    );
+    assert.equal(
+      popup.validateCustomServerUrl('javascript:alert(1)').valid,
+      false,
+    );
+    assert.equal(
+      popup.validateCustomServerUrl('http://192.168.1.42:0').valid,
+      false,
+    );
+    assert.equal(
+      popup.validateCustomServerUrl('http://192.168.1.42:70000').valid,
+      false,
+    );
+    assert.equal(
+      popup.validateCustomServerUrl('http://user:pass@192.168.1.42:5050').valid,
+      false,
+    );
+  });
+
+  it('auto-discovers a non-default local port from native host getStatus in popup and background', async () => {
+    const fetchedUrls = [];
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: true,
+            port: 5151,
+            url: 'http://localhost:5151',
+          };
+        }
+        return {
+          ok: true,
+          running: true,
+          port: 5151,
+          url: 'http://localhost:5151',
+        };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            connectedCount: 1,
+            url: 'http://192.168.1.10:5151',
+          }),
+        };
+      },
+    });
+    await flushMicrotasks();
+
+    assert.equal(fetchedUrls[0], 'http://localhost:5151/api/info');
+    assert.equal(
+      mock.storageData[popup.DISCOVERED_SERVER_URL_STORAGE_KEY],
+      'http://localhost:5151',
+    );
+    assert.equal(elements['status-title'].textContent, 'AirBridge is on');
+
+    // Background context menu send also targets the discovered port 5151
+    const bgUrls = [];
+    const bgRes = await background.handleContextMenuClick(
+      {
+        menuItemId: background.MENU_IDS.LINK,
+        linkUrl: 'https://example.com/port-5151',
+      },
+      {},
+      {
+        chromeApi: mock.chromeApi,
+        badgeDurationMs: 25,
+        fetchImpl: async (url) => {
+          bgUrls.push(url);
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+      },
+    );
+    assert.equal(bgRes.ok, true);
+    assert.equal(bgUrls[0], 'http://localhost:5151/api/clipboard');
+  });
+
+  it('requests origin permission, persists custom LAN URL, and succeeds on /api/info and /api/clipboard', async () => {
+    const requestedUrls = [];
+    const { doc, elements } = createMockPopupDocument();
+    const mock = createMockChrome({
+      ensureServerImpl: async (_host, msg) => {
+        if (msg.action === 'getStatus') {
+          return {
+            ok: true,
+            running: false,
+            port: 5050,
+            url: 'http://localhost:5050',
+          };
+        }
+        return { ok: true };
+      },
+    });
+
+    popup.initPopup({
+      doc,
+      chromeApi: mock.chromeApi,
+      fetchImpl: async (url, init) => {
+        requestedUrls.push({ url, method: init?.method || 'GET' });
+        if (url.endsWith('/api/info')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              connectedCount: 2,
+              url: 'http://192.168.1.42:5151',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, id: 'clip_lan_1' }),
+        };
+      },
+    });
+    await flushMicrotasks();
+
+    // Switch to Custom LAN mode and save URL
+    await elements['server-mode-custom'].dispatch('click');
+    assert.equal(elements['custom-server-form'].hidden, false);
+
+    elements['custom-server-url'].value = 'http://192.168.1.42:5151';
+    await elements['custom-server-form'].dispatch('submit', {
+      preventDefault: () => {},
+    });
+    await flushMicrotasks();
+
+    assert.deepEqual(mock.permissionRequests, [
+      { origins: ['http://192.168.1.42/*'] },
+    ]);
+    assert.equal(mock.storageData[popup.SERVER_MODE_STORAGE_KEY], 'custom');
+    assert.equal(
+      mock.storageData[popup.CUSTOM_SERVER_URL_STORAGE_KEY],
+      'http://192.168.1.42:5151',
+    );
+    assert.equal(elements['status-title'].textContent, 'Connected to LAN host');
+    assert.equal(elements['switch-state'].textContent, 'REMOTE');
+    assert.equal(elements.toggle.disabled, true);
+    assert.ok(
+      requestedUrls.some(
+        (r) =>
+          r.url === 'http://192.168.1.42:5151/api/info' && r.method === 'GET',
+      ),
+    );
+
+    // Quick-send note targets custom LAN URL
+    elements['quick-send-input'].value = 'Hello remote LAN host';
+    await elements['quick-send-input'].dispatch('input');
+    await elements['send-note-btn'].dispatch('click');
+    await flushMicrotasks();
+
+    assert.ok(
+      requestedUrls.some(
+        (r) =>
+          r.url === 'http://192.168.1.42:5151/api/clipboard' &&
+          r.method === 'POST',
+      ),
+    );
+    assert.equal(
+      elements['quick-send-status-text'].textContent,
+      'Sent to 2 devices',
+    );
+  });
+
+  it('does not persist custom URL when chrome.permissions.request is denied', async () => {
+    const mock = createMockChrome({
+      permissionsRequestImpl: async () => false,
+    });
+    const res = await popup.saveCustomServerUrl('http://192.168.1.99:5050', {
+      chromeApi: mock.chromeApi,
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /Permission was not granted/);
+    assert.equal(
+      popup.CUSTOM_SERVER_URL_STORAGE_KEY in mock.storageData,
+      false,
+    );
   });
 });

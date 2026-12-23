@@ -4,7 +4,7 @@ const rateLimit = require('express-rate-limit');
 const {
   AIRBRIDGE_EXTENSION_ORIGIN,
   getNormalizedRemoteAddress,
-  isLoopbackAddress,
+  isAllowedExtensionAddress,
   isAllowedBrowserOrigin,
   isHostRequest,
 } = require('./networkOrigin');
@@ -77,7 +77,8 @@ function createCorsMiddleware(getActiveOriginPorts) {
 
 /**
  * Blocks browser cross-site API requests signaled via Sec-Fetch-Site while
- * still permitting requests from the authorized Chrome extension on loopback.
+ * still permitting requests from the authorized Chrome extension on loopback
+ * or private LAN addresses.
  */
 function enforceSameSiteFetch(req, res, next) {
   const secFetchSite =
@@ -86,10 +87,10 @@ function enforceSameSiteFetch(req, res, next) {
       : '';
   if (secFetchSite === 'cross-site') {
     const origin = req.headers?.origin;
-    const isExtensionLoopback =
+    const isAuthorizedExtension =
       origin === AIRBRIDGE_EXTENSION_ORIGIN &&
-      isLoopbackAddress(getNormalizedRemoteAddress(req));
-    if (!isExtensionLoopback) {
+      isAllowedExtensionAddress(getNormalizedRemoteAddress(req));
+    if (!isAuthorizedExtension) {
       recordSecurityEvent('sec_fetch_blocked', {
         ip: getNormalizedRemoteAddress(req),
         detail: `Blocked cross-site ${req.method || 'GET'} ${String(req.originalUrl || req.url || '').slice(0, 100)}`,

@@ -14,7 +14,14 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTabList } from '../hooks/useTabList';
 import { useTheme } from '../hooks/useTheme';
 import { copyToClipboard } from '../utils/clipboard';
-import { serverUrl } from '../utils/serverUrl';
+import {
+  extractOriginFromNativeResponse,
+  getResolvedServerMode,
+  resolveServerOrigin,
+  serverOrigin,
+  serverUrl,
+  setResolvedServerOrigin,
+} from '../utils/serverUrl';
 import { useTranslation } from '../i18n';
 
 type NativeRuntime = {
@@ -108,7 +115,7 @@ function getOsSetupSteps(os: DesktopOs, extensionId: string): {
   };
 }
 
-async function isHostReady(timeout = 1200): Promise<boolean> {
+async function isHostReady(timeout = 1200, allowRemotePeer = false): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), Math.max(1, timeout));
   try {
@@ -117,8 +124,11 @@ async function isHostReady(timeout = 1200): Promise<boolean> {
     const info: unknown = await response.json();
     if (!info || typeof info !== 'object') return false;
     const details = info as Record<string, unknown>;
-    return typeof details.hostname === 'string' && typeof details.platform === 'string' &&
-      typeof details.downloadsDir === 'string' && details.isHost === true;
+    const hasCoreFields =
+      typeof details.hostname === 'string' &&
+      typeof details.platform === 'string' &&
+      typeof details.downloadsDir === 'string';
+    return allowRemotePeer ? hasCoreFields : hasCoreFields && details.isHost === true;
   } catch {
     return false;
   } finally {
@@ -140,6 +150,10 @@ async function launchHost(deadline: number): Promise<StartupResult> {
     ]);
     if (response === timedOut) return { ready: false, issue: 'timeout' };
     const success = response && typeof response === 'object' && (response as Record<string, unknown>).ok === true;
+    const startedOrigin = extractOriginFromNativeResponse(response);
+    if (success && startedOrigin) {
+      setResolvedServerOrigin(startedOrigin, 'local');
+    }
     const message = response && typeof response === 'object' && typeof (response as Record<string, unknown>).error === 'string'
       ? String((response as Record<string, unknown>).error).slice(0, 300)
       : undefined;
@@ -161,7 +175,16 @@ async function launchHost(deadline: number): Promise<StartupResult> {
 
 async function startHost(): Promise<StartupResult> {
   const deadline = Date.now() + 25000;
-  if (await isHostReady()) return { ready: true };
+  await resolveServerOrigin();
+  const isCustomMode = getResolvedServerMode() === 'custom';
+  if (await isHostReady(1200, isCustomMode)) return { ready: true };
+  if (isCustomMode) {
+    return {
+      ready: false,
+      issue: 'start',
+      message: `Could not reach AirBridge at ${serverOrigin()}. Check that the LAN host is running and try again.`,
+    };
+  }
   const result = await launchHost(deadline);
   if (!result.ready) return result;
   while (Date.now() < deadline) {

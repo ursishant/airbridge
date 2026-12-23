@@ -30,6 +30,49 @@ function isLoopbackAddress(ip) {
   return clean === '127.0.0.1' || clean === '::1';
 }
 
+/**
+ * Checks if an IP address belongs to a private LAN or link-local range
+ * (RFC 1918 IPv4, RFC 3927 link-local IPv4, RFC 4193 IPv6 ULA, RFC 4291 IPv6 link-local).
+ */
+function isPrivateLanAddress(ip) {
+  const raw = normalizeIpAddress(ip);
+  if (!raw) return false;
+  const clean = raw.replace(/^\[|\]$/g, '').split('%')[0];
+  if (!clean) return false;
+
+  const ipv4Parts = clean.split('.');
+  if (ipv4Parts.length === 4) {
+    const octets = ipv4Parts.map((part) => {
+      if (!/^\d{1,3}$/.test(part)) return -1;
+      return Number(part);
+    });
+    if (octets.some((octet) => octet < 0 || octet > 255)) return false;
+    const [a, b] = octets;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    return false;
+  }
+
+  // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+  if (clean.includes(':')) {
+    return (
+      /^f[cd][0-9a-f]{2}:/i.test(clean) || /^fe[89ab][0-9a-f]:/i.test(clean)
+    );
+  }
+
+  return false;
+}
+
+/**
+ * Checks if a remote IP is permitted for the authorized AirBridge Chrome extension
+ * (loopback or private LAN).
+ */
+function isAllowedExtensionAddress(ip) {
+  return isLoopbackAddress(ip) || isPrivateLanAddress(ip);
+}
+
 // Short-TTL cache for local network interface IPs to avoid synchronous kernel syscalls on every chunk request
 let cachedHostIps = null;
 let cachedHostIpsAt = 0;
@@ -147,7 +190,7 @@ function isAllowedBrowserOrigin(req, ports = null) {
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
   if (origin === AIRBRIDGE_EXTENSION_ORIGIN) {
-    return isLoopbackAddress(getNormalizedRemoteAddress(req));
+    return isAllowedExtensionAddress(getNormalizedRemoteAddress(req));
   }
 
   try {
@@ -191,6 +234,8 @@ module.exports = {
   normalizeIpAddress,
   getNormalizedRemoteAddress,
   isLoopbackAddress,
+  isPrivateLanAddress,
+  isAllowedExtensionAddress,
   isHostAddress,
   isHostRequest,
   getHostAddresses,

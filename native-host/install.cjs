@@ -124,7 +124,7 @@ function serviceIsCurrent(
       samePath(args[0], nodePath) &&
       typeof args[1] === 'string' &&
       samePath(path.resolve(projectDir, args[1]), serverPath) &&
-      environment?.PORT === '5050' &&
+      environment?.PORT === undefined &&
       environment?.AUTO_OPEN === 'false' &&
       environment?.AIRBRIDGE_EXTENSION_ID === extensionId &&
       plist.RunAtLoad === true &&
@@ -222,7 +222,6 @@ function installMacOS({
   <key>WorkingDirectory</key><string>${xmlEscape(projectDir)}</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PORT</key><string>5050</string>
     <key>AUTO_OPEN</key><string>false</string>
     <key>AIRBRIDGE_EXTENSION_ID</key><string>${extensionId}</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -354,7 +353,6 @@ After=network-online.target
 Type=simple
 WorkingDirectory=${systemdQuote(projectDir)}
 ExecStart=${systemdQuote(nodePath)} ${systemdQuote(serverPath)}
-Environment=PORT=5050
 Environment=AUTO_OPEN=false
 Environment=AIRBRIDGE_EXTENSION_ID=${extensionId}
 Restart=on-failure
@@ -462,7 +460,7 @@ function installWindows({
   );
   writeAtomic(
     serverLauncher,
-    `@echo off\r\nset PORT=5050\r\nset AUTO_OPEN=false\r\nset AIRBRIDGE_EXTENSION_ID=${extensionId}\r\ncd /d ${cmdQuote(projectDir)}\r\n${cmdQuote(nodePath)} ${cmdQuote(serverPath)}\r\n`,
+    `@echo off\r\nset AUTO_OPEN=false\r\nset AIRBRIDGE_EXTENSION_ID=${extensionId}\r\ncd /d ${cmdQuote(projectDir)}\r\n${cmdQuote(nodePath)} ${cmdQuote(serverPath)}\r\n`,
     0o700,
   );
 

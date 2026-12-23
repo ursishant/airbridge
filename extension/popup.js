@@ -6,7 +6,21 @@ const clipboardClient =
     : globalThis.AirBridgeClipboardClient;
 
 const DISABLED_KEY = 'airbridge_server_enabled';
-const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
+const {
+  DEFAULT_API_BASE,
+  MAX_CLIPBOARD_BYTES,
+  SERVER_MODE_STORAGE_KEY,
+  CUSTOM_SERVER_URL_STORAGE_KEY,
+  DISCOVERED_SERVER_URL_STORAGE_KEY,
+  SERVER_MODES,
+  validateCustomServerUrl,
+  readServerSettings,
+  saveServerSettings,
+  extractOriginFromNativeStatus,
+  cacheDiscoveredServerUrl,
+  resolveServerConfig,
+  resolveApiBase,
+} = clipboardClient;
 const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
 const DEFAULT_ACTION_TITLE = 'AirBridge controls';
 
@@ -81,7 +95,7 @@ function formatSentConfirmation(connectedCount) {
 }
 
 async function fetchServerInfo(options = {}) {
-  const apiBase = options.apiBase || API_BASE;
+  const apiBase = options.apiBase || (await resolveApiBase(options));
   const fetchImpl = options.fetchImpl || fetch;
   const response = await fetchImpl(`${apiBase}/api/info`, {
     method: 'GET',
@@ -91,6 +105,72 @@ async function fetchServerInfo(options = {}) {
     throw new Error(`Unable to read server info (${response.status}).`);
   }
   return response.json();
+}
+
+async function requestOriginPermission(
+  permissionOrigin,
+  chromeApi = typeof chrome !== 'undefined' ? chrome : null,
+) {
+  if (
+    !chromeApi ||
+    !chromeApi.permissions ||
+    typeof chromeApi.permissions.request !== 'function'
+  ) {
+    return true;
+  }
+  return Boolean(
+    await chromeApi.permissions.request({ origins: [permissionOrigin] }),
+  );
+}
+
+async function saveCustomServerUrl(rawUrl, options = {}) {
+  const chromeApi =
+    options.chromeApi !== undefined
+      ? options.chromeApi
+      : typeof chrome !== 'undefined'
+        ? chrome
+        : null;
+  const validation = validateCustomServerUrl(rawUrl);
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
+
+  let granted = false;
+  try {
+    granted = await requestOriginPermission(
+      validation.permissionOrigin,
+      chromeApi,
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'Could not request browser permission for that server URL.',
+    };
+  }
+
+  if (!granted) {
+    return {
+      ok: false,
+      error: `Permission was not granted for ${validation.origin}.`,
+    };
+  }
+
+  await saveServerSettings(
+    {
+      mode: SERVER_MODES.CUSTOM,
+      customUrl: validation.origin,
+    },
+    chromeApi,
+  );
+
+  return {
+    ok: true,
+    origin: validation.origin,
+    permissionOrigin: validation.permissionOrigin,
+  };
 }
 
 function postClipboardPayload(text, options = {}) {
@@ -172,7 +252,10 @@ function initPopup(options = {}) {
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
   const fetchImpl =
     options.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
-  const apiBase = options.apiBase || API_BASE;
+  const explicitApiBase =
+    typeof options.apiBase === 'string' && options.apiBase.trim()
+      ? options.apiBase.trim().replace(/\/+$/, '')
+      : '';
 
   if (!doc) return;
 
@@ -189,6 +272,12 @@ function initPopup(options = {}) {
   const sendNoteButton = doc.getElementById('send-note-btn');
   const quickSendStatus = doc.getElementById('quick-send-status');
   const quickSendStatusText = doc.getElementById('quick-send-status-text');
+  const modeLocalButton = doc.getElementById('server-mode-local');
+  const modeCustomButton = doc.getElementById('server-mode-custom');
+  const customServerForm = doc.getElementById('custom-server-form');
+  const customServerUrlInput = doc.getElementById('custom-server-url');
+  const saveServerUrlButton = doc.getElementById('save-server-url-btn');
+  const serverUrlStatus = doc.getElementById('server-url-status');
 
   if (!toggleButton || !openButton || !statusTitle || !statusDetail) {
     return;
@@ -199,8 +288,42 @@ function initPopup(options = {}) {
   let sending = false;
   let activeTabUrl = '';
   let lastConnectedCount = null;
+  let serverMode = SERVER_MODES.LOCAL;
+  let savedCustomUrl = '';
+  let currentApiBase = explicitApiBase || DEFAULT_API_BASE;
 
   let feedbackAnnouncementFrame = 0;
+
+  function setServerUrlFeedback(kind, text) {
+    if (!serverUrlStatus) return;
+    serverUrlStatus.textContent = text || '';
+    serverUrlStatus.className = kind
+      ? `server-url-status is-${kind}`
+      : 'server-url-status';
+  }
+
+  function renderServerModeUi(selectedMode) {
+    const isCustom = selectedMode === SERVER_MODES.CUSTOM;
+    if (modeLocalButton) {
+      modeLocalButton.classList.toggle('is-active', !isCustom);
+      modeLocalButton.setAttribute('aria-pressed', String(!isCustom));
+    }
+    if (modeCustomButton) {
+      modeCustomButton.classList.toggle('is-active', isCustom);
+      modeCustomButton.setAttribute('aria-pressed', String(isCustom));
+    }
+    if (customServerForm) {
+      customServerForm.hidden = !isCustom;
+    }
+  }
+
+  function applyRemoteSwitchState() {
+    switchState.textContent = 'REMOTE';
+    switchState.classList.remove('is-on');
+    toggleButton.setAttribute('aria-checked', 'false');
+    toggleButton.classList.remove('is-on');
+    toggleButton.disabled = true;
+  }
 
   function setQuickSendFeedback(kind, text) {
     if (!quickSendStatus || !quickSendStatusText) return;
@@ -247,6 +370,32 @@ function initPopup(options = {}) {
 
   function setRunning(value) {
     running = value;
+    if (serverMode === SERVER_MODES.CUSTOM) {
+      statusTitle.textContent = value
+        ? 'Connected to LAN host'
+        : 'LAN host unreachable';
+      if (!value) {
+        lastConnectedCount = null;
+        setStatusDetail(
+          savedCustomUrl
+            ? `Cannot reach ${savedCustomUrl.replace(/^https?:\/\//i, '')}`
+            : 'Enter a custom LAN server URL below',
+          Boolean(savedCustomUrl),
+        );
+      } else if (lastConnectedCount === null) {
+        setStatusDetail(
+          savedCustomUrl
+            ? savedCustomUrl.replace(/^https?:\/\//i, '')
+            : 'Connected to remote LAN host',
+          Boolean(savedCustomUrl),
+        );
+      }
+      statusDot.className = `dot ${value ? 'online' : 'offline'}`;
+      applyRemoteSwitchState();
+      openButton.hidden = !value;
+      return;
+    }
+
     statusTitle.textContent = value ? 'AirBridge is on' : 'AirBridge is off';
     if (!value) {
       lastConnectedCount = null;
@@ -282,9 +431,13 @@ function initPopup(options = {}) {
     } catch {}
   }
 
-  async function refreshLiveInfo() {
+  async function refreshLiveInfo(targetApiBase = currentApiBase) {
     try {
-      const info = await fetchServerInfo({ apiBase, fetchImpl });
+      const info = await fetchServerInfo({
+        apiBase: targetApiBase,
+        fetchImpl,
+        chromeApi,
+      });
       const formatted = formatPeerStatus(info);
       lastConnectedCount = formatted.connectedCount;
       setStatusDetail(formatted.text, formatted.isMono);
@@ -292,7 +445,12 @@ function initPopup(options = {}) {
     } catch {
       lastConnectedCount = null;
       if (running) {
-        setStatusDetail('Available to devices on your local network', false);
+        setStatusDetail(
+          serverMode === SERVER_MODES.CUSTOM && savedCustomUrl
+            ? savedCustomUrl.replace(/^https?:\/\//i, '')
+            : 'Available to devices on your local network',
+          serverMode === SERVER_MODES.CUSTOM && Boolean(savedCustomUrl),
+        );
       }
       return null;
     }
@@ -353,16 +511,40 @@ function initPopup(options = {}) {
   }
 
   async function refreshStatus() {
+    if (serverMode === SERVER_MODES.CUSTOM) {
+      message.textContent = '';
+      if (!savedCustomUrl) {
+        setRunning(false);
+        return;
+      }
+      currentApiBase = savedCustomUrl;
+      const info = await refreshLiveInfo(savedCustomUrl);
+      if (info) {
+        setRunning(true);
+        const formatted = formatPeerStatus(info);
+        lastConnectedCount = formatted.connectedCount;
+        setStatusDetail(formatted.text, formatted.isMono);
+      } else {
+        setRunning(false);
+      }
+      return;
+    }
+
     try {
       const status = await sendNativeMessage('getStatus');
+      const discoveredOrigin = extractOriginFromNativeStatus(status);
+      if (discoveredOrigin && !explicitApiBase) {
+        currentApiBase = discoveredOrigin;
+        void cacheDiscoveredServerUrl(discoveredOrigin, chromeApi);
+      }
       const isRunning = Boolean(status.running);
       setRunning(isRunning);
       if (isRunning) {
-        await refreshLiveInfo();
+        await refreshLiveInfo(currentApiBase);
       }
     } catch (error) {
       // Fallback: if the server was started outside the native host, still show live peer info.
-      const info = await refreshLiveInfo();
+      const info = await refreshLiveInfo(currentApiBase);
       if (info) {
         setRunning(true);
         const formatted = formatPeerStatus(info);
@@ -384,6 +566,26 @@ function initPopup(options = {}) {
     }
   }
 
+  async function loadServerSettingsAndRefresh() {
+    const settings = await readServerSettings(chromeApi);
+    serverMode = settings.mode;
+    savedCustomUrl = settings.customUrl;
+    if (customServerUrlInput && savedCustomUrl) {
+      customServerUrlInput.value = savedCustomUrl;
+    }
+    if (!explicitApiBase) {
+      if (serverMode === SERVER_MODES.CUSTOM && savedCustomUrl) {
+        currentApiBase = savedCustomUrl;
+      } else if (settings.discoveredUrl) {
+        currentApiBase = settings.discoveredUrl;
+      } else {
+        currentApiBase = DEFAULT_API_BASE;
+      }
+    }
+    renderServerModeUi(serverMode);
+    await refreshStatus();
+  }
+
   async function handleQuickSend(text, { clearInput = false } = {}) {
     if (sending) return;
     const validation = validateClipboardText(text);
@@ -399,21 +601,29 @@ function initPopup(options = {}) {
 
     try {
       const result = await postClipboardWithAutoStart(text, {
-        apiBase,
+        apiBase: currentApiBase,
+        mode: serverMode,
+        chromeApi,
         fetchImpl,
         onStartingServer: () => {
           setQuickSendFeedback('pending', 'Starting AirBridge...');
         },
         ensureServer: async () => {
-          await sendNativeMessage('ensureServer');
+          const response = await sendNativeMessage('ensureServer');
+          const startedOrigin = extractOriginFromNativeStatus(response);
+          if (startedOrigin && !explicitApiBase) {
+            currentApiBase = startedOrigin;
+            void cacheDiscoveredServerUrl(startedOrigin, chromeApi);
+          }
           setExtensionEnabled(true);
           setRunning(true);
+          return response;
         },
       });
 
       if (result.startedServer || !running || lastConnectedCount === null) {
         setRunning(true);
-        await refreshLiveInfo();
+        await refreshLiveInfo(currentApiBase);
       }
 
       if (clearInput && quickSendInput) {
@@ -435,7 +645,7 @@ function initPopup(options = {}) {
   }
 
   toggleButton.addEventListener('click', async () => {
-    if (busy) return;
+    if (busy || serverMode === SERVER_MODES.CUSTOM) return;
     busy = true;
     toggleButton.disabled = true;
     switchState.textContent = running ? 'TURNING OFF' : 'STARTING';
@@ -447,10 +657,15 @@ function initPopup(options = {}) {
         setExtensionEnabled(false);
         setRunning(false);
       } else {
-        await sendNativeMessage('ensureServer');
+        const response = await sendNativeMessage('ensureServer');
+        const startedOrigin = extractOriginFromNativeStatus(response);
+        if (startedOrigin && !explicitApiBase) {
+          currentApiBase = startedOrigin;
+          void cacheDiscoveredServerUrl(startedOrigin, chromeApi);
+        }
         setExtensionEnabled(true);
         setRunning(true);
-        await refreshLiveInfo();
+        await refreshLiveInfo(currentApiBase);
         await openOrFocusDashboard(chromeApi);
       }
     } catch (error) {
@@ -461,6 +676,85 @@ function initPopup(options = {}) {
       toggleButton.disabled = false;
     }
   });
+
+  if (modeLocalButton && modeCustomButton && customServerForm) {
+    modeLocalButton.addEventListener('click', async () => {
+      serverMode = SERVER_MODES.LOCAL;
+      renderServerModeUi(serverMode);
+      setServerUrlFeedback('', '');
+      try {
+        await saveServerSettings({ mode: SERVER_MODES.LOCAL }, chromeApi);
+      } catch {
+        // Best-effort persistence.
+      }
+      if (!explicitApiBase) {
+        currentApiBase = DEFAULT_API_BASE;
+      }
+      await refreshStatus();
+    });
+
+    modeCustomButton.addEventListener('click', async () => {
+      serverMode = SERVER_MODES.CUSTOM;
+      renderServerModeUi(serverMode);
+      setServerUrlFeedback('', '');
+      if (
+        customServerUrlInput &&
+        savedCustomUrl &&
+        !customServerUrlInput.value
+      ) {
+        customServerUrlInput.value = savedCustomUrl;
+      }
+      if (savedCustomUrl) {
+        try {
+          await saveServerSettings({ mode: SERVER_MODES.CUSTOM }, chromeApi);
+        } catch {
+          // Best-effort persistence.
+        }
+        await refreshStatus();
+      } else {
+        setRunning(false);
+      }
+      if (
+        customServerUrlInput &&
+        typeof customServerUrlInput.focus === 'function'
+      ) {
+        customServerUrlInput.focus();
+      }
+    });
+
+    const handleSaveCustomServer = async (event) => {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      if (!customServerUrlInput) return;
+      if (saveServerUrlButton) {
+        saveServerUrlButton.disabled = true;
+      }
+      setServerUrlFeedback('', 'Requesting permission...');
+      try {
+        const result = await saveCustomServerUrl(customServerUrlInput.value, {
+          chromeApi,
+        });
+        if (!result.ok) {
+          setServerUrlFeedback('error', result.error);
+          return;
+        }
+        serverMode = SERVER_MODES.CUSTOM;
+        savedCustomUrl = result.origin;
+        currentApiBase = result.origin;
+        customServerUrlInput.value = result.origin;
+        renderServerModeUi(serverMode);
+        setServerUrlFeedback('success', `Saved ${result.origin}`);
+        await refreshStatus();
+      } finally {
+        if (saveServerUrlButton) {
+          saveServerUrlButton.disabled = false;
+        }
+      }
+    };
+
+    customServerForm.addEventListener('submit', handleSaveCustomServer);
+  }
 
   openButton.addEventListener('click', async () => {
     await openOrFocusDashboard(chromeApi);
@@ -499,7 +793,7 @@ function initPopup(options = {}) {
   updateQuickSendControls();
   void loadPersistedContextMenuError();
   void loadActiveTab();
-  void refreshStatus();
+  void loadServerSettingsAndRefresh();
 }
 
 if (typeof document !== 'undefined') {
@@ -508,11 +802,21 @@ if (typeof document !== 'undefined') {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    API_BASE,
+    DEFAULT_API_BASE,
+    API_BASE: DEFAULT_API_BASE,
     MAX_CLIPBOARD_BYTES,
     LAST_CONTEXT_MENU_ERROR_KEY,
     DEFAULT_ACTION_TITLE,
+    SERVER_MODE_STORAGE_KEY,
+    CUSTOM_SERVER_URL_STORAGE_KEY,
+    DISCOVERED_SERVER_URL_STORAGE_KEY,
+    SERVER_MODES,
     validateClipboardText,
+    validateCustomServerUrl,
+    resolveServerConfig,
+    resolveApiBase,
+    requestOriginPermission,
+    saveCustomServerUrl,
     formatRoomAddress,
     formatPeerStatus,
     formatTabPreview,

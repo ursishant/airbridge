@@ -199,15 +199,36 @@ describe('Security & Auth Unit Tests', () => {
       assert.equal(allowed('https://evil.example.com'), false);
     });
 
-    it('allows the packaged extension on loopback only', () => {
+    it('allows the packaged extension on loopback and private LAN addresses only', () => {
       assert.equal(
         allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:127.0.0.1'),
         true,
       );
       assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::1'), true);
-      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), false);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.23'), true);
+      assert.equal(
+        allowed(AIRBRIDGE_EXTENSION_ORIGIN, '::ffff:192.168.1.42'),
+        true,
+      );
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '10.0.0.5'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '172.16.0.4'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '172.31.255.10'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, 'fd00::1'), true);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, 'fe80::1'), true);
+
+      // Public IPs and unauthorized extension IDs remain blocked
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '203.0.113.5'), false);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '8.8.8.8'), false);
+      assert.equal(allowed(AIRBRIDGE_EXTENSION_ORIGIN, '172.32.0.1'), false);
       assert.equal(
         allowed('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+        false,
+      );
+      assert.equal(
+        allowed(
+          'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          '192.168.1.23',
+        ),
         false,
       );
     });
@@ -849,6 +870,51 @@ describe('Security & Auth Unit Tests', () => {
           },
         });
         assert.equal(extAllowed.status, 200);
+
+        // Unit-check enforceSameSiteFetch for private LAN vs public IP vs web page
+        const runEnforce = (origin, remoteAddress) => {
+          let nextCalled = false;
+          let statusCode = 200;
+          enforceSameSiteFetch(
+            {
+              method: 'POST',
+              url: '/api/clipboard',
+              headers: {
+                'sec-fetch-site': 'cross-site',
+                origin,
+              },
+              socket: { remoteAddress },
+            },
+            {
+              status(code) {
+                statusCode = code;
+                return { json() {} };
+              },
+            },
+            () => {
+              nextCalled = true;
+            },
+          );
+          return { nextCalled, statusCode };
+        };
+        assert.deepEqual(
+          runEnforce(AIRBRIDGE_EXTENSION_ORIGIN, '192.168.1.42'),
+          {
+            nextCalled: true,
+            statusCode: 200,
+          },
+        );
+        assert.deepEqual(
+          runEnforce(AIRBRIDGE_EXTENSION_ORIGIN, '203.0.113.5'),
+          {
+            nextCalled: false,
+            statusCode: 403,
+          },
+        );
+        assert.deepEqual(runEnforce('https://evil.example', '192.168.1.42'), {
+          nextCalled: false,
+          statusCode: 403,
+        });
 
         // Non-host peer cannot mint QR join tickets or read audit log
         const peerMint = await fetch(

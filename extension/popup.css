@@ -307,6 +307,131 @@ body {
   display: none;
 }
 
+.server-card {
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border: 1px solid #303935;
+  border-radius: 12px;
+  background: #1b1c1f;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.server-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.server-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e4e1e6;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid #36413c;
+  border-radius: 8px;
+  background: #101013;
+  gap: 2px;
+}
+
+.mode-btn {
+  min-height: 24px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #9ba89f;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.mode-btn:hover:not(.is-active) {
+  color: #e4e1e6;
+}
+
+.mode-btn.is-active {
+  background: #272b29;
+  color: #4edea3;
+}
+
+.mode-btn:focus-visible {
+  outline: 2px solid #6ffbbe;
+  outline-offset: 1px;
+}
+
+.server-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.server-form[hidden] {
+  display: none;
+}
+
+.server-input-label {
+  padding: 0 2px;
+  color: #a8b5ac;
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.server-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.server-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid #74857c;
+  border-radius: 7px;
+  background: #101013;
+  color: #e4e1e6;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  outline: none;
+  transition: border-color 140ms ease;
+}
+
+.server-input::placeholder {
+  color: #7c8981;
+}
+
+.server-input:focus {
+  border-color: #10b981;
+}
+
+.server-url-status {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #a8b5ac;
+}
+
+.server-url-status:empty {
+  display: none;
+}
+
+.server-url-status.is-success {
+  color: #4edea3;
+}
+
+.server-url-status.is-error {
+  color: #ffb4ab;
+}
+
 .switch-row {
   display: flex;
   align-items: center;

@@ -12,7 +12,8 @@ const clipboardClient =
     ? require('./clipboard-client.js')
     : globalThis.AirBridgeClipboardClient;
 
-const { API_BASE, MAX_CLIPBOARD_BYTES } = clipboardClient;
+const { DEFAULT_API_BASE, MAX_CLIPBOARD_BYTES, resolveApiBase } =
+  clipboardClient;
 const BADGE_DURATION_MS = 2500;
 const LAST_CONTEXT_MENU_ERROR_KEY = 'airbridge_last_context_menu_error';
 const DEFAULT_ACTION_TITLE = 'AirBridge controls';
@@ -163,6 +164,7 @@ async function sendTextToAirBridge(text, options = {}) {
     options.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
   const { data } = await clipboardClient.sendClipboardWithAutoStart(text, {
     ...options,
+    chromeApi,
     ensureServer:
       typeof options.ensureServer === 'function'
         ? options.ensureServer
@@ -287,12 +289,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    API_BASE,
+    DEFAULT_API_BASE,
+    API_BASE: DEFAULT_API_BASE,
     MAX_CLIPBOARD_BYTES,
     LAST_CONTEXT_MENU_ERROR_KEY,
     DEFAULT_ACTION_TITLE,
     MENU_IDS,
     CONTEXT_MENU_ITEMS,
+    resolveApiBase,
     extractContextMenuPayload,
     registerContextMenus,
     flashBadge,
