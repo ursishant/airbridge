@@ -256,7 +256,7 @@ try {
   await page.locator('svg[aria-label*="QR code"]').waitFor({ state: 'visible' });
   const ticketSeqBefore = ticketSeq;
   const ticketRotationResponse = page.waitForResponse(
-    (res) => res.url().includes('/api/office/join-ticket') && res.status() === 200,
+    (response) => response.url().includes('/api/office/join-ticket') && response.status() === 200,
     { timeout: 1000 }
   );
   await page.evaluate(() => {
@@ -266,10 +266,8 @@ try {
       })
     );
   });
-  await Promise.all([
-    ticketRotationResponse,
-    page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 }),
-  ]);
+  await ticketRotationResponse;
+  await page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
   assert.ok(ticketSeq > ticketSeqBefore, 'Expected QR ticket to rotate after pairing_credential_consumed event');
 
   // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) -> zero /api/office/tls-cert links
