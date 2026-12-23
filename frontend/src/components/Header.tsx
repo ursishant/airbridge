@@ -106,6 +106,7 @@ interface HeaderProps {
   theme: 'dark' | 'light';
   activeTab?: TabType;
   onTabChange?: (tab: TabType) => void;
+  transferCount?: number;
   chatCount?: number;
   clipboardCount?: number;
   latestClipboard?: ClipboardItem | null;
@@ -151,6 +152,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSetPeerNickname,
   activeTab = 'files',
   onTabChange,
+  transferCount = 0,
   chatCount = 0,
   clipboardCount = 0,
   latestClipboard = null,
@@ -355,7 +357,12 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'files', label: t('nav.transfer'), icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
+    {
+      id: 'files',
+      label: t('nav.transfer'),
+      icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} />,
+      badge: transferCount,
+    },
     {
       id: 'clipboard',
       label: t('nav.clipboard'),

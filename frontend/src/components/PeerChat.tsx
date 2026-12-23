@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users, X, Clock } from 'lucide-react';
+import { Volume2, Bell, Globe, Trash2, Check, Copy, QrCode, Lock, Users, X, Clock, Paperclip } from 'lucide-react';
 import type {
   ConnectedDevice,
   ChatMessage,
@@ -42,7 +42,8 @@ interface PeerChatProps {
   onUpdateOutboxMessage?: (id: string, text: string) => boolean;
   onCancelOutboxMessage?: (id: string) => void;
   onRetryOutboxMessage?: (id: string) => boolean;
-  onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
+  onPasteFiles?: (clipboardData: DataTransfer | null, channelId?: string) => boolean;
+  onAttachFiles?: (files: FileList | File[], channelId?: string) => void;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
@@ -71,6 +72,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   onCancelOutboxMessage,
   onRetryOutboxMessage,
   onPasteFiles,
+  onAttachFiles,
   onRingDevice,
   onOpenPairing,
   onClearChat,
@@ -93,7 +95,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
   const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeChannelId = controlledChannelId ?? uncontrolledChannelId;
   const handleSelectChannel = useCallback(
@@ -222,6 +225,24 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [visibleMessages.length, visibleOutboxMessages.length, activeChannelId]);
+
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const computed = window.getComputedStyle(el);
+    const lineHeight = Number.parseFloat(computed.lineHeight) || 20;
+    const paddingY =
+      (Number.parseFloat(computed.paddingTop) || 0) +
+      (Number.parseFloat(computed.paddingBottom) || 0);
+    const borderY =
+      (Number.parseFloat(computed.borderTopWidth) || 0) +
+      (Number.parseFloat(computed.borderBottomWidth) || 0);
+    const maxHeight = Math.round(lineHeight * 5 + paddingY + borderY);
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${Math.max(40, nextHeight)}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [inputText]);
 
   const hasAnyPeerOnline = otherDevices.length > 0;
   const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
@@ -847,23 +868,60 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               </button>
             </div>
           )}
-          <form onSubmit={handleSend} className="flex items-center gap-2">
-            <input
+          <form onSubmit={handleSend} className="flex items-end gap-2">
+            {onAttachFiles && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="hidden"
+                  onChange={(e) => {
+                    const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
+                    e.target.value = '';
+                    if (selectedFiles.length > 0) {
+                      onAttachFiles(selectedFiles, activeChannelId);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="ab-btn ab-btn-ghost w-10 h-10 p-0 shrink-0"
+                  title={
+                    isBroadcastChannel
+                      ? t('chat.attachFileBroadcastAria')
+                      : t('chat.attachFilePeerAria', { name: selectedPeerName })
+                  }
+                  aria-label={
+                    isBroadcastChannel
+                      ? t('chat.attachFileBroadcastAria')
+                      : t('chat.attachFilePeerAria', { name: selectedPeerName })
+                  }
+                >
+                  <Paperclip className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </>
+            )}
+            <textarea
               ref={composerInputRef}
-              type="text"
+              rows={1}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onPaste={(e) => {
-                if (onPasteFiles?.(e.clipboardData)) {
+                if (onPasteFiles?.(e.clipboardData, activeChannelId)) {
                   e.preventDefault();
                   e.stopPropagation();
                   e.nativeEvent.stopPropagation();
                 }
               }}
               placeholder={composerPlaceholder}
-              className="ab-input flex-1 h-10 px-3.5 text-sm"
+              aria-label={composerPlaceholder}
+              className="ab-input flex-1 min-h-[40px] px-3.5 py-2 text-sm leading-5 resize-none"
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   handleSend();
                 } else if (e.key === 'Escape' && activeEditingOutbox) {

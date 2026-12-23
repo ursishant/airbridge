@@ -63,6 +63,7 @@ import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
+import { resolveChatTransferRouting, formatChatStagedToastMessage } from './utils/chatTransferRouting';
 import { useVaultFiles, type VaultFileItem } from './hooks/useVaultFiles';
 import { getConnectedMobilePeers } from './utils/ringDevice';
 import { getVaultDownloadFilename } from './utils/commandPalette';
@@ -522,7 +523,11 @@ const RoomDashboardContent: React.FC = () => {
   const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
-    explicitTargetIds?: string[]
+    explicitTargetIds?: string[],
+    options?: {
+      stayOnCurrentTab?: boolean;
+      recipientLabel?: string;
+    }
   ) => {
     if (!items || (items as any).length === 0) return;
 
@@ -557,12 +562,32 @@ const RoomDashboardContent: React.FC = () => {
       return;
     }
 
-    if (explicitTargetIds && explicitTargetIds.length > 0) {
+    if (explicitTargetIds !== undefined) {
       setSelectedTargetIds(explicitTargetIds);
     }
 
     const { addedCount, duplicateCount } = stageFiles(shareable);
     void refreshInfo();
+
+    if (options?.stayOnCurrentTab) {
+      const recipientLabel = options.recipientLabel || t('chat.roomBroadcast');
+      const singleFileName = shareable.length === 1 ? shareable[0].file.name : undefined;
+      const message = formatChatStagedToastMessage({
+        addedCount,
+        duplicateCount,
+        skippedHiddenCount: skippedHidden.length,
+        singleFileName,
+        recipientLabel,
+      });
+      const toastType =
+        addedCount > 0 && duplicateCount === 0 && skippedHidden.length === 0 ? 'success' : 'info';
+      showToast(message, toastType, {
+        actionLabel: t('chat.viewInTransfer'),
+        onAction: () => handleTabChange('files'),
+      });
+      return;
+    }
+
     const switchedFromOtherTab = activeTabRef.current !== 'files';
     if (switchedFromOtherTab) {
       handleTabChange('files');
@@ -591,7 +616,7 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, refreshInfo, handleTabChange, showToast]);
+  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, refreshInfo, handleTabChange, showToast, t]);
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -707,7 +732,10 @@ const RoomDashboardContent: React.FC = () => {
     }
   }, [visiblePendingShareRequests, announceAssertive]);
 
-  const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
+  const handleClipboardFilePaste = (
+    clipboardData: DataTransfer | null,
+    chatChannelId?: string
+  ): boolean => {
     const pastedFiles = extractFilesFromClipboardData(clipboardData);
     if (pastedFiles.length === 0) return false;
 
@@ -724,8 +752,47 @@ const RoomDashboardContent: React.FC = () => {
       return true;
     }
 
+    if (chatChannelId !== undefined) {
+      const routing = resolveChatTransferRouting(chatChannelId, devices, roomDirectory);
+      handleGlobalUpload(pastedFiles, false, routing.explicitTargetIds, {
+        stayOnCurrentTab: true,
+        recipientLabel: routing.isBroadcast
+          ? t('chat.roomBroadcast')
+          : (routing.recipientName || undefined),
+      });
+      return true;
+    }
+
     handleGlobalUpload(pastedFiles);
     return true;
+  };
+
+  const handleChatAttachFiles = (
+    files: FileList | File[],
+    chatChannelId?: string
+  ) => {
+    if (!files || files.length === 0) return;
+
+    if (isOfficeLocked) {
+      showToast('Room is locked. Unlock to stage files for upload.', 'error');
+      return;
+    }
+    if (!isConnected) {
+      showToast('Not connected to the room', 'error');
+      return;
+    }
+    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
+      showToast('File uploads are disabled by the room host', 'error');
+      return;
+    }
+
+    const routing = resolveChatTransferRouting(chatChannelId, devices, roomDirectory);
+    handleGlobalUpload(files, true, routing.explicitTargetIds, {
+      stayOnCurrentTab: true,
+      recipientLabel: routing.isBroadcast
+        ? t('chat.roomBroadcast')
+        : (routing.recipientName || undefined),
+    });
   };
 
   const globalPasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
@@ -733,7 +800,9 @@ const RoomDashboardContent: React.FC = () => {
     globalPasteHandlerRef.current = (e: ClipboardEvent) => {
       if (e.defaultPrevented) return;
 
-      if (handleClipboardFilePaste(e.clipboardData)) {
+      const pasteChatChannelId =
+        activeTabRef.current === 'chat' ? activeChatChannelIdRef.current : undefined;
+      if (handleClipboardFilePaste(e.clipboardData, pasteChatChannelId)) {
         e.preventDefault();
         return;
       }
@@ -1052,6 +1121,7 @@ const RoomDashboardContent: React.FC = () => {
         theme={theme}
         activeTab={activeTab}
         onTabChange={handleTabChange}
+        transferCount={stagedItems.length}
         chatCount={chatMessages.length}
         clipboardCount={clipboardItems.length}
         latestClipboard={clipboardItems[0] || null}
@@ -1692,6 +1762,7 @@ const RoomDashboardContent: React.FC = () => {
                 onCancelOutboxMessage={cancelOutboxMessage}
                 onRetryOutboxMessage={retryOutboxMessage}
                 onPasteFiles={handleClipboardFilePaste}
+                onAttachFiles={handleChatAttachFiles}
                 onRingDevice={ringDevice}
                 onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}
