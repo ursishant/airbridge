@@ -32,7 +32,13 @@ const {
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const {
-  AIRBRIDGE_EXTENSION_ORIGIN,
+  createRangeGrant,
+  insertCommittedRange,
+  reserveInFlightRange,
+  commitInFlightRange,
+  releaseInFlightRange,
+} = require('../lib/rangeIntervals');
+const {
   isHostRequest,
   isLoopbackAddress,
   getClientDeviceId,
@@ -662,10 +668,9 @@ function createFilesRouter(options) {
     const clientResumeToken =
       typeof rawResumeHeader === 'string' ? rawResumeHeader.trim() : '';
 
+    const deferCommit = Boolean(resumeOptions && resumeOptions.deferCommit);
+
     if (range && grant) {
-      const overlaps = grant.ranges.some(
-        ([start, end]) => range.start <= end && range.end >= start,
-      );
       const withinActiveLease = grant.expiresAt > now;
       const validResumeLease =
         !withinActiveLease &&
@@ -675,20 +680,28 @@ function createFilesRouter(options) {
           grant.sha256 && contentSha256 && grant.sha256 === contentSha256,
         );
 
-      if ((withinActiveLease || validResumeLease) && !overlaps) {
-        const rangeTuple = [range.start, range.end];
-        grant.ranges.push(rangeTuple);
-        grant.expiresAt = now + grantTtlMs;
-        grant.resumeExpiresAt = now + resumeLeaseTtlMs;
-        if (!grant.sha256 && contentSha256) {
-          grant.sha256 = contentSha256;
+      if (withinActiveLease || validResumeLease) {
+        const result = deferCommit
+          ? reserveInFlightRange(grant, range.start, range.end)
+          : insertCommittedRange(grant, range.start, range.end);
+        if (result.ok) {
+          grant.expiresAt = now + grantTtlMs;
+          grant.resumeExpiresAt = now + resumeLeaseTtlMs;
+          if (!grant.sha256 && contentSha256) {
+            grant.sha256 = contentSha256;
+          }
+          if (resumeOptions && typeof resumeOptions === 'object') {
+            resumeOptions.resumeToken = grant.resumeToken;
+            resumeOptions.grant = grant;
+            if (deferCommit) {
+              resumeOptions.reservationId = result.id;
+            }
+          }
+          return true;
         }
-        if (resumeOptions && typeof resumeOptions === 'object') {
-          resumeOptions.resumeToken = grant.resumeToken;
-          resumeOptions.grant = grant;
-          resumeOptions.rangeTuple = rangeTuple;
+        if (result.reason !== 'overlap') {
+          return false;
         }
-        return true;
       }
     }
 
@@ -711,21 +724,34 @@ function createFilesRouter(options) {
         resumeOptions.initialRange.start <= resumeOptions.initialRange.end
           ? resumeOptions.initialRange
           : null);
-      const rangeTuple = rangeSource
-        ? [rangeSource.start, rangeSource.end]
-        : null;
-      const nextGrant = {
+      const nextGrant = createRangeGrant({
         expiresAt: now + grantTtlMs,
         resumeExpiresAt: now + resumeLeaseTtlMs,
         resumeToken,
         sha256: contentSha256,
-        ranges: rangeTuple ? [rangeTuple] : [],
-      };
+      });
+      let reservationId = null;
+      if (rangeSource) {
+        if (deferCommit) {
+          const reserved = reserveInFlightRange(
+            nextGrant,
+            rangeSource.start,
+            rangeSource.end,
+          );
+          if (reserved.ok) {
+            reservationId = reserved.id;
+          }
+        } else {
+          insertCommittedRange(nextGrant, rangeSource.start, rangeSource.end);
+        }
+      }
       activeDownloadGrants.set(grantKey, nextGrant);
       if (resumeOptions && typeof resumeOptions === 'object') {
         resumeOptions.resumeToken = resumeToken;
         resumeOptions.grant = nextGrant;
-        resumeOptions.rangeTuple = rangeTuple;
+        if (reservationId !== null) {
+          resumeOptions.reservationId = reservationId;
+        }
       }
     }
     if (typeof stateStore.recordTargetedDownload === 'function') {
@@ -1513,8 +1539,10 @@ function createFilesRouter(options) {
 
         const { file, fileMeta, relFromUploads, topFolder } = item;
         if (targetedMeta && stateStore.setTargetedFile) {
+          const senderDeviceId = getClientDeviceId(req);
           const clonedMeta = {
             recipientIds: [...targetedMeta.recipientIds],
+            ...(senderDeviceId ? { senderId: senderDeviceId } : {}),
             maxDownloads: targetedMeta.maxDownloads,
             downloadCount: 0,
             expiresAt: targetedMeta.expiresAt,
@@ -4089,6 +4117,7 @@ function createFilesRouter(options) {
         isTargetedQuotaRange || isTargetedQuotaFullLease
           ? {
               contentSha256,
+              deferCommit: !inlineSafe,
               issueFullRequestLease: isTargetedQuotaFullLease,
               initialRange:
                 isTargetedQuotaFullLease && fileSize > 0
@@ -4129,15 +4158,9 @@ function createFilesRouter(options) {
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
-        const allowExtensionPreview =
-          ext === '.pdf' && isLoopbackAddress(getNormalizedRemoteAddress(req));
-        const frameAncestors = allowExtensionPreview
-          ? ` frame-ancestors 'self' ${AIRBRIDGE_EXTENSION_ORIGIN};`
-          : '';
         res.setHeader(
           'Content-Security-Policy',
-          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';" +
-            frameAncestors,
+          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
         );
         if (UNSAFE_INLINE_EXTS.has(ext)) {
           res.setHeader('Content-Type', 'application/octet-stream');
@@ -4206,73 +4229,97 @@ function createFilesRouter(options) {
         }
       }
 
-      let stream;
-      if (rangeHeader) {
-        const streamHwm = Math.max(
-          256 * 1024,
-          Math.min(8 * 1024 * 1024, targetBytes),
-        );
-        res.status(206);
-        res.setHeader(
-          'Content-Range',
-          `bytes ${rangeStart}-${rangeEnd}/${fileSize}`,
-        );
-        if (compressEncoding) {
-          res.setHeader('Content-Encoding', compressEncoding);
-          res.setHeader('Vary', 'Accept-Encoding');
-        } else {
-          res.setHeader('Content-Length', targetBytes);
+      const commitTargetedRange = () => {
+        if (
+          targetedResumeMeta &&
+          targetedResumeMeta.grant &&
+          targetedResumeMeta.reservationId !== undefined
+        ) {
+          commitInFlightRange(
+            targetedResumeMeta.grant,
+            targetedResumeMeta.reservationId,
+          );
         }
-        stream = fs.createReadStream(filePath, {
-          start: rangeStart,
-          end: rangeEnd,
-          highWaterMark: streamHwm,
-        });
-      } else {
-        const streamHwm = Math.max(
-          256 * 1024,
-          Math.min(8 * 1024 * 1024, fileSize || 65536),
-        );
-        if (compressEncoding) {
-          res.setHeader('Content-Encoding', compressEncoding);
-          res.setHeader('Vary', 'Accept-Encoding');
-        } else {
-          res.setHeader('Content-Length', fileSize);
+      };
+      const releaseTargetedRange = () => {
+        if (
+          targetedResumeMeta &&
+          targetedResumeMeta.grant &&
+          targetedResumeMeta.reservationId !== undefined
+        ) {
+          releaseInFlightRange(
+            targetedResumeMeta.grant,
+            targetedResumeMeta.reservationId,
+          );
         }
-        stream = fs.createReadStream(filePath, { highWaterMark: streamHwm });
-      }
+      };
 
+      let stream;
       let compressor = null;
-      if (compressEncoding === 'zstd') {
-        compressor = zlib.createZstdCompress({
-          params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 },
-        });
-      } else if (compressEncoding === 'gzip') {
-        compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
+      try {
+        if (rangeHeader) {
+          const streamHwm = Math.max(
+            256 * 1024,
+            Math.min(8 * 1024 * 1024, targetBytes),
+          );
+          res.status(206);
+          res.setHeader(
+            'Content-Range',
+            `bytes ${rangeStart}-${rangeEnd}/${fileSize}`,
+          );
+          if (compressEncoding) {
+            res.setHeader('Content-Encoding', compressEncoding);
+            res.setHeader('Vary', 'Accept-Encoding');
+          } else {
+            res.setHeader('Content-Length', targetBytes);
+          }
+          stream = fs.createReadStream(filePath, {
+            start: rangeStart,
+            end: rangeEnd,
+            highWaterMark: streamHwm,
+          });
+        } else {
+          const streamHwm = Math.max(
+            256 * 1024,
+            Math.min(8 * 1024 * 1024, fileSize || 65536),
+          );
+          if (compressEncoding) {
+            res.setHeader('Content-Encoding', compressEncoding);
+            res.setHeader('Vary', 'Accept-Encoding');
+          } else {
+            res.setHeader('Content-Length', fileSize);
+          }
+          stream = fs.createReadStream(filePath, { highWaterMark: streamHwm });
+        }
+
+        if (compressEncoding === 'zstd') {
+          compressor = zlib.createZstdCompress({
+            params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 },
+          });
+        } else if (compressEncoding === 'gzip') {
+          compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
+        }
+      } catch (err) {
+        releaseTargetedRange();
+        throw err;
       }
 
       let rangeStreamEnded = false;
       let responseFinished = false;
       stream.on('end', () => {
         rangeStreamEnded = true;
+        if (responseFinished) {
+          commitTargetedRange();
+        }
       });
       res.on('finish', () => {
         responseFinished = true;
+        if (rangeStreamEnded) {
+          commitTargetedRange();
+        }
       });
       const destroyPipeline = () => {
-        if (
-          (!rangeStreamEnded || !responseFinished) &&
-          targetedResumeMeta &&
-          targetedResumeMeta.grant &&
-          targetedResumeMeta.rangeTuple
-        ) {
-          const idx = targetedResumeMeta.grant.ranges.indexOf(
-            targetedResumeMeta.rangeTuple,
-          );
-          if (idx !== -1) {
-            targetedResumeMeta.grant.ranges.splice(idx, 1);
-          }
-        }
+        releaseTargetedRange();
         if (stream && !stream.destroyed) stream.destroy();
         if (compressor && !compressor.destroyed) compressor.destroy();
       };
