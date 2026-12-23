@@ -727,6 +727,7 @@ function broadcast(message, excludeWs = null) {
   }
 
   if (message.type === 'office_security_updated') {
+    resetDevicesBroadcastCache();
     const approvedList = Array.isArray(state.approvedDevices)
       ? state.approvedDevices
       : [];
@@ -1196,6 +1197,23 @@ function buildRoomDeviceSnapshot() {
   return { devices, roomDirectory };
 }
 
+let lastDevicesBroadcastPayload = null;
+let lastDevicesBroadcastSecurityMode = null;
+
+function resetDevicesBroadcastCache() {
+  lastDevicesBroadcastPayload = null;
+  lastDevicesBroadcastSecurityMode = null;
+}
+
+function hasEligibleOpenClients(isSecEnabled) {
+  for (const client of wss.clients) {
+    if (client.readyState !== WebSocket.OPEN) continue;
+    if (isSecEnabled && !client.isAuthenticated && !client.isHost) continue;
+    return true;
+  }
+  return false;
+}
+
 function broadcastDevicesList(snapshot = null) {
   const resolved =
     snapshot &&
@@ -1203,11 +1221,32 @@ function broadcastDevicesList(snapshot = null) {
     Array.isArray(snapshot.roomDirectory)
       ? snapshot
       : buildRoomDeviceSnapshot();
-  broadcast({
+  const state = stateStore.getState();
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const securityMode = `${isSecEnabled}:${Boolean(state.officeSecurity?.requireApproval)}`;
+
+  if (!hasEligibleOpenClients(isSecEnabled)) {
+    resetDevicesBroadcastCache();
+    return resolved;
+  }
+
+  const message = {
     type: 'devices_update',
     devices: resolved.devices,
     roomDirectory: resolved.roomDirectory,
-  });
+  };
+  const serialized = JSON.stringify(message);
+
+  if (
+    lastDevicesBroadcastSecurityMode === securityMode &&
+    lastDevicesBroadcastPayload === serialized
+  ) {
+    return resolved;
+  }
+
+  lastDevicesBroadcastPayload = serialized;
+  lastDevicesBroadcastSecurityMode = securityMode;
+  broadcast(message);
   return resolved;
 }
 
@@ -2250,13 +2289,25 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 // Periodic heartbeat
-const heartbeatInterval = setInterval(() => {
-  for (const [clientWs, info] of connectedClients.entries()) {
-    if (clientWs.isAlive === false || clientWs.readyState !== WebSocket.OPEN) {
+function runHeartbeatTick(deps = {}) {
+  const clientsMap = deps.connectedClients ?? connectedClients;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const unregisterIp =
+    deps.unregisterActiveDeviceIp ?? unregisterActiveDeviceIp;
+  const onDevicesChanged = deps.broadcastDevicesList ?? broadcastDevicesList;
+  const clipboardPoller =
+    deps.osClipboardPoller !== undefined
+      ? deps.osClipboardPoller
+      : osClipboardPoller;
+
+  let removedAny = false;
+  for (const [clientWs, info] of clientsMap.entries()) {
+    if (clientWs.isAlive === false || clientWs.readyState !== openReadyState) {
       if (info && info.id) {
-        unregisterActiveDeviceIp(info.id, clientWs.remoteIp || info.ip);
+        unregisterIp(info.id, clientWs.remoteIp || info.ip);
       }
-      connectedClients.delete(clientWs);
+      clientsMap.delete(clientWs);
+      removedAny = true;
       try {
         clientWs.terminate();
       } catch {}
@@ -2267,8 +2318,18 @@ const heartbeatInterval = setInterval(() => {
       clientWs.ping();
     } catch {}
   }
-  broadcastDevicesList();
-  osClipboardPoller?.refresh();
+  if (removedAny) {
+    onDevicesChanged();
+  }
+  clipboardPoller?.refresh();
+  return removedAny;
+}
+
+broadcast.runHeartbeatTick = runHeartbeatTick;
+broadcast.broadcastDevicesList = broadcastDevicesList;
+
+const heartbeatInterval = setInterval(() => {
+  runHeartbeatTick();
 }, 20000);
 if (heartbeatInterval.unref) {
   heartbeatInterval.unref();
@@ -2276,6 +2337,7 @@ if (heartbeatInterval.unref) {
 
 wss.on('close', () => {
   clearInterval(heartbeatInterval);
+  resetDevicesBroadcastCache();
   if (osClipboardPoller) {
     osClipboardPoller.stop();
   }
