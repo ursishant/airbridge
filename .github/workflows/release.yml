@@ -84,7 +84,8 @@ jobs:
 
   build-standalone:
     name: Build Standalone
-    uses: ./.github/workflows/standalone-build-reusable.yml
+    # actionlint 1.7.12 does not yet support GitHub's $/... self-repository syntax for workflow_call
+    uses: ./.github/workflows/standalone-build-reusable.yml # zizmor: ignore[self-repository]
     with:
       version: ${{ github.ref_name }}
       retention_days: 1
