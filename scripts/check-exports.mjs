@@ -448,7 +448,7 @@ function resolveRequireTarget(fromFile, specifier) {
 }
 
 function escapeForRegex(ident) {
-  return ident.replace(/\$/g, '\\$');
+  return ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function recordNamespaceUsages(stripped, nsName, usedSet) {
