@@ -289,11 +289,9 @@ async function loadExcludePatternsFromFile(filePath) {
 }
 
 module.exports = {
-  MAX_EXCLUDE_PATTERNS,
-  MAX_EXCLUDE_PATTERN_LENGTH,
   validateExcludePatterns,
-  matchSegmentGlob,
-  matchPathSegments,
   compileExcludeMatcher,
   loadExcludePatternsFromFile,
+  matchSegmentGlob,
+  matchPathSegments,
 };

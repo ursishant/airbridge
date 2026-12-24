@@ -1,5 +1,7 @@
 'use strict';
 
+const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
+
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
 const DEFAULT_CONCURRENCY = 6;
@@ -224,6 +226,13 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<n>',
       repeatable: false,
       description: `Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--throttle']),
+      valueType: 'string',
+      valueHint: '<rate>',
+      repeatable: false,
+      description: 'Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-archive-stream']),
@@ -517,6 +526,7 @@ function getHelpText() {
     `  --exec-timeout <ms>         Timeout in milliseconds for --exec hooks (default: ${DEFAULT_EXEC_TIMEOUT_MS})`,
     '  --include-self              Also process self-uploaded batches in "watch"',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+    '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
@@ -631,6 +641,7 @@ function parseArgs(argv, env = process.env) {
     execTimeoutMs: defaultExecTimeoutMs,
     includeSelf: false,
     concurrency: DEFAULT_CONCURRENCY,
+    throttleBytesPerSec: 0,
     archiveStream: true,
     progress: true,
     name: null,
@@ -927,6 +938,22 @@ function parseArgs(argv, env = process.env) {
       parsed.concurrency = parseConcurrency(
         arg.slice('--concurrency='.length),
         '--concurrency',
+      );
+      continue;
+    }
+
+    if (arg === '--throttle') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --throttle');
+      }
+      parsed.throttleBytesPerSec = parseBandwidthRate(argv[++i], '--throttle');
+      continue;
+    }
+
+    if (arg.startsWith('--throttle=')) {
+      parsed.throttleBytesPerSec = parseBandwidthRate(
+        arg.slice('--throttle='.length),
+        '--throttle',
       );
       continue;
     }
@@ -1356,6 +1383,12 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
     throw new Error('Cannot combine --stdout with --json.');
+  }
+
+  if (parsed.command === 'get' && parsed.resume && parsed.zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
   }
 
   // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.

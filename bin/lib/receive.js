@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const {
   writeChunkWithBackpressure,
   openOutputFileStream,
@@ -12,11 +13,74 @@ const {
   extractZipStream,
 } = require('./zipExtract');
 const { SerializableSha256 } = require('./serializableSha256');
+const { buildAuthHeaders, parseErrorResponse } = require('./httpHelpers');
 
 const DEFAULT_CONCURRENCY = 6;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
 const CHECKPOINT_VERSION = 1;
 const CHECKPOINT_SUFFIX = '.airbridge-sha256.json';
+
+function resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec) {
+  if (bandwidthLimiter) return bandwidthLimiter;
+  const rate = Number(throttleBytesPerSec) || 0;
+  return rate > 0 ? createBandwidthLimiter(rate) : null;
+}
+
+function getResumeSidecarPath(destPath) {
+  const dir = path.dirname(destPath);
+  const base = path.basename(destPath);
+  return path.join(dir, `.${base}${RESUME_SIDECAR_SUFFIX}`);
+}
+
+async function readResumeSidecar(sidecarPath, expectedUrl) {
+  try {
+    const raw = await fs.promises.readFile(sidecarPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.resumeToken !== 'string' || !parsed.resumeToken.trim()) {
+      return null;
+    }
+    if (typeof parsed.url === 'string' && parsed.url !== expectedUrl) {
+      return null;
+    }
+    return {
+      url: typeof parsed.url === 'string' ? parsed.url : null,
+      resumeToken: parsed.resumeToken.trim(),
+      sha256: normalizeSha256Header(parsed.sha256),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeResumeSidecar(sidecarPath, { url, resumeToken, sha256 }) {
+  if (typeof resumeToken !== 'string' || !resumeToken.trim()) return;
+  const payload = {
+    version: 1,
+    url: String(url || ''),
+    resumeToken: resumeToken.trim(),
+    sha256: normalizeSha256Header(sha256),
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.promises.writeFile(sidecarPath, JSON.stringify(payload), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  try {
+    await fs.promises.chmod(sidecarPath, 0o600);
+  } catch {
+    // Ignore chmod failures on filesystems without POSIX permissions
+  }
+}
+
+async function removeResumeSidecar(sidecarPath) {
+  try {
+    await fs.promises.unlink(sidecarPath);
+  } catch {
+    // Ignore ENOENT or cleanup failures
+  }
+}
 
 function normalizeSha256Header(value) {
   if (typeof value !== 'string') return null;
@@ -359,45 +423,6 @@ function encodeRemotePath(rawPath) {
   return safeRel.split('/').map(encodeURIComponent).join('/');
 }
 
-function buildAuthHeaders(pin, extraHeaders = {}) {
-  const headers = { ...extraHeaders };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-  return headers;
-}
-
-async function parseErrorResponse(response, fallbackMessage) {
-  let payload = null;
-  try {
-    const contentType =
-      response.headers && typeof response.headers.get === 'function'
-        ? response.headers.get('content-type') || ''
-        : '';
-    if (contentType.includes('application/json')) {
-      payload = await response.json();
-    } else {
-      const text = await response.text();
-      if (text) {
-        try {
-          payload = JSON.parse(text);
-        } catch {
-          payload = { error: text.trim().slice(0, 200) };
-        }
-      }
-    }
-  } catch {
-    payload = null;
-  }
-
-  const reason =
-    (payload && payload.error) ||
-    `${fallbackMessage} (HTTP ${response.status})`;
-  const err = new Error(reason);
-  err.statusCode = response.status;
-  return err;
-}
-
 function resolveSameOriginApiUrl(baseUrl, rawUrlPath) {
   if (typeof rawUrlPath !== 'string' || !rawUrlPath.startsWith('/api/')) {
     throw new Error(`Unsafe server download URL rejected: ${rawUrlPath}`);
@@ -423,22 +448,64 @@ async function pipeResponseBodyToStream(
   response,
   destinationStream,
   onBytes = null,
-  hasher = null,
+  options = {},
 ) {
+  const isLegacyHasher =
+    options && typeof options.update === 'function' && !options.hasher;
+  const hasher = isLegacyHasher
+    ? options
+    : options && options.hasher
+      ? options.hasher
+      : null;
+  const bandwidthLimiter =
+    !isLegacyHasher && options && options.bandwidthLimiter
+      ? options.bandwidthLimiter
+      : null;
+  const signal =
+    !isLegacyHasher && options && options.signal ? options.signal : null;
   let bytesWritten = 0;
+
+  const writeBufferPaced = async (buf) => {
+    if (!buf || buf.length === 0) return;
+    if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
+      await writeChunkWithBackpressure(destinationStream, buf);
+      if (hasher) {
+        hasher.update(buf);
+      }
+      bytesWritten += buf.length;
+      if (typeof onBytes === 'function') {
+        onBytes(buf.length);
+      }
+      return;
+    }
+
+    let offset = 0;
+    while (offset < buf.length) {
+      const sliceSize =
+        typeof bandwidthLimiter.getSliceSize === 'function'
+          ? bandwidthLimiter.getSliceSize()
+          : 64 * 1024;
+      const end = Math.min(buf.length, offset + sliceSize);
+      const slice =
+        offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
+      await bandwidthLimiter.consume(slice.length, signal);
+      await writeChunkWithBackpressure(destinationStream, slice);
+      if (hasher) {
+        hasher.update(slice);
+      }
+      bytesWritten += slice.length;
+      if (typeof onBytes === 'function') {
+        onBytes(slice.length);
+      }
+      offset = end;
+    }
+  };
 
   if (!response.body) {
     if (typeof response.arrayBuffer === 'function') {
       const buf = Buffer.from(await response.arrayBuffer());
       if (buf.length > 0) {
-        await writeChunkWithBackpressure(destinationStream, buf);
-        if (hasher) {
-          hasher.update(buf);
-        }
-        bytesWritten += buf.length;
-        if (typeof onBytes === 'function') {
-          onBytes(buf.length);
-        }
+        await writeBufferPaced(buf);
       }
     }
     return bytesWritten;
@@ -450,16 +517,15 @@ async function pipeResponseBodyToStream(
       : response.body;
 
   for await (const chunk of iterable) {
+    if (signal && signal.aborted) {
+      const err = new Error('Download cancelled.');
+      err.name = 'AbortError';
+      err.code = 'ABORT_ERR';
+      throw err;
+    }
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (buf.length > 0) {
-      await writeChunkWithBackpressure(destinationStream, buf);
-      if (hasher) {
-        hasher.update(buf);
-      }
-      bytesWritten += buf.length;
-      if (typeof onBytes === 'function') {
-        onBytes(buf.length);
-      }
+      await writeBufferPaced(buf);
     }
   }
 
@@ -535,11 +601,17 @@ async function downloadUrlToStream(options) {
     fetchImpl = fetch,
     progress = null,
     label = '',
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: buildAuthHeaders(pin),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
@@ -555,6 +627,7 @@ async function downloadUrlToStream(options) {
     response,
     destinationStream,
     progress ? (delta) => progress.addBytes(delta, label) : null,
+    { bandwidthLimiter: limiter, signal },
   );
   return { bytesWritten, contentLength };
 }
@@ -574,17 +647,25 @@ async function downloadUrlToFile(options) {
     progress = null,
     label = '',
     addTotalFromHeader = false,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
     signal = null,
   } = options;
 
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const sidecarPath = getResumeSidecarPath(destPath);
   let existingSize = 0;
+  let existingFileExists = false;
   let existingStat = null;
   if (resume) {
     try {
       const st = await fs.promises.stat(destPath);
-      if (st.isFile() && st.size > 0) {
-        existingSize = st.size;
-        existingStat = st;
+      if (st.isFile()) {
+        existingFileExists = true;
+        if (st.size > 0) {
+          existingSize = st.size;
+          existingStat = st;
+        }
       }
     } catch (err) {
       if (!err || err.code !== 'ENOENT') {
@@ -593,26 +674,31 @@ async function downloadUrlToFile(options) {
     }
   }
 
+  let effectiveResumeToken =
+    typeof resumeToken === 'string' && resumeToken.trim()
+      ? resumeToken.trim()
+      : null;
+  if (resume && !effectiveResumeToken && existingSize > 0) {
+    const sidecar = await readResumeSidecar(sidecarPath, url);
+    if (sidecar && sidecar.resumeToken) {
+      effectiveResumeToken = sidecar.resumeToken;
+    }
+  }
+
   const extraHeaders = {};
   if (resume) {
     extraHeaders['X-Request-Content-SHA256'] = '1';
-    if (existingSize > 0) {
-      extraHeaders.Range = `bytes=${existingSize}-`;
-    }
-    if (typeof resumeToken === 'string' && resumeToken.trim()) {
-      extraHeaders['X-AirBridge-Resume-Token'] = resumeToken.trim();
+    extraHeaders.Range = `bytes=${existingSize}-`;
+    if (effectiveResumeToken) {
+      extraHeaders['X-AirBridge-Resume-Token'] = effectiveResumeToken;
     }
   }
 
-  const fetchOptions = {
+  const response = await fetchImpl(url, {
     method: 'GET',
     headers: buildAuthHeaders(pin, extraHeaders),
-  };
-  if (signal) {
-    fetchOptions.signal = signal;
-  }
-
-  const response = await fetchImpl(url, fetchOptions);
+    ...(signal ? { signal } : {}),
+  });
 
   const getHeader = (name) =>
     response.headers && typeof response.headers.get === 'function'
@@ -620,11 +706,39 @@ async function downloadUrlToFile(options) {
       : null;
 
   const serverSha256 = normalizeSha256Header(getHeader('x-content-sha256'));
+  const rawResponseResumeToken = getHeader('x-airbridge-resume-token');
+  const responseResumeToken =
+    typeof rawResponseResumeToken === 'string' && rawResponseResumeToken.trim()
+      ? rawResponseResumeToken.trim()
+      : null;
 
-  if (resume && existingSize > 0 && response.status === 416) {
+  if (resume && response.status === 416) {
     const contentRange = getHeader('content-range') || '';
     const match = /^bytes \*\/(\d+)$/i.exec(contentRange.trim());
     if (match && Number(match[1]) === existingSize) {
+      if (existingSize === 0 && !existingFileExists) {
+        await ensureDirCached(
+          path.dirname(destPath),
+          createdDirs,
+          inFlightDirs,
+        );
+        const { fileStream } = await openOutputFileStream(destPath, overwrite, {
+          flags: overwrite ? 'w' : 'wx',
+          isAppend: false,
+        });
+        await closeOutputFileStream(fileStream);
+        await removeResumeSidecar(sidecarPath);
+        await removeSha256Checkpoint(destPath);
+        if (progress) {
+          progress.incrementFiles(label);
+        }
+        return {
+          path: destPath,
+          bytesWritten: 0,
+          contentLength: 0,
+        };
+      }
+
       if (serverSha256) {
         const checkpointHasher = await loadSha256Checkpoint(
           destPath,
@@ -643,6 +757,7 @@ async function downloadUrlToFile(options) {
           } catch {
             // Ignore cleanup failures
           }
+          await removeResumeSidecar(sidecarPath);
           await removeSha256Checkpoint(destPath);
           const checksumErr = new Error(
             'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
@@ -651,8 +766,18 @@ async function downloadUrlToFile(options) {
           throw checksumErr;
         }
       }
+      await removeResumeSidecar(sidecarPath);
       await removeSha256Checkpoint(destPath);
       if (progress) {
+        if (addTotalFromHeader && existingSize > 0) {
+          progress.addTotalBytes(existingSize);
+        }
+        if (
+          existingSize > 0 &&
+          typeof progress.addPreexistingBytes === 'function'
+        ) {
+          progress.addPreexistingBytes(existingSize, label);
+        }
         progress.incrementFiles(label);
       }
       return {
@@ -663,6 +788,7 @@ async function downloadUrlToFile(options) {
         alreadyComplete: true,
       };
     }
+    await removeResumeSidecar(sidecarPath);
     await removeSha256Checkpoint(destPath);
     const rangeErr = new Error(
       `Local partial file (${existingSize} bytes) does not match remote file; source file may have changed. Restart from 0% with --overwrite.`,
@@ -676,6 +802,11 @@ async function downloadUrlToFile(options) {
   }
 
   const isPartialAppend = resume && existingSize > 0 && response.status === 206;
+  const isZeroByteResume206 =
+    resume &&
+    existingSize === 0 &&
+    existingFileExists &&
+    response.status === 206;
   let expectedTotalSize = null;
 
   if (isPartialAppend) {
@@ -694,42 +825,93 @@ async function downloadUrlToFile(options) {
         expectedTotalSize = parsedTotal;
       }
     }
+  } else if (resume && existingSize === 0 && response.status === 206) {
+    const contentRange = getHeader('content-range') || '';
+    if (contentRange.trim()) {
+      const rangeMatch = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
+        contentRange.trim(),
+      );
+      if (!rangeMatch || Number(rangeMatch[1]) !== 0) {
+        throw new Error(
+          `Server returned unexpected Content-Range "${contentRange}" for resume offset 0.`,
+        );
+      }
+      if (rangeMatch[3] !== '*') {
+        const parsedTotal = Number(rangeMatch[3]);
+        if (Number.isSafeInteger(parsedTotal) && parsedTotal >= 0) {
+          expectedTotalSize = parsedTotal;
+        }
+      }
+    }
   }
 
   const contentLength = parseContentLength(response.headers);
-  if (!isPartialAppend && contentLength !== null) {
+  if (
+    !isPartialAppend &&
+    expectedTotalSize === null &&
+    contentLength !== null
+  ) {
     expectedTotalSize = contentLength;
-  }
-  if (progress && addTotalFromHeader && contentLength !== null) {
-    progress.addTotalBytes(contentLength);
   }
 
   await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
 
-  let hasher = null;
-  if (resume) {
-    if (isPartialAppend) {
-      hasher = await loadSha256Checkpoint(destPath, existingStat, {
-        expectedSize: expectedTotalSize,
-        serverSha256,
-      });
-      if (!hasher && serverSha256) {
-        hasher = await hashFilePrefix(destPath, existingSize);
-      }
-    } else {
-      await removeSha256Checkpoint(destPath);
-      hasher = crypto.createHash('sha256');
-    }
-  }
-
-  const flags = isPartialAppend ? 'a' : resume || overwrite ? 'w' : 'wx';
+  const flags =
+    isPartialAppend || isZeroByteResume206 ? 'a' : overwrite ? 'w' : 'wx';
   const { fileStream, createdFile, localPath } = await openOutputFileStream(
     destPath,
     overwrite,
-    { flags, isAppend: isPartialAppend, rename },
+    { flags, isAppend: isPartialAppend || isZeroByteResume206, rename },
   );
+  let hasher = null;
   let bytesWrittenThisAttempt = 0;
   try {
+    if (resume) {
+      if (isPartialAppend) {
+        hasher = await loadSha256Checkpoint(destPath, existingStat, {
+          expectedSize: expectedTotalSize,
+          serverSha256,
+        });
+        if (!hasher && serverSha256) {
+          hasher = await hashFilePrefix(destPath, existingSize);
+        }
+      } else {
+        await removeSha256Checkpoint(destPath);
+        hasher = crypto.createHash('sha256');
+      }
+    }
+
+    if (resume && responseResumeToken) {
+      await writeResumeSidecar(sidecarPath, {
+        url,
+        resumeToken: responseResumeToken,
+        sha256: serverSha256,
+      });
+    }
+
+    if (progress) {
+      if (addTotalFromHeader) {
+        if (isPartialAppend) {
+          const fullTotal =
+            contentLength !== null
+              ? existingSize + contentLength
+              : expectedTotalSize;
+          if (fullTotal !== null && fullTotal > 0) {
+            progress.addTotalBytes(fullTotal);
+          }
+        } else if (contentLength !== null) {
+          progress.addTotalBytes(contentLength);
+        }
+      }
+      if (
+        isPartialAppend &&
+        existingSize > 0 &&
+        typeof progress.addPreexistingBytes === 'function'
+      ) {
+        progress.addPreexistingBytes(existingSize, label);
+      }
+    }
+
     const bytesWritten = await pipeResponseBodyToStream(
       response,
       fileStream,
@@ -739,7 +921,7 @@ async function downloadUrlToFile(options) {
           progress.addBytes(delta, label);
         }
       },
-      hasher,
+      { bandwidthLimiter: limiter, signal, hasher },
     );
     await closeOutputFileStream(fileStream);
 
@@ -753,6 +935,7 @@ async function downloadUrlToFile(options) {
         } catch {
           // Ignore cleanup failures
         }
+        await removeResumeSidecar(sidecarPath);
         await removeSha256Checkpoint(destPath);
         const checksumErr = new Error(
           'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
@@ -763,6 +946,7 @@ async function downloadUrlToFile(options) {
     }
 
     if (resume) {
+      await removeResumeSidecar(sidecarPath);
       await removeSha256Checkpoint(destPath);
     }
 
@@ -824,11 +1008,17 @@ async function downloadArchiveToDir(options) {
     inFlightDirs = null,
     fetchImpl = fetch,
     progress = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: buildAuthHeaders(pin),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
@@ -878,6 +1068,17 @@ async function downloadArchiveToDir(options) {
     }
   }
 
+  let throttleTransform = null;
+  if (limiter && limiter.getRate() > 0) {
+    const nodeStream =
+      typeof stream.getReader === 'function'
+        ? Readable.fromWeb(stream)
+        : stream;
+    throttleTransform = limiter.createThrottleTransform({ signal });
+    nodeStream.pipe(throttleTransform);
+    stream = throttleTransform;
+  }
+
   try {
     return await extractZipStream({
       stream,
@@ -894,6 +1095,9 @@ async function downloadArchiveToDir(options) {
         : null,
     });
   } catch (err) {
+    if (throttleTransform && !throttleTransform.destroyed) {
+      throttleTransform.destroy();
+    }
     if (response.body && typeof response.body.cancel === 'function') {
       response.body.cancel().catch(() => {});
     }
@@ -915,6 +1119,8 @@ async function downloadFolderViaManifest(options) {
     inFlightDirs = new Map(),
     fetchImpl = fetch,
     progress = null,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
 
   const manifest = await fetchFolderManifest({
@@ -969,11 +1175,15 @@ async function downloadFolderViaManifest(options) {
         progress,
         label: combinedRel,
         addTotalFromHeader: manifest.totalBytes <= 0,
+        bandwidthLimiter,
+        signal,
       });
       return {
         remotePath: combinedRel,
         localPath: res.path,
         size: res.bytesWritten,
+        ...(res.resumed ? { resumed: true } : {}),
+        ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
       };
     },
   );
@@ -996,6 +1206,8 @@ async function downloadFolder(options) {
     inFlightDirs = new Map(),
     fetchImpl = fetch,
     progress = null,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
 
   if (archiveStream && !resume) {
@@ -1011,6 +1223,8 @@ async function downloadFolder(options) {
         inFlightDirs,
         fetchImpl,
         progress,
+        bandwidthLimiter,
+        signal,
       });
     } catch (err) {
       if (!err || !err.archiveStreamUnsupported) {
@@ -1032,6 +1246,8 @@ async function downloadFolder(options) {
     inFlightDirs,
     fetchImpl,
     progress,
+    bandwidthLimiter,
+    signal,
   });
 }
 
@@ -1052,7 +1268,12 @@ async function downloadTargets(options) {
     stdout = process.stdout,
     fetchImpl = fetch,
     progress = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
   } = options;
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   if (all && targets.length > 0) {
     throw new Error('Cannot specify both --all and explicit remote paths.');
@@ -1070,6 +1291,12 @@ async function downloadTargets(options) {
 
   if (toStdout && all && !zip) {
     throw new Error('Cannot stream --all to stdout without --zip.');
+  }
+
+  if (resume && zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
   }
 
   const activeProgress = toStdout ? null : progress;
@@ -1100,6 +1327,8 @@ async function downloadTargets(options) {
       inFlightDirs,
       fetchImpl,
       progress: activeProgress,
+      bandwidthLimiter: limiter,
+      signal,
     });
 
   try {
@@ -1112,6 +1341,8 @@ async function downloadTargets(options) {
             pin,
             destinationStream: stdout,
             fetchImpl,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return {
             mode: 'stdout',
@@ -1142,6 +1373,8 @@ async function downloadTargets(options) {
           progress: activeProgress,
           label: 'AirBridge_Files.zip',
           addTotalFromHeader: true,
+          bandwidthLimiter: limiter,
+          signal,
         });
         downloaded.push({
           remotePath: 'AirBridge_Files.zip',
@@ -1168,6 +1401,8 @@ async function downloadTargets(options) {
             inFlightDirs,
             fetchImpl,
             progress: activeProgress,
+            bandwidthLimiter: limiter,
+            signal,
           });
           const totalBytes = extracted.reduce(
             (sum, f) => sum + (Number(f.size) || 0),
@@ -1210,12 +1445,16 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: safeName,
             addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return [
             {
               remotePath: safeName,
               localPath: res.path,
               size: res.bytesWritten,
+              ...(res.resumed ? { resumed: true } : {}),
+              ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
             },
           ];
         },
@@ -1262,6 +1501,8 @@ async function downloadTargets(options) {
           pin,
           destinationStream: stdout,
           fetchImpl,
+          bandwidthLimiter: limiter,
+          signal,
         });
         return {
           mode: 'stdout',
@@ -1284,6 +1525,8 @@ async function downloadTargets(options) {
           pin,
           destinationStream: stdout,
           fetchImpl,
+          bandwidthLimiter: limiter,
+          signal,
         });
         return {
           mode: 'stdout',
@@ -1326,6 +1569,8 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: zipName,
             addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return [
             {
@@ -1364,12 +1609,16 @@ async function downloadTargets(options) {
             progress: activeProgress,
             label: safeTarget,
             addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
           });
           return [
             {
               remotePath: safeTarget,
               localPath: res.path,
               size: res.bytesWritten,
+              ...(res.resumed ? { resumed: true } : {}),
+              ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
             },
           ];
         } catch (err) {
@@ -1408,6 +1657,7 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
+  getResumeSidecarPath,
   getSha256CheckpointPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
