@@ -900,5 +900,11 @@
   "aboutUpdates.readyCalloutBodyBefore": "नया संस्करण लागू करने के लिए AirBridge को मैन्युअल रूप से पुनः आरंभ करें या टर्मिनल में",
   "aboutUpdates.readyCalloutBodyAfter": "चलाएं।",
   "aboutUpdates.checkFailed": "अपडेट जांचने में विफल",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "shareLink.unsaved": "सहेजा नहीं गया",
+  "shareLink.customLimitDraftHint": "इस कस्टम सीमा को लागू करने के लिए लागू करें या शेयर लिंक बनाएं पर क्लिक करें।",
+  "shareLink.customLimitActiveHint": "इस कस्टम सीमा को सहेजने के लिए लागू करें पर क्लिक करें।",
+  "shareDownload.uploadExhaustedTitle": "अपलोड सीमा पूरी हो गई",
+  "shareDownload.receiveExhaustedSingleUse": "यह एकल-उपयोग रिसीव लिंक पहले ही उपयोग किया जा चुका है",
+  "shareDownload.receiveExhaustedLimit": "यह रिसीव लिंक अपनी अपलोड सीमा तक पहुंच गया है"
 }

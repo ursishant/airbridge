@@ -900,5 +900,11 @@
   "aboutUpdates.readyCalloutBodyBefore": "Restart AirBridge manually or run",
   "aboutUpdates.readyCalloutBodyAfter": "in your terminal to apply the new version.",
   "aboutUpdates.checkFailed": "Failed to check for updates",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "shareLink.unsaved": "Unsaved",
+  "shareLink.customLimitDraftHint": "Click Apply or Create Share Link to commit this custom limit.",
+  "shareLink.customLimitActiveHint": "Click Apply to save this custom limit.",
+  "shareDownload.uploadExhaustedTitle": "Upload Limit Reached",
+  "shareDownload.receiveExhaustedSingleUse": "This single-use receive link has already been used",
+  "shareDownload.receiveExhaustedLimit": "This receive link has reached its upload limit"
 }

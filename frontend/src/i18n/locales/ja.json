@@ -900,5 +900,11 @@
   "aboutUpdates.readyCalloutBodyBefore": "AirBridge を手動で再起動するか、ターミナルで",
   "aboutUpdates.readyCalloutBodyAfter": "を実行して新しいバージョンを適用してください。",
   "aboutUpdates.checkFailed": "アップデートの確認に失敗しました",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "shareLink.unsaved": "未保存",
+  "shareLink.customLimitDraftHint": "このカスタム上限を適用するには「適用」または「共有リンクを作成」をクリックしてください。",
+  "shareLink.customLimitActiveHint": "このカスタム上限を保存するには「適用」をクリックしてください。",
+  "shareDownload.uploadExhaustedTitle": "アップロード上限に達しました",
+  "shareDownload.receiveExhaustedSingleUse": "この1回限りの受信リンクはすでに使用されています",
+  "shareDownload.receiveExhaustedLimit": "この受信リンクはアップロード上限に達しました"
 }

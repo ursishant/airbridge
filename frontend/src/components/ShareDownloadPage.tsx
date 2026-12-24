@@ -155,9 +155,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
-  const [errorState, setErrorState] = useState<{ status: ShareErrorStatus; message: string } | null>(null);
+  const [errorState, setErrorState] = useState<{
+    status: ShareErrorStatus;
+    message: string;
+    mode?: 'send' | 'receive';
+  } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const metaModeRef = useRef<'send' | 'receive' | undefined>(undefined);
 
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
@@ -251,6 +256,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     downloadStartedRef.current = Boolean(downloadStarted);
   }, [downloadStarted]);
 
+  useEffect(() => {
+    if (meta?.mode) {
+      metaModeRef.current = meta.mode;
+    }
+  }, [meta?.mode]);
+
   const [prevToken, setPrevToken] = useState(token);
   if (token !== prevToken) {
     setPrevToken(token);
@@ -313,10 +324,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           const errBody = await res.json().catch(() => ({}));
           const status = (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired');
           if (!cancelled) {
+            const inferredMode =
+              errBody.mode === 'receive' || errBody.mode === 'send'
+                ? errBody.mode
+                : typeof errBody.error === 'string' && /receive link/i.test(errBody.error)
+                  ? 'receive'
+                  : undefined;
             setMeta(null);
             setErrorState({
               status,
               message: errBody.error || (res.status === 404 ? 'Share link not found' : 'This share link is no longer active'),
+              mode: inferredMode,
             });
           }
           return;
@@ -346,6 +364,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               setErrorState({
                 status: (verifyData.status as ShareErrorStatus) || 'expired',
                 message: verifyData.error || 'This share link is no longer active',
+                mode: verifyData.mode === 'receive' || verifyData.mode === 'send' ? verifyData.mode : data.mode,
               });
               return;
             }
@@ -422,6 +441,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       try {
         const payload = JSON.parse(String(ev.data || '{}')) as {
           status?: string;
+          mode?: 'send' | 'receive';
           requirePin?: boolean;
           expiresAt?: number;
           maxDownloads?: number | null;
@@ -467,11 +487,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 : prev
             );
           } else {
+            const effectiveMode = payload.mode ?? metaModeRef.current;
+            const isReceiveExhausted = effectiveMode === 'receive';
             setMeta(null);
             setErrorState({
               status: 'exhausted',
-              message:
-                payload.maxDownloads === 1
+              mode: effectiveMode,
+              message: isReceiveExhausted
+                ? payload.maxDownloads === 1
+                  ? t('shareDownload.receiveExhaustedSingleUse')
+                  : t('shareDownload.receiveExhaustedLimit')
+                : payload.maxDownloads === 1
                   ? 'This single-use share link has already been downloaded'
                   : 'This share link has reached its download limit',
             });
@@ -539,7 +565,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta]);
+  }, [token, isActiveMeta, t]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -847,6 +873,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setErrorState({
             status: outcome.errorStatus,
             message: outcome.message,
+            mode: metaModeRef.current,
           });
           return;
         }
@@ -1196,14 +1223,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const getErrorHeading = (status: ShareErrorStatus) => {
+  const getErrorHeading = (status: ShareErrorStatus, mode?: 'send' | 'receive') => {
     switch (status) {
       case 'revoked':
         return t('shareDownload.revokedTitle');
       case 'expired':
         return t('shareDownload.expiredTitle');
       case 'exhausted':
-        return t('shareDownload.exhaustedTitle');
+        return (mode ?? meta?.mode) === 'receive'
+          ? t('shareDownload.uploadExhaustedTitle')
+          : t('shareDownload.exhaustedTitle');
       case 'unavailable':
         return t('shareDownload.unavailableTitle');
       case 'not_found':
@@ -1375,7 +1404,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               <ShieldAlert className="w-6 h-6" />
             </div>
             <h1 className="font-display text-lg font-semibold tracking-tight">
-              {getErrorHeading(errorState.status)}
+              {getErrorHeading(errorState.status, errorState.mode)}
             </h1>
             <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>
               {errorState.status === 'error'

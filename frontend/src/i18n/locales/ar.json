@@ -900,5 +900,11 @@
   "aboutUpdates.readyCalloutBodyBefore": "أعد تشغيل AirBridge يدويًا أو شغّل",
   "aboutUpdates.readyCalloutBodyAfter": "في الطرفية لتطبيق الإصدار الجديد.",
   "aboutUpdates.checkFailed": "فشل التحقق من التحديثات",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "shareLink.unsaved": "غير محفوظ",
+  "shareLink.customLimitDraftHint": "انقر على تطبيق أو إنشاء رابط مشاركة لاعتماد هذا الحد المخصص.",
+  "shareLink.customLimitActiveHint": "انقر على تطبيق لحفظ هذا الحد المخصص.",
+  "shareDownload.uploadExhaustedTitle": "تم الوصول إلى حد الرفع",
+  "shareDownload.receiveExhaustedSingleUse": "تم استخدام رابط الاستلام ذي الاستخدام الواحد هذا بالفعل",
+  "shareDownload.receiveExhaustedLimit": "وصل رابط الاستلام هذا إلى حد الرفع الخاص به"
 }

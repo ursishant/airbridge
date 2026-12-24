@@ -900,5 +900,11 @@
   "aboutUpdates.readyCalloutBodyBefore": "Reinicia AirBridge manualmente o ejecuta",
   "aboutUpdates.readyCalloutBodyAfter": "en tu terminal para aplicar la nueva versión.",
   "aboutUpdates.checkFailed": "Error al buscar actualizaciones",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "shareLink.unsaved": "Sin guardar",
+  "shareLink.customLimitDraftHint": "Haz clic en Aplicar o Crear enlace para guardar este límite personalizado.",
+  "shareLink.customLimitActiveHint": "Haz clic en Aplicar para guardar este límite personalizado.",
+  "shareDownload.uploadExhaustedTitle": "Límite de subidas alcanzado",
+  "shareDownload.receiveExhaustedSingleUse": "Este enlace de recepción de un solo uso ya ha sido utilizado",
+  "shareDownload.receiveExhaustedLimit": "Este enlace de recepción ha alcanzado su límite de subidas"
 }

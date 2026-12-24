@@ -900,5 +900,11 @@
   "aboutUpdates.readyCalloutBodyBefore": "请手动重启 AirBridge 或在终端运行",
   "aboutUpdates.readyCalloutBodyAfter": "以应用新版本。",
   "aboutUpdates.checkFailed": "检查更新失败",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "shareLink.unsaved": "未保存",
+  "shareLink.customLimitDraftHint": "点击“应用”或“创建分享链接”以提交此自定义限制。",
+  "shareLink.customLimitActiveHint": "点击“应用”以保存此自定义限制。",
+  "shareDownload.uploadExhaustedTitle": "已达上传次数上限",
+  "shareDownload.receiveExhaustedSingleUse": "此一次性接收链接已被使用",
+  "shareDownload.receiveExhaustedLimit": "此接收链接已达到上传次数上限"
 }
