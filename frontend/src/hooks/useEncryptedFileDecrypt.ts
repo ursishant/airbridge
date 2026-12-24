@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildHttpsSwitchUrl,
-  decryptBufferAesGcm,
+  getSafeBlobDecryptLimitBytes,
   isWebCryptoAvailable,
-  readResponseWithProgress,
+  supportsFileSystemWritableStream,
   type DecryptedPayload,
   type DownloadProgress,
 } from '../utils/e2ee';
@@ -15,10 +15,17 @@ export interface DecryptCacheEntry {
   bytes: Uint8Array<ArrayBuffer>;
 }
 
+export interface DecryptSizeCapInfo {
+  fileSize: number;
+  limitBytes: number;
+}
+
 export interface DecryptAndSaveSuccess {
   decrypted: DecryptedPayload;
   blobUrl: string;
   durationMs: number;
+  totalBytes: number;
+  savedToDisk: boolean;
 }
 
 export const DECRYPT_FETCH_ABORT = Symbol('DECRYPT_FETCH_ABORT');
@@ -31,14 +38,23 @@ export interface DecryptAndSaveOptions {
   passphrase?: string;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
+  safeBlobDecryptLimitBytes?: number;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
   emptyPassphraseError?: string;
   fallbackDecryptError?: string;
 }
 
 export type DecryptAndSaveResult =
-  | { status: 'success'; decrypted: DecryptedPayload; blobUrl: string; durationMs: number }
+  | {
+      status: 'success';
+      decrypted: DecryptedPayload;
+      blobUrl: string;
+      durationMs: number;
+      totalBytes: number;
+      savedToDisk: boolean;
+    }
   | { status: 'aborted' }
+  | { status: 'size_cap_exceeded'; fileSize: number; limitBytes: number; error: string }
   | { status: 'error'; error: string };
 
 export interface ExecuteEncryptedFileDecryptCallbacks {
@@ -48,6 +64,7 @@ export interface ExecuteEncryptedFileDecryptCallbacks {
   setDecryptStage: (stage: DecryptStage) => void;
   setDecryptProgress: (progress: DownloadProgress | null) => void;
   setDecryptError: (error: string) => void;
+  setSizeCapExceeded?: (info: DecryptSizeCapInfo | null) => void;
   clearPassphrase: () => void;
 }
 
@@ -55,106 +72,18 @@ export interface ExecuteEncryptedFileDecryptOptions extends DecryptAndSaveOption
   passphrase: string;
 }
 
-const WEB_CRYPTO_REQUIRED_ERROR = 'Private decryption requires a secure HTTPS connection.';
-const DEFAULT_EMPTY_PASSPHRASE_ERROR = 'Enter the passphrase to unlock this file.';
-const DEFAULT_FALLBACK_DECRYPT_ERROR = 'Decryption failed';
-
-function getNowMs(): number {
-  return typeof performance !== 'undefined' ? performance.now() : Date.now();
-}
-
 export async function executeEncryptedFileDecrypt(
   options: ExecuteEncryptedFileDecryptOptions,
   callbacks: ExecuteEncryptedFileDecryptCallbacks
 ): Promise<DecryptAndSaveResult> {
-  const {
-    cacheKey,
-    fallbackName,
-    fallbackTotalBytes,
-    passphrase,
-    fetchCiphertext,
-    revokeAfterMs,
-    onSuccess,
-    emptyPassphraseError = DEFAULT_EMPTY_PASSPHRASE_ERROR,
-    fallbackDecryptError = DEFAULT_FALLBACK_DECRYPT_ERROR,
-  } = options;
-
-  if (!isWebCryptoAvailable()) {
-    callbacks.setDecryptError(WEB_CRYPTO_REQUIRED_ERROR);
-    return { status: 'error', error: WEB_CRYPTO_REQUIRED_ERROR };
-  }
-  if (!passphrase) {
-    callbacks.setDecryptError(emptyPassphraseError);
-    return { status: 'error', error: emptyPassphraseError };
-  }
-
-  callbacks.setIsDecrypting(true);
-  callbacks.setDecryptError('');
-
-  try {
-    const startedAt = getNowMs();
-    const cached = callbacks.getCache();
-    let cipherBytes = cached && cached.key === cacheKey ? cached.bytes : null;
-
-    if (!cipherBytes) {
-      const totalBytes =
-        typeof fallbackTotalBytes === 'number' && fallbackTotalBytes > 0 ? fallbackTotalBytes : 0;
-      callbacks.setDecryptStage('downloading');
-      callbacks.setDecryptProgress({
-        loaded: 0,
-        total: totalBytes,
-        percent: totalBytes > 0 ? 0 : null,
-      });
-
-      const response = await fetchCiphertext();
-      if (response === DECRYPT_FETCH_ABORT) {
-        return { status: 'aborted' };
-      }
-
-      cipherBytes = await readResponseWithProgress(response, fallbackTotalBytes, (progress) => {
-        callbacks.setDecryptProgress(progress);
-      });
-      callbacks.setCache({ key: cacheKey, bytes: cipherBytes });
-    }
-
-    callbacks.setDecryptStage('decrypting');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, fallbackName);
-    const blob = new Blob([decrypted.bytes], { type: decrypted.mimeType });
-    const blobUrl = URL.createObjectURL(blob);
-
-    const anchor = document.createElement('a');
-    anchor.href = blobUrl;
-    anchor.download = decrypted.name;
-    anchor.style.display = 'none';
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-
-    if (typeof revokeAfterMs === 'number') {
-      setTimeout(() => URL.revokeObjectURL(blobUrl), revokeAfterMs);
-    }
-
-    const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-    callbacks.clearPassphrase();
-    onSuccess?.({ decrypted, blobUrl, durationMs });
-
-    return { status: 'success', decrypted, blobUrl, durationMs };
-  } catch (err) {
-    const message =
-      err instanceof Error && err.message ? err.message : fallbackDecryptError;
-    callbacks.setDecryptError(message);
-    return { status: 'error', error: message };
-  } finally {
-    callbacks.setIsDecrypting(false);
-    callbacks.setDecryptStage('idle');
-  }
+  const { runEncryptedFileDecrypt } = await import('../utils/e2eeDecryptRunner');
+  return runEncryptedFileDecrypt(options, callbacks, DECRYPT_FETCH_ABORT);
 }
 
 export interface UseEncryptedFileDecryptOptions {
   httpsPort?: number | null;
   resetKey?: string | null;
+  safeBlobDecryptLimitBytes?: number;
 }
 
 export interface UseEncryptedFileDecryptResult {
@@ -165,6 +94,9 @@ export interface UseEncryptedFileDecryptResult {
   decryptProgress: DownloadProgress | null;
   decryptError: string;
   setDecryptError: (value: string) => void;
+  sizeCapExceeded: DecryptSizeCapInfo | null;
+  supportsDirectDiskDecrypt: boolean;
+  safeBlobDecryptLimitBytes: number;
   webCryptoReady: boolean;
   httpsSwitchUrl: string | null;
   hasCachedCiphertext: (cacheKey: string) => boolean;
@@ -176,12 +108,14 @@ export interface UseEncryptedFileDecryptResult {
 export function useEncryptedFileDecrypt({
   httpsPort,
   resetKey,
+  safeBlobDecryptLimitBytes: customSafeLimit,
 }: UseEncryptedFileDecryptOptions = {}): UseEncryptedFileDecryptResult {
   const [passphrase, setPassphraseState] = useState('');
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [decryptStage, setDecryptStage] = useState<DecryptStage>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
+  const [sizeCapExceeded, setSizeCapExceeded] = useState<DecryptSizeCapInfo | null>(null);
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
 
   const cacheRef = useRef<DecryptCacheEntry | null>(null);
@@ -194,6 +128,7 @@ export function useEncryptedFileDecrypt({
     setDecryptStage('idle');
     setDecryptProgress(null);
     setDecryptError('');
+    setSizeCapExceeded(null);
   }
 
   useEffect(() => {
@@ -222,36 +157,45 @@ export function useEncryptedFileDecrypt({
     setDecryptStage('idle');
     setDecryptProgress(null);
     setDecryptError('');
+    setSizeCapExceeded(null);
   }, []);
 
-  const decryptAndSave = useCallback((options: DecryptAndSaveOptions) => {
-    const activePassphrase =
-      options.passphrase !== undefined ? options.passphrase : passphraseRef.current;
+  const resolvedSafeLimit = getSafeBlobDecryptLimitBytes(customSafeLimit);
 
-    return executeEncryptedFileDecrypt(
-      {
-        ...options,
-        passphrase: activePassphrase,
-      },
-      {
-        getCache: () => cacheRef.current,
-        setCache: (entry) => {
-          cacheRef.current = entry;
+  const decryptAndSave = useCallback(
+    (options: DecryptAndSaveOptions) => {
+      const activePassphrase =
+        options.passphrase !== undefined ? options.passphrase : passphraseRef.current;
+
+      return executeEncryptedFileDecrypt(
+        {
+          ...options,
+          safeBlobDecryptLimitBytes: options.safeBlobDecryptLimitBytes ?? resolvedSafeLimit,
+          passphrase: activePassphrase,
         },
-        setIsDecrypting,
-        setDecryptStage,
-        setDecryptProgress,
-        setDecryptError,
-        clearPassphrase: () => {
-          passphraseRef.current = '';
-          setPassphraseState('');
-        },
-      }
-    );
-  }, []);
+        {
+          getCache: () => cacheRef.current,
+          setCache: (entry) => {
+            cacheRef.current = entry;
+          },
+          setIsDecrypting,
+          setDecryptStage,
+          setDecryptProgress,
+          setDecryptError,
+          setSizeCapExceeded,
+          clearPassphrase: () => {
+            passphraseRef.current = '';
+            setPassphraseState('');
+          },
+        }
+      );
+    },
+    [resolvedSafeLimit]
+  );
 
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(httpsPort);
+  const supportsDirectDiskDecrypt = supportsFileSystemWritableStream();
 
   return {
     passphrase,
@@ -261,6 +205,9 @@ export function useEncryptedFileDecrypt({
     decryptProgress,
     decryptError,
     setDecryptError,
+    sizeCapExceeded,
+    supportsDirectDiskDecrypt,
+    safeBlobDecryptLimitBytes: resolvedSafeLimit,
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,

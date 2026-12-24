@@ -75,6 +75,7 @@ import {
   DECRYPT_FETCH_ABORT,
   useEncryptedFileDecrypt,
 } from '../hooks/useEncryptedFileDecrypt';
+import { DecryptSizeCapWarning } from './DecryptSizeCapWarning';
 
 interface ShareMetaItem {
   index: number;
@@ -178,6 +179,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     decryptProgress,
     decryptError,
     setDecryptError,
+    sizeCapExceeded,
+    supportsDirectDiskDecrypt,
+    safeBlobDecryptLimitBytes,
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
@@ -2189,6 +2193,28 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       {downloadError || approvalFeedback}
                     </LiveStatusRegion>
                   </div>
+                ) : !supportsDirectDiskDecrypt &&
+                  (Boolean(sizeCapExceeded) ||
+                    (typeof meta?.size === 'number' && meta.size > safeBlobDecryptLimitBytes)) ? (
+                  <DecryptSizeCapWarning
+                    variant="card"
+                    fileSize={sizeCapExceeded?.fileSize ?? meta?.size ?? 0}
+                    limitBytes={sizeCapExceeded?.limitBytes ?? safeBlobDecryptLimitBytes}
+                    disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                    onDownloadRaw={() => handleDownloadAction(null)}
+                    containerTestId="share-decrypt-size-cap-warning"
+                    buttonTestId="share-decrypt-raw-fallback-btn"
+                  >
+                    <LiveStatusRegion
+                      politeness="assertive"
+                      active={Boolean(downloadError || approvalFeedback)}
+                      data-testid="share-encrypted-sizecap-error"
+                      className="text-xs font-medium text-center"
+                      style={{ color: 'var(--status-danger-text)' }}
+                    >
+                      {downloadError || approvalFeedback}
+                    </LiveStatusRegion>
+                  </DecryptSizeCapWarning>
                 ) : (
                   <form onSubmit={(e) => void handleDecryptAndSave(e)} className="flex flex-col gap-3.5">
                     <div className="flex flex-col gap-1.5">

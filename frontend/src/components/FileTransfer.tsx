@@ -76,6 +76,7 @@ import {
 } from '../utils/thumbnailGuard';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
+import { DecryptSizeCapWarning } from './DecryptSizeCapWarning';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -230,6 +231,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     decryptStage,
     decryptProgress,
     decryptError,
+    sizeCapExceeded,
+    supportsDirectDiskDecrypt,
+    safeBlobDecryptLimitBytes,
     webCryptoReady,
     httpsSwitchUrl,
     reset: resetDecrypt,
@@ -602,15 +606,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         }
         return res;
       },
-      onSuccess: ({ decrypted, blobUrl, durationMs }) => {
+      onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, savedToDisk }) => {
         recordCompletedDownload({
           filename: decrypted.name,
-          totalBytes: decrypted.bytes.byteLength,
+          totalBytes: totalBytes || decrypted.bytes.byteLength,
           durationMs,
-          mode: 'parallel',
-          blobUrl,
+          mode: savedToDisk ? 'disk' : 'parallel',
+          blobUrl: blobUrl || undefined,
           mimeType: decrypted.mimeType,
-          saveHint: isMobile ? mobileSaveHint : 'Browser Downloads folder',
+          saveHint: savedToDisk
+            ? 'Saved directly to disk'
+            : isMobile
+              ? mobileSaveHint
+              : 'Browser Downloads folder',
           isEncryptedSource: true,
           encryptedSource: {
             path: target.path,
@@ -1776,6 +1784,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 )}
               </div>
             </div>
+          ) : !supportsDirectDiskDecrypt &&
+            (Boolean(sizeCapExceeded) ||
+              (typeof decryptTarget?.size === 'number' &&
+                decryptTarget.size > safeBlobDecryptLimitBytes)) ? (
+            <DecryptSizeCapWarning
+              variant="modal"
+              fileSize={sizeCapExceeded?.fileSize ?? decryptTarget?.size ?? 0}
+              limitBytes={sizeCapExceeded?.limitBytes ?? safeBlobDecryptLimitBytes}
+              cancelLabel={t('common.cancel')}
+              onCancel={closeDecryptModal}
+              onDownloadRaw={() => {
+                if (!decryptTarget) return;
+                const target = decryptTarget;
+                closeDecryptModal();
+                handleSafeDownload(target.path, target.name, target.size);
+              }}
+              containerTestId="vault-decrypt-size-cap-warning"
+              buttonTestId="vault-decrypt-raw-fallback-btn"
+            />
           ) : (
             <form onSubmit={handleDecryptAndSave} className="space-y-3">
               <PassphraseInput
