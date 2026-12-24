@@ -1,15 +1,18 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
-import { RoomDirectoryCard } from './RoomDirectoryCard';
+import { InlineLoadingShell } from './LoadingShells';
+import { LazyRoomDirectoryCard } from '../utils/lazyRegistry';
 import { getHostLabel } from '../utils/deviceOs';
 import { useTranslation } from '../i18n';
 import type { PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
+
+const RoomDirectoryCard = LazyRoomDirectoryCard.Component;
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
@@ -168,19 +171,21 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       Object.values(peerPreferences).some(
         (p) => p.isFavorite && !pendingRoomRemovalIds?.has(p.deviceId)
       ) ? (
-        <RoomDirectoryCard
-          entries={effectiveDirectory}
-          pendingRemovalIds={pendingRoomRemovalIds}
-          isHost={isHost}
-          myDeviceId={myDeviceId}
-          isConnected={isConnected}
-          onUpdateEntry={onUpdateRoomDirectoryEntry}
-          onRemoveEntry={onRemoveRoomDirectoryEntry}
-          onOpenDiagnostics={onOpenDiagnostics}
-          peerPreferences={peerPreferences}
-          onToggleFavoritePeer={onToggleFavoritePeer}
-          onSetPeerNickname={onSetPeerNickname}
-        />
+        <Suspense fallback={<InlineLoadingShell title={t('roomDirectory.title')} />}>
+          <RoomDirectoryCard
+            entries={effectiveDirectory}
+            pendingRemovalIds={pendingRoomRemovalIds}
+            isHost={isHost}
+            myDeviceId={myDeviceId}
+            isConnected={isConnected}
+            onUpdateEntry={onUpdateRoomDirectoryEntry}
+            onRemoveEntry={onRemoveRoomDirectoryEntry}
+            onOpenDiagnostics={onOpenDiagnostics}
+            peerPreferences={peerPreferences}
+            onToggleFavoritePeer={onToggleFavoritePeer}
+            onSetPeerNickname={onSetPeerNickname}
+          />
+        </Suspense>
       ) : (
         <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

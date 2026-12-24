@@ -8,7 +8,6 @@ import {
   M3CameraIcon,
   M3AirDropIcon,
 } from './M3Icons';
-import { RoomDirectoryCard } from './RoomDirectoryCard';
 import {
   resolvePeerLabel,
   type PeerPreference,
@@ -19,11 +18,13 @@ import {
   LazyCameraRapidSnap,
   LazyDevicePairingQR,
   LazyFirstRunPairingStage,
+  LazyRoomDirectoryCard,
   LazyStagingQueueCard,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
+const RoomDirectoryCard = LazyRoomDirectoryCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
@@ -433,38 +434,40 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           </button>
         </div>
       ) : (
-        <RoomDirectoryCard
-          className="mt-4"
-          entries={effectiveDirectory}
-          pendingRemovalIds={pendingRoomRemovalIds}
-          isHost={isHost}
-          myDeviceId={myDeviceId}
-          isConnected={isConnected}
-          excludeDeviceId={myDeviceId}
-          selectedTargetIds={selectedTargetIds}
-          hoveredTargetPeerId={hoveredTargetPeerId}
-          onToggleTargetDevice={onToggleTargetDevice}
-          onClearTargetDevices={onClearTargetDevices}
-          onMessagePeer={onMessagePeer}
-          offlineDmDeviceIds={offlineDmDeviceIds}
-          onPeerDragOver={(e, deviceId) => {
-            e.preventDefault();
-            e.stopPropagation();
-            void LazyStagingQueueCard.preload();
-            setHoveredTargetPeerId(deviceId);
-          }}
-          onPeerDragLeave={(e, deviceId) => {
-            e.stopPropagation();
-            setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
-          }}
-          onPeerDrop={handlePeerDrop}
-          onUpdateEntry={onUpdateRoomDirectoryEntry}
-          onRemoveEntry={onRemoveRoomDirectoryEntry}
-          peerPreferences={peerPreferences}
-          onToggleFavoritePeer={onToggleFavoritePeer}
-          onSetPeerNickname={onSetPeerNickname}
-          onOpenDiagnostics={onOpenDiagnostics}
-        />
+        <Suspense fallback={<InlineLoadingShell title={t('roomDirectory.title')} />}>
+          <RoomDirectoryCard
+            className="mt-4"
+            entries={effectiveDirectory}
+            pendingRemovalIds={pendingRoomRemovalIds}
+            isHost={isHost}
+            myDeviceId={myDeviceId}
+            isConnected={isConnected}
+            excludeDeviceId={myDeviceId}
+            selectedTargetIds={selectedTargetIds}
+            hoveredTargetPeerId={hoveredTargetPeerId}
+            onToggleTargetDevice={onToggleTargetDevice}
+            onClearTargetDevices={onClearTargetDevices}
+            onMessagePeer={onMessagePeer}
+            offlineDmDeviceIds={offlineDmDeviceIds}
+            onPeerDragOver={(e, deviceId) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void LazyStagingQueueCard.preload();
+              setHoveredTargetPeerId(deviceId);
+            }}
+            onPeerDragLeave={(e, deviceId) => {
+              e.stopPropagation();
+              setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
+            }}
+            onPeerDrop={handlePeerDrop}
+            onUpdateEntry={onUpdateRoomDirectoryEntry}
+            onRemoveEntry={onRemoveRoomDirectoryEntry}
+            peerPreferences={peerPreferences}
+            onToggleFavoritePeer={onToggleFavoritePeer}
+            onSetPeerNickname={onSetPeerNickname}
+            onOpenDiagnostics={onOpenDiagnostics}
+          />
+        </Suspense>
       )}
     </div>
   );

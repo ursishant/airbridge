@@ -115,6 +115,10 @@ export const LazyHeaderQuickQr = createLazyComponent(() =>
   import('../components/HeaderQuickQr.tsx').then((m) => ({ default: m.HeaderQuickQr }))
 );
 
+export const LazyRoomDirectoryCard = createLazyComponent(() =>
+  import('../components/RoomDirectoryCard.tsx').then((m) => ({ default: m.RoomDirectoryCard }))
+);
+
 export function preloadTab(tab: TabType): Promise<void> {
   switch (tab) {
     case 'clipboard':
