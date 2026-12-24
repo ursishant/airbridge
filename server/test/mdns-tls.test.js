@@ -527,7 +527,7 @@ describe('TLS certificate in-process X.509 generation and .local SANs', () => {
             host: '127.0.0.1',
             port,
             path: '/',
-            rejectUnauthorized: false,
+            ca: creds.cert,
           },
           (res) => {
             const peerCert = res.socket.getPeerCertificate();
