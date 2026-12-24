@@ -59,13 +59,9 @@ import {
   shouldRingCurrentDevice,
   type RingTarget,
 } from '../utils/ringDevice';
-import {
-  PEER_MIGRATION_PROBE_BACKOFF_MS,
-  buildServerRedirectTarget,
-  probeServerOrigin,
-  waitForServerOrigin,
-  type ServerMigrationState,
-  type ServerRuntimeTarget,
+import type {
+  ServerMigrationState,
+  ServerRuntimeTarget,
 } from '../utils/serverLifecycleClient';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
@@ -991,6 +987,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [cancelServerMigration, markDirectoryOffline]);
 
+  // Preload serverLifecycleClient after mount so it is cached in memory before any
+  // server_restarting broadcast closes the old HTTP listener, without adding it to
+  // the synchronous initial dashboard bundle.
+  useEffect(() => {
+    void import('../utils/serverLifecycleClient').catch(() => {});
+  }, []);
+
   const startServerMigration = useCallback((targetRuntime: ServerRuntimeTarget) => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -998,67 +1001,56 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
     migrationAbortRef.current?.abort();
 
-    const target = buildServerRedirectTarget(targetRuntime);
-    const nextMigration: ServerMigrationState = {
+    const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const fallbackUrl = typeof window !== 'undefined' ? window.location.href : '';
+    const initialMigration: ServerMigrationState = {
       status: 'probing',
-      targetOrigin: target.nextOrigin,
-      targetUrl: target.nextUrl,
+      targetOrigin: fallbackOrigin,
+      targetUrl: fallbackUrl,
       httpPort: targetRuntime.httpPort,
       httpsPort: targetRuntime.httpsPort,
       httpsEnabled: targetRuntime.httpsEnabled,
     };
-    serverMigrationRef.current = nextMigration;
-    setServerMigration(nextMigration);
+    serverMigrationRef.current = initialMigration;
+    setServerMigration(initialMigration);
 
     const controller = new AbortController();
     migrationAbortRef.current = controller;
 
     void (async () => {
-      const result = await waitForServerOrigin(target.nextOrigin, {
-        isSameOrigin: target.isSameOrigin,
-        initialDelayMs: 250,
-        backoffMs: PEER_MIGRATION_PROBE_BACKOFF_MS,
-        maxDurationMs: 7500,
-        probeTimeoutMs: 1500,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || migrationAbortRef.current !== controller) {
-        return;
-      }
-
-      if (result.reachable) {
-        if (target.isSameOrigin) {
-          cancelServerMigration();
-          connectRef.current();
-        } else if (typeof window !== 'undefined') {
-          window.location.assign(target.nextUrl);
-        }
-        return;
-      }
-
-      if (!target.isSameOrigin) {
-        const currentReachable = await probeServerOrigin(target.currentOrigin, {
-          isSameOrigin: true,
-          timeoutMs: 1500,
-          signal: controller.signal,
-        });
+      try {
+        const { runPeerServerMigration } = await import('../utils/serverLifecycleClient');
         if (controller.signal.aborted || migrationAbortRef.current !== controller) {
           return;
         }
-        if (currentReachable) {
-          cancelServerMigration();
-          void refreshInfo();
-          connectRef.current();
+        await runPeerServerMigration(targetRuntime, {
+          signal: controller.signal,
+          onStateChange: (nextState) => {
+            if (controller.signal.aborted || migrationAbortRef.current !== controller) return;
+            serverMigrationRef.current = nextState;
+            setServerMigration(nextState);
+          },
+          onSameOriginReady: () => {
+            cancelServerMigration();
+            connectRef.current();
+          },
+          onRolledBack: () => {
+            cancelServerMigration();
+            void refreshInfo();
+            connectRef.current();
+          },
+        });
+      } catch {
+        if (controller.signal.aborted || migrationAbortRef.current !== controller) {
           return;
         }
+        const manualFallback: ServerMigrationState = {
+          ...initialMigration,
+          status: 'manual_required',
+        };
+        serverMigrationRef.current = manualFallback;
+        setServerMigration(manualFallback);
       }
-
-      const manualState: ServerMigrationState = {
-        ...nextMigration,
-        status: 'manual_required',
-      };
-      serverMigrationRef.current = manualState;
-      setServerMigration(manualState);
     })();
   }, [cancelServerMigration, refreshInfo]);
 

@@ -299,3 +299,57 @@ export async function verifyHostRestartTransition(
 
   return { status: 'unreachable', target };
 }
+
+export async function runPeerServerMigration(
+  targetRuntime: ServerRuntimeTarget,
+  options: {
+    signal?: AbortSignal;
+    onStateChange: (state: ServerMigrationState) => void;
+    onSameOriginReady: () => void;
+    onRolledBack: () => void;
+    onRedirect?: (nextUrl: string) => void;
+  }
+): Promise<void> {
+  const { signal, onStateChange, onSameOriginReady, onRolledBack, onRedirect } = options;
+  const target = buildServerRedirectTarget(targetRuntime);
+  const probingState: ServerMigrationState = {
+    status: 'probing',
+    targetOrigin: target.nextOrigin,
+    targetUrl: target.nextUrl,
+    httpPort: targetRuntime.httpPort,
+    httpsPort: targetRuntime.httpsPort,
+    httpsEnabled: targetRuntime.httpsEnabled,
+  };
+  onStateChange(probingState);
+
+  const verification = await verifyHostRestartTransition(target, {
+    initialDelayMs: 250,
+    backoffMs: PEER_MIGRATION_PROBE_BACKOFF_MS,
+    maxDurationMs: 7500,
+    probeTimeoutMs: 1500,
+    rollbackProbeTimeoutMs: 1500,
+    signal,
+  });
+
+  if (verification.status === 'aborted' || signal?.aborted) {
+    return;
+  }
+
+  if (verification.status === 'target_reachable') {
+    if (target.isSameOrigin) {
+      onSameOriginReady();
+    } else if (onRedirect) {
+      onRedirect(target.nextUrl);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(target.nextUrl);
+    }
+    return;
+  }
+
+  if (verification.status === 'rolled_back') {
+    onRolledBack();
+    return;
+  }
+
+  onStateChange({ ...probingState, status: 'manual_required' });
+}
