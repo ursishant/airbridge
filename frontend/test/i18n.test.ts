@@ -439,6 +439,373 @@ describe('i18n core locale resolution & typed catalogs', () => {
     );
   });
 
+  // Documented allowlist for brand names, technical protocol/unit/CLI/shortcut tokens,
+  // and default filename fallbacks that are intentionally untranslated.
+  // Punctuation-only and numeric-only tokens are automatically ignored by /[A-Za-z]{2,}/.
+  const ALLOWED_STATIC_UI_LITERALS = new Set([
+    'AirBridge',
+    'HTTP',
+    'HTTPS',
+    'MB/s',
+    'airbridge restart',
+    '⌘ / Ctrl + Enter',
+    'clipboard-image.png',
+  ]);
+
+  const AUDITED_I18N_COMPONENTS = [
+    'OfficeSecuritySettingsModal.tsx',
+    'ActiveLinksDrawer.tsx',
+    'PeerChat.tsx',
+    'ShareLinkModal.tsx',
+    'ShareDownloadPage.tsx',
+    'UniversalClipboard.tsx',
+  ] as const;
+
+  const findUnlocalizedUiCopy = (src: string, fileLabel: string): string[] => {
+    const violations: string[] = [];
+    const lineAt = (idx: number): number => src.slice(0, idx).split('\n').length;
+
+    const extractBalanced = (openIdx: number, openCh: string, closeCh: string): number => {
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = openIdx; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (quote === '`' && ch === '$' && src[i + 1] === '{') {
+            const end = extractBalanced(i + 1, '{', '}');
+            if (end === -1) return -1;
+            i = end;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '/' && src[i + 1] === '/') {
+          while (i < src.length && src[i] !== '\n') i++;
+          continue;
+        }
+        if (ch === '/' && src[i + 1] === '*') {
+          i += 2;
+          while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+          i++;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          quote = ch;
+        } else if (ch === openCh) {
+          depth++;
+        } else if (ch === closeCh) {
+          depth--;
+          if (depth === 0) return i;
+        }
+      }
+      return -1;
+    };
+
+    const stripTemplateExprs = (tpl: string): string => {
+      let out = '';
+      for (let i = 0; i < tpl.length; i++) {
+        if (tpl[i] === '$' && tpl[i + 1] === '{') {
+          let depth = 1;
+          i += 2;
+          while (i < tpl.length && depth > 0) {
+            if (tpl[i] === '{') depth++;
+            else if (tpl[i] === '}') depth--;
+            i++;
+          }
+          i--;
+        } else {
+          out += tpl[i];
+        }
+      }
+      return out;
+    };
+
+    const isAllowedLiteral = (raw: string): boolean => {
+      const normalized = raw.replace(/\s+/g, ' ').trim();
+      return !/[A-Za-z]{2,}/.test(normalized) || ALLOWED_STATIC_UI_LITERALS.has(normalized);
+    };
+
+    const findHardcodedLiteralsInExpr = (
+      expr: string,
+      baseOffset: number
+    ): Array<{ offset: number; text: string }> => {
+      const found: Array<{ offset: number; text: string }> = [];
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (ch === '/' && expr[i + 1] === '/') {
+          while (i < expr.length && expr[i] !== '\n') i++;
+          continue;
+        }
+        if (ch === '/' && expr[i + 1] === '*') {
+          i += 2;
+          while (i < expr.length && !(expr[i] === '*' && expr[i + 1] === '/')) i++;
+          i++;
+          continue;
+        }
+        // Skip t(...) and toLocaleTimeString(...) / toLocaleDateString(...) calls
+        const rest = expr.slice(i);
+        const skipCallMatch =
+          (i === 0 || !/[A-Za-z0-9_$]/.test(expr[i - 1]))
+            ? rest.match(/^(?:t|tRef\.current|toLocaleTimeString|toLocaleDateString)\s*\(/)
+            : null;
+        if (skipCallMatch) {
+          const parenIdx = i + skipCallMatch[0].length - 1;
+          let depth = 0;
+          let quote: string | null = null;
+          let j = parenIdx;
+          for (; j < expr.length; j++) {
+            const c = expr[j];
+            if (quote) {
+              if (c === '\\') {
+                j++;
+                continue;
+              }
+              if (c === quote) quote = null;
+              continue;
+            }
+            if (c === '"' || c === "'" || c === '`') quote = c;
+            else if (c === '(') depth++;
+            else if (c === ')') {
+              depth--;
+              if (depth === 0) break;
+            }
+          }
+          i = j;
+          continue;
+        }
+
+        if (ch === '`') {
+          const before = expr.slice(Math.max(0, i - 25), i);
+          const isComparison = /[!=]==?\s*$/.test(before);
+          let j = i + 1;
+          let depth = 0;
+          while (j < expr.length) {
+            if (expr[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (expr[j] === '$' && expr[j + 1] === '{') {
+              depth++;
+              j += 2;
+              continue;
+            }
+            if (depth > 0) {
+              if (expr[j] === '{') depth++;
+              else if (expr[j] === '}') depth--;
+              j++;
+              continue;
+            }
+            if (expr[j] === '`') break;
+            j++;
+          }
+          const body = expr.slice(i + 1, j);
+          const staticText = stripTemplateExprs(body);
+          if (!isComparison && !isAllowedLiteral(staticText)) {
+            found.push({ offset: baseOffset + i, text: `\`${body}\`` });
+          }
+          i = j;
+        } else if (ch === '"' || ch === "'") {
+          const before = expr.slice(Math.max(0, i - 30), i);
+          const isComparison = /[!=]==?\s*$/.test(before);
+          const isMethodCheck = /\.(includes|startsWith|endsWith|split|join|replace)\(\s*$/.test(before);
+          const isDomQuery = /(?:getElementById|querySelector)\(\s*$/.test(before);
+          let j = i + 1;
+          while (j < expr.length) {
+            if (expr[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (expr[j] === ch) break;
+            j++;
+          }
+          const literal = expr.slice(i + 1, j);
+          const after = expr.slice(j + 1, j + 10);
+          const isObjectKey = /[{,]\s*$/.test(before) && /^\s*:/.test(after);
+          if (
+            !isComparison &&
+            !isMethodCheck &&
+            !isDomQuery &&
+            !isObjectKey &&
+            !isAllowedLiteral(literal)
+          ) {
+            found.push({ offset: baseOffset + i, text: `${ch}${literal}${ch}` });
+          }
+          i = j;
+        }
+      }
+      return found;
+    };
+
+    // 1. Scan showToast(firstArg, ...) calls
+    const toastRe = /\bshowToast\s*\(/g;
+    let match: RegExpExecArray | null;
+    while ((match = toastRe.exec(src)) !== null) {
+      const openParen = match.index + match[0].length - 1;
+      const closeParen = extractBalanced(openParen, '(', ')');
+      if (closeParen === -1) continue;
+      let depth = 0;
+      let quote: string | null = null;
+      let firstArgEnd = closeParen;
+      for (let i = openParen + 1; i < closeParen; i++) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+        else if (ch === '(' || ch === '{' || ch === '[') depth++;
+        else if (ch === ')' || ch === '}' || ch === ']') depth--;
+        else if (ch === ',' && depth === 0) {
+          firstArgEnd = i;
+          break;
+        }
+      }
+      const arg0 = src.slice(openParen + 1, firstArgEnd);
+      for (const lit of findHardcodedLiteralsInExpr(arg0, openParen + 1)) {
+        violations.push(`${fileLabel}:${lineAt(lit.offset)} [showToast] -> ${lit.text}`);
+      }
+    }
+
+    // 2. Scan visible JSX text nodes and JSX child expressions
+    const jsxContainerTags = new Set([
+      'div', 'span', 'p', 'button', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'label', 'li', 'ul', 'ol', 'option', 'strong', 'em', 'code', 'small',
+      'dt', 'dd', 'th', 'td', 'summary', 'header', 'footer', 'main', 'section',
+      'article', 'aside', 'nav', 'form', 'pre', 'b', 'i', 'u', 'mark', 'time',
+      'LiveStatusRegion', 'ScrollableRegion', 'AccessibleModal', 'ExternalOpenLink',
+    ]);
+    const tagStartRe = /<([A-Za-z][A-Za-z0-9_.]*)\b(?=[\s>/])/g;
+    while ((match = tagStartRe.exec(src)) !== null) {
+      const tagName = match[1];
+      if (!jsxContainerTags.has(tagName)) continue;
+      const before = src.slice(Math.max(0, match.index - 20), match.index).trimEnd();
+      if (/[A-Za-z0-9_\])]$/.test(before) && !/(?:return|case|else)$/.test(before)) {
+        continue;
+      }
+
+      let i = match.index + match[0].length;
+      let quote: string | null = null;
+      let selfClosing = false;
+      while (i < src.length) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          i++;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          quote = ch;
+          i++;
+          continue;
+        }
+        if (ch === '{') {
+          const end = extractBalanced(i, '{', '}');
+          if (end === -1) break;
+          i = end + 1;
+          continue;
+        }
+        if (ch === '/' && src[i + 1] === '>') {
+          selfClosing = true;
+          i += 2;
+          break;
+        }
+        if (ch === '>') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      if (selfClosing || i >= src.length) continue;
+
+      let childStart = i;
+      while (i < src.length && src[i] !== '<') {
+        if (src[i] === '{') {
+          const textChunk = src.slice(childStart, i).trim();
+          if (textChunk && !isAllowedLiteral(textChunk)) {
+            violations.push(
+              `${fileLabel}:${lineAt(childStart)} [jsx-text] -> ${JSON.stringify(textChunk.replace(/\s+/g, ' '))}`
+            );
+          }
+          const exprEnd = extractBalanced(i, '{', '}');
+          if (exprEnd === -1) break;
+          const expr = src.slice(i + 1, exprEnd);
+          if (!expr.includes('<') && !/^\s*\/\*/.test(expr)) {
+            for (const lit of findHardcodedLiteralsInExpr(expr, i + 1)) {
+              violations.push(`${fileLabel}:${lineAt(lit.offset)} [jsx-expr] -> ${lit.text}`);
+            }
+          }
+          i = exprEnd + 1;
+          childStart = i;
+        } else {
+          i++;
+        }
+      }
+      const trailingText = src.slice(childStart, i).trim();
+      if (trailingText && !isAllowedLiteral(trailingText)) {
+        violations.push(
+          `${fileLabel}:${lineAt(childStart)} [jsx-text] -> ${JSON.stringify(trailingText.replace(/\s+/g, ' '))}`
+        );
+      }
+    }
+
+    return violations;
+  };
+
+  it('prevents hardcoded English showToast calls and visible JSX copy in the six audited components', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const componentsDir = path.resolve(testDir, '../src/components');
+    const violations: string[] = [];
+
+    for (const fileName of AUDITED_I18N_COMPONENTS) {
+      const fullPath = path.join(componentsDir, fileName);
+      const source = fs.readFileSync(fullPath, 'utf8');
+      violations.push(...findUnlocalizedUiCopy(source, `components/${fileName}`));
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Found unlocalized UI copy in audited components:\n${violations.join('\n')}`
+    );
+  });
+
+  it('flags raw English showToast calls and JSX text literals in static i18n guard fixtures', () => {
+    const failingFixture = [
+      'function Fixture({ ok, t }: { ok: boolean; t: (k: string) => string }) {',
+      "  showToast('Hardcoded toast error', 'error');",
+      '  showToast(t("common.copied"));',
+      '  return (',
+      '    <div>',
+      '      <p>Public Local Network Mode</p>',
+      "      <span>{ok ? 'Single-Use Link Copied' : t('common.copy')}</span>",
+      '      <span>AirBridge</span>',
+      '      <span>HTTPS</span>',
+      '      <span>42</span>',
+      '    </div>',
+      '  );',
+      '}',
+    ].join('\n');
+
+    const violations = findUnlocalizedUiCopy(failingFixture, 'Fixture.tsx');
+    assert.equal(violations.length, 3, `Expected 3 violations, got:\n${violations.join('\n')}`);
+    assert.ok(violations.some((v) => v.includes('Fixture.tsx:2 [showToast]') && v.includes('Hardcoded toast error')));
+    assert.ok(violations.some((v) => v.includes('Fixture.tsx:6 [jsx-text]') && v.includes('Public Local Network Mode')));
+    assert.ok(violations.some((v) => v.includes('Fixture.tsx:7 [jsx-expr]') && v.includes('Single-Use Link Copied')));
+  });
+
   it('ensures ExternalOpenLink and ShareDownloadPage accessible names contain their visible labels across all 8 locales (WCAG SC 2.5.3)', async () => {
     await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
     for (const locale of SUPPORTED_LOCALES) {

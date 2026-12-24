@@ -199,7 +199,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     {t('shareLink.noActiveLinks')}
                   </p>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    Click the link icon on any file or folder in the vault to configure and create a share link.
+                    {t('shareLink.emptyGuidance')}
                   </p>
                 </div>
               ) : (
@@ -210,13 +210,23 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     const isReceive = item.mode === 'receive';
                     const countdown = formatShareCountdown(item.expiresAt, nowMs);
                     const countValue = isReceive ? item.uploadCount : item.downloadCount;
-                    const countLabel = isReceive
-                      ? countValue === 1
-                        ? 'upload'
-                        : 'uploads'
-                      : countValue === 1
-                        ? 'download'
-                        : 'downloads';
+                    const hasDownloadLimit = typeof item.maxDownloads === 'number' && item.maxDownloads > 1;
+                    const countDisplay = hasDownloadLimit
+                      ? `${countValue}/${item.maxDownloads}`
+                      : String(countValue);
+                    const countSummary = isReceive
+                      ? countValue === 1 && !hasDownloadLimit
+                        ? t('shareLink.uploadCountOne', { count: countDisplay })
+                        : t('shareLink.uploadCountMany', { count: countDisplay })
+                      : countValue === 1 && !hasDownloadLimit
+                        ? t('shareLink.downloadCountOne', { count: countDisplay })
+                        : t('shareLink.downloadCountMany', { count: countDisplay });
+                    const metaSegments = [
+                      t('shareLink.expiresIn', { duration: countdown }),
+                      ...(item.requirePin ? [t('shareLink.pinBadge')] : []),
+                      ...(item.singleUse ? [t('shareLink.singleUseBadge')] : []),
+                      countSummary,
+                    ];
                     const pendingRequests = filterPendingShareRequests(item.pendingRequests, nowMs);
 
                     return (
@@ -273,34 +283,21 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                                     color: 'var(--status-success-text)',
                                   }}
                                 >
-                                  Receive
+                                  {t('shareLink.receiveBadge')}
                                 </span>
                               )}
                             </div>
 
                             <p
-                              className="text-xs leading-relaxed mt-0.5"
+                              className="text-xs leading-relaxed mt-0.5 tabular-nums"
                               style={{ color: 'var(--text-secondary)' }}
                             >
-                              Expires in{' '}
-                              <span
-                                className="font-mono tabular-nums font-medium"
-                                style={{ color: 'var(--text-primary)' }}
-                              >
-                                {countdown}
-                              </span>
-                              {item.requirePin ? ' · 4-digit PIN' : ''}
-                              {item.singleUse ? ' · Single-use' : ''}
-                              {' · '}
-                              <span
-                                className="font-mono tabular-nums font-medium"
-                                style={{ color: 'var(--text-primary)' }}
-                              >
-                                {typeof item.maxDownloads === 'number' && item.maxDownloads > 1
-                                  ? `${countValue}/${item.maxDownloads}`
-                                  : countValue}
-                              </span>{' '}
-                              {countLabel}
+                              {metaSegments.map((segment, idx) => (
+                                <React.Fragment key={idx}>
+                                  {idx > 0 && <span aria-hidden="true"> · </span>}
+                                  <bdi>{segment}</bdi>
+                                </React.Fragment>
+                              ))}
                             </p>
                           </div>
                         </div>
@@ -399,7 +396,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                   style={{ color: 'var(--text-secondary)' }}
                 />
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Changes sync immediately to open guest share pages.
+                  {t('shareLink.changesSyncNote')}
                 </p>
               </div>
             </div>

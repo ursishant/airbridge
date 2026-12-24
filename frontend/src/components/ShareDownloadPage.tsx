@@ -145,6 +145,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
   const { t, formatDuration } = useTranslation();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
   const previewTitleId = useId();
 
   const formatExpiry = (expiresAtMs: number, currentMs: number): string => {
@@ -405,7 +409,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setMeta(null);
         setErrorState({
           status: 'expired',
-          message: 'This share link has expired',
+          message: tRef.current('shareDownload.errorExpiredMessage'),
         });
       }
     }, 1000);
@@ -435,17 +439,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'revoked', message: 'This share link has been revoked' });
+          setErrorState({ status: 'revoked', message: tRef.current('shareDownload.errorRevoked') });
         } else if (status === 'expired') {
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'expired', message: 'This share link has expired' });
+          setErrorState({ status: 'expired', message: tRef.current('shareDownload.errorExpiredMessage') });
         } else if (status === 'unavailable') {
           es.close();
           setPreviewTarget(null);
           setMeta(null);
-          setErrorState({ status: 'unavailable', message: 'The shared item is no longer available' });
+          setErrorState({ status: 'unavailable', message: tRef.current('shareDownload.errorUnavailable') });
         } else if (status === 'exhausted') {
           es.close();
           setPreviewTarget(null);
@@ -472,8 +476,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               status: 'exhausted',
               message:
                 payload.maxDownloads === 1
-                  ? 'This single-use share link has already been downloaded'
-                  : 'This share link has reached its download limit',
+                  ? tRef.current('shareDownload.errorSingleUseExhausted')
+                  : tRef.current('shareDownload.errorLimitReached'),
             });
           }
         } else if (status === 'pin_updated') {
@@ -497,7 +501,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setVerified(false);
             setAccessToken('');
             setPinInput('');
-            setPinError('The sender updated the PIN. Enter the new 4-digit PIN to continue.');
+            setPinError(tRef.current('shareDownload.pinUpdatedPrompt'));
           } else {
             if (previewDisallowed) {
               setPreviewTarget(null);
@@ -1512,7 +1516,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     }}
                   >
                     <ShieldCheck className="w-3 h-3" />
-                    <span>Host approval</span>
+                    <span>{t('shareDownload.hostApprovalBadge')}</span>
                   </span>
                 )}
               </div>
@@ -2007,8 +2011,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
-                          Uploaded {uploadDoneCount} {uploadDoneCount === 1 ? 'file' : 'files'} to host vault
-                          {meta.singleUse ? ' · Single-use link completed' : ''}
+                          {meta.singleUse
+                            ? uploadDoneCount === 1
+                              ? t('shareDownload.uploadedOneToVaultSingleUse', { count: uploadDoneCount })
+                              : t('shareDownload.uploadedManyToVaultSingleUse', { count: uploadDoneCount })
+                            : uploadDoneCount === 1
+                              ? t('shareDownload.uploadedOneToVault', { count: uploadDoneCount })
+                              : t('shareDownload.uploadedManyToVault', { count: uploadDoneCount })}
                         </span>
                       </>
                     ) : uploadCanceled ? (
@@ -2056,7 +2065,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       className="text-xs font-medium hover:underline py-1 disabled:opacity-50"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      Download encrypted file
+                      {t('shareDownload.downloadEncryptedFile')}
                     </button>
 
                     <LiveStatusRegion
@@ -2100,9 +2109,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       data-testid="share-decrypt-stage-status"
                     >
                       {decryptStage === 'decrypting'
-                        ? 'Decrypting file...'
+                        ? t('shareDownload.decryptingFile')
                         : decryptStage === 'downloading'
-                          ? 'Downloading encrypted file...'
+                          ? t('shareDownload.downloadingEncrypted')
                           : null}
                     </LiveStatusRegion>
 
@@ -2114,10 +2123,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         >
                           <span>
                             {decryptStage === 'decrypting'
-                              ? 'Decrypting file...'
+                              ? t('shareDownload.decryptingFile')
                               : decryptProgress && decryptProgress.percent !== null
-                                ? `Downloading ${decryptProgress.percent}%`
-                                : 'Downloading...'}
+                                ? t('shareDownload.downloadingPercent', { percent: decryptProgress.percent })
+                                : t('shareDownload.downloadingGeneric')}
                           </span>
                           {decryptStage === 'downloading' && decryptProgress && (
                             <span>
@@ -2129,13 +2138,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         </div>
                         <ProgressBar
                           value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                          label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
+                          label={decryptStage === 'decrypting' ? t('shareDownload.decryptingFile') : t('shareDownload.downloadingEncrypted')}
                           valueText={
                             decryptStage === 'decrypting'
-                              ? 'Decrypting file'
+                              ? t('shareDownload.decryptingFile')
                               : decryptProgress && decryptProgress.percent !== null
-                                ? `Downloading ${decryptProgress.percent}%`
-                                : 'Downloading'
+                                ? t('shareDownload.downloadingPercent', { percent: decryptProgress.percent })
+                                : t('shareDownload.downloadingGeneric')
                           }
                           trackStyle={{ background: 'var(--surface)' }}
                           fillStyle={{ background: 'var(--success)' }}
@@ -2180,7 +2189,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-                      <span>Decrypted locally in your browser</span>
+                      <span>{t('shareDownload.decryptedLocally')}</span>
                     </p>
 
                     <div
@@ -2201,11 +2210,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           <span>
                             {unlockedFilename
                               ? meta.singleUse
-                                ? `Unlocked & saved ${unlockedFilename} · This single-use link is now used`
-                                : `Unlocked & saved ${unlockedFilename}`
+                                ? t('shareDownload.unlockedSavedSingleUse', { name: unlockedFilename })
+                                : t('shareDownload.unlockedSaved', { name: unlockedFilename })
                               : meta.singleUse
-                                ? 'Download started · This single-use link is now used'
-                                : 'Download started'}
+                                ? t('shareDownload.downloadStartedSingleUse')
+                                : t('shareDownload.downloadStarted')}
                           </span>
                         </>
                       ) : null}
@@ -2462,8 +2471,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   {item.name}
                                 </div>
                                 <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                                  {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
-                                  {formatByteCount(item.size)}
+                                  {item.isDirectory && item.fileCount !== null
+                                    ? t('shareDownload.folderItemCount', {
+                                        count: item.fileCount,
+                                        size: formatByteCount(item.size),
+                                      })
+                                    : formatByteCount(item.size)}
                                 </div>
                               </div>
                             </div>
@@ -2556,8 +2569,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
                           {meta.singleUse
-                            ? 'Download started · This single-use link is now used'
-                            : `Download started (${downloadStarted})`}
+                            ? t('shareDownload.downloadStartedSingleUse')
+                            : t('shareDownload.downloadStartedTarget', { target: downloadStarted })}
                         </span>
                       </>
                     ) : null}
@@ -2570,7 +2583,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       </main>
 
       <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
-        Direct LAN transfer · {isReceiveMode ? 'Uploads only · Vault contents stay private' : 'Access scoped strictly to shared items'}
+        {isReceiveMode ? t('shareDownload.footerReceive') : t('shareDownload.footerSend')}
       </p>
 
       <LazyMotion features={loadMotionFeatures} strict>
@@ -2689,8 +2702,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
                   <span>
                     {meta?.singleUse
-                      ? 'Download started · This single-use link is now used'
-                      : `Download started (${downloadStarted})`}
+                      ? t('shareDownload.downloadStartedSingleUse')
+                      : t('shareDownload.downloadStartedTarget', { target: downloadStarted ?? '' })}
                   </span>
                 </LiveStatusRegion>
               </m.div>
