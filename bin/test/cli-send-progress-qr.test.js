@@ -37,6 +37,7 @@ const {
   resolveQrCodeTerminal,
   renderQrString,
   deriveShareTargets,
+  createShareLinkForUpload,
 } = require('../lib/qr');
 const { runCli } = require('../airbridge');
 const { server, stateStore } = require('../../server/index');
@@ -160,6 +161,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
       '1',
       'file.txt',
     ]);
+    assert.equal(parsedSingleWithOneA.qr, true);
     assert.equal(parsedSingleWithOneA.qrMaxDownloads, 1);
     assert.equal(parsedSingleWithOneA.qrSingleUse, true);
 
@@ -170,6 +172,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
       '--qr-single-use',
       'file.txt',
     ]);
+    assert.equal(parsedSingleWithOneB.qr, true);
     assert.equal(parsedSingleWithOneB.qrMaxDownloads, 1);
     assert.equal(parsedSingleWithOneB.qrSingleUse, true);
 
@@ -177,7 +180,11 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     for (const bad of ['0', '1001', 'abc', '1.5', '-1', '']) {
       assert.throws(
         () => parseArgs(['send', '--qr-max-downloads', bad, 'file.txt']),
-        /1.*1000/i,
+        /Invalid download limit for --qr-max-downloads.*1.*1000/i,
+      );
+      assert.throws(
+        () => parseArgs(['send', `--qr-max-downloads=${bad}`, 'file.txt']),
+        /Invalid download limit for --qr-max-downloads.*1.*1000/i,
       );
     }
     assert.throws(
@@ -220,6 +227,87 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     assert.match(help, /--qr-expire <15m\|1h\|24h\|3d\|7d>/);
     assert.match(help, /--qr-max-downloads <1-1000>/);
     assert.match(help, /--qr-single-use/);
+  });
+
+  it('forwards maxDownloads and singleUse in createShareLinkForUpload and returns them', async () => {
+    const sentBodies = [];
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith('/api/share-links')) {
+        const parsedBody = JSON.parse(init.body);
+        sentBodies.push(parsedBody);
+        const maxDownloads =
+          typeof parsedBody.maxDownloads === 'number'
+            ? parsedBody.maxDownloads
+            : parsedBody.singleUse
+              ? 1
+              : null;
+        return new Response(
+          JSON.stringify({
+            id: 'lnk_1',
+            token: 'tok_abc',
+            sharePath: '/s/tok_abc',
+            expiresIn: parsedBody.expiresIn,
+            expiresAt: '2026-12-31T00:00:00.000Z',
+            requirePin: Boolean(parsedBody.requirePin),
+            pin: parsedBody.pin || null,
+            maxDownloads,
+            singleUse: maxDownloads === 1,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ url: 'http://192.168.1.50:5050' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const capped = await createShareLinkForUpload({
+      baseUrl: 'http://127.0.0.1:5050',
+      uploadedFiles: [{ name: 'report.pdf' }],
+      qrExpire: '7d',
+      qrMaxDownloads: 5,
+      fetchImpl: mockFetch,
+      qrModule: null,
+    });
+    assert.equal(sentBodies[0].expiresIn, '7d');
+    assert.equal(sentBodies[0].maxDownloads, 5);
+    assert.equal(sentBodies[0].singleUse, false);
+    assert.equal(capped.expiresIn, '7d');
+    assert.equal(capped.maxDownloads, 5);
+    assert.equal(capped.singleUse, false);
+
+    const single = await createShareLinkForUpload({
+      baseUrl: 'http://127.0.0.1:5050',
+      uploadedFiles: [{ name: 'secret.txt' }],
+      qrExpire: '3d',
+      qrSingleUse: true,
+      fetchImpl: mockFetch,
+      qrModule: null,
+    });
+    assert.equal(sentBodies[1].expiresIn, '3d');
+    assert.equal(sentBodies[1].maxDownloads, 1);
+    assert.equal(sentBodies[1].singleUse, true);
+    assert.equal(single.expiresIn, '3d');
+    assert.equal(single.maxDownloads, 1);
+    assert.equal(single.singleUse, true);
+
+    const uncapped = await createShareLinkForUpload({
+      baseUrl: 'http://127.0.0.1:5050',
+      uploadedFiles: [{ name: 'open.txt' }],
+      fetchImpl: mockFetch,
+      qrModule: null,
+    });
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(sentBodies[2], 'maxDownloads'),
+      false,
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(sentBodies[2], 'singleUse'),
+      false,
+    );
+    assert.equal(uncapped.maxDownloads, null);
+    assert.equal(uncapped.singleUse, false);
   });
 
   it('rejects --name combined with file or folder paths and fails fast on ambiguous piped/flag invocations', async () => {
@@ -1020,6 +1108,7 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
         /Share link:\s+https?:\/\/[^/\s]+:\d+\/s\/[A-Za-z0-9_-]+/,
       );
       assert.match(qrOut, /Expires in:\s+15m/);
+      assert.doesNotMatch(qrOut, /Download limit:/);
       assert.match(qrOut, /Share PIN:\s+7391/);
       assert.ok(qrOut.includes('\u2588') || qrOut.includes('\u2580'));
 
@@ -1225,6 +1314,58 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
       assert.equal(qrJsonParsed.shareLink.maxDownloads, null);
       assert.equal(qrJsonParsed.shareLink.singleUse, false);
       assert.equal(stdoutQrJson.getText().includes('\u2588'), false);
+
+      // --json mode with 7d expiry and --qr-max-downloads 5
+      const stdoutQrCapJson = createCaptureStream();
+      const stderrQrCapJson = createCaptureStream();
+      const codeQrCapJson = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-expire',
+          '7d',
+          '--qr-max-downloads',
+          '5',
+          '--json',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQrCapJson,
+          stderr: stderrQrCapJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeQrCapJson, 0, stderrQrCapJson.getText());
+      const qrCapJsonParsed = JSON.parse(stdoutQrCapJson.getText());
+      assert.equal(qrCapJsonParsed.shareLink.expiresIn, '7d');
+      assert.equal(qrCapJsonParsed.shareLink.maxDownloads, 5);
+      assert.equal(qrCapJsonParsed.shareLink.singleUse, false);
+
+      // --json mode with --qr-single-use
+      const stdoutQrSingleJson = createCaptureStream();
+      const stderrQrSingleJson = createCaptureStream();
+      const codeQrSingleJson = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-single-use',
+          '--json',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQrSingleJson,
+          stderr: stderrQrSingleJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeQrSingleJson, 0, stderrQrSingleJson.getText());
+      const qrSingleJsonParsed = JSON.parse(stdoutQrSingleJson.getText());
+      assert.equal(qrSingleJsonParsed.shareLink.maxDownloads, 1);
+      assert.equal(qrSingleJsonParsed.shareLink.singleUse, true);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
