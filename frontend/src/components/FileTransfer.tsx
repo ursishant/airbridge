@@ -1587,7 +1587,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               showToast={showToast}
             />
           ) : (
-            <ShareLinksContext.Provider value={shareLinksContext}>
+            <ShareLinksContext value={shareLinksContext}>
               <ShareLinkModal
                 config={shareModalConfig}
                 onClose={() => {
@@ -1597,7 +1597,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 serverInfo={serverInfo}
                 showToast={showToast}
               />
-            </ShareLinksContext.Provider>
+            </ShareLinksContext>
           )}
         </Suspense>
       )}
@@ -1645,7 +1645,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               showToast={showToast}
             />
           ) : (
-            <ShareLinksContext.Provider value={shareLinksContext}>
+            <ShareLinksContext value={shareLinksContext}>
               <ActiveLinksDrawer
                 isOpen={isActiveLinksOpen}
                 onClose={() => setIsActiveLinksOpen(false)}
@@ -1677,7 +1677,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 }}
                 showToast={showToast}
               />
-            </ShareLinksContext.Provider>
+            </ShareLinksContext>
           )}
         </Suspense>
       )}
