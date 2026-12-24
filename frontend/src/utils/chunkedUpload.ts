@@ -10,12 +10,12 @@ import {
   sleepWithSignal,
 } from './download';
 import {
-  ABENC2_DEFAULT_CHUNK_SIZE,
-  createAbenc2EncryptSession,
+  createAbenc2EncryptionSession,
+  encryptAbenc2Range,
   encryptFileAesGcm,
-  getAbenc2EncryptedFileSize,
   getEncryptedFileSize,
   isEncryptedPayloadFilename,
+  type Abenc2EncryptionSession,
 } from './e2ee';
 import {
   getBrowserLanguages,
@@ -24,12 +24,7 @@ import {
   translate,
   translatePreflightError,
 } from '../i18n/locale';
-import {
-  computeFileSha256,
-  createStreamingSha256Session,
-  getSha256WorkerPoolConcurrency,
-  sha256HexSync,
-} from './sha256';
+import { computeFileSha256, sha256HexSync, getSha256WorkerPoolConcurrency } from './sha256';
 import {
   computeServerPacedResponseTimeoutMs,
   watchUploadActivity,
@@ -353,7 +348,6 @@ async function sendXhrFormData<T>({
 export interface UploadE2eeOptions {
   passphrase: string;
   encryptFile?: typeof encryptFileAesGcm;
-  chunkSize?: number;
 }
 
 export interface UploadOptions {
@@ -365,6 +359,7 @@ export interface UploadOptions {
   onChunkedFileId?: (fileId: string) => void;
   encryptionSessionNonce?: string;
   preparedFilesCache?: Map<string, TraversedFile>;
+  abenc2SessionCache?: Map<string, Abenc2EncryptionSession>;
   digestCache?: Map<string, string>;
   socketSemaphore?: AsyncSemaphore;
   encryptionSemaphore?: AsyncSemaphore;
@@ -556,7 +551,43 @@ async function requestUploadPreflight(
 
 function getPlannedItemSize(item: TraversedFile, e2ee?: UploadE2eeOptions): number {
   if (!e2ee) return item.file.size || 0;
-  return getEncryptedFileSize(item.file, e2ee.chunkSize);
+  return getEncryptedFileSize(item.file);
+}
+
+async function prepareAbenc2SessionForUpload(
+  item: TraversedFile,
+  options?: UploadOptions
+): Promise<Abenc2EncryptionSession> {
+  const e2ee = options?.e2ee;
+  if (!e2ee) {
+    throw new Error('E2EE options required to initialize ABENC2 session');
+  }
+  const cacheKey = item.relativePath || item.file.name;
+  const cached = options?.abenc2SessionCache?.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const encryptionSemaphore = options?.encryptionSemaphore ?? getSharedEncryptionSemaphore();
+  await encryptionSemaphore.acquire(signal);
+  try {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    const session = await createAbenc2EncryptionSession(item.file, e2ee.passphrase);
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    options?.abenc2SessionCache?.set(cacheKey, session);
+    return session;
+  } finally {
+    encryptionSemaphore.release();
+  }
 }
 
 async function prepareItemForUpload(
@@ -694,13 +725,10 @@ async function fetchChunkedUploadStatus(
 }
 
 /**
- * Uploads a single pre-sliced or on-demand encrypted chunk Blob via XHR with AbortSignal
- * support and automatic retry logic.
+ * Uploads a single chunk via XHR with AbortSignal support and automatic retry logic.
  */
-function uploadOneChunkBlob(
-  chunkBlob: Blob,
-  filename: string,
-  totalFileSize: number,
+function uploadOneChunk(
+  file: File,
   relativePath: string,
   sender: string,
   fileId: string,
@@ -709,29 +737,38 @@ function uploadOneChunkBlob(
   chunkSize: number,
   onChunkProgress: (loaded: number) => void,
   options?: UploadOptions,
-  expectedSha256?: string | null
+  expectedSha256?: string | null,
+  abenc2Session?: Abenc2EncryptionSession
 ): Promise<any> {
   const signal = options?.signal;
+  const effectiveFileSize = abenc2Session ? abenc2Session.totalEncryptedSize : file.size;
+  const effectiveFileName = abenc2Session ? abenc2Session.encryptedName : file.name;
+  const start = chunkIndex * chunkSize;
+  const end = Math.min(effectiveFileSize, start + chunkSize);
 
   let attempts = 0;
   let throttleAttempts = 0;
 
   const tryOnce = async (): Promise<any> => {
     if (signal?.aborted) throw createAbortError();
+    const chunkBlob = abenc2Session
+      ? await encryptAbenc2Range(file, abenc2Session, start, end)
+      : file.slice(start, end);
+    if (signal?.aborted) throw createAbortError();
     const formData = new FormData();
     formData.append('fileId', fileId);
     formData.append('chunkIndex', String(chunkIndex));
     formData.append('totalChunks', String(totalChunks));
     formData.append('chunkSize', String(chunkSize));
-    formData.append('filename', filename);
+    formData.append('filename', effectiveFileName);
     formData.append('relativePath', relativePath);
     formData.append('sender', sender);
-    formData.append('fileSize', String(totalFileSize));
+    formData.append('fileSize', String(effectiveFileSize));
     if (expectedSha256) {
       formData.append('expectedSha256', expectedSha256);
     }
     appendUploadOptions(formData, options);
-    formData.append('chunk', chunkBlob, filename);
+    formData.append('chunk', chunkBlob, effectiveFileName);
 
     return sendXhrFormData<any>({
       endpoint: '/api/upload-parallel',
@@ -763,7 +800,7 @@ function uploadOneChunkBlob(
         throttleAttempts++;
         console.warn(`Rate-limited chunk ${chunkIndex + 1}/${totalChunks} (retry ${throttleAttempts}/${MAX_THROTTLE_RETRIES}):`, err);
         if (throttleAttempts >= MAX_THROTTLE_RETRIES) {
-          throw new Error(`Failed to upload ${filename} at chunk ${chunkIndex + 1}/${totalChunks}: ${err.message}`);
+          throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err.message}`);
         }
         await sleepForThrottleError(err, throttleAttempts, options);
         return attempt();
@@ -772,7 +809,7 @@ function uploadOneChunkBlob(
       console.warn(`Retry chunk ${chunkIndex + 1}/${totalChunks} (attempt ${attempts}):`, err);
       if (!isRetryableUploadError(err)) throw err;
       if (attempts >= 3) {
-        throw new Error(`Failed to upload ${filename} at chunk ${chunkIndex + 1}/${totalChunks}: ${err instanceof Error ? err.message : 'network error'}`);
+        throw new Error(`Failed to upload ${file.name} at chunk ${chunkIndex + 1}/${totalChunks}: ${err instanceof Error ? err.message : 'network error'}`);
       }
       await sleepWithSignal(Math.min(3000, 200 * Math.pow(1.4, attempts)), signal);
       return attempt();
@@ -780,40 +817,6 @@ function uploadOneChunkBlob(
   };
 
   return attempt();
-}
-
-/**
- * Uploads a single chunk via XHR with AbortSignal support and automatic retry logic.
- */
-function uploadOneChunk(
-  file: File,
-  relativePath: string,
-  sender: string,
-  fileId: string,
-  chunkIndex: number,
-  totalChunks: number,
-  chunkSize: number,
-  onChunkProgress: (loaded: number) => void,
-  options?: UploadOptions,
-  expectedSha256?: string | null
-): Promise<any> {
-  const start = chunkIndex * chunkSize;
-  const end = Math.min(file.size, start + chunkSize);
-  const chunkBlob = file.slice(start, end);
-  return uploadOneChunkBlob(
-    chunkBlob,
-    file.name,
-    file.size,
-    relativePath,
-    sender,
-    fileId,
-    chunkIndex,
-    totalChunks,
-    chunkSize,
-    onChunkProgress,
-    options,
-    expectedSha256
-  );
 }
 
 function generateShortRandomHex(byteLength = 4): string {
@@ -865,231 +868,27 @@ function getFileDigestCacheKey(item: TraversedFile): string {
 }
 
 /**
- * Streams a large file through the ABENC2 E2EE Web Worker directly into /api/upload-parallel
- * with bounded in-flight upload backpressure and zero full-file RAM buffering or preparedFilesCache storage.
- */
-async function uploadSingleFileChunkedEncrypted(
-  item: TraversedFile,
-  sender: string,
-  onChunkProgress: (totalLoadedBytes: number, totalChunks: number, resumedBytes?: number) => void,
-  options: UploadOptions,
-  onEncryptionReady?: () => void
-): Promise<any> {
-  const signal = options.signal;
-  if (signal?.aborted) throw createAbortError();
-
-  const e2ee = options.e2ee;
-  if (!e2ee) {
-    throw new Error('Missing E2EE options for streaming encrypted upload');
-  }
-
-  const file = item.file;
-  const abenc2ChunkSize = e2ee.chunkSize ?? ABENC2_DEFAULT_CHUNK_SIZE;
-  const encryptedName = isEncryptedPayloadFilename(file.name)
-    ? file.name
-    : `${file.name || 'file'}.abenc`;
-  const encryptedRelPath = item.relativePath
-    ? isEncryptedPayloadFilename(item.relativePath)
-      ? item.relativePath
-      : `${item.relativePath}.abenc`
-    : encryptedName;
-  const encryptedSize = getAbenc2EncryptedFileSize(file, abenc2ChunkSize);
-  const uploadChunkSize = getOptimalChunkSize(encryptedSize);
-  const totalChunks = Math.max(1, Math.ceil(encryptedSize / uploadChunkSize));
-
-  // Streaming ABENC2 uploads generate a fresh salt/nonce per session, so always use a unique fileId
-  const encryptionSessionNonce = generateShortRandomHex(8);
-  const fileId = generateTransferFileId({
-    sender,
-    relativePath: encryptedRelPath,
-    fileSize: encryptedSize,
-    lastModified: file.lastModified,
-    chunkSize: uploadChunkSize,
-    encryptionSessionNonce,
-  });
-
-  options.onChunkedFileId?.(fileId);
-
-  let abortedNotified = false;
-  let pausedNotified = false;
-
-  const notifyAbortOnce = () => {
-    if (abortedNotified) return;
-    abortedNotified = true;
-    void notifyServerAbortChunkedUpload(fileId);
-  };
-
-  const notifyPauseOnce = () => {
-    if (pausedNotified) return;
-    pausedNotified = true;
-    void notifyServerPauseChunkedUpload(fileId);
-  };
-
-  const onAbort = () => {
-    if (isPauseAbort(signal, options)) {
-      notifyPauseOnce();
-    } else {
-      notifyAbortOnce();
-    }
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  const encryptionSemaphore = options.encryptionSemaphore ?? getSharedEncryptionSemaphore();
-  await encryptionSemaphore.acquire(signal);
-
-  let encryptSession: Awaited<ReturnType<typeof createAbenc2EncryptSession>> | null = null;
-  const hashSession = createStreamingSha256Session({ signal });
-
-  try {
-    if (signal?.aborted) throw createAbortError();
-    encryptSession = await createAbenc2EncryptSession(file, e2ee.passphrase, {
-      chunkSize: abenc2ChunkSize,
-      signal,
-    });
-    if (signal?.aborted) throw createAbortError();
-    onEncryptionReady?.();
-
-    const chunkLoaded = new Float64Array(totalChunks);
-    let loadedBytes = 0;
-    let completedResponse: any = null;
-    let firstError: unknown = null;
-
-    // Backpressure: do not encrypt the next upload chunk until an upload slot is free
-    const uploadPoolSemaphore = new AsyncSemaphore(MAX_PARALLEL_CHUNKS);
-    const activeUploads = new Set<Promise<void>>();
-
-    for (let idx = 0; idx < totalChunks; idx++) {
-      if (firstError) break;
-      if (signal?.aborted) throw createAbortError();
-
-      await uploadPoolSemaphore.acquire(signal);
-      if (firstError || signal?.aborted) {
-        uploadPoolSemaphore.release();
-        break;
-      }
-
-      const expectedChunkSize = Math.min(uploadChunkSize, encryptedSize - idx * uploadChunkSize);
-      let chunkParts: Uint8Array<ArrayBuffer>[];
-      let chunkExpectedSha256: string | null = null;
-      try {
-        chunkParts = await encryptSession.readNextChunkParts(expectedChunkSize);
-        let producedBytes = 0;
-        for (const part of chunkParts) {
-          producedBytes += part.byteLength;
-          await hashSession.update(part);
-        }
-        if (producedBytes !== expectedChunkSize) {
-          throw new Error(
-            `Encrypted stream size mismatch for ${file.name} at chunk ${idx + 1}/${totalChunks}`
-          );
-        }
-        if (idx === totalChunks - 1) {
-          chunkExpectedSha256 = await hashSession.digest();
-        }
-      } catch (err) {
-        uploadPoolSemaphore.release();
-        throw err;
-      }
-
-      const chunkBlob = new Blob(chunkParts, { type: 'application/octet-stream' });
-      const uploadTask = (async () => {
-        try {
-          const res = await uploadOneChunkBlob(
-            chunkBlob,
-            encryptedName,
-            encryptedSize,
-            encryptedRelPath,
-            sender,
-            fileId,
-            idx,
-            totalChunks,
-            uploadChunkSize,
-            (loaded) => {
-              loadedBytes += loaded - chunkLoaded[idx];
-              chunkLoaded[idx] = loaded;
-              onChunkProgress(loadedBytes, totalChunks, 0);
-            },
-            options,
-            chunkExpectedSha256
-          );
-          loadedBytes += expectedChunkSize - chunkLoaded[idx];
-          chunkLoaded[idx] = expectedChunkSize;
-          if (res?.completed === true) completedResponse = res;
-        } catch (err) {
-          if (!firstError) firstError = err;
-        } finally {
-          uploadPoolSemaphore.release();
-        }
-      })();
-
-      activeUploads.add(uploadTask);
-      void uploadTask.finally(() => activeUploads.delete(uploadTask));
-    }
-
-    await Promise.allSettled(Array.from(activeUploads));
-
-    if (firstError) {
-      if (isAbortError(firstError) || signal?.aborted) {
-        if (isPauseAbort(signal, options)) {
-          notifyPauseOnce();
-        } else {
-          notifyAbortOnce();
-        }
-        throw createAbortError();
-      }
-      throw firstError;
-    }
-
-    if (signal?.aborted) {
-      if (isPauseAbort(signal, options)) {
-        notifyPauseOnce();
-      } else {
-        notifyAbortOnce();
-      }
-      throw createAbortError();
-    }
-
-    if (!completedResponse) throw new Error(`Server did not confirm completion of ${encryptedName}`);
-    if (completedResponse.file?.size !== encryptedSize) {
-      throw new Error(
-        `Server received an unexpected size for ${encryptedName}. Expected ${encryptedSize} bytes.`
-      );
-    }
-    return completedResponse;
-  } catch (err) {
-    hashSession.abort();
-    if (isAbortError(err) || signal?.aborted) {
-      if (isPauseAbort(signal, options)) {
-        notifyPauseOnce();
-      } else {
-        notifyAbortOnce();
-      }
-      throw createAbortError();
-    }
-    throw err;
-  } finally {
-    encryptSession?.close();
-    encryptionSemaphore.release();
-    signal?.removeEventListener('abort', onAbort);
-  }
-}
-
-/**
  * Uploads a single large file using adaptive chunk sizing, server resume discovery, and a concurrent worker pool.
  */
 async function uploadSingleFileChunked(
   item: TraversedFile,
   sender: string,
   onChunkProgress: (totalLoadedBytes: number, totalChunks: number, resumedBytes?: number) => void,
-  options?: UploadOptions
+  options?: UploadOptions,
+  abenc2Session?: Abenc2EncryptionSession
 ): Promise<any> {
   const signal = options?.signal;
   if (signal?.aborted) throw createAbortError();
 
   const file = item.file;
-  const relPath = item.relativePath || file.name;
-  const chunkSize = getOptimalChunkSize(file.size);
-  const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+  const effectiveFileSize = abenc2Session ? abenc2Session.totalEncryptedSize : file.size;
+  const effectiveFileName = abenc2Session ? abenc2Session.encryptedName : file.name;
+  const rawRelPath = item.relativePath || file.name;
+  const relPath = abenc2Session
+    ? (isEncryptedPayloadFilename(rawRelPath) ? rawRelPath : `${rawRelPath}.abenc`)
+    : rawRelPath;
+  const chunkSize = getOptimalChunkSize(effectiveFileSize);
+  const totalChunks = Math.max(1, Math.ceil(effectiveFileSize / chunkSize));
   const encryptionSessionNonce = options?.e2ee
     ? (options.encryptionSessionNonce || generateShortRandomHex(8))
     : undefined;
@@ -1097,7 +896,7 @@ async function uploadSingleFileChunked(
   let fileId = generateTransferFileId({
     sender,
     relativePath: relPath,
-    fileSize: file.size,
+    fileSize: effectiveFileSize,
     lastModified: file.lastModified,
     chunkSize,
     encryptionSessionNonce,
@@ -1111,7 +910,7 @@ async function uploadSingleFileChunked(
   // Query server for already-persisted chunks before dispatching workers
   const status = await fetchChunkedUploadStatus(fileId, signal);
   if (status?.completed && status.file) {
-    onChunkProgress(file.size, totalChunks, file.size);
+    onChunkProgress(effectiveFileSize, totalChunks, effectiveFileSize);
     return { success: true, completed: true, file: status.file };
   }
   if (status?.aborted) {
@@ -1122,12 +921,12 @@ async function uploadSingleFileChunked(
     !status.completed &&
     status.totalChunks === totalChunks &&
     status.chunkSize === chunkSize &&
-    (status.fileSize === null || status.fileSize === file.size)
+    (status.fileSize === null || status.fileSize === effectiveFileSize)
   ) {
     for (const idx of status.receivedChunks) {
       if (Number.isInteger(idx) && idx >= 0 && idx < totalChunks && !receivedSet.has(idx)) {
         receivedSet.add(idx);
-        const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
+        const thisChunkSize = Math.min(chunkSize, effectiveFileSize - idx * chunkSize);
         chunkLoaded[idx] = thisChunkSize;
         loadedBytes += thisChunkSize;
       }
@@ -1157,16 +956,18 @@ async function uploadSingleFileChunked(
   let pausedNotified = false;
 
   const digestCacheKey = getFileDigestCacheKey(item);
-  const cachedSha256 = options?.digestCache?.get(digestCacheKey) ?? null;
+  const cachedSha256 = abenc2Session ? null : (options?.digestCache?.get(digestCacheKey) ?? null);
   const hashAbortController = new AbortController();
   let resolvedSha256: string | null = cachedSha256;
-  const hashPromise = cachedSha256
-    ? Promise.resolve(cachedSha256)
-    : computeFileSha256(file, hashAbortController.signal).then((hash) => {
-        resolvedSha256 = hash;
-        options?.digestCache?.set(digestCacheKey, hash);
-        return hash;
-      });
+  const hashPromise = abenc2Session
+    ? Promise.resolve(null)
+    : cachedSha256
+      ? Promise.resolve(cachedSha256)
+      : computeFileSha256(file, hashAbortController.signal).then((hash) => {
+          resolvedSha256 = hash;
+          options?.digestCache?.set(digestCacheKey, hash);
+          return hash;
+        });
   // Avoid unhandled rejection if a chunk fails or upload is cancelled before hashPromise is awaited.
   hashPromise.catch(() => {});
 
@@ -1212,9 +1013,10 @@ async function uploadSingleFileChunked(
           onChunkProgress(loadedBytes, totalChunks, resumedBytes);
         },
         options,
-        chunkExpectedSha256
+        chunkExpectedSha256,
+        abenc2Session
       );
-      const thisChunkSize = Math.min(chunkSize, file.size - idx * chunkSize);
+      const thisChunkSize = Math.min(chunkSize, effectiveFileSize - idx * chunkSize);
       loadedBytes += thisChunkSize - chunkLoaded[idx];
       chunkLoaded[idx] = thisChunkSize;
       if (res?.completed === true) completedResponse = res;
@@ -1250,9 +1052,9 @@ async function uploadSingleFileChunked(
       throw createAbortError();
     }
 
-    if (!completedResponse) throw new Error(`Server did not confirm completion of ${file.name}`);
-    if (completedResponse.file?.size !== file.size) {
-      throw new Error(`Server received an unexpected size for ${file.name}. Expected ${file.size} bytes.`);
+    if (!completedResponse) throw new Error(`Server did not confirm completion of ${effectiveFileName}`);
+    if (completedResponse.file?.size !== effectiveFileSize) {
+      throw new Error(`Server received an unexpected size for ${effectiveFileName}. Expected ${effectiveFileSize} bytes.`);
     }
     return completedResponse;
   } finally {
@@ -1728,6 +1530,7 @@ export async function uploadFilesSmartly(
           const plannedSize = getPlannedItemSize(item, options?.e2ee);
           let actualSize = plannedSize;
           let preparedItem: TraversedFile | null = null;
+          let abenc2Session: Abenc2EncryptionSession | undefined;
           const useStreamingAbenc2 = Boolean(
             options?.e2ee &&
               !isEncryptedPayloadFilename(item.file.name) &&
@@ -1737,27 +1540,20 @@ export async function uploadFilesSmartly(
             if (useStreamingAbenc2) {
               emitFileProgress(item, 'encrypting', 0, 0, { size: plannedSize });
               updateProgress(key, 0, `Encrypting ${item.file.name}...`, completedLargeCount + 1);
-              await uploadSingleFileChunkedEncrypted(
-                item,
-                sender,
-                (loadedBytes, totalChunks, resumedBytes) => {
-                  const clampedLoaded = Math.min(actualSize, loadedBytes);
-                  const filePercent =
-                    actualSize > 0 ? Math.min(99, Math.round((clampedLoaded / actualSize) * 100)) : 50;
-                  emitFileProgress(item, 'uploading', filePercent, clampedLoaded, { size: actualSize });
-                  updateProgress(
-                    key,
-                    clampedLoaded,
-                    `${item.file.name} (${totalChunks} parallel chunks)`,
-                    completedLargeCount + 1,
-                    resumedBytes
-                  );
-                },
-                uploadOptions,
-                () => {
-                  emitFileProgress(item, 'uploading', 0, 0, { size: actualSize });
-                }
-              );
+              abenc2Session = await prepareAbenc2SessionForUpload(item, uploadOptions);
+              actualSize = abenc2Session.totalEncryptedSize;
+              if (actualSize !== plannedSize) {
+                totalBytesAll += actualSize - plannedSize;
+              }
+              emitFileProgress(item, 'uploading', 0, 0, { size: actualSize });
+              await uploadSingleFileChunked(item, sender, (loadedBytes, totalChunks, resumedBytes) => {
+                const clampedLoaded = Math.min(actualSize, loadedBytes);
+                const filePercent = actualSize > 0 ? Math.min(99, Math.round((clampedLoaded / actualSize) * 100)) : 50;
+                emitFileProgress(item, 'uploading', filePercent, clampedLoaded, { size: actualSize });
+                updateProgress(key, clampedLoaded, `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
+              }, uploadOptions, abenc2Session);
+              uploadOptions.abenc2SessionCache?.delete(item.relativePath || item.file.name);
+              abenc2Session.close?.();
             } else {
               if (options?.e2ee && !isEncryptedPayloadFilename(item.file.name)) {
                 emitFileProgress(item, 'encrypting', 0, 0, { size: plannedSize });
@@ -1769,24 +1565,12 @@ export async function uploadFilesSmartly(
                 totalBytesAll += actualSize - plannedSize;
               }
               emitFileProgress(item, 'uploading', 0, 0, { size: actualSize });
-              await uploadSingleFileChunked(
-                preparedItem,
-                sender,
-                (loadedBytes, totalChunks, resumedBytes) => {
-                  const clampedLoaded = Math.min(actualSize, loadedBytes);
-                  const filePercent =
-                    actualSize > 0 ? Math.min(99, Math.round((clampedLoaded / actualSize) * 100)) : 50;
-                  emitFileProgress(item, 'uploading', filePercent, clampedLoaded, { size: actualSize });
-                  updateProgress(
-                    key,
-                    clampedLoaded,
-                    `${item.file.name} (${totalChunks} parallel chunks)`,
-                    completedLargeCount + 1,
-                    resumedBytes
-                  );
-                },
-                uploadOptions
-              );
+              await uploadSingleFileChunked(preparedItem, sender, (loadedBytes, totalChunks, resumedBytes) => {
+                const clampedLoaded = Math.min(actualSize, loadedBytes);
+                const filePercent = actualSize > 0 ? Math.min(99, Math.round((clampedLoaded / actualSize) * 100)) : 50;
+                emitFileProgress(item, 'uploading', filePercent, clampedLoaded, { size: actualSize });
+                updateProgress(key, clampedLoaded, `${item.file.name} (${totalChunks} parallel chunks)`, completedLargeCount + 1, resumedBytes);
+              }, uploadOptions);
               uploadOptions.preparedFilesCache?.delete(item.relativePath || item.file.name);
               uploadOptions.digestCache?.delete(getFileDigestCacheKey(preparedItem));
             }

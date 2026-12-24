@@ -606,19 +606,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         }
         return res;
       },
-      onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, savedToDisk }) => {
+      onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, deliveryMode }) => {
         recordCompletedDownload({
           filename: decrypted.name,
-          totalBytes: totalBytes || decrypted.bytes.byteLength,
+          totalBytes: totalBytes ?? decrypted.bytes.byteLength,
           durationMs,
-          mode: savedToDisk ? 'disk' : 'parallel',
+          mode: deliveryMode === 'direct_disk' ? 'disk' : 'parallel',
           blobUrl: blobUrl || undefined,
           mimeType: decrypted.mimeType,
-          saveHint: savedToDisk
-            ? 'Saved directly to disk'
-            : isMobile
-              ? mobileSaveHint
-              : 'Browser Downloads folder',
+          saveHint: deliveryMode === 'direct_disk'
+            ? 'Saved to chosen location'
+            : (isMobile ? mobileSaveHint : 'Browser Downloads folder'),
           isEncryptedSource: true,
           encryptedSource: {
             path: target.path,

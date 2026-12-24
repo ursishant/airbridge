@@ -5,41 +5,24 @@ export const ABENC2_MAGIC = new Uint8Array([0x41, 0x42, 0x45, 0x4e, 0x43, 0x32])
 export const SALT_BYTES = 16;
 export const IV_BYTES = 12;
 export const ABENC1_HEADER_BYTES = ABENC1_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
-export const ABENC2_CHUNK_SIZE_FIELD_BYTES = 4;
-export const ABENC2_HEADER_BYTES =
-  ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES + ABENC2_CHUNK_SIZE_FIELD_BYTES; // 38 bytes
-export const ABENC2_META_LEN_BYTES = 4;
-export const ABENC2_AAD_BYTES = ABENC2_HEADER_BYTES + 8 + 1; // 47 bytes
+export const ABENC2_HEADER_BYTES = ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES + 4; // 38 bytes
 export const GCM_TAG_BYTES = 16;
-export const PBKDF2_ITERATIONS = 310000;
+const PBKDF2_ITERATIONS = 310000;
 const PROGRESS_THROTTLE_MS = 100;
-const MAX_METADATA_BYTES = 64 * 1024;
-
-export const ABENC2_MIN_CHUNK_SIZE = 1024;
-export const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024;
-export const ABENC2_DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB plaintext per chunk
-export const STREAMING_E2EE_THRESHOLD = 16 * 1024 * 1024; // Matches LARGE_FILE_THRESHOLD
+export const ABENC2_DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per AEAD frame
+export const ABENC2_MIN_CHUNK_SIZE = 1024; // 1 KiB minimum (supports compact test vectors)
+export const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024; // 64 MiB safety cap
+const ABENC2_MAX_METADATA_BYTES = 64 * 1024; // 64 KiB metadata safety cap
 
 export const DEFAULT_SAFE_BLOB_DECRYPT_LIMIT_BYTES = 256 * 1024 * 1024; // 256 MiB desktop
 export const MOBILE_SAFE_BLOB_DECRYPT_LIMIT_BYTES = 64 * 1024 * 1024; // 64 MiB mobile
+
+export type AbencFormat = 'ABENC1' | 'ABENC2';
 
 export interface DownloadProgress {
   loaded: number;
   total: number;
   percent: number | null;
-}
-
-export interface DecryptedPayload {
-  name: string;
-  mimeType: string;
-  bytes: Uint8Array<ArrayBuffer>;
-  size?: number;
-}
-
-export interface Abenc2FileMetadata {
-  name: string;
-  mimeType: string;
-  size: number | null;
 }
 
 export interface ParsedAbenc2Header {
@@ -48,21 +31,40 @@ export interface ParsedAbenc2Header {
   chunkSize: number;
 }
 
-interface WindowWithSavePicker {
-  showSaveFilePicker?: (options?: {
-    suggestedName?: string;
-    types?: Array<{ description?: string; accept: Record<string, string[]> }>;
-  }) => Promise<FileSystemFileHandleLike>;
+export interface Abenc2EncryptionSession {
+  readonly header: Uint8Array<ArrayBuffer>;
+  readonly prefixBytes: Uint8Array<ArrayBuffer>;
+  readonly baseNonce: Uint8Array<ArrayBuffer>;
+  readonly plaintextChunkSize: number;
+  readonly encryptedFrameSize: number;
+  readonly plainFileSize: number;
+  readonly totalEncryptedSize: number;
+  readonly numDataChunks: number;
+  readonly encryptedName: string;
+  readonly key?: CryptoKey;
+  readonly workerSessionId?: number;
+  readonly close?: () => void;
 }
 
-export interface FileSystemWritableFileStreamLike {
-  write: (data: Uint8Array<ArrayBuffer> | ArrayBuffer | Blob) => Promise<void>;
-  close: () => Promise<void>;
-  abort?: () => Promise<void>;
+export interface Abenc2DecryptStreamHeader {
+  readonly header: Uint8Array<ArrayBuffer>;
+  readonly baseNonce: Uint8Array<ArrayBuffer>;
+  readonly plaintextChunkSize: number;
+  readonly encryptedFrameSize: number;
+  readonly prefixBytesLength: number;
+  readonly key?: CryptoKey;
+  readonly workerSessionId?: number;
+  readonly close?: () => void;
+  readonly name: string;
+  readonly mimeType: string;
 }
 
-export interface FileSystemFileHandleLike {
-  createWritable: () => Promise<FileSystemWritableFileStreamLike>;
+export interface OpenedAbenc2DecryptStream {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly expectedPlaintextSize: number | null;
+  readonly plaintextStream: ReadableStream<Uint8Array<ArrayBuffer>>;
+  readonly cancel: () => Promise<void>;
 }
 
 export function isWebCryptoAvailable(): boolean {
@@ -76,8 +78,20 @@ export function isWebCryptoAvailable(): boolean {
 export function supportsFileSystemWritableStream(): boolean {
   return (
     typeof window !== 'undefined' &&
-    typeof (window as unknown as WindowWithSavePicker).showSaveFilePicker === 'function'
+    typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function'
   );
+}
+
+export function supportsServiceWorkerDecryptStream(): boolean {
+  return Boolean(
+    typeof navigator !== 'undefined' &&
+      (navigator as unknown as { serviceWorker?: { controller?: unknown } }).serviceWorker
+        ?.controller
+  );
+}
+
+export function supportsStreamingDecrypt(): boolean {
+  return supportsFileSystemWritableStream() || supportsServiceWorkerDecryptStream();
 }
 
 export function getSafeBlobDecryptLimitBytes(overrideLimit?: number): number {
@@ -93,7 +107,7 @@ export function isFileAboveSafeBlobDecryptLimit(
   fileSize: number | undefined | null,
   overrideLimit?: number
 ): boolean {
-  if (supportsFileSystemWritableStream()) return false;
+  if (supportsStreamingDecrypt()) return false;
   if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0) return false;
   return fileSize > getSafeBlobDecryptLimitBytes(overrideLimit);
 }
@@ -102,15 +116,22 @@ export function isEncryptedPayloadFilename(filename: string): boolean {
   return String(filename || '').trim().toLowerCase().endsWith('.abenc');
 }
 
-export function hasMagicBytes(bytes: Uint8Array, magic: Uint8Array): boolean {
-  if (bytes.byteLength < magic.length) return false;
-  for (let i = 0; i < magic.length; i++) {
-    if (bytes[i] !== magic[i]) return false;
+export function detectAbencFormat(bytes: Uint8Array): AbencFormat | null {
+  if (bytes.byteLength < ABENC1_MAGIC.length) {
+    return null;
   }
-  return true;
+  let isV1 = true;
+  let isV2 = true;
+  for (let i = 0; i < ABENC1_MAGIC.length; i++) {
+    if (bytes[i] !== ABENC1_MAGIC[i]) isV1 = false;
+    if (bytes[i] !== ABENC2_MAGIC[i]) isV2 = false;
+  }
+  if (isV2) return 'ABENC2';
+  if (isV1) return 'ABENC1';
+  return null;
 }
 
-function encodeAbenc1Metadata(file: File): Uint8Array<ArrayBuffer> {
+function encodeFileMetadata(file: File): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(
     JSON.stringify({
       name: file.name || 'file',
@@ -119,60 +140,36 @@ function encodeAbenc1Metadata(file: File): Uint8Array<ArrayBuffer> {
   );
 }
 
-export function encodeAbenc2Metadata(file: File): Uint8Array<ArrayBuffer> {
-  return new TextEncoder().encode(
-    JSON.stringify({
-      name: file.name || 'file',
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size || 0,
-    })
-  );
+function parseFileMetadata(
+  metaBytes: Uint8Array,
+  fallbackName: string
+): { name: string; mimeType: string } {
+  let parsedName = fallbackName.replace(/\.abenc$/i, '') || 'decrypted-file';
+  let parsedMime = 'application/octet-stream';
+  try {
+    const metaStr = new TextDecoder().decode(metaBytes);
+    const meta = JSON.parse(metaStr);
+    if (typeof meta?.name === 'string' && meta.name.trim()) {
+      parsedName = meta.name.trim();
+    }
+    if (typeof meta?.mimeType === 'string' && meta.mimeType.trim()) {
+      parsedMime = meta.mimeType.trim();
+    }
+  } catch {
+    // Keep sanitized fallback metadata if JSON parse fails
+  }
+  return { name: parsedName, mimeType: parsedMime };
 }
 
-export function getAbenc1EncryptedFileSize(file: File): number {
-  if (isEncryptedPayloadFilename(file.name)) {
-    return file.size || 0;
+function validateAbenc2ChunkSize(chunkSize: number): number {
+  if (
+    !Number.isInteger(chunkSize) ||
+    chunkSize < ABENC2_MIN_CHUNK_SIZE ||
+    chunkSize > ABENC2_MAX_CHUNK_SIZE
+  ) {
+    throw new Error('Invalid ABENC2 chunk size');
   }
-  const metaBytes = encodeAbenc1Metadata(file);
-  return ABENC1_HEADER_BYTES + 4 + metaBytes.byteLength + (file.size || 0) + GCM_TAG_BYTES;
-}
-
-export function getAbenc2EncryptedFileSize(
-  file: File,
-  chunkSize = ABENC2_DEFAULT_CHUNK_SIZE
-): number {
-  if (isEncryptedPayloadFilename(file.name)) {
-    return file.size || 0;
-  }
-  const plainSize = file.size || 0;
-  const metaBytes = encodeAbenc2Metadata(file);
-  const frame0Bytes = ABENC2_META_LEN_BYTES + metaBytes.byteLength + GCM_TAG_BYTES;
-  if (plainSize === 0) {
-    return ABENC2_HEADER_BYTES + frame0Bytes;
-  }
-  const numDataChunks = Math.ceil(plainSize / chunkSize);
-  return ABENC2_HEADER_BYTES + frame0Bytes + plainSize + numDataChunks * GCM_TAG_BYTES;
-}
-
-export function shouldUseAbenc2ForFile(file: File): boolean {
-  if (isEncryptedPayloadFilename(file.name)) return false;
-  return getAbenc1EncryptedFileSize(file) >= STREAMING_E2EE_THRESHOLD;
-}
-
-/**
- * Returns the exact byte length of a file after AES-256-GCM encryption.
- * - Files < 16MB use ABENC1 (34-byte header + 4-byte metadata len + JSON metadata + plaintext + 16-byte GCM tag).
- * - Files >= 16MB stream as ABENC2 (38-byte header + Frame 0 metadata + chunked AES-256-GCM frames).
- * - Files already ending in `.abenc` are not re-encrypted.
- */
-export function getEncryptedFileSize(file: File, chunkSize = ABENC2_DEFAULT_CHUNK_SIZE): number {
-  if (isEncryptedPayloadFilename(file.name)) {
-    return file.size || 0;
-  }
-  if (shouldUseAbenc2ForFile(file)) {
-    return getAbenc2EncryptedFileSize(file, chunkSize);
-  }
-  return getAbenc1EncryptedFileSize(file);
+  return chunkSize;
 }
 
 export function buildAbenc2Header(
@@ -180,6 +177,7 @@ export function buildAbenc2Header(
   baseNonce: Uint8Array,
   chunkSize: number
 ): Uint8Array<ArrayBuffer> {
+  validateAbenc2ChunkSize(chunkSize);
   const header = new Uint8Array(ABENC2_HEADER_BYTES);
   header.set(ABENC2_MAGIC, 0);
   header.set(salt, ABENC2_MAGIC.length);
@@ -192,82 +190,117 @@ export function buildAbenc2Header(
   return header;
 }
 
-export function parseAbenc2Header(header: Uint8Array): ParsedAbenc2Header {
-  if (header.byteLength < ABENC2_HEADER_BYTES) {
+export function parseAbenc2Header(headerView: Uint8Array): ParsedAbenc2Header {
+  if (headerView.byteLength < ABENC2_HEADER_BYTES || detectAbencFormat(headerView) !== 'ABENC2') {
     throw new Error('Invalid or truncated ABENC2 header');
   }
-  if (!hasMagicBytes(header, ABENC2_MAGIC)) {
-    throw new Error('Unsupported encrypted file format');
-  }
-  const salt = new Uint8Array(SALT_BYTES);
-  salt.set(header.subarray(ABENC2_MAGIC.length, ABENC2_MAGIC.length + SALT_BYTES));
-  const baseNonce = new Uint8Array(IV_BYTES);
-  baseNonce.set(
-    header.subarray(ABENC2_MAGIC.length + SALT_BYTES, ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES)
+  const salt = headerView.slice(ABENC2_MAGIC.length, ABENC2_MAGIC.length + SALT_BYTES);
+  const baseNonce = headerView.slice(
+    ABENC2_MAGIC.length + SALT_BYTES,
+    ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES
   );
-  const chunkSize = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(
-    ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
-    false
-  );
-  if (chunkSize < ABENC2_MIN_CHUNK_SIZE || chunkSize > ABENC2_MAX_CHUNK_SIZE) {
-    throw new Error('Invalid ABENC2 chunk size');
-  }
+  const chunkSize = new DataView(
+    headerView.buffer,
+    headerView.byteOffset,
+    headerView.byteLength
+  ).getUint32(ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES, false);
+  validateAbenc2ChunkSize(chunkSize);
   return { salt, baseNonce, chunkSize };
 }
 
-/**
- * Derives a deterministic 12-byte per-frame nonce by XORing the 64-bit big-endian
- * frameIndex into bytes 4..11 of baseNonce.
- */
 export function deriveAbenc2ChunkNonce(
   baseNonce: Uint8Array,
-  frameIndex: number
+  chunkIndex: number
 ): Uint8Array<ArrayBuffer> {
-  const iv = new Uint8Array(IV_BYTES);
-  iv.set(baseNonce);
-  const hi = Math.floor(frameIndex / 0x100000000) >>> 0;
-  const lo = frameIndex >>> 0;
-  iv[4] ^= (hi >>> 24) & 0xff;
-  iv[5] ^= (hi >>> 16) & 0xff;
-  iv[6] ^= (hi >>> 8) & 0xff;
-  iv[7] ^= hi & 0xff;
-  iv[8] ^= (lo >>> 24) & 0xff;
-  iv[9] ^= (lo >>> 16) & 0xff;
-  iv[10] ^= (lo >>> 8) & 0xff;
-  iv[11] ^= lo & 0xff;
-  return iv;
+  const nonce = new Uint8Array(IV_BYTES);
+  nonce.set(baseNonce);
+  let idx = BigInt(chunkIndex);
+  for (let i = IV_BYTES - 1; i >= 4; i--) {
+    nonce[i] ^= Number(idx & 0xffn);
+    idx >>= 8n;
+  }
+  return nonce;
 }
 
-/**
- * Builds AAD binding the 38-byte ABENC2 header, 64-bit big-endian frameIndex, and 1-byte final flag.
- */
 export function buildAbenc2ChunkAad(
   header: Uint8Array,
-  frameIndex: number,
+  chunkIndex: number,
   isFinal: boolean
 ): Uint8Array<ArrayBuffer> {
-  const aad = new Uint8Array(ABENC2_AAD_BYTES);
+  const aad = new Uint8Array(ABENC2_HEADER_BYTES + 8 + 1);
   aad.set(header, 0);
-  const view = new DataView(aad.buffer);
-  const hi = Math.floor(frameIndex / 0x100000000) >>> 0;
-  const lo = frameIndex >>> 0;
-  view.setUint32(ABENC2_HEADER_BYTES, hi, false);
-  view.setUint32(ABENC2_HEADER_BYTES + 4, lo, false);
+  const view = new DataView(aad.buffer, aad.byteOffset, aad.byteLength);
+  view.setBigUint64(ABENC2_HEADER_BYTES, BigInt(chunkIndex), false);
   aad[ABENC2_HEADER_BYTES + 8] = isFinal ? 1 : 0;
   return aad;
 }
 
-async function buildPlaintextFrame(
+const buildAbenc2Aad = buildAbenc2ChunkAad;
+
+export function parseAbenc1PlaintextFrame(
+  plainBytes: Uint8Array<ArrayBuffer>,
+  fallbackName: string
+): DecryptedPayload {
+  if (plainBytes.byteLength < 4) {
+    throw new Error('Corrupted encrypted metadata');
+  }
+  const metaLen = new DataView(plainBytes.buffer, plainBytes.byteOffset, 4).getUint32(0, false);
+  if (metaLen > plainBytes.byteLength - 4 || metaLen > ABENC2_MAX_METADATA_BYTES) {
+    throw new Error('Corrupted encrypted metadata length');
+  }
+  const { name, mimeType } = parseFileMetadata(
+    plainBytes.subarray(4, 4 + metaLen),
+    fallbackName
+  );
+  return {
+    name,
+    mimeType,
+    bytes: plainBytes.subarray(4 + metaLen),
+  };
+}
+
+function computeAbenc2ExpectedPlaintextSize(
+  totalCiphertextBytes: number,
+  prefixBytesLength: number,
+  encryptedFrameSize: number
+): number | null {
+  if (!Number.isFinite(totalCiphertextBytes) || totalCiphertextBytes <= prefixBytesLength) {
+    return null;
+  }
+  const remainingCipherBytes = totalCiphertextBytes - prefixBytesLength;
+  if (remainingCipherBytes < GCM_TAG_BYTES) {
+    return null;
+  }
+  const numDataChunks = Math.max(1, Math.ceil(remainingCipherBytes / encryptedFrameSize));
+  const plainSize = remainingCipherBytes - numDataChunks * GCM_TAG_BYTES;
+  return plainSize >= 0 ? plainSize : null;
+}
+
+/**
+ * Returns the exact byte length of a file after ABENC2 chunked AES-256-GCM encryption:
+ * 38-byte header + 4-byte metadata ciphertext length + encrypted metadata frame
+ * + plaintext bytes + 16-byte GCM tag per data chunk (at least 1 data chunk).
+ * Files already ending in `.abenc` are not re-encrypted.
+ */
+export function getEncryptedFileSize(
   file: File,
-  metaBytes: Uint8Array
-): Promise<Uint8Array<ArrayBuffer>> {
-  const fileBytes = new Uint8Array(await file.arrayBuffer());
-  const plaintextFrame = new Uint8Array(4 + metaBytes.length + fileBytes.length);
-  const view = new DataView(plaintextFrame.buffer);
-  view.setUint32(0, metaBytes.length, false);
-  plaintextFrame.set(metaBytes, 4);
-  plaintextFrame.set(fileBytes, 4 + metaBytes.length);
-  return plaintextFrame;
+  plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE
+): number {
+  if (isEncryptedPayloadFilename(file.name)) {
+    return file.size || 0;
+  }
+  const chunkSize = validateAbenc2ChunkSize(plaintextChunkSize);
+  const metaBytes = encodeFileMetadata(file);
+  const plainSize = file.size || 0;
+  const numDataChunks = Math.max(1, Math.ceil(plainSize / chunkSize));
+  return (
+    ABENC2_HEADER_BYTES +
+    4 +
+    metaBytes.byteLength +
+    GCM_TAG_BYTES +
+    plainSize +
+    numDataChunks * GCM_TAG_BYTES
+  );
 }
 
 export function stripEncryptedExtension(filename: string): string {
@@ -323,12 +356,30 @@ export async function readResponseWithProgress(
     return buf;
   }
 
-  const reader = response.body.getReader();
+  return readStreamWithProgress(response.body.getReader(), total, undefined, onProgress);
+}
+
+export async function readStreamWithProgress(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  totalBytes: number,
+  initialChunks?: Uint8Array[],
+  onProgress?: (progress: DownloadProgress) => void
+): Promise<Uint8Array<ArrayBuffer>> {
+  const total = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
   const chunks: Uint8Array[] = [];
   let loaded = 0;
 
+  if (initialChunks) {
+    for (const chunk of initialChunks) {
+      if (chunk.byteLength > 0) {
+        chunks.push(chunk);
+        loaded += chunk.byteLength;
+      }
+    }
+  }
+
   const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-  const initialPercent = total > 0 ? 0 : null;
+  const initialPercent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
   let lastEmitAt = nowMs();
   let lastEmittedPercent: number | null = initialPercent;
   let pendingTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
@@ -355,7 +406,7 @@ export async function readResponseWithProgress(
   };
 
   onProgress?.({
-    loaded: 0,
+    loaded,
     total,
     percent: initialPercent,
   });
@@ -435,850 +486,325 @@ export async function deriveAesGcmKey(
   );
 }
 
-export function parseAbenc1PlaintextFrame(
-  plainBytes: Uint8Array<ArrayBuffer>,
-  fallbackName = 'decrypted-file'
-): DecryptedPayload {
-  if (plainBytes.byteLength < 4) {
-    throw new Error('Corrupted encrypted metadata');
-  }
+// ============================================================================
+// Dedicated E2EE Web Worker Client (transferable ArrayBuffers, 1-in-flight per session)
+// ============================================================================
 
-  const metaLen = new DataView(plainBytes.buffer, plainBytes.byteOffset, 4).getUint32(0, false);
-  if (metaLen > plainBytes.byteLength - 4 || metaLen > MAX_METADATA_BYTES) {
-    throw new Error('Corrupted encrypted metadata length');
-  }
-
-  let parsedName = fallbackName.replace(/\.abenc$/i, '') || 'decrypted-file';
-  let parsedMime = 'application/octet-stream';
-  try {
-    const metaStr = new TextDecoder().decode(plainBytes.subarray(4, 4 + metaLen));
-    const meta = JSON.parse(metaStr);
-    if (typeof meta?.name === 'string' && meta.name.trim()) {
-      parsedName = meta.name.trim();
-    }
-    if (typeof meta?.mimeType === 'string' && meta.mimeType.trim()) {
-      parsedMime = meta.mimeType.trim();
-    }
-  } catch {
-    // Keep sanitized fallback metadata if JSON parse fails
-  }
-
-  const payload = plainBytes.subarray(4 + metaLen);
-  return {
-    name: parsedName,
-    mimeType: parsedMime,
-    bytes: payload,
-    size: payload.byteLength,
-  };
+export interface E2eeWorkerLike {
+  postMessage: (message: E2eeWorkerRequest, transfer?: Transferable[]) => void;
+  addEventListener: (
+    type: 'message' | 'error',
+    listener: (event: MessageEvent<E2eeWorkerResponse> | ErrorEvent) => void
+  ) => void;
+  terminate?: () => void;
 }
 
-export function parseAbenc2MetadataFrame(
-  plainBytes: Uint8Array,
-  fallbackName = 'decrypted-file'
-): Abenc2FileMetadata {
-  if (plainBytes.byteLength > MAX_METADATA_BYTES) {
-    throw new Error('Corrupted encrypted metadata length');
-  }
-  let parsedName = fallbackName.replace(/\.abenc$/i, '') || 'decrypted-file';
-  let parsedMime = 'application/octet-stream';
-  let parsedSize: number | null = null;
-  try {
-    const metaStr = new TextDecoder().decode(plainBytes);
-    const meta = JSON.parse(metaStr);
-    if (typeof meta?.name === 'string' && meta.name.trim()) {
-      parsedName = meta.name.trim();
-    }
-    if (typeof meta?.mimeType === 'string' && meta.mimeType.trim()) {
-      parsedMime = meta.mimeType.trim();
-    }
-    if (typeof meta?.size === 'number' && Number.isSafeInteger(meta.size) && meta.size >= 0) {
-      parsedSize = meta.size;
-    }
-  } catch {
-    throw new Error('Corrupted encrypted metadata');
-  }
-  return {
-    name: parsedName,
-    mimeType: parsedMime,
-    size: parsedSize,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Dedicated E2EE Web Worker Manager (following sha256.ts:L307 pattern)
-// ---------------------------------------------------------------------------
+export type E2eeWorkerFactory = () => E2eeWorkerLike | null;
 
 interface PendingWorkerRequest {
-  resolve: (msg: E2eeWorkerResponse) => void;
+  resolve: (response: E2eeWorkerResponse) => void;
   reject: (err: Error) => void;
 }
 
-interface E2eeWorkerSlot {
-  worker: Worker;
-  pending: Map<string, PendingWorkerRequest>;
-  activeSessions: Set<number>;
-}
+class E2eeWorkerClient {
+  private worker: E2eeWorkerLike;
+  private nextSessionId = 1;
+  private nextSeq = 1;
+  private pending = new Map<string, PendingWorkerRequest>();
+  private sessionChains = new Map<number, Promise<unknown>>();
+  private dead = false;
 
-let e2eeWorkerSlot: E2eeWorkerSlot | null = null;
-let e2eeWorkerDisabled = false;
-let e2eeWorkerVerified = false;
-let nextE2eeSessionId = 1;
-
-function requestKey(id: number, seq?: number): string {
-  return seq !== undefined ? `${id}:${seq}` : `${id}:init`;
-}
-
-function toTransferableBuffer(bytes: Uint8Array<ArrayBuffer>): ArrayBuffer {
-  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
-    return bytes.buffer;
-  }
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
-}
-
-function getOrSpawnE2eeWorkerSlot(): E2eeWorkerSlot | null {
-  if (e2eeWorkerDisabled || typeof Worker !== 'function') {
-    return null;
-  }
-  if (e2eeWorkerSlot) {
-    return e2eeWorkerSlot;
-  }
-
-  let worker: Worker;
-  try {
-    worker = new Worker(new URL('./e2ee.worker.ts', import.meta.url), {
-      type: 'module',
+  constructor(worker: E2eeWorkerLike) {
+    this.worker = worker;
+    this.worker.addEventListener('message', (event) => {
+      const msg = (event as MessageEvent<E2eeWorkerResponse>).data;
+      if (!msg || typeof msg.id !== 'number') return;
+      const key =
+        msg.type === 'frame-ok'
+          ? `${msg.id}:${msg.seq}`
+          : msg.type === 'error' && msg.seq !== undefined
+            ? `${msg.id}:${msg.seq}`
+            : `${msg.id}`;
+      const entry = this.pending.get(key);
+      if (!entry) return;
+      this.pending.delete(key);
+      if (msg.type === 'error') {
+        const err = new Error(msg.message || 'E2EE worker error');
+        if (msg.name) err.name = msg.name;
+        entry.reject(err);
+      } else {
+        entry.resolve(msg);
+      }
     });
-  } catch {
-    e2eeWorkerDisabled = true;
-    return null;
+    this.worker.addEventListener('error', (event) => {
+      const message = (event as ErrorEvent)?.message || 'E2EE Web Worker crashed';
+      this.failAll(new Error(message));
+    });
   }
 
-  const slot: E2eeWorkerSlot = {
-    worker,
-    pending: new Map(),
-    activeSessions: new Set(),
-  };
-
-  worker.addEventListener('message', (event: MessageEvent<E2eeWorkerResponse>) => {
-    const data = event.data;
-    if (!data) return;
-    e2eeWorkerVerified = true;
-
-    const key =
-      data.type === 'frame-ok'
-        ? requestKey(data.id, data.seq)
-        : data.type === 'error' && data.seq !== undefined
-          ? requestKey(data.id, data.seq)
-          : requestKey(data.id);
-
-    const req = slot.pending.get(key);
-    if (!req) return;
-    slot.pending.delete(key);
-
-    if (data.type === 'error') {
-      const err = new Error(data.message || 'E2EE worker error');
-      err.name = data.name || 'Error';
-      req.reject(err);
-    } else {
-      req.resolve(data);
+  private failAll(err: Error): void {
+    this.dead = true;
+    for (const entry of this.pending.values()) {
+      entry.reject(err);
     }
-  });
-
-  worker.addEventListener('error', () => {
-    const wasUnverified = !e2eeWorkerVerified;
-    if (e2eeWorkerSlot === slot) {
-      e2eeWorkerSlot = null;
-    }
-    if (wasUnverified) {
-      e2eeWorkerDisabled = true;
-    }
-    const err = new Error('E2EE worker crashed');
-    for (const req of slot.pending.values()) {
-      req.reject(err);
-    }
-    slot.pending.clear();
-    slot.activeSessions.clear();
-    try {
-      slot.worker.terminate();
-    } catch {
-      // Ignore worker termination errors
-    }
-  });
-
-  e2eeWorkerSlot = slot;
-  return slot;
-}
-
-function sendWorkerRequest(
-  slot: E2eeWorkerSlot,
-  message: E2eeWorkerRequest,
-  transfer: Transferable[] = []
-): Promise<E2eeWorkerResponse> {
-  const seq = 'seq' in message ? message.seq : undefined;
-  const key = requestKey(message.id, seq);
-  return new Promise<E2eeWorkerResponse>((resolve, reject) => {
-    slot.pending.set(key, { resolve, reject });
-    try {
-      slot.worker.postMessage(message, transfer);
-    } catch (err) {
-      slot.pending.delete(key);
-      reject(err instanceof Error ? err : new Error(String(err)));
-    }
-  });
-}
-
-export function resetE2eeWorkerForTests(): void {
-  if (e2eeWorkerSlot) {
-    try {
-      e2eeWorkerSlot.worker.terminate();
-    } catch {
-      // Ignore termination errors
-    }
-    e2eeWorkerSlot = null;
-  }
-  e2eeWorkerDisabled = false;
-  e2eeWorkerVerified = false;
-}
-
-// ---------------------------------------------------------------------------
-// ABENC2 Streaming Encrypt Session (with 1-in-flight worker backpressure)
-// ---------------------------------------------------------------------------
-
-interface LowLevelAbenc2EncryptEngine {
-  header: Uint8Array<ArrayBuffer>;
-  chunkSize: number;
-  encryptFrame: (
-    frameIndex: number,
-    isFinal: boolean,
-    plaintext: Uint8Array<ArrayBuffer>
-  ) => Promise<Uint8Array<ArrayBuffer>>;
-  close: () => void;
-}
-
-async function createLowLevelAbenc2EncryptEngine(
-  passphrase: string,
-  chunkSize: number
-): Promise<LowLevelAbenc2EncryptEngine> {
-  if (!passphrase) {
-    throw new Error('Enter a passphrase to encrypt this file');
-  }
-  if (!isWebCryptoAvailable()) {
-    throw new Error('Private encryption requires HTTPS or localhost');
-  }
-  if (
-    !Number.isInteger(chunkSize) ||
-    chunkSize < ABENC2_MIN_CHUNK_SIZE ||
-    chunkSize > ABENC2_MAX_CHUNK_SIZE
-  ) {
-    throw new Error('Invalid ABENC2 chunk size');
+    this.pending.clear();
+    this.sessionChains.clear();
   }
 
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-  const baseNonce = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const slot = getOrSpawnE2eeWorkerSlot();
+  isAlive(): boolean {
+    return !this.dead;
+  }
 
-  if (slot) {
-    const id = nextE2eeSessionId++;
+  allocateSessionId(): number {
+    return this.nextSessionId++;
+  }
+
+  private enqueueForSession<T>(sessionId: number, task: () => Promise<T>): Promise<T> {
+    const prev = this.sessionChains.get(sessionId) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    this.sessionChains.set(sessionId, next);
+    return next;
+  }
+
+  private sendRequest(
+    key: string,
+    message: E2eeWorkerRequest,
+    transfer?: Transferable[]
+  ): Promise<E2eeWorkerResponse> {
+    if (this.dead) {
+      return Promise.reject(new Error('E2EE Web Worker unavailable'));
+    }
+    return new Promise((resolve, reject) => {
+      this.pending.set(key, { resolve, reject });
+      try {
+        if (transfer && transfer.length > 0) {
+          this.worker.postMessage(message, transfer);
+        } else {
+          this.worker.postMessage(message);
+        }
+      } catch (err) {
+        this.pending.delete(key);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  async initEncrypt(
+    sessionId: number,
+    passphrase: string,
+    salt: Uint8Array,
+    baseNonce: Uint8Array,
+    chunkSize: number
+  ): Promise<Uint8Array<ArrayBuffer>> {
     const saltCopy = new Uint8Array(salt);
     const nonceCopy = new Uint8Array(baseNonce);
-    try {
-      const resp = await sendWorkerRequest(
-        slot,
-        {
-          type: 'init-encrypt',
-          id,
-          passphrase,
-          salt: saltCopy.buffer,
-          baseNonce: nonceCopy.buffer,
-          chunkSize,
-        },
-        [saltCopy.buffer, nonceCopy.buffer]
-      );
-      if (resp.type !== 'init-ok' || !resp.header) {
-        throw new Error('Unexpected E2EE worker init response');
-      }
-      slot.activeSessions.add(id);
-      const header = new Uint8Array(resp.header);
-      let seq = 1;
-      let closed = false;
-      let inFlight: Promise<unknown> = Promise.resolve();
-
-      return {
-        header,
+    const res = await this.sendRequest(
+      `${sessionId}`,
+      {
+        type: 'init-encrypt',
+        id: sessionId,
+        passphrase,
+        salt: saltCopy.buffer,
+        baseNonce: nonceCopy.buffer,
         chunkSize,
-        encryptFrame(frameIndex, isFinal, plaintext) {
-          if (closed) {
-            return Promise.reject(new Error('E2EE encrypt session is closed'));
-          }
-          const currentSeq = seq++;
-          const run = async (): Promise<Uint8Array<ArrayBuffer>> => {
-            const buf = toTransferableBuffer(plaintext);
-            const frameResp = await sendWorkerRequest(
-              slot,
-              {
-                type: 'encrypt-frame',
-                id,
-                seq: currentSeq,
-                frameIndex,
-                isFinal,
-                data: buf,
-              },
-              [buf]
-            );
-            if (frameResp.type !== 'frame-ok') {
-              throw new Error('Unexpected E2EE worker encrypt response');
-            }
-            return new Uint8Array(frameResp.data);
-          };
-          // Strict 1-in-flight backpressure per session
-          const next = inFlight.then(run, run);
-          inFlight = next.catch(() => {});
-          return next;
-        },
-        close() {
-          if (closed) return;
-          closed = true;
-          slot.activeSessions.delete(id);
-          try {
-            slot.worker.postMessage({ type: 'close', id } satisfies E2eeWorkerRequest);
-          } catch {
-            // Ignore close errors
-          }
-        },
-      };
-    } catch (err) {
-      if (!e2eeWorkerVerified) {
-        // Worker failed to initialize before verification; fall back to main thread
-        e2eeWorkerDisabled = true;
-      } else {
-        throw err;
-      }
+      },
+      [saltCopy.buffer, nonceCopy.buffer]
+    );
+    if (res.type !== 'init-ok' || !res.header) {
+      throw new Error('Unexpected E2EE worker response for init-encrypt');
     }
+    return new Uint8Array(res.header);
   }
 
-  // Main-thread fallback (used in Node.js tests or when Web Workers are unavailable)
-  const key = await deriveAesGcmKey(passphrase, salt, ['encrypt']);
-  const header = buildAbenc2Header(salt, baseNonce, chunkSize);
-  let closed = false;
-
-  return {
-    header,
-    chunkSize,
-    async encryptFrame(frameIndex, isFinal, plaintext) {
-      if (closed) {
-        throw new Error('E2EE encrypt session is closed');
-      }
-      const iv = deriveAbenc2ChunkNonce(baseNonce, frameIndex);
-      const aad = buildAbenc2ChunkAad(header, frameIndex, isFinal);
-      const ciphertext = await crypto.subtle.encrypt(
-        {
-          name: 'AES-GCM',
-          iv,
-          additionalData: aad,
-          tagLength: 128,
-        },
-        key,
-        plaintext
-      );
-      return new Uint8Array(ciphertext);
-    },
-    close() {
-      closed = true;
-    },
-  };
-}
-
-export interface Abenc2EncryptStreamSession {
-  readonly encryptedSize: number;
-  readonly chunkSize: number;
-  readonly encryptedName: string;
-  readNextChunkParts: (targetBytes: number) => Promise<Uint8Array<ArrayBuffer>[]>;
-  isFinished: () => boolean;
-  close: () => void;
-}
-
-export interface CreateAbenc2EncryptSessionOptions {
-  chunkSize?: number;
-  signal?: AbortSignal;
-}
-
-function createAbortError(): Error {
-  const err = new Error('Transfer aborted');
-  err.name = 'AbortError';
-  return err;
-}
-
-/**
- * Creates a streaming ABENC2 encryption session over a File.
- * Encrypts one chunk at a time on demand through the E2EE Web Worker without
- * ever calling full-file `file.arrayBuffer()`.
- */
-export async function createAbenc2EncryptSession(
-  file: File,
-  passphrase: string,
-  options: CreateAbenc2EncryptSessionOptions = {}
-): Promise<Abenc2EncryptStreamSession> {
-  const chunkSize = options.chunkSize ?? ABENC2_DEFAULT_CHUNK_SIZE;
-  const signal = options.signal;
-  if (signal?.aborted) throw createAbortError();
-
-  const engine = await createLowLevelAbenc2EncryptEngine(passphrase, chunkSize);
-  if (signal?.aborted) {
-    engine.close();
-    throw createAbortError();
-  }
-
-  const plainSize = file.size || 0;
-  const metaBytes = encodeAbenc2Metadata(file);
-  const frame0Cipher = await engine.encryptFrame(0, plainSize === 0, metaBytes);
-  if (signal?.aborted) {
-    engine.close();
-    throw createAbortError();
-  }
-
-  const metaLenBuf = new Uint8Array(ABENC2_META_LEN_BYTES);
-  new DataView(metaLenBuf.buffer).setUint32(0, frame0Cipher.byteLength, false);
-
-  const encryptedSize = getAbenc2EncryptedFileSize(file, chunkSize);
-  const encryptedName = isEncryptedPayloadFilename(file.name)
-    ? file.name
-    : `${file.name || 'file'}.abenc`;
-
-  // Small FIFO queue of already-encrypted byte slices awaiting consumption (bounded to <= 1 frame)
-  const pendingBuffers: Uint8Array<ArrayBuffer>[] = [engine.header, metaLenBuf, frame0Cipher];
-  let plainOffset = 0;
-  let nextFrameIndex = 1;
-  const totalDataFrames = plainSize === 0 ? 0 : Math.ceil(plainSize / chunkSize);
-
-  const produceNextDataFrame = async (): Promise<boolean> => {
-    if (plainOffset >= plainSize) {
-      return false;
-    }
-    if (signal?.aborted) throw createAbortError();
-    const sliceEnd = Math.min(plainSize, plainOffset + chunkSize);
-    const sliceBuf = await file.slice(plainOffset, sliceEnd).arrayBuffer();
-    if (signal?.aborted) throw createAbortError();
-    const frameIndex = nextFrameIndex++;
-    const isFinal = frameIndex === totalDataFrames;
-    plainOffset = sliceEnd;
-    const cipherFrame = await engine.encryptFrame(frameIndex, isFinal, new Uint8Array(sliceBuf));
-    pendingBuffers.push(cipherFrame);
-    return true;
-  };
-
-  return {
-    encryptedSize,
-    chunkSize,
-    encryptedName,
-    async readNextChunkParts(targetBytes: number): Promise<Uint8Array<ArrayBuffer>[]> {
-      const parts: Uint8Array<ArrayBuffer>[] = [];
-      let remaining = targetBytes;
-
-      while (remaining > 0) {
-        if (signal?.aborted) throw createAbortError();
-        if (pendingBuffers.length === 0) {
-          const produced = await produceNextDataFrame();
-          if (!produced) break;
-        }
-        const head = pendingBuffers[0];
-        if (!head) break;
-        if (head.byteLength <= remaining) {
-          pendingBuffers.shift();
-          parts.push(head);
-          remaining -= head.byteLength;
-        } else {
-          // Split head without copying the backing buffer
-          parts.push(head.subarray(0, remaining));
-          pendingBuffers[0] = head.subarray(remaining);
-          remaining = 0;
-        }
-      }
-
-      return parts;
-    },
-    isFinished() {
-      return plainOffset >= plainSize && pendingBuffers.length === 0;
-    },
-    close() {
-      pendingBuffers.length = 0;
-      engine.close();
-    },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// ABENC2 Streaming Decrypt Session (with 1-in-flight worker backpressure)
-// ---------------------------------------------------------------------------
-
-export interface Abenc2DecryptEngine {
-  chunkSize: number;
-  decryptFrame: (
+  encryptFrame(
+    sessionId: number,
     frameIndex: number,
     isFinal: boolean,
-    ciphertext: Uint8Array<ArrayBuffer>
-  ) => Promise<Uint8Array<ArrayBuffer>>;
-  close: () => void;
-}
-
-export async function createAbenc2DecryptEngine(
-  header: Uint8Array<ArrayBuffer>,
-  passphrase: string
-): Promise<Abenc2DecryptEngine> {
-  if (!passphrase) {
-    throw new Error('Passphrase is required to decrypt');
-  }
-  if (!isWebCryptoAvailable()) {
-    throw new Error('Client-side decryption requires HTTPS or localhost');
-  }
-  const parsed = parseAbenc2Header(header);
-  const slot = getOrSpawnE2eeWorkerSlot();
-
-  if (slot) {
-    const id = nextE2eeSessionId++;
-    const headerCopy = new Uint8Array(header);
-    try {
-      const resp = await sendWorkerRequest(
-        slot,
+    plainBytes: Uint8Array | ArrayBuffer
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    return this.enqueueForSession(sessionId, async () => {
+      const seq = this.nextSeq++;
+      const buf =
+        plainBytes instanceof ArrayBuffer
+          ? plainBytes
+          : plainBytes.byteOffset === 0 && plainBytes.byteLength === plainBytes.buffer.byteLength
+            ? (plainBytes.buffer as ArrayBuffer)
+            : plainBytes.slice().buffer;
+      const res = await this.sendRequest(
+        `${sessionId}:${seq}`,
         {
-          type: 'init-decrypt',
-          id,
-          passphrase,
-          header: headerCopy.buffer,
+          type: 'encrypt-frame',
+          id: sessionId,
+          seq,
+          frameIndex,
+          isFinal,
+          data: buf,
         },
-        [headerCopy.buffer]
+        [buf]
       );
-      if (resp.type !== 'init-ok') {
-        throw new Error('Unexpected E2EE worker decrypt init response');
+      if (res.type !== 'frame-ok') {
+        throw new Error('Unexpected E2EE worker response for encrypt-frame');
       }
-      slot.activeSessions.add(id);
-      let seq = 1;
-      let closed = false;
-      let inFlight: Promise<unknown> = Promise.resolve();
+      return new Uint8Array(res.data);
+    });
+  }
 
-      return {
-        chunkSize: parsed.chunkSize,
-        decryptFrame(frameIndex, isFinal, ciphertext) {
-          if (closed) {
-            return Promise.reject(new Error('E2EE decrypt session is closed'));
-          }
-          const currentSeq = seq++;
-          const run = async (): Promise<Uint8Array<ArrayBuffer>> => {
-            const buf = toTransferableBuffer(ciphertext);
-            const frameResp = await sendWorkerRequest(
-              slot,
-              {
-                type: 'decrypt-frame',
-                id,
-                seq: currentSeq,
-                frameIndex,
-                isFinal,
-                data: buf,
-              },
-              [buf]
-            );
-            if (frameResp.type !== 'frame-ok') {
-              throw new Error('Unexpected E2EE worker decrypt response');
-            }
-            return new Uint8Array(frameResp.data);
-          };
-          const next = inFlight.then(run, run);
-          inFlight = next.catch(() => {});
-          return next;
+  async initDecrypt(
+    sessionId: number,
+    passphrase: string,
+    header: Uint8Array
+  ): Promise<void> {
+    const headerCopy = new Uint8Array(header);
+    const res = await this.sendRequest(
+      `${sessionId}`,
+      {
+        type: 'init-decrypt',
+        id: sessionId,
+        passphrase,
+        header: headerCopy.buffer,
+      },
+      [headerCopy.buffer]
+    );
+    if (res.type !== 'init-ok') {
+      throw new Error('Unexpected E2EE worker response for init-decrypt');
+    }
+  }
+
+  decryptFrame(
+    sessionId: number,
+    frameIndex: number,
+    isFinal: boolean,
+    cipherBytes: Uint8Array
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    return this.enqueueForSession(sessionId, async () => {
+      const seq = this.nextSeq++;
+      const copy = new Uint8Array(cipherBytes.byteLength);
+      copy.set(cipherBytes);
+      const res = await this.sendRequest(
+        `${sessionId}:${seq}`,
+        {
+          type: 'decrypt-frame',
+          id: sessionId,
+          seq,
+          frameIndex,
+          isFinal,
+          data: copy.buffer,
         },
-        close() {
-          if (closed) return;
-          closed = true;
-          slot.activeSessions.delete(id);
-          try {
-            slot.worker.postMessage({ type: 'close', id } satisfies E2eeWorkerRequest);
-          } catch {
-            // Ignore close errors
-          }
-        },
-      };
-    } catch (err) {
-      if (!e2eeWorkerVerified) {
-        e2eeWorkerDisabled = true;
-      } else {
-        throw err;
+        [copy.buffer]
+      );
+      if (res.type !== 'frame-ok') {
+        throw new Error('Unexpected E2EE worker response for decrypt-frame');
       }
-    }
+      return new Uint8Array(res.data);
+    });
   }
 
-  // Main-thread fallback
-  const key = await deriveAesGcmKey(passphrase, parsed.salt, ['decrypt']);
-  let closed = false;
-
-  return {
-    chunkSize: parsed.chunkSize,
-    async decryptFrame(frameIndex, isFinal, ciphertext) {
-      if (closed) {
-        throw new Error('E2EE decrypt session is closed');
-      }
-      const iv = deriveAbenc2ChunkNonce(parsed.baseNonce, frameIndex);
-      const aad = buildAbenc2ChunkAad(header, frameIndex, isFinal);
-      try {
-        const plaintext = await crypto.subtle.decrypt(
-          {
-            name: 'AES-GCM',
-            iv,
-            additionalData: aad,
-            tagLength: 128,
-          },
-          key,
-          ciphertext
-        );
-        return new Uint8Array(plaintext);
-      } catch {
-        throw new Error('Incorrect passphrase or tampered encrypted file');
-      }
-    },
-    close() {
-      closed = true;
-    },
-  };
-}
-
-/**
- * Buffered byte puller over a ReadableStreamDefaultReader<Uint8Array> with optional
- * pre-read initial bytes (used after peeking the 6-byte magic header).
- */
-export class ByteStreamPuller {
-  private reader: ReadableStreamDefaultReader<Uint8Array>;
-  private chunks: Uint8Array[] = [];
-  private headOffset = 0;
-  private bufferedBytes = 0;
-  private eof = false;
-  private totalReadBytes = 0;
-  private onBytesRead?: (totalLoaded: number) => void;
-
-  constructor(
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-    initialChunk?: Uint8Array,
-    onBytesRead?: (totalLoaded: number) => void
-  ) {
-    this.reader = reader;
-    this.onBytesRead = onBytesRead;
-    if (initialChunk && initialChunk.byteLength > 0) {
-      this.chunks.push(initialChunk);
-      this.bufferedBytes = initialChunk.byteLength;
-      this.totalReadBytes = initialChunk.byteLength;
+  async decryptAbenc1(
+    raw: Uint8Array,
+    passphrase: string,
+    fallbackName: string
+  ): Promise<DecryptedPayload> {
+    const id = this.allocateSessionId();
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    const res = await this.sendRequest(
+      `${id}`,
+      {
+        type: 'decrypt-abenc1',
+        id,
+        passphrase,
+        data: copy.buffer,
+        fallbackName,
+      },
+      [copy.buffer]
+    );
+    if (res.type !== 'abenc1-ok') {
+      throw new Error('Unexpected E2EE worker response for decrypt-abenc1');
     }
-  }
-
-  get bytesRead(): number {
-    return this.totalReadBytes;
-  }
-
-  get availableBytes(): number {
-    return this.bufferedBytes;
-  }
-
-  get isEof(): boolean {
-    return this.eof;
-  }
-
-  async ensureAvailable(minBytes: number): Promise<number> {
-    while (!this.eof && this.bufferedBytes < minBytes) {
-      const { done, value } = await this.reader.read();
-      if (done) {
-        this.eof = true;
-        break;
-      }
-      if (value && value.byteLength > 0) {
-        this.chunks.push(value);
-        this.bufferedBytes += value.byteLength;
-        this.totalReadBytes += value.byteLength;
-        this.onBytesRead?.(this.totalReadBytes);
-      }
-    }
-    return this.bufferedBytes;
-  }
-
-  take(byteCount: number): Uint8Array<ArrayBuffer> {
-    const count = Math.min(byteCount, this.bufferedBytes);
-    const out = new Uint8Array(count);
-    let written = 0;
-
-    while (written < count && this.chunks.length > 0) {
-      const head = this.chunks[0];
-      const availInHead = head.byteLength - this.headOffset;
-      const toCopy = Math.min(count - written, availInHead);
-      out.set(head.subarray(this.headOffset, this.headOffset + toCopy), written);
-      written += toCopy;
-      this.headOffset += toCopy;
-      this.bufferedBytes -= toCopy;
-      if (this.headOffset >= head.byteLength) {
-        this.chunks.shift();
-        this.headOffset = 0;
-      }
-    }
-
-    return out;
-  }
-
-  async cancel(): Promise<void> {
-    this.chunks.length = 0;
-    this.headOffset = 0;
-    this.bufferedBytes = 0;
-    try {
-      await this.reader.cancel();
-    } catch {
-      // Ignore stream cancel errors
-    }
-  }
-}
-
-export interface DecryptAbenc2StreamOptions {
-  fallbackName?: string;
-  initialBytes?: Uint8Array;
-  totalEncryptedBytes?: number;
-  onProgress?: (progress: DownloadProgress) => void;
-  onHeaderVerified?: (meta: Abenc2FileMetadata) => Promise<void> | void;
-  onChunk: (plainChunk: Uint8Array<ArrayBuffer>) => Promise<void> | void;
-}
-
-export interface DecryptAbenc2StreamResult {
-  name: string;
-  mimeType: string;
-  totalPlainBytes: number;
-}
-
-/**
- * Streams and decrypts an ABENC2 payload from a ReadableStream reader.
- * - Validates passphrase and header immediately on Frame 0 before reading the rest of the stream.
- * - Authenticates every chunk with deterministic nonce + AAD (header, frameIndex, isFinal).
- * - Rejects tampered, reordered, or truncated streams.
- */
-export async function decryptAbenc2Stream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  passphrase: string,
-  options: DecryptAbenc2StreamOptions
-): Promise<DecryptAbenc2StreamResult> {
-  const total =
-    typeof options.totalEncryptedBytes === 'number' && options.totalEncryptedBytes > 0
-      ? options.totalEncryptedBytes
-      : 0;
-  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-  let lastEmitAt = 0;
-  let lastPercent: number | null = null;
-
-  const emitProgress = (loaded: number, force = false) => {
-    if (!options.onProgress) return;
-    const now = nowMs();
-    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
-    if (
-      force ||
-      now - lastEmitAt >= PROGRESS_THROTTLE_MS ||
-      (percent !== null && percent === 100 && lastPercent !== 100)
-    ) {
-      lastEmitAt = now;
-      lastPercent = percent;
-      options.onProgress({ loaded, total: total || loaded, percent });
-    }
-  };
-
-  const puller = new ByteStreamPuller(reader, options.initialBytes, (loaded) => {
-    emitProgress(loaded);
-  });
-
-  let engine: Abenc2DecryptEngine | null = null;
-  try {
-    // 1. Read 38-byte ABENC2 header + 4-byte Frame 0 ciphertext length
-    const headerAvail = await puller.ensureAvailable(ABENC2_HEADER_BYTES + ABENC2_META_LEN_BYTES);
-    if (headerAvail < ABENC2_HEADER_BYTES + ABENC2_META_LEN_BYTES) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-    const header = puller.take(ABENC2_HEADER_BYTES);
-    const metaLenBytes = puller.take(ABENC2_META_LEN_BYTES);
-    const metaCipherLen = new DataView(metaLenBytes.buffer).getUint32(0, false);
-
-    if (metaCipherLen < GCM_TAG_BYTES || metaCipherLen > MAX_METADATA_BYTES + GCM_TAG_BYTES) {
-      throw new Error('Corrupted encrypted metadata length');
-    }
-
-    // Read Frame 0 ciphertext + 1-byte lookahead to know whether Frame 0 is the final frame (0-byte file)
-    const frame0Avail = await puller.ensureAvailable(metaCipherLen + 1);
-    if (frame0Avail < metaCipherLen) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-    const frame0Cipher = puller.take(metaCipherLen);
-    const frame0IsFinal = puller.availableBytes === 0 && puller.isEof;
-
-    // 2. Derive key and verify passphrase immediately on Frame 0
-    engine = await createAbenc2DecryptEngine(header, passphrase);
-    const frame0Plain = await engine.decryptFrame(0, frame0IsFinal, frame0Cipher);
-    const meta = parseAbenc2MetadataFrame(frame0Plain, options.fallbackName);
-
-    // Notify caller (e.g. open showSaveFilePicker or check safe RAM cap) BEFORE reading the rest of the stream
-    await options.onHeaderVerified?.(meta);
-
-    if (frame0IsFinal) {
-      if (meta.size !== null && meta.size !== 0) {
-        throw new Error('Truncated encrypted payload');
-      }
-      emitProgress(puller.bytesRead, true);
-      return {
-        name: meta.name,
-        mimeType: meta.mimeType,
-        totalPlainBytes: 0,
-      };
-    }
-
-    // 3. Stream data frames 1..N with 1-byte lookahead for authenticated EOF detection
-    const maxCipherFrameBytes = engine.chunkSize + GCM_TAG_BYTES;
-    let frameIndex = 1;
-    let totalPlainBytes = 0;
-
-    while (true) {
-      const avail = await puller.ensureAvailable(maxCipherFrameBytes + 1);
-      if (avail === 0) {
-        throw new Error('Truncated encrypted payload');
-      }
-
-      const isFinal = puller.isEof && avail <= maxCipherFrameBytes;
-      const frameLen = isFinal ? avail : maxCipherFrameBytes;
-      if (frameLen < GCM_TAG_BYTES) {
-        throw new Error('Invalid or truncated encrypted payload');
-      }
-
-      const cipherFrame = puller.take(frameLen);
-      const plainChunk = await engine.decryptFrame(frameIndex, isFinal, cipherFrame);
-      totalPlainBytes += plainChunk.byteLength;
-      await options.onChunk(plainChunk);
-
-      if (isFinal) {
-        break;
-      }
-      frameIndex++;
-    }
-
-    if (meta.size !== null && totalPlainBytes !== meta.size) {
-      throw new Error('Encrypted payload size mismatch');
-    }
-
-    emitProgress(puller.bytesRead, true);
     return {
-      name: meta.name,
-      mimeType: meta.mimeType,
-      totalPlainBytes,
+      name: res.name,
+      mimeType: res.mimeType,
+      bytes: new Uint8Array(res.data),
     };
-  } catch (err) {
-    await puller.cancel();
-    throw err;
-  } finally {
-    engine?.close();
+  }
+
+  closeSession(sessionId: number): void {
+    this.sessionChains.delete(sessionId);
+    if (this.dead) return;
+    try {
+      this.worker.postMessage({ type: 'close', id: sessionId });
+    } catch {
+      // Ignore postMessage failure on teardown
+    }
+  }
+
+  terminate(): void {
+    this.failAll(new Error('E2EE worker terminated'));
+    try {
+      this.worker.terminate?.();
+    } catch {
+      // Ignore terminate failure
+    }
+  }
+}
+
+let customWorkerFactory: E2eeWorkerFactory | null = null;
+let sharedWorkerClient: E2eeWorkerClient | null = null;
+let workerDisabled = false;
+
+export function setE2eeWorkerFactoryForTest(factory: E2eeWorkerFactory | null): void {
+  sharedWorkerClient?.terminate();
+  sharedWorkerClient = null;
+  workerDisabled = false;
+  customWorkerFactory = factory;
+}
+
+export function resetE2eeWorkerForTest(): void {
+  sharedWorkerClient?.terminate();
+  sharedWorkerClient = null;
+  workerDisabled = false;
+  customWorkerFactory = null;
+}
+
+function getE2eeWorkerClient(): E2eeWorkerClient | null {
+  if (sharedWorkerClient && sharedWorkerClient.isAlive()) {
+    return sharedWorkerClient;
+  }
+  sharedWorkerClient = null;
+  if (workerDisabled) return null;
+
+  try {
+    let worker: E2eeWorkerLike | null = null;
+    if (customWorkerFactory) {
+      worker = customWorkerFactory();
+    } else if (typeof Worker !== 'undefined') {
+      worker = new Worker(new URL('./e2ee.worker.ts', import.meta.url), {
+        type: 'module',
+      }) as unknown as E2eeWorkerLike;
+    }
+    if (!worker) {
+      workerDisabled = true;
+      return null;
+    }
+    sharedWorkerClient = new E2eeWorkerClient(worker);
+    return sharedWorkerClient;
+  } catch {
+    workerDisabled = true;
+    return null;
   }
 }
 
 /**
- * Encrypts a File locally in the browser using PBKDF2-SHA256 + AES-256-GCM (ABENC1 format).
- * Original filename and MIME type are packed inside the authenticated ciphertext
- * so zero plaintext bytes or metadata leave the browser.
+ * Initializes a lightweight ABENC2 encryption session (fresh salt + base nonce,
+ * derived key in the dedicated E2EE Web Worker or main-thread fallback, and
+ * encrypted metadata frame 0) without reading file contents.
+ * Retained in memory (<1 KB) to support on-the-fly chunked upload and pause/resume.
  */
-export async function encryptFileAesGcm(file: File, passphrase: string): Promise<File> {
+export async function createAbenc2EncryptionSession(
+  file: File,
+  passphrase: string,
+  plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE
+): Promise<Abenc2EncryptionSession> {
   const cleanPass = passphrase;
   if (!cleanPass) {
     throw new Error('Enter a passphrase to encrypt this file');
@@ -1287,90 +813,208 @@ export async function encryptFileAesGcm(file: File, passphrase: string): Promise
     throw new Error('Private encryption requires HTTPS or localhost');
   }
 
+  const chunkSize = validateAbenc2ChunkSize(plaintextChunkSize);
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const header = new Uint8Array(ABENC1_HEADER_BYTES);
-  header.set(ABENC1_MAGIC, 0);
-  header.set(salt, ABENC1_MAGIC.length);
-  header.set(iv, ABENC1_MAGIC.length + SALT_BYTES);
+  const baseNonce = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const metaBytes = encodeFileMetadata(file);
 
-  const key = await deriveAesGcmKey(cleanPass, salt, ['encrypt']);
-  const metaBytes = encodeAbenc1Metadata(file);
-  const plaintextFrame = await buildPlaintextFrame(file, metaBytes);
+  let header: Uint8Array<ArrayBuffer>;
+  let metaCipherBytes: Uint8Array<ArrayBuffer>;
+  let key: CryptoKey | undefined;
+  let workerSessionId: number | undefined;
+  let close: (() => void) | undefined;
 
-  const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv: new Uint8Array(iv),
-      additionalData: header,
-      tagLength: 128,
-    },
-    key,
-    plaintextFrame
+  const workerClient = getE2eeWorkerClient();
+  if (workerClient) {
+    const sid = workerClient.allocateSessionId();
+    try {
+      header = await workerClient.initEncrypt(sid, cleanPass, salt, baseNonce, chunkSize);
+      metaCipherBytes = await workerClient.encryptFrame(sid, 0, false, metaBytes);
+      workerSessionId = sid;
+      close = () => workerClient.closeSession(sid);
+    } catch {
+      workerClient.closeSession(sid);
+      header = buildAbenc2Header(salt, baseNonce, chunkSize);
+      key = await deriveAesGcmKey(cleanPass, salt, ['encrypt']);
+      const metaCipherBuf = await crypto.subtle.encrypt(
+        {
+          name: 'AES-GCM',
+          iv: deriveAbenc2ChunkNonce(baseNonce, 0),
+          additionalData: buildAbenc2Aad(header, 0, false),
+          tagLength: 128,
+        },
+        key,
+        metaBytes
+      );
+      metaCipherBytes = new Uint8Array(metaCipherBuf);
+    }
+  } else {
+    header = buildAbenc2Header(salt, baseNonce, chunkSize);
+    key = await deriveAesGcmKey(cleanPass, salt, ['encrypt']);
+    const metaCipherBuf = await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: deriveAbenc2ChunkNonce(baseNonce, 0),
+        additionalData: buildAbenc2Aad(header, 0, false),
+        tagLength: 128,
+      },
+      key,
+      metaBytes
+    );
+    metaCipherBytes = new Uint8Array(metaCipherBuf);
+  }
+
+  const prefixBytes = new Uint8Array(ABENC2_HEADER_BYTES + 4 + metaCipherBytes.byteLength);
+  prefixBytes.set(header, 0);
+  new DataView(prefixBytes.buffer).setUint32(
+    ABENC2_HEADER_BYTES,
+    metaCipherBytes.byteLength,
+    false
   );
+  prefixBytes.set(metaCipherBytes, ABENC2_HEADER_BYTES + 4);
 
+  const plainFileSize = file.size || 0;
+  const numDataChunks = Math.max(1, Math.ceil(plainFileSize / chunkSize));
+  const encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
+  const totalEncryptedSize =
+    prefixBytes.byteLength + plainFileSize + numDataChunks * GCM_TAG_BYTES;
   const encryptedName = isEncryptedPayloadFilename(file.name)
     ? file.name
     : `${file.name || 'file'}.abenc`;
 
-  return new File([header, ciphertext], encryptedName, {
-    type: 'application/octet-stream',
-    lastModified: Date.now(),
-  });
+  return {
+    header,
+    prefixBytes,
+    baseNonce,
+    plaintextChunkSize: chunkSize,
+    encryptedFrameSize,
+    plainFileSize,
+    totalEncryptedSize,
+    numDataChunks,
+    encryptedName,
+    key,
+    workerSessionId,
+    close,
+  };
 }
 
 /**
- * Decrypts a legacy ABENC1 payload (preferring the E2EE worker when available so PBKDF2
- * runs off the main thread).
+ * Encrypts the exact ABENC2 ciphertext bytes corresponding to virtual byte range [start, end)
+ * of the encrypted output. Reads only the overlapping plaintext chunks via `file.slice()` so
+ * full files are never loaded into RAM, while aligning cleanly to server upload chunk boundaries.
  */
+export async function encryptAbenc2Range(
+  file: File,
+  session: Abenc2EncryptionSession,
+  start: number,
+  end: number
+): Promise<Blob> {
+  const clampedStart = Math.max(0, Math.min(session.totalEncryptedSize, start));
+  const clampedEnd = Math.max(clampedStart, Math.min(session.totalEncryptedSize, end));
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+
+  const prefixLen = session.prefixBytes.byteLength;
+  if (clampedStart < prefixLen) {
+    const prefixEnd = Math.min(clampedEnd, prefixLen);
+    parts.push(session.prefixBytes.slice(clampedStart, prefixEnd));
+  }
+
+  if (clampedEnd > prefixLen) {
+    const dataStart = Math.max(clampedStart, prefixLen) - prefixLen;
+    const dataEnd = clampedEnd - prefixLen;
+    const firstFrame = Math.floor(dataStart / session.encryptedFrameSize);
+    const lastFrame = Math.min(
+      session.numDataChunks - 1,
+      Math.floor((dataEnd - 1) / session.encryptedFrameSize)
+    );
+    const workerClient = session.workerSessionId !== undefined ? getE2eeWorkerClient() : null;
+
+    for (let frameIdx = firstFrame; frameIdx <= lastFrame; frameIdx++) {
+      const plainStart = frameIdx * session.plaintextChunkSize;
+      const plainEnd = Math.min(session.plainFileSize, plainStart + session.plaintextChunkSize);
+      const plainBuf =
+        plainEnd > plainStart
+          ? await file.slice(plainStart, plainEnd).arrayBuffer()
+          : new ArrayBuffer(0);
+      const isFinal = frameIdx === session.numDataChunks - 1;
+      let cipherBytes: Uint8Array<ArrayBuffer>;
+      if (workerClient && session.workerSessionId !== undefined) {
+        cipherBytes = await workerClient.encryptFrame(
+          session.workerSessionId,
+          frameIdx + 1,
+          isFinal,
+          plainBuf
+        );
+      } else {
+        if (!session.key) {
+          throw new Error('ABENC2 encryption key unavailable');
+        }
+        const cipherBuf = await crypto.subtle.encrypt(
+          {
+            name: 'AES-GCM',
+            iv: deriveAbenc2ChunkNonce(session.baseNonce, frameIdx + 1),
+            additionalData: buildAbenc2Aad(session.header, frameIdx + 1, isFinal),
+            tagLength: 128,
+          },
+          session.key,
+          plainBuf
+        );
+        cipherBytes = new Uint8Array(cipherBuf);
+      }
+      const frameGlobalStart = frameIdx * session.encryptedFrameSize;
+      const sliceStart = Math.max(0, dataStart - frameGlobalStart);
+      const sliceEnd = Math.min(cipherBytes.byteLength, dataEnd - frameGlobalStart);
+      parts.push(
+        sliceStart === 0 && sliceEnd === cipherBytes.byteLength
+          ? cipherBytes
+          : cipherBytes.slice(sliceStart, sliceEnd)
+      );
+    }
+  }
+
+  return new Blob(parts, { type: 'application/octet-stream' });
+}
+
+/**
+ * Encrypts a File locally in the browser using ABENC2 chunked PBKDF2-SHA256 + AES-256-GCM.
+ * Original filename and MIME type are packed inside authenticated Frame 0
+ * so zero plaintext bytes or metadata leave the browser.
+ */
+export async function encryptFileAesGcm(
+  file: File,
+  passphrase: string,
+  plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE
+): Promise<File> {
+  const session = await createAbenc2EncryptionSession(file, passphrase, plaintextChunkSize);
+  try {
+    const blob = await encryptAbenc2Range(file, session, 0, session.totalEncryptedSize);
+    return new File([blob], session.encryptedName, {
+      type: 'application/octet-stream',
+      lastModified: Date.now(),
+    });
+  } finally {
+    session.close?.();
+  }
+}
+
+export interface DecryptedPayload {
+  name: string;
+  mimeType: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
 async function decryptAbenc1Buffer(
   raw: Uint8Array<ArrayBuffer>,
   passphrase: string,
-  fallbackName: string,
-  useWorker: boolean
+  fallbackName: string
 ): Promise<DecryptedPayload> {
   if (raw.byteLength < ABENC1_HEADER_BYTES + GCM_TAG_BYTES) {
     throw new Error('Invalid or truncated encrypted payload');
   }
-  if (!hasMagicBytes(raw, ABENC1_MAGIC)) {
-    throw new Error('Unsupported encrypted file format');
-  }
 
-  if (useWorker) {
-    const slot = getOrSpawnE2eeWorkerSlot();
-    if (slot) {
-      const id = nextE2eeSessionId++;
-      // Copy so caller's cached Uint8Array (e.g. for wrong-passphrase retries) is not detached
-      const copy = new Uint8Array(raw.byteLength);
-      copy.set(raw);
-      try {
-        const resp = await sendWorkerRequest(
-          slot,
-          {
-            type: 'decrypt-abenc1',
-            id,
-            passphrase,
-            data: copy.buffer,
-            fallbackName,
-          },
-          [copy.buffer]
-        );
-        if (resp.type === 'abenc1-ok') {
-          const bytes = new Uint8Array(resp.data);
-          return {
-            name: resp.name,
-            mimeType: resp.mimeType,
-            bytes,
-            size: bytes.byteLength,
-          };
-        }
-      } catch (err) {
-        if (e2eeWorkerVerified) {
-          throw err;
-        }
-        e2eeWorkerDisabled = true;
-      }
-    }
+  const workerClient = getE2eeWorkerClient();
+  if (workerClient) {
+    return workerClient.decryptAbenc1(raw, passphrase, fallbackName);
   }
 
   const header = raw.subarray(0, ABENC1_HEADER_BYTES);
@@ -1398,9 +1042,475 @@ async function decryptAbenc1Buffer(
   return parseAbenc1PlaintextFrame(new Uint8Array(decrypted), fallbackName);
 }
 
+async function parseAndAuthenticateAbenc2Prefix(
+  prefixView: Uint8Array,
+  passphrase: string,
+  fallbackName: string
+): Promise<Abenc2DecryptStreamHeader> {
+  if (prefixView.byteLength < ABENC2_HEADER_BYTES + 4) {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+  const header = prefixView.slice(0, ABENC2_HEADER_BYTES);
+  const salt = header.subarray(ABENC2_MAGIC.length, ABENC2_MAGIC.length + SALT_BYTES);
+  const baseNonce = header.slice(
+    ABENC2_MAGIC.length + SALT_BYTES,
+    ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES
+  );
+  const chunkSize = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(
+    ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
+    false
+  );
+  validateAbenc2ChunkSize(chunkSize);
+
+  const metaCipherLen = new DataView(
+    prefixView.buffer,
+    prefixView.byteOffset + ABENC2_HEADER_BYTES,
+    4
+  ).getUint32(0, false);
+  if (
+    metaCipherLen < GCM_TAG_BYTES ||
+    metaCipherLen > ABENC2_MAX_METADATA_BYTES + GCM_TAG_BYTES
+  ) {
+    throw new Error('Corrupted encrypted metadata length');
+  }
+
+  const prefixBytesLength = ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+  if (prefixView.byteLength < prefixBytesLength) {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+
+  const metaCipherBytes = prefixView.slice(ABENC2_HEADER_BYTES + 4, prefixBytesLength);
+  let key: CryptoKey | undefined;
+  let workerSessionId: number | undefined;
+  let close: (() => void) | undefined;
+  let metaPlainBytes: Uint8Array<ArrayBuffer>;
+
+  const workerClient = getE2eeWorkerClient();
+  if (workerClient) {
+    const sid = workerClient.allocateSessionId();
+    try {
+      await workerClient.initDecrypt(sid, passphrase, header);
+      metaPlainBytes = await workerClient.decryptFrame(sid, 0, false, metaCipherBytes);
+      workerSessionId = sid;
+      close = () => workerClient.closeSession(sid);
+    } catch {
+      workerClient.closeSession(sid);
+      throw new Error('Incorrect passphrase or tampered encrypted file');
+    }
+  } else {
+    try {
+      key = await deriveAesGcmKey(passphrase, salt, ['decrypt']);
+      const metaPlainBuf = await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: deriveAbenc2ChunkNonce(baseNonce, 0),
+          additionalData: buildAbenc2Aad(header, 0, false),
+          tagLength: 128,
+        },
+        key,
+        metaCipherBytes
+      );
+      metaPlainBytes = new Uint8Array(metaPlainBuf);
+    } catch {
+      throw new Error('Incorrect passphrase or tampered encrypted file');
+    }
+  }
+
+  const { name, mimeType } = parseFileMetadata(metaPlainBytes, fallbackName);
+
+  return {
+    header,
+    baseNonce,
+    plaintextChunkSize: chunkSize,
+    encryptedFrameSize: chunkSize + GCM_TAG_BYTES,
+    prefixBytesLength,
+    key,
+    workerSessionId,
+    close,
+    name,
+    mimeType,
+  };
+}
+
 /**
- * Decrypts an ABENC1 or ABENC2 AES-256-GCM payload buffer and returns original filename,
- * MIME type, and bytes. Preserves backwards-compatible ABENC1 decryption and zero-copy views.
+ * Creates a streaming TransformStream that decrypts sequential ABENC2 data frames
+ * (after the header and Frame 0 have already been authenticated).
+ * Uses a 1-byte lookahead so the final-chunk AAD flag is verified on EOF and
+ * truncated, reordered, duplicated, or tampered chunks fail authentication.
+ */
+export function createAbenc2DecryptTransformStream(
+  session: Abenc2DecryptStreamHeader
+): TransformStream<Uint8Array, Uint8Array<ArrayBuffer>> {
+  const { header, baseNonce, encryptedFrameSize, key } = session;
+  let bufferedChunks: Uint8Array[] = [];
+  let bufferedBytes = 0;
+  let nextChunkIndex = 1;
+
+  const takeBytes = (count: number): Uint8Array<ArrayBuffer> => {
+    const out = new Uint8Array(count);
+    let offset = 0;
+    while (offset < count && bufferedChunks.length > 0) {
+      const head = bufferedChunks[0];
+      const needed = count - offset;
+      if (head.byteLength <= needed) {
+        out.set(head, offset);
+        offset += head.byteLength;
+        bufferedChunks.shift();
+      } else {
+        out.set(head.subarray(0, needed), offset);
+        bufferedChunks[0] = head.subarray(needed);
+        offset += needed;
+      }
+    }
+    bufferedBytes -= count;
+    return out;
+  };
+
+  const decryptFrame = async (
+    frameBytes: Uint8Array<ArrayBuffer>,
+    isFinal: boolean
+  ): Promise<Uint8Array<ArrayBuffer>> => {
+    const chunkIndex = nextChunkIndex++;
+    try {
+      const workerClient = session.workerSessionId !== undefined ? getE2eeWorkerClient() : null;
+      if (workerClient && session.workerSessionId !== undefined) {
+        return await workerClient.decryptFrame(
+          session.workerSessionId,
+          chunkIndex,
+          isFinal,
+          frameBytes
+        );
+      }
+      if (!key) {
+        throw new Error('ABENC2 decryption key unavailable');
+      }
+      const plainBuf = await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: deriveAbenc2ChunkNonce(baseNonce, chunkIndex),
+          additionalData: buildAbenc2Aad(header, chunkIndex, isFinal),
+          tagLength: 128,
+        },
+        key,
+        frameBytes
+      );
+      return new Uint8Array(plainBuf);
+    } catch {
+      session.close?.();
+      throw new Error('Incorrect passphrase or tampered encrypted file');
+    }
+  };
+
+  return new TransformStream<Uint8Array, Uint8Array<ArrayBuffer>>({
+    async transform(chunk, controller) {
+      if (!chunk || chunk.byteLength === 0) return;
+      bufferedChunks.push(chunk);
+      bufferedBytes += chunk.byteLength;
+
+      // Keep at least 1 byte lookahead so we only decrypt with isFinal=false
+      // when more ciphertext bytes are guaranteed to follow.
+      while (bufferedBytes > encryptedFrameSize) {
+        const frame = takeBytes(encryptedFrameSize);
+        const plain = await decryptFrame(frame, false);
+        if (plain.byteLength > 0) {
+          controller.enqueue(plain);
+        }
+      }
+    },
+    async flush(controller) {
+      try {
+        if (bufferedBytes < GCM_TAG_BYTES || bufferedBytes > encryptedFrameSize) {
+          bufferedChunks = [];
+          bufferedBytes = 0;
+          throw new Error('Invalid or truncated encrypted payload');
+        }
+        const finalFrame = takeBytes(bufferedBytes);
+        const plain = await decryptFrame(finalFrame, true);
+        if (plain.byteLength > 0) {
+          controller.enqueue(plain);
+        }
+      } finally {
+        session.close?.();
+      }
+    },
+  });
+}
+
+/**
+ * Opens an ABENC2 streaming decryptor from an already-peaked response reader.
+ * Authenticates the header and Frame 0 before streaming any data chunks; if the
+ * passphrase is wrong or Frame 0 is tampered, the reader is cancelled immediately
+ * without downloading the remaining ciphertext body.
+ */
+export async function openAbenc2DecryptStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  initialBytes: Uint8Array,
+  passphrase: string,
+  fallbackName = 'decrypted-file',
+  totalCiphertextBytes = 0,
+  onProgress?: (progress: DownloadProgress) => void
+): Promise<OpenedAbenc2DecryptStream> {
+  if (!passphrase) {
+    await reader.cancel().catch(() => {});
+    throw new Error('Passphrase is required to decrypt');
+  }
+  if (!isWebCryptoAvailable()) {
+    await reader.cancel().catch(() => {});
+    throw new Error('Client-side decryption requires HTTPS or localhost');
+  }
+
+  let prefixChunks: Uint8Array[] = initialBytes.byteLength > 0 ? [initialBytes] : [];
+  let prefixBuffered = initialBytes.byteLength;
+
+  const mergePrefixChunks = (): Uint8Array<ArrayBuffer> => {
+    const merged = new Uint8Array(prefixBuffered);
+    let offset = 0;
+    for (const c of prefixChunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return merged;
+  };
+
+  const readUntilAtLeast = async (needed: number): Promise<void> => {
+    while (prefixBuffered < needed) {
+      const { done, value } = await reader.read();
+      if (done) {
+        throw new Error('Invalid or truncated encrypted payload');
+      }
+      if (value && value.byteLength > 0) {
+        prefixChunks.push(value);
+        prefixBuffered += value.byteLength;
+      }
+    }
+  };
+
+  let session: Abenc2DecryptStreamHeader;
+  let leftover: Uint8Array<ArrayBuffer>;
+  try {
+    await readUntilAtLeast(ABENC2_HEADER_BYTES + 4);
+    const headerPlusLen = mergePrefixChunks();
+    if (detectAbencFormat(headerPlusLen) !== 'ABENC2') {
+      throw new Error('Unsupported encrypted file format');
+    }
+    const metaCipherLen = new DataView(
+      headerPlusLen.buffer,
+      headerPlusLen.byteOffset + ABENC2_HEADER_BYTES,
+      4
+    ).getUint32(0, false);
+    if (
+      metaCipherLen < GCM_TAG_BYTES ||
+      metaCipherLen > ABENC2_MAX_METADATA_BYTES + GCM_TAG_BYTES
+    ) {
+      throw new Error('Corrupted encrypted metadata length');
+    }
+    const totalPrefixNeeded = ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+    if (prefixBuffered < totalPrefixNeeded) {
+      prefixChunks = [headerPlusLen];
+      await readUntilAtLeast(totalPrefixNeeded);
+    }
+    const fullPrefixBuf =
+      prefixChunks.length === 1 && prefixChunks[0] === headerPlusLen
+        ? headerPlusLen
+        : mergePrefixChunks();
+
+    session = await parseAndAuthenticateAbenc2Prefix(fullPrefixBuf, passphrase, fallbackName);
+    leftover =
+      fullPrefixBuf.byteLength > session.prefixBytesLength
+        ? fullPrefixBuf.slice(session.prefixBytesLength)
+        : new Uint8Array(0);
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+
+  const total = Number.isFinite(totalCiphertextBytes) && totalCiphertextBytes > 0
+    ? totalCiphertextBytes
+    : 0;
+  let loadedCipherBytes = session.prefixBytesLength;
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let lastEmitAt = nowMs();
+  let lastEmittedPercent: number | null = total > 0
+    ? Math.min(100, Math.round((loadedCipherBytes / total) * 100))
+    : null;
+
+  const emitProgress = (force = false) => {
+    if (!onProgress) return;
+    const now = nowMs();
+    const percent = total > 0 ? Math.min(100, Math.round((loadedCipherBytes / total) * 100)) : null;
+    if (force) {
+      lastEmitAt = now;
+      lastEmittedPercent = percent;
+      onProgress({
+        loaded: loadedCipherBytes,
+        total: total || loadedCipherBytes,
+        percent: (total || loadedCipherBytes) > 0 ? 100 : null,
+      });
+      return;
+    }
+    if (now - lastEmitAt < PROGRESS_THROTTLE_MS) return;
+    if (percent === null || lastEmittedPercent === null || percent !== lastEmittedPercent) {
+      lastEmitAt = now;
+      lastEmittedPercent = percent;
+      onProgress({
+        loaded: loadedCipherBytes,
+        total,
+        percent,
+      });
+    }
+  };
+
+  onProgress?.({
+    loaded: loadedCipherBytes,
+    total,
+    percent: lastEmittedPercent,
+  });
+
+  let leftoverSent = leftover.byteLength === 0;
+  let readerClosed = false;
+
+  const ciphertextDataStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!leftoverSent) {
+        leftoverSent = true;
+        loadedCipherBytes += leftover.byteLength;
+        emitProgress(false);
+        controller.enqueue(leftover);
+        leftover = new Uint8Array(0);
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        readerClosed = true;
+        emitProgress(true);
+        controller.close();
+        return;
+      }
+      if (value && value.byteLength > 0) {
+        loadedCipherBytes += value.byteLength;
+        emitProgress(false);
+        controller.enqueue(value);
+      }
+    },
+    async cancel() {
+      if (!readerClosed) {
+        readerClosed = true;
+        await reader.cancel().catch(() => {});
+      }
+    },
+  });
+
+  const decryptTransform = createAbenc2DecryptTransformStream(session);
+  const plaintextStream = ciphertextDataStream.pipeThrough(decryptTransform);
+  const expectedPlaintextSize = computeAbenc2ExpectedPlaintextSize(
+    total,
+    session.prefixBytesLength,
+    session.encryptedFrameSize
+  );
+
+  return {
+    name: session.name,
+    mimeType: session.mimeType,
+    expectedPlaintextSize,
+    plaintextStream,
+    cancel: async () => {
+      session.close?.();
+      if (!readerClosed) {
+        readerClosed = true;
+        await reader.cancel().catch(() => {});
+      }
+    },
+  };
+}
+
+async function decryptAbenc2Buffer(
+  raw: Uint8Array<ArrayBuffer>,
+  passphrase: string,
+  fallbackName: string
+): Promise<DecryptedPayload> {
+  const session = await parseAndAuthenticateAbenc2Prefix(raw, passphrase, fallbackName);
+  try {
+    const dataSection = raw.subarray(session.prefixBytesLength);
+    if (dataSection.byteLength < GCM_TAG_BYTES) {
+      throw new Error('Invalid or truncated encrypted payload');
+    }
+
+    const workerClient = session.workerSessionId !== undefined ? getE2eeWorkerClient() : null;
+    const plainParts: Uint8Array<ArrayBuffer>[] = [];
+    let totalPlainBytes = 0;
+    let offset = 0;
+    let chunkIndex = 1;
+
+    while (offset < dataSection.byteLength) {
+      const remaining = dataSection.byteLength - offset;
+      const isFinal = remaining <= session.encryptedFrameSize;
+      const frameLen = isFinal ? remaining : session.encryptedFrameSize;
+      if (frameLen < GCM_TAG_BYTES) {
+        throw new Error('Invalid or truncated encrypted payload');
+      }
+      const frameBytes = dataSection.subarray(offset, offset + frameLen);
+      let plainChunk: Uint8Array<ArrayBuffer>;
+      try {
+        if (workerClient && session.workerSessionId !== undefined) {
+          plainChunk = await workerClient.decryptFrame(
+            session.workerSessionId,
+            chunkIndex,
+            isFinal,
+            frameBytes
+          );
+        } else {
+          if (!session.key) {
+            throw new Error('ABENC2 decryption key unavailable');
+          }
+          const plainBuf = await crypto.subtle.decrypt(
+            {
+              name: 'AES-GCM',
+              iv: deriveAbenc2ChunkNonce(session.baseNonce, chunkIndex),
+              additionalData: buildAbenc2Aad(session.header, chunkIndex, isFinal),
+              tagLength: 128,
+            },
+            session.key,
+            frameBytes
+          );
+          plainChunk = new Uint8Array(plainBuf);
+        }
+      } catch {
+        throw new Error('Incorrect passphrase or tampered encrypted file');
+      }
+      plainParts.push(plainChunk);
+      totalPlainBytes += plainChunk.byteLength;
+      offset += frameLen;
+      chunkIndex++;
+    }
+
+    if (plainParts.length === 1) {
+      return {
+        name: session.name,
+        mimeType: session.mimeType,
+        bytes: plainParts[0],
+      };
+    }
+
+    const merged = new Uint8Array(totalPlainBytes);
+    let writeOffset = 0;
+    for (const part of plainParts) {
+      merged.set(part, writeOffset);
+      writeOffset += part.byteLength;
+    }
+
+    return {
+      name: session.name,
+      mimeType: session.mimeType,
+      bytes: merged,
+    };
+  } finally {
+    session.close?.();
+  }
+}
+
+/**
+ * Decrypts an ABENC1 or ABENC2 AES-256-GCM payload and returns original filename,
+ * MIME type, and plaintext bytes.
  */
 export async function decryptBufferAesGcm(
   encryptedInput: ArrayBuffer | Uint8Array<ArrayBuffer>,
@@ -1414,57 +1524,17 @@ export async function decryptBufferAesGcm(
     throw new Error('Client-side decryption requires HTTPS or localhost');
   }
 
-  const raw =
-    encryptedInput instanceof Uint8Array ? encryptedInput : new Uint8Array(encryptedInput);
-
-  if (hasMagicBytes(raw, ABENC2_MAGIC)) {
-    const chunks: Uint8Array<ArrayBuffer>[] = [];
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(raw);
-        controller.close();
-      },
-    });
-    const result = await decryptAbenc2Stream(stream.getReader(), passphrase, {
-      fallbackName,
-      totalEncryptedBytes: raw.byteLength,
-      onChunk(plainChunk) {
-        chunks.push(plainChunk);
-      },
-    });
-    const merged = new Uint8Array(result.totalPlainBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return {
-      name: result.name,
-      mimeType: result.mimeType,
-      bytes: merged,
-      size: result.totalPlainBytes,
-    };
+  const raw = encryptedInput instanceof Uint8Array ? encryptedInput : new Uint8Array(encryptedInput);
+  if (raw.byteLength < ABENC1_MAGIC.length) {
+    throw new Error('Invalid or truncated encrypted payload');
   }
 
-  return decryptAbenc1Buffer(raw, passphrase, fallbackName, false);
-}
-
-/**
- * Decrypts a legacy ABENC1 buffer using the E2EE Web Worker when available
- * (falls back to main thread when Worker is unavailable).
- */
-export async function decryptAbenc1BufferInWorker(
-  encryptedInput: ArrayBuffer | Uint8Array<ArrayBuffer>,
-  passphrase: string,
-  fallbackName = 'decrypted-file'
-): Promise<DecryptedPayload> {
-  if (!passphrase) {
-    throw new Error('Passphrase is required to decrypt');
+  const format = detectAbencFormat(raw);
+  if (format === 'ABENC2') {
+    return decryptAbenc2Buffer(raw, passphrase, fallbackName);
   }
-  if (!isWebCryptoAvailable()) {
-    throw new Error('Client-side decryption requires HTTPS or localhost');
+  if (format === 'ABENC1') {
+    return decryptAbenc1Buffer(raw, passphrase, fallbackName);
   }
-  const raw =
-    encryptedInput instanceof Uint8Array ? encryptedInput : new Uint8Array(encryptedInput);
-  return decryptAbenc1Buffer(raw, passphrase, fallbackName, true);
+  throw new Error('Unsupported encrypted file format');
 }

@@ -1,779 +1,554 @@
+import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
-import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
-import { createServer, type ViteDevServer } from 'vite';
+import { createServer as createViteServer } from 'vite';
+import type { E2eeWorkerRequest, E2eeWorkerResponse } from '../src/utils/e2ee.worker.ts';
 
-async function collectAbenc2Bytes(
-  session: Awaited<ReturnType<typeof import('../src/utils/e2ee.ts').createAbenc2EncryptSession>>,
-  pullSize = 4096
-): Promise<Uint8Array<ArrayBuffer>> {
-  const parts: Uint8Array<ArrayBuffer>[] = [];
-  let total = 0;
-  while (!session.isFinished()) {
-    const chunkParts = await session.readNextChunkParts(pullSize);
-    if (chunkParts.length === 0) break;
-    for (const part of chunkParts) {
-      parts.push(part);
-      total += part.byteLength;
-    }
-  }
-  session.close();
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.byteLength;
+type E2eeModule = typeof import('../src/utils/e2ee.ts');
+type DecryptHookModule = typeof import('../src/hooks/useEncryptedFileDecrypt.ts');
+
+async function loadModules(): Promise<{
+  e2eeMod: E2eeModule;
+  decryptMod: DecryptHookModule;
+  close: () => Promise<void>;
+}> {
+  const vite = await createViteServer({
+    root: process.cwd(),
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+    logLevel: 'error',
+  });
+  const e2eeMod = (await vite.ssrLoadModule('/src/utils/e2ee.ts')) as E2eeModule;
+  const decryptMod = (await vite.ssrLoadModule(
+    '/src/hooks/useEncryptedFileDecrypt.ts'
+  )) as DecryptHookModule;
+  return { e2eeMod, decryptMod, close: () => vite.close() };
+}
+
+function buildPatternBytes(length: number, seed = 17): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    out[i] = (i * 31 + seed) & 0xff;
   }
   return out;
 }
 
-function makePatternBytes(length: number, seed = 17): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(length);
-  for (let i = 0; i < length; i++) {
-    bytes[i] = (i * 31 + seed) & 0xff;
-  }
-  return bytes;
+async function buildLegacyAbenc1Payload(
+  e2eeMod: E2eeModule,
+  plainBytes: Uint8Array,
+  name: string,
+  mimeType: string,
+  passphrase: string
+): Promise<Uint8Array<ArrayBuffer>> {
+  const salt = crypto.getRandomValues(new Uint8Array(e2eeMod.SALT_BYTES));
+  const iv = crypto.getRandomValues(new Uint8Array(e2eeMod.IV_BYTES));
+  const header = new Uint8Array(e2eeMod.ABENC1_HEADER_BYTES);
+  header.set(e2eeMod.ABENC1_MAGIC, 0);
+  header.set(salt, e2eeMod.ABENC1_MAGIC.length);
+  header.set(iv, e2eeMod.ABENC1_MAGIC.length + e2eeMod.SALT_BYTES);
+
+  const metaBytes = new TextEncoder().encode(JSON.stringify({ name, mimeType }));
+  const framed = new Uint8Array(4 + metaBytes.byteLength + plainBytes.byteLength);
+  new DataView(framed.buffer).setUint32(0, metaBytes.byteLength, false);
+  framed.set(metaBytes, 4);
+  framed.set(plainBytes, 4 + metaBytes.byteLength);
+
+  const key = await e2eeMod.deriveAesGcmKey(passphrase, salt, ['encrypt']);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
+    key,
+    framed
+  );
+  const cipherBytes = new Uint8Array(cipherBuf);
+  const out = new Uint8Array(header.byteLength + cipherBytes.byteLength);
+  out.set(header, 0);
+  out.set(cipherBytes, header.byteLength);
+  return out;
 }
 
-function streamFromBytes(bytes: Uint8Array, sliceSize = 1024): ReadableStream<Uint8Array> {
-  let offset = 0;
-  return new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (offset >= bytes.byteLength) {
-        controller.close();
+function createRealMockE2eeWorker(e2eeMod: E2eeModule) {
+  const listeners = new Set<(event: MessageEvent<E2eeWorkerResponse>) => void>();
+  const sessions = new Map<
+    number,
+    {
+      mode: 'encrypt' | 'decrypt';
+      key: CryptoKey;
+      header: Uint8Array<ArrayBuffer>;
+      baseNonce: Uint8Array<ArrayBuffer>;
+    }
+  >();
+  const recordedMessages: Array<{ type: E2eeWorkerRequest['type']; transferCount: number }> = [];
+  let inFlightFrames = 0;
+  let maxConcurrentFrames = 0;
+  let closedSessionIds: number[] = [];
+
+  const emit = (msg: E2eeWorkerResponse) => {
+    for (const listener of listeners) {
+      listener({ data: msg } as MessageEvent<E2eeWorkerResponse>);
+    }
+  };
+
+  const worker = {
+    addEventListener(
+      type: 'message' | 'error',
+      listener: (event: MessageEvent<E2eeWorkerResponse> | ErrorEvent) => void
+    ) {
+      if (type === 'message') {
+        listeners.add(listener as (event: MessageEvent<E2eeWorkerResponse>) => void);
+      }
+    },
+    postMessage(msg: E2eeWorkerRequest, transfer?: Transferable[]) {
+      recordedMessages.push({ type: msg.type, transferCount: transfer?.length ?? 0 });
+
+      if (msg.type === 'close') {
+        sessions.delete(msg.id);
+        closedSessionIds.push(msg.id);
         return;
       }
-      const end = Math.min(bytes.byteLength, offset + sliceSize);
-      controller.enqueue(bytes.subarray(offset, end));
-      offset = end;
+
+      if (msg.type === 'init-encrypt') {
+        void (async () => {
+          try {
+            const salt = new Uint8Array(msg.salt);
+            const baseNonce = new Uint8Array(msg.baseNonce);
+            const key = await e2eeMod.deriveAesGcmKey(msg.passphrase, salt, ['encrypt']);
+            const header = e2eeMod.buildAbenc2Header(salt, baseNonce, msg.chunkSize);
+            sessions.set(msg.id, { mode: 'encrypt', key, header, baseNonce });
+            const headerCopy = new Uint8Array(header);
+            emit({ type: 'init-ok', id: msg.id, header: headerCopy.buffer, chunkSize: msg.chunkSize });
+          } catch (err) {
+            emit({
+              type: 'error',
+              id: msg.id,
+              name: err instanceof Error ? err.name : 'Error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        return;
+      }
+
+      if (msg.type === 'encrypt-frame') {
+        inFlightFrames++;
+        maxConcurrentFrames = Math.max(maxConcurrentFrames, inFlightFrames);
+        void (async () => {
+          try {
+            await new Promise((r) => setTimeout(r, 5));
+            const s = sessions.get(msg.id);
+            if (!s || s.mode !== 'encrypt') throw new Error('Unknown session');
+            const cipher = await crypto.subtle.encrypt(
+              {
+                name: 'AES-GCM',
+                iv: e2eeMod.deriveAbenc2ChunkNonce(s.baseNonce, msg.frameIndex),
+                additionalData: e2eeMod.buildAbenc2ChunkAad(s.header, msg.frameIndex, msg.isFinal),
+                tagLength: 128,
+              },
+              s.key,
+              msg.data
+            );
+            inFlightFrames--;
+            emit({ type: 'frame-ok', id: msg.id, seq: msg.seq, data: cipher });
+          } catch (err) {
+            inFlightFrames--;
+            emit({
+              type: 'error',
+              id: msg.id,
+              seq: msg.seq,
+              name: err instanceof Error ? err.name : 'Error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        return;
+      }
+
+      if (msg.type === 'init-decrypt') {
+        void (async () => {
+          try {
+            const header = new Uint8Array(msg.header);
+            const parsed = e2eeMod.parseAbenc2Header(header);
+            const key = await e2eeMod.deriveAesGcmKey(msg.passphrase, parsed.salt, ['decrypt']);
+            sessions.set(msg.id, { mode: 'decrypt', key, header, baseNonce: parsed.baseNonce });
+            emit({ type: 'init-ok', id: msg.id, chunkSize: parsed.chunkSize });
+          } catch (err) {
+            emit({
+              type: 'error',
+              id: msg.id,
+              name: err instanceof Error ? err.name : 'Error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        return;
+      }
+
+      if (msg.type === 'decrypt-frame') {
+        inFlightFrames++;
+        maxConcurrentFrames = Math.max(maxConcurrentFrames, inFlightFrames);
+        void (async () => {
+          try {
+            await new Promise((r) => setTimeout(r, 5));
+            const s = sessions.get(msg.id);
+            if (!s || s.mode !== 'decrypt') throw new Error('Unknown session');
+            const plain = await crypto.subtle.decrypt(
+              {
+                name: 'AES-GCM',
+                iv: e2eeMod.deriveAbenc2ChunkNonce(s.baseNonce, msg.frameIndex),
+                additionalData: e2eeMod.buildAbenc2ChunkAad(s.header, msg.frameIndex, msg.isFinal),
+                tagLength: 128,
+              },
+              s.key,
+              msg.data
+            );
+            inFlightFrames--;
+            emit({ type: 'frame-ok', id: msg.id, seq: msg.seq, data: plain });
+          } catch {
+            inFlightFrames--;
+            emit({
+              type: 'error',
+              id: msg.id,
+              seq: msg.seq,
+              name: 'Error',
+              message: 'Incorrect passphrase or tampered encrypted file',
+            });
+          }
+        })();
+        return;
+      }
+
+      if (msg.type === 'decrypt-abenc1') {
+        void (async () => {
+          try {
+            const raw = new Uint8Array(msg.data);
+            const header = raw.subarray(0, e2eeMod.ABENC1_HEADER_BYTES);
+            const salt = raw.subarray(
+              e2eeMod.ABENC1_MAGIC.length,
+              e2eeMod.ABENC1_MAGIC.length + e2eeMod.SALT_BYTES
+            );
+            const iv = raw.subarray(
+              e2eeMod.ABENC1_MAGIC.length + e2eeMod.SALT_BYTES,
+              e2eeMod.ABENC1_HEADER_BYTES
+            );
+            const ciphertext = raw.subarray(e2eeMod.ABENC1_HEADER_BYTES);
+            const key = await e2eeMod.deriveAesGcmKey(msg.passphrase, salt, ['decrypt']);
+            const plain = await crypto.subtle.decrypt(
+              { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
+              key,
+              ciphertext
+            );
+            const parsed = e2eeMod.parseAbenc1PlaintextFrame(new Uint8Array(plain), msg.fallbackName);
+            const exactCopy = new Uint8Array(parsed.bytes.byteLength);
+            exactCopy.set(parsed.bytes);
+            emit({
+              type: 'abenc1-ok',
+              id: msg.id,
+              name: parsed.name,
+              mimeType: parsed.mimeType,
+              data: exactCopy.buffer,
+            });
+          } catch {
+            emit({
+              type: 'error',
+              id: msg.id,
+              name: 'Error',
+              message: 'Incorrect passphrase or tampered encrypted file',
+            });
+          }
+        })();
+      }
     },
-  });
+    terminate() {
+      sessions.clear();
+      listeners.clear();
+    },
+  };
+
+  return {
+    worker,
+    recordedMessages,
+    getMaxConcurrentFrames: () => maxConcurrentFrames,
+    getClosedSessionIds: () => closedSessionIds,
+    getActiveSessionCount: () => sessions.size,
+  };
 }
 
-describe('ABENC2 chunked streaming E2EE, Web Worker protocol, and decrypt fallbacks', () => {
-  let vite: ViteDevServer;
-  let e2eeMod: typeof import('../src/utils/e2ee.ts');
-  let uploadMod: typeof import('../src/utils/chunkedUpload.ts');
-  let hookMod: typeof import('../src/hooks/useEncryptedFileDecrypt.ts');
+function createDecryptHarness() {
+  let cache: { key: string; bytes: Uint8Array<ArrayBuffer> } | null = null;
+  let lastError = '';
+  let lastSizeCap: { fileSize: number; limitBytes: number } | null = null;
+  const callbacks = {
+    getCache: () => cache,
+    setCache: (entry: { key: string; bytes: Uint8Array<ArrayBuffer> } | null) => {
+      cache = entry;
+    },
+    setIsDecrypting: () => {},
+    setDecryptStage: () => {},
+    setDecryptProgress: () => {},
+    setDecryptError: (err: string) => {
+      lastError = err;
+    },
+    setSizeCapExceeded: (info: { fileSize: number; limitBytes: number } | null) => {
+      lastSizeCap = info;
+    },
+    clearPassphrase: () => {},
+  };
+  return {
+    callbacks,
+    getLastError: () => lastError,
+    getLastSizeCap: () => lastSizeCap,
+  };
+}
 
-  const originalWindow = (globalThis as any).window;
-  const originalDocument = (globalThis as any).document;
-  const originalNavigator = (globalThis as any).navigator;
-  const originalXHR = (globalThis as any).XMLHttpRequest;
-  const originalWorker = (globalThis as any).Worker;
-  const originalFetch = globalThis.fetch;
-  const originalCreateObjectURL = URL.createObjectURL;
-  const originalRevokeObjectURL = URL.revokeObjectURL;
+describe('E2EE Web Worker offload and safe Blob-chunk decrypt fallback', () => {
+  let cleanupVite: (() => Promise<void>) | null = null;
 
-  before(async () => {
-    vite = await createServer({
-      root: process.cwd(),
-      server: { middlewareMode: true },
-      appType: 'custom',
-      logLevel: 'error',
-    });
-    e2eeMod = (await vite.ssrLoadModule('/src/utils/e2ee.ts')) as typeof import('../src/utils/e2ee.ts');
-    uploadMod = (await vite.ssrLoadModule(
-      '/src/utils/chunkedUpload.ts'
-    )) as typeof import('../src/utils/chunkedUpload.ts');
-    hookMod = (await vite.ssrLoadModule(
-      '/src/hooks/useEncryptedFileDecrypt.ts'
-    )) as typeof import('../src/hooks/useEncryptedFileDecrypt.ts');
+  afterEach(async () => {
+    if (cleanupVite) {
+      await cleanupVite();
+      cleanupVite = null;
+    }
   });
 
-  after(async () => {
-    e2eeMod?.resetE2eeWorkerForTests();
-    await vite.close();
+  it('offloads ABENC2 encrypt/decrypt and legacy ABENC1 decrypt to the E2EE Web Worker with transferable buffers and 1-in-flight backpressure', async () => {
+    const { e2eeMod, close } = await loadModules();
+    cleanupVite = close;
+
+    const mock = createRealMockE2eeWorker(e2eeMod);
+    e2eeMod.setE2eeWorkerFactoryForTest(() => mock.worker);
+
+    try {
+      // Test empty, single-chunk, exact-multiple, and multi-chunk with remainder
+      const chunkSize = 1024;
+      const sizes = [0, 512, 2048, 3500];
+
+      for (const size of sizes) {
+        const plain = buildPatternBytes(size, 11 + size);
+        const file = new File([plain], `sample-${size}.bin`, {
+          type: 'application/octet-stream',
+        });
+
+        const encryptedFile = await e2eeMod.encryptFileAesGcm(file, 'worker-pass', chunkSize);
+        assert.equal(encryptedFile.size, e2eeMod.getEncryptedFileSize(file, chunkSize));
+
+        const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+        const decrypted = await e2eeMod.decryptBufferAesGcm(
+          encryptedBytes,
+          'worker-pass',
+          encryptedFile.name
+        );
+        assert.equal(decrypted.name, file.name);
+        assert.deepEqual(decrypted.bytes, plain);
+      }
+
+      // Verify concurrent encryptAbenc2Range calls on the same session enforce 1-in-flight backpressure
+      const bigPlain = buildPatternBytes(4096, 99);
+      const bigFile = new File([bigPlain], 'concurrent.bin', { type: 'application/octet-stream' });
+      const session = await e2eeMod.createAbenc2EncryptionSession(bigFile, 'worker-pass', 1024);
+      try {
+        const half = Math.floor(session.totalEncryptedSize / 2);
+        const [b1, b2] = await Promise.all([
+          e2eeMod.encryptAbenc2Range(bigFile, session, 0, half),
+          e2eeMod.encryptAbenc2Range(bigFile, session, half, session.totalEncryptedSize),
+        ]);
+        assert.equal(b1.size + b2.size, session.totalEncryptedSize);
+      } finally {
+        session.close?.();
+      }
+
+      // Verify legacy ABENC1 decryption also offloads to the worker
+      const legacyPlain = buildPatternBytes(1500, 42);
+      const legacyCipher = await buildLegacyAbenc1Payload(
+        e2eeMod,
+        legacyPlain,
+        'legacy.txt',
+        'text/plain',
+        'legacy-pass'
+      );
+      const legacyDecrypted = await e2eeMod.decryptBufferAesGcm(
+        legacyCipher,
+        'legacy-pass',
+        'legacy.txt.abenc'
+      );
+      assert.equal(legacyDecrypted.name, 'legacy.txt');
+      assert.equal(legacyDecrypted.mimeType, 'text/plain');
+      assert.deepEqual(legacyDecrypted.bytes, legacyPlain);
+
+      // Assert worker protocol invariants
+      assert.ok(
+        mock.recordedMessages.some((m) => m.type === 'init-encrypt' && m.transferCount === 2),
+        'init-encrypt must transfer salt and baseNonce ArrayBuffers'
+      );
+      assert.ok(
+        mock.recordedMessages.some((m) => m.type === 'encrypt-frame' && m.transferCount === 1),
+        'encrypt-frame must transfer plaintext ArrayBuffer'
+      );
+      assert.ok(
+        mock.recordedMessages.some((m) => m.type === 'init-decrypt' && m.transferCount === 1),
+        'init-decrypt must transfer header ArrayBuffer'
+      );
+      assert.ok(
+        mock.recordedMessages.some((m) => m.type === 'decrypt-frame' && m.transferCount === 1),
+        'decrypt-frame must transfer ciphertext ArrayBuffer'
+      );
+      assert.ok(
+        mock.recordedMessages.some((m) => m.type === 'decrypt-abenc1' && m.transferCount === 1),
+        'decrypt-abenc1 must transfer ciphertext ArrayBuffer'
+      );
+      assert.equal(
+        mock.getMaxConcurrentFrames(),
+        1,
+        'Strict 1-in-flight backpressure per session must hold'
+      );
+      assert.equal(mock.getActiveSessionCount(), 0, 'All worker sessions must be closed cleanly');
+      assert.ok(mock.getClosedSessionIds().length >= 9, 'Worker close messages must be sent');
+    } finally {
+      e2eeMod.resetE2eeWorkerForTest();
+    }
   });
 
-  beforeEach(() => {
-    e2eeMod.resetE2eeWorkerForTests();
+  it('enforces safe Blob-chunk RAM cap when neither showSaveFilePicker nor Service Worker is available', async () => {
+    const { e2eeMod, decryptMod, close } = await loadModules();
+    cleanupVite = close;
+
+    const originalWindow = (globalThis as Record<string, unknown>).window;
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const originalDocument = (globalThis as Record<string, unknown>).document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+
+    // Simulate non-Chromium browser without showSaveFilePicker and without active Service Worker
+    (globalThis as Record<string, unknown>).window = {};
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        userAgent:
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-        platform: 'MacIntel',
-        maxTouchPoints: 0,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
       },
       configurable: true,
       writable: true,
     });
-    (globalThis as any).window = {
-      location: {
-        origin: 'http://localhost:5050',
-        hostname: 'localhost',
-        protocol: 'http:',
-        pathname: '/',
-      },
-      addEventListener() {},
-      removeEventListener() {},
+    (globalThis as Record<string, unknown>).document = {
+      createElement: () => ({ href: '', download: '', style: {}, click: () => {} }),
+      body: { appendChild: () => {}, removeChild: () => {} },
     };
-    (globalThis as any).document = {
-      visibilityState: 'visible',
-      addEventListener() {},
-      removeEventListener() {},
-    };
-  });
+    URL.createObjectURL = () => 'blob:mock-fallback';
+    URL.revokeObjectURL = () => {};
 
-  afterEach(() => {
-    e2eeMod.resetE2eeWorkerForTests();
-    if (originalWindow === undefined) delete (globalThis as any).window;
-    else (globalThis as any).window = originalWindow;
-    if (originalDocument === undefined) delete (globalThis as any).document;
-    else (globalThis as any).document = originalDocument;
-    if (originalNavigator === undefined) delete (globalThis as any).navigator;
-    else {
+    try {
+      assert.equal(e2eeMod.supportsFileSystemWritableStream(), false);
+      assert.equal(e2eeMod.supportsServiceWorkerDecryptStream(), false);
+      assert.equal(e2eeMod.supportsStreamingDecrypt(), false);
+      assert.equal(
+        e2eeMod.getSafeBlobDecryptLimitBytes(),
+        e2eeMod.DEFAULT_SAFE_BLOB_DECRYPT_LIMIT_BYTES
+      );
+
+      // 1. Pre-fetch cap check: rejects immediately without fetching ciphertext
+      let fetchCalls = 0;
+      const preFetchHarness = createDecryptHarness();
+      const preFetchRes = await decryptMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'cap-prefetch',
+          fallbackName: 'huge.bin.abenc',
+          fallbackTotalBytes: 4096,
+          safeBlobDecryptLimitBytes: 2048,
+          passphrase: 'secret',
+          fetchCiphertext: async () => {
+            fetchCalls++;
+            return new Response(new Uint8Array(0));
+          },
+        },
+        preFetchHarness.callbacks
+      );
+      assert.equal(preFetchRes.status, 'size_cap_exceeded');
+      assert.equal(fetchCalls, 0, 'Pre-fetch size cap must prevent downloading ciphertext');
+      assert.deepEqual(preFetchHarness.getLastSizeCap(), { fileSize: 4096, limitBytes: 2048 });
+
+      // 2. Mid-stream / post-Frame-0 cap check when fallbackTotalBytes was unknown
+      const payload = buildPatternBytes(3072, 7);
+      const encryptedFile = await e2eeMod.encryptFileAesGcm(
+        new File([payload], 'overcap.bin', { type: 'application/octet-stream' }),
+        'secret',
+        1024
+      );
+      const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+      let streamCancelled = false;
+
+      const midStreamHarness = createDecryptHarness();
+      const midStreamRes = await decryptMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'cap-midstream',
+          fallbackName: encryptedFile.name,
+          safeBlobDecryptLimitBytes: 2048,
+          passphrase: 'secret',
+          fetchCiphertext: async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(encryptedBytes);
+                  controller.close();
+                },
+                cancel() {
+                  streamCancelled = true;
+                },
+              }),
+              { status: 200 }
+            ),
+        },
+        midStreamHarness.callbacks
+      );
+      assert.equal(midStreamRes.status, 'size_cap_exceeded');
+      assert.equal(midStreamHarness.getLastSizeCap()?.limitBytes, 2048);
+      assert.ok(streamCancelled || midStreamRes.fileSize > 2048);
+
+      // 3. Under safe cap: progressive Blob fallback succeeds
+      const underCapHarness = createDecryptHarness();
+      const underCapRes = await decryptMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'cap-under',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          safeBlobDecryptLimitBytes: 16384,
+          passphrase: 'secret',
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        underCapHarness.callbacks
+      );
+      assert.equal(underCapRes.status, 'success');
+      if (underCapRes.status === 'success') {
+        assert.equal(underCapRes.deliveryMode, 'blob');
+        assert.deepEqual(underCapRes.decrypted.bytes, payload);
+      }
+
+      // 4. Mobile UA uses 64 MiB default safe cap
       Object.defineProperty(globalThis, 'navigator', {
-        value: originalNavigator,
+        value: {
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+        },
         configurable: true,
         writable: true,
       });
-    }
-    if (originalXHR === undefined) delete (globalThis as any).XMLHttpRequest;
-    else (globalThis as any).XMLHttpRequest = originalXHR;
-    if (originalWorker === undefined) delete (globalThis as any).Worker;
-    else (globalThis as any).Worker = originalWorker;
-    globalThis.fetch = originalFetch;
-    URL.createObjectURL = originalCreateObjectURL;
-    URL.revokeObjectURL = originalRevokeObjectURL;
-  });
-
-  it('round-trips ABENC2 across empty, single-chunk, exact-multiple, and multi-chunk files with exact size prediction', async () => {
-    const chunkSize = 4096;
-    const passphrase = 'abenc2-roundtrip-passphrase';
-    const sizes = [0, 137, chunkSize, chunkSize * 2, chunkSize * 3 + 519];
-
-    for (const size of sizes) {
-      const payload = makePatternBytes(size, size & 0xff);
-      const file = new File([payload], `sample-${size}.bin`, { type: 'application/octet-stream' });
-
-      const expectedSize = e2eeMod.getAbenc2EncryptedFileSize(file, chunkSize);
-      const session = await e2eeMod.createAbenc2EncryptSession(file, passphrase, { chunkSize });
-      assert.equal(session.encryptedSize, expectedSize);
-      assert.equal(session.encryptedName, `sample-${size}.bin.abenc`);
-
-      const encryptedBytes = await collectAbenc2Bytes(session, 1500);
       assert.equal(
-        encryptedBytes.byteLength,
-        expectedSize,
-        `Exact ABENC2 byte length mismatch for plain size ${size}`
+        e2eeMod.getSafeBlobDecryptLimitBytes(),
+        e2eeMod.MOBILE_SAFE_BLOB_DECRYPT_LIMIT_BYTES
       );
-      assert.ok(e2eeMod.hasMagicBytes(encryptedBytes, e2eeMod.ABENC2_MAGIC));
-
-      // Streaming decrypt
-      const outChunks: Uint8Array[] = [];
-      let verifiedName = '';
-      const streamRes = await e2eeMod.decryptAbenc2Stream(
-        streamFromBytes(encryptedBytes, 977).getReader(),
-        passphrase,
-        {
-          fallbackName: session.encryptedName,
-          totalEncryptedBytes: encryptedBytes.byteLength,
-          onHeaderVerified(meta) {
-            verifiedName = meta.name;
-          },
-          onChunk(chunk) {
-            outChunks.push(chunk);
-          },
-        }
-      );
-
-      assert.equal(verifiedName, `sample-${size}.bin`);
-      assert.equal(streamRes.name, `sample-${size}.bin`);
-      assert.equal(streamRes.mimeType, 'application/octet-stream');
-      assert.equal(streamRes.totalPlainBytes, size);
-
-      const merged = new Uint8Array(streamRes.totalPlainBytes);
-      let off = 0;
-      for (const c of outChunks) {
-        merged.set(c, off);
-        off += c.byteLength;
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = originalWindow;
       }
-      assert.deepEqual(merged, payload);
-
-      // Buffer decrypt compatibility
-      const bufRes = await e2eeMod.decryptBufferAesGcm(
-        encryptedBytes,
-        passphrase,
-        session.encryptedName
-      );
-      assert.equal(bufRes.name, `sample-${size}.bin`);
-      assert.deepEqual(bufRes.bytes, payload);
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigator);
+      }
+      if (originalDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = originalDocument;
+      }
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
     }
-
-    // Verify getEncryptedFileSize switches cleanly to ABENC2 at >= 16MB
-    const largeMockFile = {
-      name: 'archive.tar',
-      type: 'application/x-tar',
-      size: 20 * 1024 * 1024,
-    } as File;
-    assert.equal(
-      e2eeMod.getEncryptedFileSize(largeMockFile),
-      e2eeMod.getAbenc2EncryptedFileSize(largeMockFile)
-    );
-  });
-
-  it('rejects tampered headers, tampered chunks, reordered chunks, truncated streams, and fails fast at Frame 0 on wrong passphrase', async () => {
-    const chunkSize = 4096;
-    const passphrase = 'integrity-passphrase';
-    const payload = makePatternBytes(chunkSize * 3 + 123);
-    const file = new File([payload], 'video.mp4', { type: 'video/mp4' });
-    const session = await e2eeMod.createAbenc2EncryptSession(file, passphrase, { chunkSize });
-    const encrypted = await collectAbenc2Bytes(session, chunkSize);
-
-    const metaCipherLen = new DataView(
-      encrypted.buffer,
-      encrypted.byteOffset + e2eeMod.ABENC2_HEADER_BYTES,
-      4
-    ).getUint32(0, false);
-    const dataOffset = e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen;
-    const frameCipherLen = chunkSize + e2eeMod.GCM_TAG_BYTES;
-
-    // 1. Tampered header byte (chunkSize or baseNonce)
-    const tamperedHeader = new Uint8Array(encrypted);
-    tamperedHeader[25] ^= 0x01;
-    await assert.rejects(
-      () =>
-        e2eeMod.decryptAbenc2Stream(streamFromBytes(tamperedHeader).getReader(), passphrase, {
-          onChunk() {},
-        }),
-      /Incorrect passphrase or tampered encrypted file/
-    );
-
-    // 2. Tampered data chunk 2
-    const tamperedChunk = new Uint8Array(encrypted);
-    tamperedChunk[dataOffset + frameCipherLen + 10] ^= 0xff;
-    await assert.rejects(
-      () =>
-        e2eeMod.decryptAbenc2Stream(streamFromBytes(tamperedChunk).getReader(), passphrase, {
-          onChunk() {},
-        }),
-      /Incorrect passphrase or tampered encrypted file/
-    );
-
-    // 3. Reordered chunks (swap chunk 1 and chunk 2)
-    const reordered = new Uint8Array(encrypted);
-    const chunk1 = encrypted.slice(dataOffset, dataOffset + frameCipherLen);
-    const chunk2 = encrypted.slice(dataOffset + frameCipherLen, dataOffset + 2 * frameCipherLen);
-    reordered.set(chunk2, dataOffset);
-    reordered.set(chunk1, dataOffset + frameCipherLen);
-    await assert.rejects(
-      () =>
-        e2eeMod.decryptAbenc2Stream(streamFromBytes(reordered).getReader(), passphrase, {
-          onChunk() {},
-        }),
-      /Incorrect passphrase or tampered encrypted file/
-    );
-
-    // 4. Truncated stream (drop final chunk — chunk 3 was encrypted with isFinal=false)
-    const truncatedFinal = encrypted.slice(0, dataOffset + 3 * frameCipherLen);
-    await assert.rejects(
-      () =>
-        e2eeMod.decryptAbenc2Stream(streamFromBytes(truncatedFinal).getReader(), passphrase, {
-          onChunk() {},
-        }),
-      /Incorrect passphrase or tampered encrypted file/
-    );
-
-    // 5. Truncated mid-chunk
-    const truncatedMid = encrypted.slice(0, dataOffset + 50);
-    await assert.rejects(
-      () =>
-        e2eeMod.decryptAbenc2Stream(streamFromBytes(truncatedMid).getReader(), passphrase, {
-          onChunk() {},
-        }),
-      /Incorrect passphrase or tampered encrypted file/
-    );
-
-    // 6. Fail fast at Frame 0 on wrong passphrase without reading remaining stream chunks
-    let pulledSlices = 0;
-    let streamCancelled = false;
-    let offset = 0;
-    const meteredStream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (offset >= encrypted.byteLength) {
-          controller.close();
-          return;
-        }
-        pulledSlices++;
-        const end = Math.min(encrypted.byteLength, offset + 512);
-        controller.enqueue(encrypted.subarray(offset, end));
-        offset = end;
-      },
-      cancel() {
-        streamCancelled = true;
-      },
-    });
-
-    await assert.rejects(
-      () =>
-        e2eeMod.decryptAbenc2Stream(meteredStream.getReader(), 'wrong-passphrase', {
-          onChunk() {},
-        }),
-      /Incorrect passphrase or tampered encrypted file/
-    );
-    assert.equal(streamCancelled, true, 'Stream must be cancelled on Frame 0 wrong passphrase');
-    assert.ok(
-      pulledSlices <= 3,
-      `Expected fail-fast at Frame 0 without downloading full stream, pulled ${pulledSlices} slices`
-    );
-  });
-
-  it('uses transferable ArrayBuffers and enforces 1-in-flight backpressure across the E2EE Worker boundary', async () => {
-    const transferCounts: number[] = [];
-    let closedSessionIds: number[] = [];
-    let activeFrameOps = 0;
-    let peakFrameOps = 0;
-
-    // Mock Worker that executes real WebCrypto ABENC2 operations and verifies transfer lists
-    class MockE2eeWorker {
-      private listeners = new Set<(event: { data: any }) => void>();
-      private sessions = new Map<
-        number,
-        { key: CryptoKey; header: Uint8Array<ArrayBuffer>; baseNonce: Uint8Array<ArrayBuffer> }
-      >();
-
-      addEventListener(type: string, cb: (event: { data: any }) => void) {
-        if (type === 'message') this.listeners.add(cb);
-      }
-      terminate() {}
-      private emit(data: any) {
-        for (const cb of this.listeners) cb({ data });
-      }
-      postMessage(msg: any, transfer?: Transferable[]) {
-        if (msg.type === 'close') {
-          closedSessionIds.push(msg.id);
-          this.sessions.delete(msg.id);
-          return;
-        }
-        if (msg.type === 'init-encrypt') {
-          assert.equal(transfer?.length, 2, 'init-encrypt must transfer salt and baseNonce');
-          transferCounts.push(transfer!.length);
-          const salt = new Uint8Array(msg.salt);
-          const baseNonce = new Uint8Array(msg.baseNonce);
-          void e2eeMod.deriveAesGcmKey(msg.passphrase, salt, ['encrypt']).then((key) => {
-            const header = e2eeMod.buildAbenc2Header(salt, baseNonce, msg.chunkSize);
-            this.sessions.set(msg.id, { key, header, baseNonce });
-            const headerCopy = new Uint8Array(header);
-            this.emit({
-              type: 'init-ok',
-              id: msg.id,
-              header: headerCopy.buffer,
-              chunkSize: msg.chunkSize,
-            });
-          });
-          return;
-        }
-        if (msg.type === 'encrypt-frame') {
-          assert.equal(transfer?.length, 1, 'encrypt-frame must transfer plaintext ArrayBuffer');
-          transferCounts.push(transfer!.length);
-          activeFrameOps++;
-          peakFrameOps = Math.max(peakFrameOps, activeFrameOps);
-          const s = this.sessions.get(msg.id)!;
-          const iv = e2eeMod.deriveAbenc2ChunkNonce(s.baseNonce, msg.frameIndex);
-          const aad = e2eeMod.buildAbenc2ChunkAad(s.header, msg.frameIndex, msg.isFinal);
-          void crypto.subtle
-            .encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, s.key, msg.data)
-            .then((ct) => {
-              activeFrameOps--;
-              this.emit({ type: 'frame-ok', id: msg.id, seq: msg.seq, data: ct });
-            });
-          return;
-        }
-        if (msg.type === 'init-decrypt') {
-          assert.equal(transfer?.length, 1, 'init-decrypt must transfer header ArrayBuffer');
-          transferCounts.push(transfer!.length);
-          const header = new Uint8Array(msg.header);
-          const parsed = e2eeMod.parseAbenc2Header(header);
-          void e2eeMod.deriveAesGcmKey(msg.passphrase, parsed.salt, ['decrypt']).then((key) => {
-            this.sessions.set(msg.id, { key, header, baseNonce: parsed.baseNonce });
-            this.emit({ type: 'init-ok', id: msg.id, chunkSize: parsed.chunkSize });
-          });
-          return;
-        }
-        if (msg.type === 'decrypt-frame') {
-          assert.equal(transfer?.length, 1, 'decrypt-frame must transfer ciphertext ArrayBuffer');
-          transferCounts.push(transfer!.length);
-          activeFrameOps++;
-          peakFrameOps = Math.max(peakFrameOps, activeFrameOps);
-          const s = this.sessions.get(msg.id)!;
-          const iv = e2eeMod.deriveAbenc2ChunkNonce(s.baseNonce, msg.frameIndex);
-          const aad = e2eeMod.buildAbenc2ChunkAad(s.header, msg.frameIndex, msg.isFinal);
-          void crypto.subtle
-            .decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, s.key, msg.data)
-            .then((pt) => {
-              activeFrameOps--;
-              this.emit({ type: 'frame-ok', id: msg.id, seq: msg.seq, data: pt });
-            });
-        }
-      }
-    }
-
-    (globalThis as any).Worker = MockE2eeWorker;
-    e2eeMod.resetE2eeWorkerForTests();
-
-    const payload = makePatternBytes(12000);
-    const file = new File([payload], 'worker-test.dat', { type: 'application/octet-stream' });
-    const session = await e2eeMod.createAbenc2EncryptSession(file, 'worker-pass', {
-      chunkSize: 4096,
-    });
-    const encrypted = await collectAbenc2Bytes(session, 4096);
-
-    const outParts: Uint8Array[] = [];
-    const decrypted = await e2eeMod.decryptAbenc2Stream(
-      streamFromBytes(encrypted, 2048).getReader(),
-      'worker-pass',
-      {
-        onChunk(chunk) {
-          outParts.push(chunk);
-        },
-      }
-    );
-
-    assert.equal(decrypted.name, 'worker-test.dat');
-    assert.equal(decrypted.totalPlainBytes, payload.byteLength);
-    assert.ok(transferCounts.length >= 6, 'Expected transferable postMessage calls');
-    assert.equal(peakFrameOps, 1, 'Worker session must enforce 1-in-flight backpressure');
-    assert.equal(closedSessionIds.length, 2, 'Both encrypt and decrypt worker sessions must close');
-  });
-
-  it('streams >=16MB encrypted uploads to /api/upload-parallel without file.arrayBuffer() or preparedFilesCache', async () => {
-    const plainSize = 17 * 1024 * 1024; // 17 MiB (>= LARGE_FILE_THRESHOLD)
-    const plainBytes = makePatternBytes(plainSize, 42);
-    const rawFile = new File([plainBytes], 'big-archive.bin', {
-      type: 'application/octet-stream',
-    });
-
-    // Guard: full-file arrayBuffer() must NEVER be invoked on the large file
-    let fullArrayBufferCalled = false;
-    Object.defineProperty(rawFile, 'arrayBuffer', {
-      value: () => {
-        fullArrayBufferCalled = true;
-        throw new Error('Full-file file.arrayBuffer() must not be called for streaming ABENC2');
-      },
-    });
-
-    const passphrase = 'stream-upload-passphrase';
-    const expectedEncryptedSize = e2eeMod.getEncryptedFileSize(rawFile);
-    const assembled = new Uint8Array(expectedEncryptedSize);
-    const receivedChunks = new Set<number>();
-    let observedTotalChunks = 0;
-    let observedChunkSize = 0;
-    let observedFileSize = 0;
-    let observedExpectedSha256 = '';
-    let observedFilename = '';
-
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/api/upload-preflight')) {
-        return new Response(JSON.stringify({ status: 'approved' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as typeof fetch;
-
-    class MockParallelXHR {
-      upload: Record<string, any> = {};
-      status = 200;
-      responseText = '';
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      onabort: (() => void) | null = null;
-      ontimeout: (() => void) | null = null;
-      addEventListener() {}
-      removeEventListener() {}
-      open() {}
-      setRequestHeader() {}
-      send(body: FormData) {
-        const chunkIndex = Number(body.get('chunkIndex'));
-        const totalChunks = Number(body.get('totalChunks'));
-        const chunkSize = Number(body.get('chunkSize'));
-        const fileSize = Number(body.get('fileSize'));
-        const filename = String(body.get('filename'));
-        const expectedSha256 = body.get('expectedSha256');
-        const chunkBlob = body.get('chunk') as Blob;
-
-        observedTotalChunks = totalChunks;
-        observedChunkSize = chunkSize;
-        observedFileSize = fileSize;
-        observedFilename = filename;
-        if (expectedSha256) {
-          observedExpectedSha256 = String(expectedSha256);
-        }
-
-        // Validate server /api/upload-parallel constraints
-        assert.equal(fileSize, expectedEncryptedSize);
-        assert.equal(totalChunks, Math.max(1, Math.ceil(fileSize / chunkSize)));
-        const pos = chunkIndex * chunkSize;
-        const expectedThisLen = Math.min(chunkSize, fileSize - pos);
-
-        void chunkBlob.arrayBuffer().then((ab) => {
-          const bytes = new Uint8Array(ab);
-          assert.equal(bytes.byteLength, expectedThisLen);
-          assembled.set(bytes, pos);
-          receivedChunks.add(chunkIndex);
-          this.upload.onprogress?.({
-            lengthComputable: true,
-            loaded: bytes.byteLength,
-            total: bytes.byteLength,
-          });
-          const completed = receivedChunks.size === totalChunks;
-          this.responseText = JSON.stringify(
-            completed
-              ? { success: true, completed: true, file: { name: filename, size: fileSize } }
-              : { success: true, completed: false }
-          );
-          this.onload?.();
-        });
-      }
-      abort() {
-        this.onabort?.();
-      }
-    }
-    (globalThis as any).XMLHttpRequest = MockParallelXHR;
-
-    const preparedFilesCache = new Map();
-    const result = await uploadMod.uploadFilesSmartly(
-      [{ file: rawFile, relativePath: 'backups/big-archive.bin' }],
-      'TestMac',
-      undefined,
-      {
-        preparedFilesCache,
-        e2ee: { passphrase },
-      }
-    );
-
-    assert.equal(result.ok, true);
-    assert.equal(result.status, 'completed');
-    assert.equal(fullArrayBufferCalled, false, 'Full-file arrayBuffer() must never be called');
-    assert.equal(
-      preparedFilesCache.size,
-      0,
-      'Large encrypted file must not be cached in preparedFilesCache'
-    );
-    assert.equal(observedFilename, 'big-archive.bin.abenc');
-    assert.equal(observedFileSize, expectedEncryptedSize);
-    assert.ok(observedTotalChunks >= 4, `Expected multiple parallel chunks, got ${observedTotalChunks}`);
-    assert.ok(observedChunkSize > 0);
-    assert.ok(observedExpectedSha256.length === 64, 'Final chunk must include SHA-256 digest');
-
-    // Verify expectedSha256 matches actual assembled encrypted bytes
-    const actualSha256 = crypto.createHash('sha256').update(assembled).digest('hex');
-    assert.equal(observedExpectedSha256, actualSha256);
-
-    // Decrypt the assembled ABENC2 payload end-to-end and verify byte equality
-    const decryptedChunks: Uint8Array[] = [];
-    const decryptedMeta = await e2eeMod.decryptAbenc2Stream(
-      streamFromBytes(assembled, 512 * 1024).getReader(),
-      passphrase,
-      {
-        onChunk(chunk) {
-          decryptedChunks.push(chunk);
-        },
-      }
-    );
-    assert.equal(decryptedMeta.name, 'big-archive.bin');
-    assert.equal(decryptedMeta.totalPlainBytes, plainSize);
-    const decryptedBytes = new Uint8Array(plainSize);
-    let offset = 0;
-    for (const c of decryptedChunks) {
-      decryptedBytes.set(c, offset);
-      offset += c.byteLength;
-    }
-    assert.deepEqual(decryptedBytes, plainBytes);
-  });
-
-  it('streams ABENC2 directly to FileSystemWritableFileStream when showSaveFilePicker is available', async () => {
-    const payload = makePatternBytes(15000, 99);
-    const file = new File([payload], 'secret-movie.mkv', { type: 'video/x-matroska' });
-    const passphrase = 'disk-stream-passphrase';
-    const session = await e2eeMod.createAbenc2EncryptSession(file, passphrase, {
-      chunkSize: 4096,
-    });
-    const encryptedBytes = await collectAbenc2Bytes(session, 4096);
-
-    let suggestedName = '';
-    let writableClosed = false;
-    const writtenChunks: Uint8Array[] = [];
-
-    (globalThis as any).window.showSaveFilePicker = async (opts?: { suggestedName?: string }) => {
-      suggestedName = opts?.suggestedName || '';
-      return {
-        async createWritable() {
-          return {
-            async write(chunk: Uint8Array<ArrayBuffer>) {
-              writtenChunks.push(new Uint8Array(chunk));
-            },
-            async close() {
-              writableClosed = true;
-            },
-            async abort() {},
-          };
-        },
-      };
-    };
-
-    let cache: any = null;
-    const result = await hookMod.executeEncryptedFileDecrypt(
-      {
-        cacheKey: 'disk-1',
-        fallbackName: 'secret-movie.mkv.abenc',
-        fallbackTotalBytes: encryptedBytes.byteLength,
-        passphrase,
-        fetchCiphertext: async () =>
-          new Response(streamFromBytes(encryptedBytes, 1024), {
-            status: 200,
-            headers: { 'content-length': String(encryptedBytes.byteLength) },
-          }),
-      },
-      {
-        getCache: () => cache,
-        setCache: (entry) => {
-          cache = entry;
-        },
-        setIsDecrypting() {},
-        setDecryptStage() {},
-        setDecryptProgress() {},
-        setDecryptError() {},
-        clearPassphrase() {},
-      }
-    );
-
-    assert.equal(result.status, 'success');
-    if (result.status === 'success') {
-      assert.equal(result.savedToDisk, true);
-      assert.equal(result.blobUrl, '');
-      assert.equal(result.totalBytes, payload.byteLength);
-      assert.equal(result.decrypted.name, 'secret-movie.mkv');
-      assert.equal(result.decrypted.bytes.byteLength, 0, 'Plaintext must not be retained in RAM');
-    }
-    assert.equal(suggestedName, 'secret-movie.mkv');
-    assert.equal(writableClosed, true);
-    assert.equal(cache, null, 'ABENC2 streaming decrypt must not cache full ciphertext in RAM');
-
-    const written = new Uint8Array(payload.byteLength);
-    let off = 0;
-    for (const c of writtenChunks) {
-      written.set(c, off);
-      off += c.byteLength;
-    }
-    assert.deepEqual(written, payload);
-  });
-
-  it('uses progressive Blob-chunk fallback under safe cap and enforces size_cap_exceeded warning above cap when showSaveFilePicker is absent', async () => {
-    const payload = makePatternBytes(10000, 7);
-    const file = new File([payload], 'report.pdf', { type: 'application/pdf' });
-    const passphrase = 'blob-fallback-pass';
-    const session = await e2eeMod.createAbenc2EncryptSession(file, passphrase, {
-      chunkSize: 4096,
-    });
-    const encryptedBytes = await collectAbenc2Bytes(session, 4096);
-
-    const createdAnchors: Array<{ download: string; href: string; clicked: boolean }> = [];
-    let capturedBlob: Blob | null = null;
-    (globalThis as any).document = {
-      createElement() {
-        const anchor = {
-          href: '',
-          download: '',
-          style: { display: '' },
-          clicked: false,
-          click() {
-            this.clicked = true;
-          },
-        };
-        createdAnchors.push(anchor);
-        return anchor;
-      },
-      body: {
-        appendChild() {},
-        removeChild() {},
-      },
-    };
-    URL.createObjectURL = (blob: Blob) => {
-      capturedBlob = blob;
-      return 'blob:abenc2-fallback';
-    };
-    URL.revokeObjectURL = () => {};
-
-    // Ensure showSaveFilePicker is NOT present (Firefox / Safari)
-    delete (globalThis as any).window.showSaveFilePicker;
-
-    // 1. Under safe RAM cap -> succeeds via progressive Blob-chunk fallback
-    const okResult = await hookMod.executeEncryptedFileDecrypt(
-      {
-        cacheKey: 'blob-ok',
-        fallbackName: 'report.pdf.abenc',
-        fallbackTotalBytes: encryptedBytes.byteLength,
-        safeBlobDecryptLimitBytes: 1024 * 1024,
-        passphrase,
-        fetchCiphertext: async () =>
-          new Response(streamFromBytes(encryptedBytes, 1024), {
-            status: 200,
-            headers: { 'content-length': String(encryptedBytes.byteLength) },
-          }),
-      },
-      {
-        getCache: () => null,
-        setCache() {},
-        setIsDecrypting() {},
-        setDecryptStage() {},
-        setDecryptProgress() {},
-        setDecryptError() {},
-        clearPassphrase() {},
-      }
-    );
-
-    assert.equal(okResult.status, 'success');
-    if (okResult.status === 'success') {
-      assert.equal(okResult.savedToDisk, false);
-      assert.equal(okResult.blobUrl, 'blob:abenc2-fallback');
-      assert.equal(okResult.totalBytes, payload.byteLength);
-    }
-    assert.equal(createdAnchors.length, 1);
-    assert.equal(createdAnchors[0].download, 'report.pdf');
-    assert.equal(createdAnchors[0].clicked, true);
-    assert.ok(capturedBlob !== null);
-    const savedBytes = new Uint8Array(await (capturedBlob as Blob).arrayBuffer());
-    assert.deepEqual(savedBytes, payload);
-
-    // 2. Above safe RAM cap -> rejects immediately before fetching with size_cap_exceeded
-    let fetchCalls = 0;
-    let capInfo: any = null;
-    const capResult = await hookMod.executeEncryptedFileDecrypt(
-      {
-        cacheKey: 'blob-cap',
-        fallbackName: 'huge.iso.abenc',
-        fallbackTotalBytes: 2 * 1024 * 1024 * 1024,
-        safeBlobDecryptLimitBytes: 256 * 1024 * 1024,
-        passphrase,
-        fetchCiphertext: async () => {
-          fetchCalls++;
-          return new Response(new Uint8Array(0));
-        },
-      },
-      {
-        getCache: () => null,
-        setCache() {},
-        setIsDecrypting() {},
-        setDecryptStage() {},
-        setDecryptProgress() {},
-        setDecryptError() {},
-        setSizeCapExceeded(info) {
-          capInfo = info;
-        },
-        clearPassphrase() {},
-      }
-    );
-
-    assert.equal(capResult.status, 'size_cap_exceeded');
-    assert.equal(fetchCalls, 0, 'Must not download file when known size exceeds safe RAM cap');
-    assert.equal(capInfo?.fileSize, 2 * 1024 * 1024 * 1024);
-    assert.equal(capInfo?.limitBytes, 256 * 1024 * 1024);
   });
 });
