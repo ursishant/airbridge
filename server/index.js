@@ -53,6 +53,10 @@ const {
   createOsClipboardWatcher,
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
+const {
+  deleteClipboardItem,
+  clearClipboardHistory,
+} = require('./lib/clipboardMutations');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
 const { createServerLifecycleManager } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
@@ -119,6 +123,8 @@ const {
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
 const { createAutoUpdater, isStandaloneSea } = require('./lib/autoUpdater');
+const { createBandwidthLimiter } = require('./lib/bandwidthLimiter');
+const { normalizeNetworkSettings } = require('./lib/networkSettings');
 const {
   parseStartupFlags,
   createTrayController,
@@ -171,6 +177,12 @@ const clipboardImageStore = createClipboardImageStore({
 });
 
 // Resolve startup ports & HTTPS state (env vars override persisted networkSettings)
+const initialNetworkSettings = normalizeNetworkSettings(
+  stateStore.getState().networkSettings,
+);
+const transferBandwidthLimiter = createBandwidthLimiter(
+  initialNetworkSettings.transferRateLimitBytesPerSec,
+);
 const startupNetworkConfig = resolveStartupNetworkConfig(
   process.env,
   stateStore.getState().networkSettings,
@@ -561,6 +573,7 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
 
   const metaMap = getUploadMetaMap(req);
   const hash = crypto.createHash('sha256');
+  const throttleAbort = new AbortController();
   let isSkipped = false;
   let piped = false;
 
@@ -574,6 +587,24 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
           hash.update(chunk);
         }
       }
+      if (
+        !isSkipped &&
+        transferBandwidthLimiter.getRate() > 0 &&
+        chunk &&
+        chunk.length > 0
+      ) {
+        transferBandwidthLimiter
+          .consume(chunk.length, throttleAbort.signal)
+          .then(() => callback(null, chunk))
+          .catch((err) => {
+            if (throttleAbort.signal.aborted) {
+              callback();
+              return;
+            }
+            callback(err);
+          });
+        return;
+      }
       callback(null, chunk);
     },
   });
@@ -581,17 +612,26 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
   // Prevent unhandled 'error' events if hashStream is destroyed before DiskStorage attaches pipeline()
   hashStream.on('error', () => {});
 
+  const onReqAborted = () => {
+    throttleAbort.abort();
+  };
+  req.once('aborted', onReqAborted);
+  req.once('close', onReqAborted);
+
   const onSourceError = (err) => {
+    throttleAbort.abort();
     if (!hashStream.destroyed) {
       hashStream.destroy(err);
     }
   };
   const onSourceClose = () => {
     if (!sourceStream.readableEnded && !hashStream.destroyed) {
+      throttleAbort.abort();
       hashStream.destroy(new Error('Upload stream closed prematurely'));
     }
   };
   const onHashClose = () => {
+    throttleAbort.abort();
     if (piped) {
       sourceStream.unpipe(hashStream);
     }
@@ -618,6 +658,8 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
   };
 
   const cleanupListeners = () => {
+    req.off('aborted', onReqAborted);
+    req.off('close', onReqAborted);
     sourceStream.off('error', onSourceError);
     sourceStream.off('close', onSourceClose);
     hashStream.off('close', onHashClose);
@@ -1453,6 +1495,54 @@ function handleUpgradeRequest(req, socket, head) {
 
 server.on('upgrade', handleUpgradeRequest);
 
+function rejectDeviceIdConflict(
+  ws,
+  type = 'device_id_conflict',
+  { resetAuth = false } = {},
+) {
+  if (resetAuth) {
+    ws.isAuthenticated = false;
+  }
+  try {
+    ws.send(
+      JSON.stringify({
+        type,
+        error: 'Device ID is bound to another IP address',
+      }),
+    );
+  } catch {}
+  ws.close(4008, 'Device ID conflict');
+}
+
+function buildChatMessage({
+  payload,
+  text,
+  defaultFrom,
+  fromId,
+  attachments,
+  targetId,
+  targetName,
+}) {
+  return {
+    id:
+      (typeof payload.id === 'string' && payload.id.trim().slice(0, 80)) ||
+      'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+    text,
+    from:
+      (typeof payload.from === 'string' && payload.from.trim().slice(0, 80)) ||
+      defaultFrom,
+    fromId,
+    ...(targetId ? { targetId } : {}),
+    ...(targetId && targetName ? { targetName } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    timestamp:
+      typeof payload.timestamp === 'number' &&
+      Number.isFinite(payload.timestamp)
+        ? payload.timestamp
+        : Date.now(),
+  };
+}
+
 // WebSocket connection handling
 wss.on('connection', (ws, req, wsAuthContext) => {
   const state = stateStore.getState();
@@ -1523,15 +1613,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.session = wsSession;
 
   if (isDeviceBoundToOtherIp) {
-    try {
-      ws.send(
-        JSON.stringify({
-          type: 'device_id_conflict',
-          error: 'Device ID is bound to another IP address',
-        }),
-      );
-    } catch {}
-    ws.close(4008, 'Device ID conflict');
+    rejectDeviceIdConflict(ws, 'device_id_conflict');
     return;
   }
 
@@ -1582,15 +1664,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       allowHostOverride: isHostClient,
     });
     if (!registered) {
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'device_id_conflict',
-            error: 'Device ID is bound to another IP address',
-          }),
-        );
-      } catch {}
-      ws.close(4008, 'Device ID conflict');
+      rejectDeviceIdConflict(ws, 'device_id_conflict');
       return;
     }
     ws.deviceIpRegistered = true;
@@ -1801,14 +1875,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             }
           }
           if (!ws.isHost && isDeviceIdBoundToOtherIp(clientId, ip)) {
-            ws.isAuthenticated = false;
-            ws.send(
-              JSON.stringify({
-                type: 'auth_failed',
-                error: 'Device ID is bound to another IP address',
-              }),
-            );
-            ws.close(4008, 'Device ID conflict');
+            rejectDeviceIdConflict(ws, 'auth_failed', { resetAuth: true });
             return;
           }
           if (!ws.deviceIpRegistered) {
@@ -1816,14 +1883,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               allowHostOverride: ws.isHost,
             });
             if (!registered) {
-              ws.isAuthenticated = false;
-              ws.send(
-                JSON.stringify({
-                  type: 'auth_failed',
-                  error: 'Device ID is bound to another IP address',
-                }),
-              );
-              ws.close(4008, 'Device ID conflict');
+              rejectDeviceIdConflict(ws, 'auth_failed', { resetAuth: true });
               return;
             }
             ws.deviceIpRegistered = true;
@@ -2122,29 +2182,15 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               break;
             }
 
-            const chatMsg = {
-              id:
-                (typeof msg.payload.id === 'string' &&
-                  msg.payload.id.trim().slice(0, 80)) ||
-                'msg_' +
-                  Date.now() +
-                  '_' +
-                  Math.random().toString(36).substring(2, 6),
+            const chatMsg = buildChatMessage({
+              payload: msg.payload,
               text: trimmedText,
-              from:
-                (typeof msg.payload.from === 'string' &&
-                  msg.payload.from.trim().slice(0, 80)) ||
-                initialDeviceInfo.name,
+              defaultFrom: initialDeviceInfo.name,
               fromId: clientId,
+              attachments,
               targetId: rawTargetId,
-              ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
-              ...(attachments.length > 0 ? { attachments } : {}),
-              timestamp:
-                typeof msg.payload.timestamp === 'number' &&
-                Number.isFinite(msg.payload.timestamp)
-                  ? msg.payload.timestamp
-                  : Date.now(),
-            };
+              targetName: resolvedTargetName,
+            });
 
             await stateStore.recordChatMessage(chatMsg);
 
@@ -2164,27 +2210,13 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
 
-          const chatMsg = {
-            id:
-              (typeof msg.payload.id === 'string' &&
-                msg.payload.id.trim().slice(0, 80)) ||
-              'msg_' +
-                Date.now() +
-                '_' +
-                Math.random().toString(36).substring(2, 6),
+          const chatMsg = buildChatMessage({
+            payload: msg.payload,
             text: trimmedText,
-            from:
-              (typeof msg.payload.from === 'string' &&
-                msg.payload.from.trim().slice(0, 80)) ||
-              initialDeviceInfo.name,
+            defaultFrom: initialDeviceInfo.name,
             fromId: clientId,
-            ...(attachments.length > 0 ? { attachments } : {}),
-            timestamp:
-              typeof msg.payload.timestamp === 'number' &&
-              Number.isFinite(msg.payload.timestamp)
-                ? msg.payload.timestamp
-                : Date.now(),
-          };
+            attachments,
+          });
 
           await stateStore.recordChatMessage(chatMsg);
 
@@ -2215,48 +2247,41 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             msg.payload && typeof msg.payload === 'object'
               ? msg.payload.id
               : msg.id;
-          const id = typeof rawId === 'string' ? rawId.trim() : '';
-          if (!id) break;
-          const target = s.clipboardHistory.find((c) => c && c.id === id);
-          if (!target) break;
-          const isOriginalSender = Boolean(
-            clientId && target.fromId && clientId === target.fromId,
-          );
-          if (!ws.isHost && !isOriginalSender) {
+          const result = await deleteClipboardItem({
+            stateStore,
+            clipboardImageStore,
+            broadcast,
+            id: rawId,
+            isHost: ws.isHost,
+            requesterId: clientId,
+          });
+          if (!result.ok && result.status === 403) {
             ws.send(
               JSON.stringify({
                 type: 'toast',
-                message:
-                  'Only the host or original sender can delete this clipboard item',
+                message: result.error,
               }),
             );
-            break;
           }
-          await stateStore.recordClipboardDelete(id);
-          if (target.kind === 'image') {
-            await clipboardImageStore.pruneToItems(
-              stateStore.getState().clipboardHistory,
-            );
-          }
-          broadcast({ type: 'clipboard_delete', id });
           break;
         }
 
         case 'clear_clipboard': {
-          if (!ws.isHost) {
+          const result = await clearClipboardHistory({
+            stateStore,
+            clipboardImageStore,
+            broadcast,
+            isHost: ws.isHost,
+            includePinned: false,
+          });
+          if (!result.ok) {
             ws.send(
               JSON.stringify({
                 type: 'toast',
-                message: 'Only the host machine can clear clipboard history',
+                message: result.error,
               }),
             );
-            break;
           }
-          await stateStore.recordClipboardClear();
-          await clipboardImageStore.pruneToItems(
-            stateStore.getState().clipboardHistory,
-          );
-          broadcast({ type: 'clipboard_cleared', preservedPinned: true });
           break;
         }
 
@@ -2442,6 +2467,7 @@ app.use(
     getHostBattery,
     getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
     getUpdateStatus: () => autoUpdater.getStatus(),
+    checkForUpdates: () => autoUpdater.checkForUpdates(),
   }),
 );
 
@@ -2509,6 +2535,7 @@ app.use(
     getHttpsPort: () => activeHttpsPort,
     broadcast,
     serverLifecycle,
+    bandwidthLimiter: transferBandwidthLimiter,
   }),
 );
 
@@ -2571,6 +2598,7 @@ const filesRouter = createFilesRouter({
   isWindows,
   isLinux,
   stateStore,
+  bandwidthLimiter: transferBandwidthLimiter,
 });
 
 // Broadcast share-link lifecycle updates over the authenticated room WebSocket
