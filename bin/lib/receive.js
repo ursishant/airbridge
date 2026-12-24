@@ -1476,23 +1476,9 @@ async function downloadTargets(options) {
       };
     }
 
-    // Fetch top-level listing to detect top-level directories cleanly before downloading
-    let topLevelMap = null;
-    try {
-      const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
-      topLevelMap = new Map(files.map((item) => [item.name, item]));
-    } catch {
-      topLevelMap = null;
-    }
-
     if (toStdout) {
       const safeTarget = normalizeSafeRelativePath(targets[0]);
       const encodedTarget = encodeRemotePath(safeTarget);
-      const topLevelEntry =
-        topLevelMap && !safeTarget.includes('/')
-          ? topLevelMap.get(safeTarget)
-          : null;
-      const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
 
       if (zip) {
         const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
@@ -1511,11 +1497,6 @@ async function downloadTargets(options) {
           ],
           totalBytes: res.bytesWritten,
         };
-      }
-      if (isKnownDir) {
-        throw new Error(
-          `Cannot stream directory "${safeTarget}" to stdout without --zip.`,
-        );
       }
 
       const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
@@ -1581,18 +1562,7 @@ async function downloadTargets(options) {
           ];
         }
 
-        const topLevelEntry =
-          topLevelMap && !safeTarget.includes('/')
-            ? topLevelMap.get(safeTarget)
-            : null;
-
-        const isKnownDir = Boolean(topLevelEntry && topLevelEntry.isDirectory);
-
-        if (isKnownDir) {
-          return downloadTargetFolder(safeTarget);
-        }
-
-        // Target is either a file or a nested path (could be a nested file or nested directory)
+        // Target is either a file or a directory (top-level or nested)
         const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
         const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
         try {
