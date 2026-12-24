@@ -4718,6 +4718,7 @@ function createFilesRouter(options) {
         const archiveThrottleAbort = new AbortController();
         const archiveThrottle = bandwidthLimiter.createThrottleTransform({
           signal: archiveThrottleAbort.signal,
+          coalesce: true,
         });
         res.once('close', () => {
           archiveThrottleAbort.abort();

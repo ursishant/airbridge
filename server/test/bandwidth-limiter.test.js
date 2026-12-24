@@ -143,6 +143,187 @@ describe('TokenBucketBandwidthLimiter', () => {
     assert.equal(Buffer.concat(chunks).length, payload.length);
     assert.equal(limiter.hasActiveTimer(), false);
   });
+
+  it('coalesces small writes up to getSliceSize() in createCoalescedWriter and flushes trailing bytes', async () => {
+    const rate = 50 * 1024 * 1024; // 50 MiB/s -> 64 KiB slice
+    const limiter = createBandwidthLimiter(rate);
+    const sliceSize = limiter.getSliceSize();
+    assert.equal(sliceSize, 64 * 1024);
+
+    let consumeCalls = 0;
+    const origConsume = limiter.consume.bind(limiter);
+    limiter.consume = async (bytes, sig) => {
+      consumeCalls++;
+      return origConsume(bytes, sig);
+    };
+
+    const written = [];
+    const writer = limiter.createCoalescedWriter(
+      async (buf) => {
+        written.push(Buffer.from(buf));
+      },
+      { maxCoalesceBytes: 1024 * 1024 },
+    );
+
+    // 100 x 2 KiB = 200 KiB -> should coalesce into 4 writes (3x64 KiB + 1x8 KiB)
+    const expectedParts = [];
+    for (let i = 0; i < 100; i++) {
+      const chunk = Buffer.alloc(2 * 1024, i & 0xff);
+      expectedParts.push(chunk);
+      await writer.write(chunk);
+    }
+    // Before flush, the trailing 8 KiB is still buffered
+    assert.equal(written.length, 3);
+    assert.ok(written.every((b) => b.length <= sliceSize));
+
+    await writer.flush();
+    assert.equal(written.length, 4);
+    assert.equal(consumeCalls, 4);
+    assert.equal(
+      Buffer.concat(written).equals(Buffer.concat(expectedParts)),
+      true,
+    );
+    assert.equal(limiter.hasActiveTimer(), false);
+  });
+
+  it('coalesces up to maxCoalesceBytes when unthrottled and adapts dynamically to setRate() changes', async () => {
+    const limiter = createBandwidthLimiter(0);
+    const written = [];
+    const writer = limiter.createCoalescedWriter(
+      async (buf) => {
+        written.push(Buffer.from(buf));
+      },
+      { maxCoalesceBytes: 256 * 1024 },
+    );
+
+    // Unthrottled: 128 KiB stays buffered until threshold (256 KiB) or flush
+    const partA = Buffer.alloc(128 * 1024, 0x11);
+    await writer.write(partA);
+    assert.equal(written.length, 0);
+
+    // Enable throttling mid-stream (256 KiB/s -> 16 KiB slice)
+    limiter.setRate(256 * 1024);
+    assert.equal(limiter.getSliceSize(), 16 * 1024);
+
+    // Next small write triggers flushing the buffered 128 KiB in 16 KiB slices
+    const partB = Buffer.alloc(4 * 1024, 0x22);
+    await writer.write(partB);
+    assert.ok(written.length >= 8);
+    assert.ok(written.every((b) => b.length <= 16 * 1024));
+
+    // Uncap mid-stream back to 0: remaining buffered bytes + large write bypass pacing
+    limiter.setRate(0);
+    const partC = Buffer.alloc(300 * 1024, 0x33);
+    await writer.write(partC);
+    await writer.flush();
+
+    const expected = Buffer.concat([partA, partB, partC]);
+    assert.equal(Buffer.concat(written).equals(expected), true);
+    assert.equal(limiter.hasActiveTimer(), false);
+  });
+
+  it('clears buffered chunks immediately and cancels pending waits on AbortSignal in createCoalescedWriter', async () => {
+    const limiter = createBandwidthLimiter(8 * 1024); // 8 KiB/s -> 4 KiB slice
+    await limiter.consume(8 * 1024); // exhaust burst
+
+    const controller = new AbortController();
+    const written = [];
+    const writer = limiter.createCoalescedWriter(
+      async (buf) => {
+        written.push(Buffer.from(buf));
+      },
+      { maxCoalesceBytes: 64 * 1024, signal: controller.signal },
+    );
+
+    // Buffer 2 KiB (< 4 KiB slice)
+    await writer.write(Buffer.alloc(2 * 1024, 0xaa));
+    assert.equal(written.length, 0);
+
+    // Abort clears buffered chunks immediately so flush writes nothing
+    controller.abort();
+    await writer.flush();
+    assert.equal(written.length, 0);
+
+    // Also verify aborting mid-wait releases timers promptly
+    const controller2 = new AbortController();
+    const written2 = [];
+    const writer2 = limiter.createCoalescedWriter(
+      async (buf) => {
+        written2.push(Buffer.from(buf));
+      },
+      { maxCoalesceBytes: 64 * 1024, signal: controller2.signal },
+    );
+    const start = performance.now();
+    const writePromise = writer2.write(Buffer.alloc(16 * 1024, 0xbb));
+    setTimeout(() => controller2.abort(), 25);
+    await writePromise;
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 250, `Expected fast abort, took ${elapsed}ms`);
+    assert.equal(written2.length, 0);
+    assert.equal(limiter.getPendingCount(), 0);
+    assert.equal(limiter.hasActiveTimer(), false);
+  });
+
+  it('validates writeChunk callback in createCoalescedWriter', () => {
+    const limiter = createBandwidthLimiter(0);
+    assert.throws(() => limiter.createCoalescedWriter(null), TypeError);
+  });
+
+  it('coalesces tiny chunks up to getSliceSize() in createThrottleTransform when coalesce is enabled and flushes on end', async () => {
+    const limiter = createBandwidthLimiter(50 * 1024 * 1024); // 64 KiB slice
+    let consumeCalls = 0;
+    const origConsume = limiter.consume.bind(limiter);
+    limiter.consume = async (bytes, sig) => {
+      consumeCalls++;
+      return origConsume(bytes, sig);
+    };
+
+    // 200 tiny chunks of 1 KiB = 200 KiB -> should coalesce into 4 chunks (3x64 KiB + 1x8 KiB)
+    const inputs = Array.from({ length: 200 }, (_, i) =>
+      Buffer.alloc(1024, i & 0xff),
+    );
+    const outputs = [];
+    const source = Readable.from(inputs);
+    const transform = limiter.createThrottleTransform({ coalesce: true });
+
+    await pipeline(source, transform, async function (iter) {
+      for await (const chunk of iter) {
+        outputs.push(chunk);
+      }
+    });
+
+    assert.equal(outputs.length, 4);
+    assert.equal(consumeCalls, 4);
+    assert.ok(outputs.every((b) => b.length <= 64 * 1024));
+    assert.equal(Buffer.concat(outputs).equals(Buffer.concat(inputs)), true);
+    assert.equal(limiter.hasActiveTimer(), false);
+  });
+
+  it('handles AbortSignal cancellation cleanly in coalescing createThrottleTransform with no leaked timers', async () => {
+    const limiter = createBandwidthLimiter(8 * 1024);
+    await limiter.consume(8 * 1024); // exhaust burst
+
+    const controller = new AbortController();
+    const transform = limiter.createThrottleTransform({
+      signal: controller.signal,
+      coalesce: true,
+    });
+
+    const outputs = [];
+    transform.on('data', (chunk) => outputs.push(chunk));
+
+    transform.write(Buffer.alloc(2 * 1024, 0x55));
+    transform.write(Buffer.alloc(8 * 1024, 0x66));
+    setTimeout(() => {
+      controller.abort();
+      transform.destroy();
+    }, 25);
+
+    await new Promise((resolve) => transform.once('close', resolve));
+    assert.equal(outputs.length, 0);
+    assert.equal(limiter.getPendingCount(), 0);
+    assert.equal(limiter.hasActiveTimer(), false);
+  });
 });
 
 describe('Server live bandwidth throttling integration', () => {

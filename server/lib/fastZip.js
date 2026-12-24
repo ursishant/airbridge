@@ -302,7 +302,8 @@ function writeWithBackpressure(res, buf, signal) {
 
 /**
  * Coalesces small ZIP headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead.
- * When a non-zero bandwidthLimiter is active, writes are paced in bounded slices and cancelled cleanly via abortSignal.
+ * When a bandwidthLimiter is provided, delegates to its shared coalescing paced writer so throttled
+ * transfers coalesce up to the active limiter slice size and respond dynamically to rate changes.
  */
 function createCoalescedWriter(
   res,
@@ -310,72 +311,57 @@ function createCoalescedWriter(
   bandwidthLimiter = null,
   abortSignal = null,
 ) {
+  if (
+    bandwidthLimiter &&
+    typeof bandwidthLimiter.createCoalescedWriter === 'function'
+  ) {
+    return bandwidthLimiter.createCoalescedWriter(
+      (buf) => writeWithBackpressure(res, buf, signal),
+      {
+        maxCoalesceBytes: COALESCE_WRITE_BYTES,
+        signal: abortSignal,
+      },
+    );
+  }
+
   let pendingChunks = [];
   let pendingBytes = 0;
 
-  const writePaced = async (buf) => {
-    if (!buf || buf.length === 0) return;
-    if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
-      await writeWithBackpressure(res, buf, signal);
-      return;
-    }
-    let offset = 0;
-    while (offset < buf.length) {
-      if (signal.aborted || (abortSignal && abortSignal.aborted)) {
-        return;
-      }
-      if (bandwidthLimiter.getRate() <= 0) {
-        const rest = offset === 0 ? buf : buf.subarray(offset);
-        await writeWithBackpressure(res, rest, signal);
-        return;
-      }
-      const sliceSize =
-        typeof bandwidthLimiter.getSliceSize === 'function'
-          ? bandwidthLimiter.getSliceSize()
-          : 64 * 1024;
-      const end = Math.min(buf.length, offset + sliceSize);
-      const slice =
-        offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
-      try {
-        await bandwidthLimiter.consume(slice.length, abortSignal);
-      } catch (err) {
-        if (
-          signal.aborted ||
-          (abortSignal && abortSignal.aborted) ||
-          (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
-        ) {
-          return;
-        }
-        throw err;
-      }
-      if (signal.aborted || (abortSignal && abortSignal.aborted)) {
-        return;
-      }
-      await writeWithBackpressure(res, slice, signal);
-      offset = end;
-    }
+  const clearPending = () => {
+    pendingChunks = [];
+    pendingBytes = 0;
   };
 
+  if (abortSignal && !abortSignal.aborted) {
+    abortSignal.addEventListener('abort', clearPending, { once: true });
+  }
+
+  const isAborted = () =>
+    Boolean(signal.aborted || (abortSignal && abortSignal.aborted));
+
   const flush = async () => {
+    if (isAborted()) {
+      clearPending();
+      return;
+    }
     if (pendingBytes === 0) return;
     const batch =
       pendingChunks.length === 1
         ? pendingChunks[0]
         : Buffer.concat(pendingChunks, pendingBytes);
-    pendingChunks = [];
-    pendingBytes = 0;
-    await writePaced(batch);
+    clearPending();
+    await writeWithBackpressure(res, batch, signal);
   };
 
   const write = async (buf) => {
     if (!buf || buf.length === 0) return;
-    if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
-      await flush();
-      await writePaced(buf);
+    if (isAborted()) {
+      clearPending();
       return;
     }
     if (buf.length >= COALESCE_WRITE_BYTES) {
       await flush();
+      if (isAborted()) return;
       await writeWithBackpressure(res, buf, signal);
       return;
     }

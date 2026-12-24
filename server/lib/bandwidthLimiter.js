@@ -6,6 +6,7 @@ const { performance } = require('node:perf_hooks');
 const MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC = 10 * 1024 * 1024 * 1024; // 10 GiB/s
 const MIN_SLICE_BYTES = 4 * 1024; // 4 KiB
 const MAX_SLICE_BYTES = 64 * 1024; // 64 KiB
+const DEFAULT_COALESCE_WRITE_BYTES = 1024 * 1024; // 1 MiB
 const BURST_WINDOW_SEC = 0.25; // 250ms burst window for smooth pacing
 
 const UNIT_MULTIPLIERS = Object.freeze({
@@ -290,8 +291,149 @@ class TokenBucketBandwidthLimiter {
     }
   }
 
+  async _writePaced(buf, writeChunk, signal = null) {
+    if (!buf || buf.length === 0) return;
+    if (signal && signal.aborted) return;
+
+    if (this.getRate() <= 0) {
+      await writeChunk(buf);
+      return;
+    }
+
+    let offset = 0;
+    while (offset < buf.length) {
+      if (signal && signal.aborted) {
+        return;
+      }
+      if (this.getRate() <= 0) {
+        const rest = offset === 0 ? buf : buf.subarray(offset);
+        await writeChunk(rest);
+        return;
+      }
+      const sliceSize = this.getSliceSize();
+      const end = Math.min(buf.length, offset + sliceSize);
+      const slice =
+        offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
+      try {
+        await this.consume(slice.length, signal);
+      } catch (err) {
+        if (
+          (signal && signal.aborted) ||
+          (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+        ) {
+          return;
+        }
+        throw err;
+      }
+      if (signal && signal.aborted) {
+        return;
+      }
+      await writeChunk(slice);
+      offset = end;
+    }
+  }
+
+  /**
+   * Creates a coalescing, bandwidth-paced writer backed by this limiter.
+   * Small chunks are buffered up to Math.min(maxCoalesceBytes, getSliceSize())
+   * while throttled, or up to maxCoalesceBytes when unthrottled.
+   */
+  createCoalescedWriter(writeChunk, options = {}) {
+    if (typeof writeChunk !== 'function') {
+      throw new TypeError('writeChunk must be a function');
+    }
+
+    const rawMax = options && options.maxCoalesceBytes;
+    const maxCoalesceBytes =
+      typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0
+        ? Math.max(1, Math.floor(rawMax))
+        : DEFAULT_COALESCE_WRITE_BYTES;
+    const signal = options && options.signal ? options.signal : null;
+    const limiter = this;
+
+    let pendingChunks = [];
+    let pendingBytes = 0;
+
+    const clearPending = () => {
+      pendingChunks = [];
+      pendingBytes = 0;
+    };
+
+    const isAborted = () => Boolean(signal && signal.aborted);
+
+    if (signal && !signal.aborted) {
+      signal.addEventListener('abort', clearPending, { once: true });
+    }
+
+    const getCoalesceThreshold = () => {
+      if (limiter.getRate() > 0) {
+        return Math.min(maxCoalesceBytes, limiter.getSliceSize());
+      }
+      return maxCoalesceBytes;
+    };
+
+    const flush = async () => {
+      if (isAborted()) {
+        clearPending();
+        return;
+      }
+      if (pendingBytes === 0) return;
+      const batch =
+        pendingChunks.length === 1
+          ? pendingChunks[0]
+          : Buffer.concat(pendingChunks, pendingBytes);
+      clearPending();
+      await limiter._writePaced(batch, writeChunk, signal);
+    };
+
+    const write = async (buf) => {
+      if (!buf || buf.length === 0) return;
+      if (isAborted()) {
+        clearPending();
+        return;
+      }
+
+      const chunk = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+      const threshold = getCoalesceThreshold();
+
+      if (pendingBytes > 0 && pendingBytes + chunk.length > threshold) {
+        await flush();
+        if (isAborted()) {
+          clearPending();
+          return;
+        }
+      }
+
+      const activeThreshold = getCoalesceThreshold();
+      if (chunk.length >= activeThreshold) {
+        if (pendingBytes > 0) {
+          await flush();
+          if (isAborted()) {
+            clearPending();
+            return;
+          }
+        }
+        await limiter._writePaced(chunk, writeChunk, signal);
+        return;
+      }
+
+      pendingChunks.push(chunk);
+      pendingBytes += chunk.length;
+      if (pendingBytes >= activeThreshold) {
+        await flush();
+      }
+    };
+
+    return { write, flush };
+  }
+
   createThrottleTransform(options = {}) {
     const externalSignal = options && options.signal ? options.signal : null;
+    const coalesce = Boolean(options && options.coalesce);
+    const maxCoalesceBytes =
+      options && options.maxCoalesceBytes !== undefined
+        ? options.maxCoalesceBytes
+        : DEFAULT_COALESCE_WRITE_BYTES;
     const limiter = this;
     const internalAbort = new AbortController();
 
@@ -314,42 +456,85 @@ class TokenBucketBandwidthLimiter {
       }
     };
 
+    let coalescedWriter = null;
+
     const transform = new Transform({
       transform(chunk, _encoding, callback) {
         if (internalAbort.signal.aborted) {
           callback(createAbortError());
           return;
         }
-        if (limiter.getRate() <= 0 || !chunk || chunk.length === 0) {
-          callback(null, chunk);
+        if (!chunk || chunk.length === 0) {
+          callback();
           return;
         }
 
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        (async () => {
-          let offset = 0;
-          while (offset < buf.length) {
+
+        if (coalesce) {
+          if (limiter.getRate() <= 0) {
+            coalescedWriter
+              .flush()
+              .then(() => {
+                if (internalAbort.signal.aborted) {
+                  callback();
+                  return;
+                }
+                this.push(buf);
+                callback();
+              })
+              .catch((err) => {
+                if (internalAbort.signal.aborted) {
+                  callback();
+                  return;
+                }
+                callback(err);
+              });
+            return;
+          }
+
+          coalescedWriter
+            .write(buf)
+            .then(() => callback())
+            .catch((err) => {
+              if (internalAbort.signal.aborted) {
+                callback();
+                return;
+              }
+              callback(err);
+            });
+          return;
+        }
+
+        if (limiter.getRate() <= 0) {
+          callback(null, buf);
+          return;
+        }
+
+        limiter
+          ._writePaced(
+            buf,
+            (slice) => {
+              this.push(slice);
+            },
+            internalAbort.signal,
+          )
+          .then(() => callback())
+          .catch((err) => {
             if (internalAbort.signal.aborted) {
-              throw createAbortError();
-            }
-            if (limiter.getRate() <= 0) {
-              this.push(offset === 0 ? buf : buf.subarray(offset));
+              callback();
               return;
             }
-            const sliceSize = limiter.getSliceSize();
-            const end = Math.min(buf.length, offset + sliceSize);
-            const slice =
-              offset === 0 && end === buf.length
-                ? buf
-                : buf.subarray(offset, end);
-            await limiter.consume(slice.length, internalAbort.signal);
-            if (internalAbort.signal.aborted) {
-              throw createAbortError();
-            }
-            this.push(slice);
-            offset = end;
-          }
-        })()
+            callback(err);
+          });
+      },
+      flush(callback) {
+        if (!coalesce || internalAbort.signal.aborted) {
+          callback();
+          return;
+        }
+        coalescedWriter
+          .flush()
           .then(() => callback())
           .catch((err) => {
             if (internalAbort.signal.aborted) {
@@ -365,6 +550,18 @@ class TokenBucketBandwidthLimiter {
         callback(err);
       },
     });
+
+    if (coalesce) {
+      coalescedWriter = limiter.createCoalescedWriter(
+        (slice) => {
+          transform.push(slice);
+        },
+        {
+          maxCoalesceBytes,
+          signal: internalAbort.signal,
+        },
+      );
+    }
 
     transform.once('close', () => {
       internalAbort.abort();

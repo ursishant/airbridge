@@ -17,6 +17,7 @@ const {
   streamStoredZipResponse,
   streamCompressedZipResponse,
 } = require('../lib/fastZip');
+const { createBandwidthLimiter } = require('../lib/bandwidthLimiter');
 
 async function writeZipToFile(streamer, entries, outPath) {
   const req = new EventEmitter();
@@ -841,6 +842,161 @@ describe('Fast Stored ZIP Streamer', () => {
     } finally {
       releaseBlockedReads();
       rfMock.mock.restore();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces throttled 1,000-file stored and compressed ZIP writes within limiter slices with valid unzip and Range parity', async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-throttled-coalesce-'),
+    );
+    const srcDir = path.join(tmpDir, 'many');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    const basePayload = Buffer.from(
+      'AirBridge throttled coalescing regression line 0123456789abcdef\n'.repeat(
+        64,
+      ),
+    ).subarray(0, 4096);
+    for (let i = 0; i < 1000; i++) {
+      const content = Buffer.from(basePayload);
+      content.write(`file-${String(i).padStart(4, '0')}`, 0, 'utf8');
+      fs.writeFileSync(
+        path.join(srcDir, `f_${String(i).padStart(4, '0')}.txt`),
+        content,
+      );
+    }
+
+    const entries = await collectArchiveEntriesAsync(srcDir, 'many');
+    assert.equal(entries.length, 1000);
+    const plan = buildStoredZipPlan(entries);
+    const rate = 50 * 1024 * 1024; // 50 MiB/s -> 64 KiB slice
+
+    try {
+      // 1. Throttled stored ZIP: <= 69 writes & consumes, exact Content-Length, unzip-verified, and Range parity
+      const storedLimiter = createBandwidthLimiter(rate);
+      let storedWriteCalls = 0;
+      let storedConsumeCalls = 0;
+      const origStoredConsume = storedLimiter.consume.bind(storedLimiter);
+      storedLimiter.consume = async (bytes, sig) => {
+        storedConsumeCalls++;
+        return origStoredConsume(bytes, sig);
+      };
+
+      const storedSrv = http.createServer(async (req, res) => {
+        const origWrite = res.write.bind(res);
+        res.write = (...args) => {
+          if (!req.headers.range) storedWriteCalls++;
+          return origWrite(...args);
+        };
+        res.setHeader('Content-Type', 'application/zip');
+        await streamStoredZipResponse(plan, req, res, {
+          bandwidthLimiter: storedLimiter,
+        });
+      });
+      await new Promise((r) => storedSrv.listen(0, '127.0.0.1', r));
+      const storedPort = storedSrv.address().port;
+
+      try {
+        const fullRes = await fetch(`http://127.0.0.1:${storedPort}/`);
+        assert.equal(fullRes.status, 200);
+        assert.equal(
+          fullRes.headers.get('content-length'),
+          plan.totalBytes.toString(),
+        );
+        const fullZipBuf = Buffer.from(await fullRes.arrayBuffer());
+        assert.equal(BigInt(fullZipBuf.length), plan.totalBytes);
+        assert.ok(
+          storedWriteCalls <= 69,
+          `Expected <= 69 stored res.write calls, got ${storedWriteCalls}`,
+        );
+        assert.ok(
+          storedConsumeCalls <= 69,
+          `Expected <= 69 stored consume calls, got ${storedConsumeCalls}`,
+        );
+
+        const storedZipPath = path.join(tmpDir, 'stored.zip');
+        fs.writeFileSync(storedZipPath, fullZipBuf);
+        const storedUnzipOut = execFileSync(
+          '/usr/bin/unzip',
+          ['-t', storedZipPath],
+          { encoding: 'utf8' },
+        );
+        assert.match(storedUnzipOut, /No errors detected/);
+
+        // Verify Range requests under throttling match 200 response byte-for-byte
+        const totalLen = fullZipBuf.length;
+        const mid = Math.floor(totalLen / 2);
+        const [r1, r2] = await Promise.all([
+          fetch(`http://127.0.0.1:${storedPort}/`, {
+            headers: { Range: `bytes=0-${mid - 1}` },
+          }),
+          fetch(`http://127.0.0.1:${storedPort}/`, {
+            headers: { Range: `bytes=${mid}-${totalLen - 1}` },
+          }),
+        ]);
+        assert.equal(r1.status, 206);
+        assert.equal(r2.status, 206);
+        const reassembled = Buffer.concat([
+          Buffer.from(await r1.arrayBuffer()),
+          Buffer.from(await r2.arrayBuffer()),
+        ]);
+        assert.equal(reassembled.equals(fullZipBuf), true);
+        assert.equal(storedLimiter.hasActiveTimer(), false);
+      } finally {
+        await new Promise((r) => storedSrv.close(r));
+      }
+
+      // 2. Throttled compressed ZIP: <= 5 writes & consumes, unzip-verified
+      const compLimiter = createBandwidthLimiter(rate);
+      let compWriteCalls = 0;
+      let compConsumeCalls = 0;
+      const origCompConsume = compLimiter.consume.bind(compLimiter);
+      compLimiter.consume = async (bytes, sig) => {
+        compConsumeCalls++;
+        return origCompConsume(bytes, sig);
+      };
+
+      const compSrv = http.createServer(async (req, res) => {
+        const origWrite = res.write.bind(res);
+        res.write = (...args) => {
+          compWriteCalls++;
+          return origWrite(...args);
+        };
+        res.setHeader('Content-Type', 'application/zip');
+        await streamCompressedZipResponse(entries, req, res, {
+          bandwidthLimiter: compLimiter,
+        });
+      });
+      await new Promise((r) => compSrv.listen(0, '127.0.0.1', r));
+      const compPort = compSrv.address().port;
+
+      try {
+        const compRes = await fetch(`http://127.0.0.1:${compPort}/`);
+        assert.equal(compRes.status, 200);
+        const compZipBuf = Buffer.from(await compRes.arrayBuffer());
+        assert.ok(
+          compWriteCalls <= 5,
+          `Expected <= 5 compressed res.write calls, got ${compWriteCalls}`,
+        );
+        assert.ok(
+          compConsumeCalls <= 5,
+          `Expected <= 5 compressed consume calls, got ${compConsumeCalls}`,
+        );
+
+        const compZipPath = path.join(tmpDir, 'compressed.zip');
+        fs.writeFileSync(compZipPath, compZipBuf);
+        const compUnzipOut = execFileSync(
+          '/usr/bin/unzip',
+          ['-t', compZipPath],
+          { encoding: 'utf8' },
+        );
+        assert.match(compUnzipOut, /No errors detected/);
+        assert.equal(compLimiter.hasActiveTimer(), false);
+      } finally {
+        await new Promise((r) => compSrv.close(r));
+      }
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
