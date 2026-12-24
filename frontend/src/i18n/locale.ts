@@ -193,23 +193,50 @@ export function translate(
   return interpolate(raw, params);
 }
 
+type DurationUnit = 'second' | 'minute' | 'hour' | 'day';
+
+const durationFormatterCache = new Map<string, Intl.NumberFormat | null>();
+
+export function clearDurationFormatterCache(): void {
+  durationFormatterCache.clear();
+}
+
+function getDurationUnitFormatter(
+  locale: SupportedLocale,
+  unit: DurationUnit
+): Intl.NumberFormat | null {
+  const key = `${locale}:${unit}`;
+  const cached = durationFormatterCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  try {
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit,
+      unitDisplay: 'narrow',
+    });
+    durationFormatterCache.set(key, formatter);
+    return formatter;
+  } catch {
+    durationFormatterCache.set(key, null);
+    return null;
+  }
+}
+
 export function formatDurationLocalized(
   locale: SupportedLocale,
   totalSeconds: number
 ): string {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
-  const formatUnit = (val: number, unit: 'second' | 'minute' | 'hour' | 'day') => {
-    try {
-      return new Intl.NumberFormat(locale, {
-        style: 'unit',
-        unit,
-        unitDisplay: 'narrow',
-      }).format(val);
-    } catch {
-      const suffix =
-        unit === 'day' ? 'd' : unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
-      return `${val}${suffix}`;
+  const formatUnit = (val: number, unit: DurationUnit) => {
+    const formatter = getDurationUnitFormatter(locale, unit);
+    if (formatter) {
+      return formatter.format(val);
     }
+    const suffix =
+      unit === 'day' ? 'd' : unit === 'hour' ? 'h' : unit === 'minute' ? 'm' : 's';
+    return `${val}${suffix}`;
   };
 
   if (safeSeconds < 60) {

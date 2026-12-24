@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useId, useMemo } from 'react';
 import { LazyMotion, m } from 'framer-motion';
 import {
   Download,
@@ -60,7 +60,12 @@ import {
   uploadGuestFilesBatchedXhr,
   type GuestUploadItemStatus,
   type GuestUploadProgress,
+  type GuestUploadSelectionSummary,
 } from '../utils/guestShareUpload';
+import {
+  useAdaptiveCountdown,
+  type CountdownTarget,
+} from '../hooks/useAdaptiveCountdown';
 import {
   isEncryptedPayloadFilename,
   stripEncryptedExtension,
@@ -70,7 +75,7 @@ import {
   useEncryptedFileDecrypt,
 } from '../hooks/useEncryptedFileDecrypt';
 
-interface ShareMetaItem {
+export interface ShareMetaItem {
   index: number;
   name: string;
   isDirectory: boolean;
@@ -110,7 +115,7 @@ interface ShareDownloadPageProps {
   token: string;
 }
 
-interface SharePreviewTarget {
+export interface SharePreviewTarget {
   name: string;
   size: number;
   itemIndex: number | null;
@@ -141,6 +146,264 @@ function renderGuestFileIcon(name: string): React.ReactNode {
   }
 }
 
+export interface StagedReceiveFileListProps {
+  selectedFiles: readonly TraversedFile[];
+  selectionSummary: GuestUploadSelectionSummary;
+  uploadItemStatuses: readonly GuestUploadItemStatus[];
+  isUploading: boolean;
+  uploadCanceled: boolean;
+  onRemoveFile: (index: number) => void;
+}
+
+export const StagedReceiveFileList = React.memo<StagedReceiveFileListProps>(
+  function StagedReceiveFileList({
+    selectedFiles,
+    selectionSummary,
+    uploadItemStatuses,
+    isUploading,
+    uploadCanceled,
+    onRemoveFile,
+  }) {
+    const { t } = useTranslation();
+    const showStatus = isUploading || uploadCanceled;
+
+    return (
+      <div
+        className="rounded-xl overflow-hidden divide-y max-h-56 overflow-y-auto"
+        style={{
+          background: 'var(--surface)',
+          border: '1px solid var(--border)',
+          borderColor: 'var(--border)',
+        }}
+      >
+        {!isUploading && selectionSummary.folderCount > 0 && (
+          <div
+            data-testid="share-queue-folder-summary"
+            className="px-3.5 py-2 text-[11px] font-mono tabular-nums"
+            style={{
+              background: 'var(--surface-alt)',
+              color: 'var(--text-secondary)',
+              borderColor: 'var(--border)',
+            }}
+          >
+            {selectionSummary.folderCount === 1
+              ? t('shareDownload.queueSummaryOneFolder', {
+                  files: selectionSummary.fileCount,
+                  size: formatByteCount(selectionSummary.totalBytes),
+                })
+              : t('shareDownload.queueSummaryWithFolders', {
+                  files: selectionSummary.fileCount,
+                  folders: selectionSummary.folderCount,
+                  size: formatByteCount(selectionSummary.totalBytes),
+                })}
+          </div>
+        )}
+        {selectedFiles.map((item, idx) => {
+          const itemStatus: GuestUploadItemStatus =
+            uploadItemStatuses[idx] || (isUploading ? 'queued' : 'staged');
+          return (
+            <div
+              key={`${item.relativePath}-${item.file.size}-${idx}`}
+              data-testid={`share-queue-item-${itemStatus}`}
+              className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs ${
+                itemStatus === 'uploading' ? 'bg-blue-500/5 dark:bg-blue-500/10' : ''
+              }`}
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div className="min-w-0 flex items-center gap-2.5">
+                {showStatus ? (
+                  itemStatus === 'completed' ? (
+                    <CheckCircle2
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: 'var(--status-success-text)' }}
+                      aria-hidden="true"
+                    />
+                  ) : itemStatus === 'uploading' ? (
+                    <RefreshCw
+                      className="w-4 h-4 shrink-0 animate-spin"
+                      style={{ color: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                  ) : itemStatus === 'canceled' ? (
+                    <XCircle
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: 'var(--status-danger-text)' }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Clock
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: 'var(--text-tertiary)' }}
+                      aria-hidden="true"
+                    />
+                  )
+                ) : (
+                  renderGuestFileIcon(item.file.name)
+                )}
+                <span
+                  className="truncate font-medium"
+                  style={{
+                    color:
+                      showStatus && itemStatus === 'queued'
+                        ? 'var(--text-secondary)'
+                        : 'var(--text-primary)',
+                  }}
+                  title={item.relativePath}
+                >
+                  {item.relativePath}
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <span
+                  className="font-mono text-[11px] tabular-nums"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {formatByteCount(item.file.size)}
+                </span>
+                {showStatus && (
+                  <span
+                    className="font-mono text-[11px] font-medium min-w-[4.25rem] text-end"
+                    style={{
+                      color:
+                        itemStatus === 'completed'
+                          ? 'var(--status-success-text)'
+                          : itemStatus === 'uploading'
+                            ? 'var(--accent)'
+                            : itemStatus === 'canceled'
+                              ? 'var(--status-danger-text)'
+                              : 'var(--text-tertiary)',
+                    }}
+                  >
+                    {itemStatus === 'completed'
+                      ? t('shareDownload.itemStatusDone')
+                      : itemStatus === 'uploading'
+                        ? t('shareDownload.itemStatusUploading')
+                        : itemStatus === 'canceled'
+                          ? t('shareDownload.itemStatusCanceled')
+                          : t('shareDownload.itemStatusQueued')}
+                  </span>
+                )}
+                {!isUploading && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveFile(idx)}
+                    aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
+                    className="ab-target-min p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+);
+
+export interface ShareBundleItemListProps {
+  items: readonly ShareMetaItem[];
+  mode: ShareMeta['mode'];
+  verified: boolean;
+  autoAccept: boolean;
+  singleUse: boolean;
+  actionsDisabled: boolean;
+  onPreviewItem: (target: SharePreviewTarget) => void;
+  onDownloadItem: (itemIndex: number | null) => void;
+}
+
+export const ShareBundleItemList = React.memo<ShareBundleItemListProps>(
+  function ShareBundleItemList({
+    items,
+    mode,
+    verified,
+    autoAccept,
+    singleUse,
+    actionsDisabled,
+    onPreviewItem,
+    onDownloadItem,
+  }) {
+    const { t } = useTranslation();
+
+    return (
+      <div
+        className="rounded-xl overflow-hidden divide-y max-h-60 overflow-y-auto"
+        style={{
+          background: 'var(--surface)',
+          border: '1px solid var(--border)',
+        }}
+      >
+        {items.map((item) => {
+          const itemCanPreview = canPreviewSharedItem({
+            mode,
+            verified,
+            autoAccept,
+            singleUse,
+            isDirectory: item.isDirectory,
+            name: item.name,
+          });
+          return (
+            <div
+              key={item.index}
+              className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div className="min-w-0 flex items-center gap-2.5">
+                {item.isDirectory ? (
+                  <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
+                ) : (
+                  renderGuestFileIcon(item.name)
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                    {item.name}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                    {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
+                    {formatByteCount(item.size)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {itemCanPreview && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewItem({
+                        name: item.name,
+                        size: item.size,
+                        itemIndex: item.index,
+                      })
+                    }
+                    className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                    aria-label={t('fileTransfer.previewItemAria', { name: item.name })}
+                    data-testid={`share-bundle-preview-${item.index}`}
+                  >
+                    <Eye className="w-3 h-3" aria-hidden="true" />
+                    <span>{t('common.preview')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={actionsDisabled}
+                  onClick={() => onDownloadItem(item.index)}
+                  className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                  aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{t('shareDownload.downloadNow')}</span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+);
+
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
@@ -157,7 +420,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [loading, setLoading] = useState(true);
   const [errorState, setErrorState] = useState<{ status: ShareErrorStatus; message: string } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
@@ -190,6 +452,31 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   // Inline preview & lightbox state
   const [previewTarget, setPreviewTarget] = useState<SharePreviewTarget | null>(null);
+
+  const expiresAt = meta?.expiresAt ?? null;
+  const countdownTargets = useMemo<CountdownTarget[]>(
+    () => (expiresAt !== null ? [{ expiresAt, format: 'localized' }] : []),
+    [expiresAt]
+  );
+  const handleCountdownTick = useCallback(
+    (currentMs: number) => {
+      if (expiresAt !== null && currentMs >= expiresAt) {
+        setPreviewTarget(null);
+        setMeta(null);
+        setErrorState({
+          status: 'expired',
+          message: 'This share link has expired',
+        });
+      }
+    },
+    [expiresAt]
+  );
+  const { nowMs, syncNow } = useAdaptiveCountdown({
+    targets: countdownTargets,
+    enabled: expiresAt !== null && !errorState,
+    onTick: handleCountdownTick,
+    fireImmediatelyIfExpired: true,
+  });
   const [previewZoomed, setPreviewZoomed] = useState(false);
   const [previewCodeContent, setPreviewCodeContent] = useState<string | null>(null);
   const [previewCodeError, setPreviewCodeError] = useState<string | null>(null);
@@ -326,7 +613,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
         setMeta(data);
         setErrorState(null);
-        setNowMs(Date.now());
+        syncNow();
 
         if (data.requirePin && !data.verified && extractedPin.pin) {
           setVerified(false);
@@ -391,26 +678,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       cancelled = true;
       controller.abort();
     };
-  }, [token, retryNonce]);
-
-  // Live countdown timer and automatic expiry transition
-  const expiresAt = meta?.expiresAt ?? null;
-  useEffect(() => {
-    if (expiresAt === null || errorState) return;
-    const interval = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= expiresAt) {
-        setPreviewTarget(null);
-        setMeta(null);
-        setErrorState({
-          status: 'expired',
-          message: 'This share link has expired',
-        });
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [expiresAt, errorState]);
+  }, [token, retryNonce, syncNow]);
 
   // Subscribe to public SSE status events for immediate revocation, expiry, exhaustion, or PIN changes
   const isActiveMeta = Boolean(meta) && !errorState;
@@ -527,7 +795,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           if (previewDisallowed) {
             setPreviewTarget(null);
           }
-          setNowMs(Date.now());
+          syncNow();
         }
       } catch {
         // Ignore malformed SSE frames
@@ -539,7 +807,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta]);
+  }, [token, isActiveMeta, syncNow]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -1006,89 +1274,95 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const requestHostApproval = async (opts: {
-    action: 'download' | 'upload';
-    itemIndex: number | null;
-    label: string;
-    fileNames?: string[];
-    totalSize?: number;
-  }) => {
-    setIsRequestingAccess(true);
-    setApprovalFeedback('');
-    setUploadError('');
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+  const requestHostApproval = useCallback(
+    async (opts: {
+      action: 'download' | 'upload';
+      itemIndex: number | null;
+      label: string;
+      fileNames?: string[];
+      totalSize?: number;
+    }) => {
+      setIsRequestingAccess(true);
+      setApprovalFeedback('');
+      setUploadError('');
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
 
-      const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/request-access`), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: opts.action,
-          itemIndex: opts.itemIndex,
-          fileNames: opts.fileNames,
-          totalSize: opts.totalSize,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-
-      if (res.status === 410 || res.status === 404) {
-        setPreviewTarget(null);
-        setMeta(null);
-        setErrorState({
-          status: (data.status as ShareErrorStatus) || 'expired',
-          message: data.error || 'This share link is no longer active',
+        const res = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/request-access`), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: opts.action,
+            itemIndex: opts.itemIndex,
+            fileNames: opts.fileNames,
+            totalSize: opts.totalSize,
+          }),
         });
-        return;
-      }
+        const data = await res.json().catch(() => ({}));
 
-      if (!res.ok) {
-        setApprovalFeedback(data.error || 'Could not request host approval');
-        return;
-      }
-
-      if (data.status === 'approved' && typeof data.approvalToken === 'string') {
-        if (opts.action === 'upload') {
-          await executeGuestUpload(selectedFiles, data.approvalToken);
-        } else if (pendingDecryptPassphraseRef.current) {
-          const activePass = pendingDecryptPassphraseRef.current;
-          pendingDecryptPassphraseRef.current = '';
-          await decryptAndSaveWithUrl(activePass, data.approvalToken);
-        } else {
-          await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
+        if (res.status === 410 || res.status === 404) {
+          setPreviewTarget(null);
+          setMeta(null);
+          setErrorState({
+            status: (data.status as ShareErrorStatus) || 'expired',
+            message: data.error || 'This share link is no longer active',
+          });
+          return;
         }
-      } else if (data.requestId) {
-        setPreviewTarget(null);
-        setPendingApproval({
-          requestId: data.requestId,
-          action: opts.action,
-          itemIndex: opts.itemIndex,
-          label: opts.label,
-        });
-      }
-    } catch {
-      setApprovalFeedback('Could not reach host for approval. Check your connection.');
-    } finally {
-      setIsRequestingAccess(false);
-    }
-  };
 
-  const handleDownloadAction = (itemIndex: number | null = null) => {
-    if (!meta || (meta.singleUse && Boolean(downloadStarted))) return;
-    setApprovalFeedback('');
-    setDownloadError('');
-    if (meta.autoAccept) {
-      void triggerBrowserDownload(itemIndex);
-      return;
-    }
-    const label =
-      itemIndex !== null && meta.items[itemIndex]
-        ? meta.items[itemIndex].name
-        : meta.isBundle
-          ? `Download All (${meta.items.length} files)`
-          : meta.name;
-    void requestHostApproval({ action: 'download', itemIndex, label });
-  };
+        if (!res.ok) {
+          setApprovalFeedback(data.error || 'Could not request host approval');
+          return;
+        }
+
+        if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+          if (opts.action === 'upload') {
+            await executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+          } else if (pendingDecryptPassphraseRef.current) {
+            const activePass = pendingDecryptPassphraseRef.current;
+            pendingDecryptPassphraseRef.current = '';
+            await decryptAndSaveWithUrl(activePass, data.approvalToken);
+          } else {
+            await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
+          }
+        } else if (data.requestId) {
+          setPreviewTarget(null);
+          setPendingApproval({
+            requestId: data.requestId,
+            action: opts.action,
+            itemIndex: opts.itemIndex,
+            label: opts.label,
+          });
+        }
+      } catch {
+        setApprovalFeedback('Could not reach host for approval. Check your connection.');
+      } finally {
+        setIsRequestingAccess(false);
+      }
+    },
+    [accessToken, decryptAndSaveWithUrl, executeGuestUpload, token, triggerBrowserDownload]
+  );
+
+  const handleDownloadAction = useCallback(
+    (itemIndex: number | null = null) => {
+      if (!meta || (meta.singleUse && Boolean(downloadStarted))) return;
+      setApprovalFeedback('');
+      setDownloadError('');
+      if (meta.autoAccept) {
+        void triggerBrowserDownload(itemIndex);
+        return;
+      }
+      const label =
+        itemIndex !== null && meta.items[itemIndex]
+          ? meta.items[itemIndex].name
+          : meta.isBundle
+            ? `Download All (${meta.items.length} files)`
+            : meta.name;
+      void requestHostApproval({ action: 'download', itemIndex, label });
+    },
+    [downloadStarted, meta, requestHostApproval, triggerBrowserDownload]
+  );
 
   const handleUploadAction = () => {
     if (!meta || selectedFiles.length === 0) return;
@@ -1184,17 +1458,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const removeSelectedFile = (index: number) => {
-    if (isUploading) return;
-    const next = selectedFilesRef.current.filter((_, i) => i !== index);
-    selectedFilesRef.current = next;
-    setSelectedFiles(next);
-    setUploadCanceled(false);
-    setUploadItemStatuses([]);
-    if (next.length === 0) {
-      setSkippedHiddenCount(0);
-    }
-  };
+  const removeSelectedFile = useCallback(
+    (index: number) => {
+      if (isUploading) return;
+      const next = selectedFilesRef.current.filter((_, i) => i !== index);
+      selectedFilesRef.current = next;
+      setSelectedFiles(next);
+      setUploadCanceled(false);
+      setUploadItemStatuses([]);
+      if (next.length === 0) {
+        setSkippedHiddenCount(0);
+      }
+    },
+    [isUploading]
+  );
 
   const getErrorHeading = (status: ShareErrorStatus) => {
     switch (status) {
@@ -1312,7 +1589,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       }, 2000);
     }
   };
-  const selectionSummary = summarizeGuestUploadSelection(selectedFiles);
+  const selectionSummary = useMemo(
+    () => summarizeGuestUploadSelection(selectedFiles),
+    [selectedFiles]
+  );
   const totalSelectedUploadSize = selectionSummary.totalBytes;
   const badgeLabel = isReceiveMode
     ? t('shareDownload.receiveTitle')
@@ -1807,138 +2087,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   )}
 
                   {selectedFiles.length > 0 && (
-                    <div
-                      className="rounded-xl overflow-hidden divide-y max-h-56 overflow-y-auto"
-                      style={{
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        borderColor: 'var(--border)',
-                      }}
-                    >
-                      {!isUploading && selectionSummary.folderCount > 0 && (
-                        <div
-                          data-testid="share-queue-folder-summary"
-                          className="px-3.5 py-2 text-[11px] font-mono tabular-nums"
-                          style={{
-                            background: 'var(--surface-alt)',
-                            color: 'var(--text-secondary)',
-                            borderColor: 'var(--border)',
-                          }}
-                        >
-                          {selectionSummary.folderCount === 1
-                            ? t('shareDownload.queueSummaryOneFolder', {
-                                files: selectionSummary.fileCount,
-                                size: formatByteCount(selectionSummary.totalBytes),
-                              })
-                            : t('shareDownload.queueSummaryWithFolders', {
-                                files: selectionSummary.fileCount,
-                                folders: selectionSummary.folderCount,
-                                size: formatByteCount(selectionSummary.totalBytes),
-                              })}
-                        </div>
-                      )}
-                      {selectedFiles.map((item, idx) => {
-                        const itemStatus: GuestUploadItemStatus =
-                          uploadItemStatuses[idx] || (isUploading ? 'queued' : 'staged');
-                        const showStatus = isUploading || uploadCanceled;
-                        return (
-                          <div
-                            key={`${item.relativePath}-${item.file.size}-${idx}`}
-                            data-testid={`share-queue-item-${itemStatus}`}
-                            className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs ${
-                              itemStatus === 'uploading' ? 'bg-blue-500/5 dark:bg-blue-500/10' : ''
-                            }`}
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            <div className="min-w-0 flex items-center gap-2.5">
-                              {showStatus ? (
-                                itemStatus === 'completed' ? (
-                                  <CheckCircle2
-                                    className="w-4 h-4 shrink-0"
-                                    style={{ color: 'var(--status-success-text)' }}
-                                    aria-hidden="true"
-                                  />
-                                ) : itemStatus === 'uploading' ? (
-                                  <RefreshCw
-                                    className="w-4 h-4 shrink-0 animate-spin"
-                                    style={{ color: 'var(--accent)' }}
-                                    aria-hidden="true"
-                                  />
-                                ) : itemStatus === 'canceled' ? (
-                                  <XCircle
-                                    className="w-4 h-4 shrink-0"
-                                    style={{ color: 'var(--status-danger-text)' }}
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Clock
-                                    className="w-4 h-4 shrink-0"
-                                    style={{ color: 'var(--text-tertiary)' }}
-                                    aria-hidden="true"
-                                  />
-                                )
-                              ) : (
-                                renderGuestFileIcon(item.file.name)
-                              )}
-                              <span
-                                className="truncate font-medium"
-                                style={{
-                                  color:
-                                    showStatus && itemStatus === 'queued'
-                                      ? 'var(--text-secondary)'
-                                      : 'var(--text-primary)',
-                                }}
-                                title={item.relativePath}
-                              >
-                                {item.relativePath}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <span
-                                className="font-mono text-[11px] tabular-nums"
-                                style={{ color: 'var(--text-secondary)' }}
-                              >
-                                {formatByteCount(item.file.size)}
-                              </span>
-                              {showStatus && (
-                                <span
-                                  className="font-mono text-[11px] font-medium min-w-[4.25rem] text-end"
-                                  style={{
-                                    color:
-                                      itemStatus === 'completed'
-                                        ? 'var(--status-success-text)'
-                                        : itemStatus === 'uploading'
-                                          ? 'var(--accent)'
-                                          : itemStatus === 'canceled'
-                                            ? 'var(--status-danger-text)'
-                                            : 'var(--text-tertiary)',
-                                  }}
-                                >
-                                  {itemStatus === 'completed'
-                                    ? t('shareDownload.itemStatusDone')
-                                    : itemStatus === 'uploading'
-                                      ? t('shareDownload.itemStatusUploading')
-                                      : itemStatus === 'canceled'
-                                        ? t('shareDownload.itemStatusCanceled')
-                                        : t('shareDownload.itemStatusQueued')}
-                                </span>
-                              )}
-                              {!isUploading && (
-                                <button
-                                  type="button"
-                                  onClick={() => removeSelectedFile(idx)}
-                                  aria-label={t('stagingQueue.removeItem', { name: item.relativePath })}
-                                  className="ab-target-min p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                                  style={{ color: 'var(--text-tertiary)' }}
-                                >
-                                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <StagedReceiveFileList
+                      selectedFiles={selectedFiles}
+                      selectionSummary={selectionSummary}
+                      uploadItemStatuses={uploadItemStatuses}
+                      isUploading={isUploading}
+                      uploadCanceled={uploadCanceled}
+                      onRemoveFile={removeSelectedFile}
+                    />
                   )}
 
                   {!isUploading && (
@@ -2429,78 +2585,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   )}
 
                   {isBundle && (
-                    <div
-                      className="rounded-xl overflow-hidden divide-y max-h-60 overflow-y-auto"
-                      style={{
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                      }}
-                    >
-                      {meta.items.map((item) => {
-                        const itemCanPreview = canPreviewSharedItem({
-                          mode: meta.mode,
-                          verified,
-                          autoAccept: meta.autoAccept,
-                          singleUse: meta.singleUse,
-                          isDirectory: item.isDirectory,
-                          name: item.name,
-                        });
-                        return (
-                          <div
-                            key={item.index}
-                            className="px-3.5 py-2.5 flex items-center justify-between gap-3"
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            <div className="min-w-0 flex items-center gap-2.5">
-                              {item.isDirectory ? (
-                                <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
-                              ) : (
-                                renderGuestFileIcon(item.name)
-                              )}
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                                  {item.name}
-                                </div>
-                                <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                                  {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
-                                  {formatByteCount(item.size)}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {itemCanPreview && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openPreviewTarget({
-                                      name: item.name,
-                                      size: item.size,
-                                      itemIndex: item.index,
-                                    })
-                                  }
-                                  className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-                                  aria-label={t('fileTransfer.previewItemAria', { name: item.name })}
-                                  data-testid={`share-bundle-preview-${item.index}`}
-                                >
-                                  <Eye className="w-3 h-3" aria-hidden="true" />
-                                  <span>{t('common.preview')}</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
-                                onClick={() => handleDownloadAction(item.index)}
-                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-                                aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>{t('shareDownload.downloadNow')}</span>
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <ShareBundleItemList
+                      items={meta.items}
+                      mode={meta.mode}
+                      verified={verified}
+                      autoAccept={meta.autoAccept}
+                      singleUse={meta.singleUse}
+                      actionsDisabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                      onPreviewItem={openPreviewTarget}
+                      onDownloadItem={handleDownloadAction}
+                    />
                   )}
 
                   <button
