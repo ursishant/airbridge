@@ -9,6 +9,7 @@ const {
   createConcurrencyLimiter,
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
+const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -528,48 +529,6 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
   }
 }
 
-async function collectUploadItems(
-  inputPaths,
-  cwd = process.cwd(),
-  options = {},
-) {
-  const walkState = {
-    skippedHidden: [],
-    excludedCount: 0,
-  };
-  const items = [];
-
-  for await (const item of walkUploadItems(inputPaths, cwd, {
-    ...options,
-    state: walkState,
-  })) {
-    items.push(item);
-  }
-
-  items.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-  walkState.skippedHidden.sort((a, b) => a.localeCompare(b));
-
-  if (items.length === 0) {
-    const details = [];
-    if (walkState.excludedCount > 0) {
-      details.push(`${walkState.excludedCount} excluded by pattern`);
-    }
-    if (walkState.skippedHidden.length > 0) {
-      details.push(`${walkState.skippedHidden.length} hidden item(s) skipped`);
-    }
-    const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
-    throw new Error(
-      `No transferable files found in the specified path(s)${suffix}.`,
-    );
-  }
-
-  return {
-    items,
-    skippedHidden: walkState.skippedHidden,
-    excludedCount: walkState.excludedCount,
-  };
-}
-
 async function abortParallelUpload({
   baseUrl,
   fileId,
@@ -577,12 +536,9 @@ async function abortParallelUpload({
   fetchImpl = fetch,
 }) {
   if (!fileId) return;
-  const headers = {
+  const headers = buildAuthHeaders(pin, {
     'Content-Type': 'application/json',
-  };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  });
   try {
     await fetchImpl(`${baseUrl}/api/upload-parallel/abort`, {
       method: 'POST',
@@ -629,10 +585,7 @@ async function uploadFileParallel(options) {
   const hasRecipients = Array.isArray(recipients) && recipients.length > 0;
   const recipientsJson = hasRecipients ? JSON.stringify(recipients) : null;
 
-  const headers = {};
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  const headers = buildAuthHeaders(pin);
 
   const workerAbortController = new AbortController();
   const onExternalAbort = () => {
@@ -721,23 +674,17 @@ async function uploadFileParallel(options) {
             signal: workerAbortController.signal,
           });
 
-          let payload = null;
+          let payload;
           try {
-            payload = await response.json();
-          } catch {
-            payload = null;
-          }
-
-          if (!response.ok) {
-            const reason =
-              (payload && payload.error) ||
-              `Parallel chunk upload failed with HTTP ${response.status}`;
-            const err = new Error(reason);
-            err.statusCode = response.status;
+            payload = await parseJsonResponse(
+              response,
+              'Parallel chunk upload failed',
+            );
+          } catch (err) {
             if (
-              response.status === 404 ||
-              response.status === 405 ||
-              response.status === 501
+              err.statusCode === 404 ||
+              err.statusCode === 405 ||
+              err.statusCode === 501
             ) {
               err.parallelUnsupported = true;
             }
@@ -853,10 +800,7 @@ async function uploadSmallBatch(options) {
     batchBytes += Number(item.size) || 0;
   }
 
-  const headers = {};
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
+  const headers = buildAuthHeaders(pin);
 
   if (progress && items.length > 0) {
     progress.update({ label: items[0].relativePath }, false);
@@ -877,21 +821,7 @@ async function uploadSmallBatch(options) {
     throw err;
   }
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Upload failed with HTTP ${response.status}`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
+  const payload = await parseJsonResponse(response, 'Upload failed');
 
   if (progress) {
     if (batchBytes > 0) {
@@ -1510,7 +1440,6 @@ module.exports = {
   DEFAULT_STREAM_HIGH_WATER_MARK,
   sanitizeStdinFilename,
   walkUploadItems,
-  collectUploadItems,
   abortParallelUpload,
   uploadFileParallel,
   uploadSmallBatch,
