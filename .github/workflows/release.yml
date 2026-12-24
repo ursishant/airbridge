@@ -259,3 +259,111 @@ jobs:
             --title "AirBridge ${GITHUB_REF_NAME}" \
             --generate-notes \
             --verify-tag
+
+  publish-docker:
+    name: Build, Smoke-Test & Publish Multi-Arch Docker Image
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build Docker image for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: airbridge:smoke-test
+
+      - name: Smoke test Docker image
+        run: |
+          set -euo pipefail
+          CONTAINER_NAME="airbridge-smoke-test"
+          cleanup() {
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p 127.0.0.1:5059:5050 \
+            -p 127.0.0.1:5449:5443 \
+            airbridge:smoke-test
+          CONTAINER_UID="$(docker exec "$CONTAINER_NAME" id -u)"
+          if [ "$CONTAINER_UID" = "0" ]; then
+            echo "Expected non-root container user, got UID 0"
+            exit 1
+          fi
+          READY=0
+          for _ in $(seq 1 60); do
+            if ! docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null | grep -q '^true$'; then
+              echo "Container exited early!"
+              break
+            fi
+            if curl -sf "http://127.0.0.1:5059/api/info" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" -ne 1 ]; then
+            docker logs "$CONTAINER_NAME" || true
+            exit 1
+          fi
+          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5050' || { docker logs "$CONTAINER_NAME"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { docker logs "$CONTAINER_NAME"; exit 1; }
+          docker exec "$CONTAINER_NAME" test -f /data/ssl/cert.pem || { docker logs "$CONTAINER_NAME"; exit 1; }
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/ursishant/airbridge
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+
+      - name: Build and push multi-arch Docker image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false
+
+      - name: Attest SLSA build provenance for container image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/ursishant/airbridge
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+

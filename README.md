@@ -136,7 +136,70 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 
 ---
 
-### Option 2: Run from Source (Node.js >= 20)
+### Option 2: Docker & Docker Compose (Linux Servers, NAS & Raspberry Pi)
+
+Deploy AirBridge on `linux/amd64` and `linux/arm64` hosts (Synology, TrueNAS, Unraid, Raspberry Pi, or any Linux server) using the prebuilt multi-arch image on GitHub Container Registry (`ghcr.io/ursishant/airbridge:latest`). The container runs as a non-root user (`node`, UID `1000`), includes `openssl` for local HTTPS certificate generation, and ships with a built-in `/api/info` health check.
+
+#### Quick Start with Docker Compose
+
+Download [`docker-compose.yml`](docker-compose.yml) and start AirBridge with a single command:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ursishant/airbridge/main/docker-compose.yml
+docker compose up -d
+```
+
+Or run directly with `docker run`:
+
+```bash
+docker run -d \
+  --name airbridge \
+  --hostname airbridge \
+  --restart unless-stopped \
+  -p 5050:5050 \
+  -p 5443:5443 \
+  -v airbridge_uploads:/data/uploads \
+  -v airbridge_config:/data/config \
+  -v airbridge_ssl:/data/ssl \
+  ghcr.io/ursishant/airbridge:latest
+```
+
+#### Persistent Volumes
+
+Mount all three directories so uploads, room configuration/state, and self-signed TLS certificates survive container upgrades and restarts:
+
+| Container Path | Purpose |
+|:---|:---|
+| `/data/uploads` | Shared files and folders (`AIRBRIDGE_UPLOADS_DIR`) |
+| `/data/config` | Room state, security settings, and clipboard history (`AIRBRIDGE_DATA_DIR`) |
+| `/data/ssl` | Persisted self-signed `cert.pem` and `key.pem` (`AIRBRIDGE_SSL_DIR`) |
+
+> **Bind-mount permissions**: The container runs as UID/GID `1000` (`node`). If you replace the named volumes in `docker-compose.yml` with host bind mounts (for example `./uploads:/data/uploads`), ensure UID `1000` owns those host directories (`chown -R 1000:1000 ./uploads ./config ./ssl`).
+
+#### LAN mDNS Discovery (`network_mode: host`)
+
+By default, `docker-compose.yml` uses bridge networking with ports `5050` and `5443` published—clients connect directly via your host's LAN IP (`http://<HOST-IP>:5050`), and mDNS degrades gracefully without errors.
+
+To advertise AirBridge over LAN mDNS (`_airbridge._tcp.local` on UDP `5353`) so CLI clients find it automatically via `airbridge discover`, uncomment `network_mode: host` in `docker-compose.yml` and remove the `ports:` and `hostname:` lines.
+
+#### Environment Variables & Reverse Proxy Configuration
+
+| Variable | Default (Container) | Description |
+|:---|:---|:---|
+| `PORT` | `5050` | HTTP server port |
+| `HTTPS_PORT` | `5443` | Local HTTPS server port |
+| `DISABLE_HTTPS` | *(unset)* | Set to `1` to disable built-in TLS (for reverse proxies) |
+| `AIRBRIDGE_TRUST_PROXY` | *(unset)* | Set to `1` when running behind Caddy, Nginx, or Traefik |
+| `AIRBRIDGE_UPLOADS_DIR` | `/data/uploads` | Directory for transferred files |
+| `AIRBRIDGE_DATA_DIR` | `/data/config` | Directory for persistent app state |
+| `AIRBRIDGE_SSL_DIR` | `/data/ssl` | Directory for self-signed TLS certificates |
+| `AUTO_OPEN` | `false` | Disables automatic browser launch in headless containers |
+
+When terminating TLS at a reverse proxy (Caddy, Nginx, Traefik), set `DISABLE_HTTPS=1` and `AIRBRIDGE_TRUST_PROXY=1` in `docker-compose.yml` and ensure your proxy forwards WebSocket upgrade headers (`Upgrade` and `Connection`) for `/ws`.
+
+---
+
+### Option 3: Run from Source (Node.js >= 20)
 
 #### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).

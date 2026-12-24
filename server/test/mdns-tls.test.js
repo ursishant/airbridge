@@ -23,6 +23,7 @@ const {
 const {
   buildCertSanList,
   ensureSelfSignedCert,
+  getLocalCertInfo,
 } = require('../security/tlsCert');
 const { server, stateStore } = require('../index');
 
@@ -448,6 +449,58 @@ describe('TLS certificate .local SANs', () => {
       san.includes('IP Address:192.168.1.42'),
       `Expected IP:192.168.1.42 in SAN: ${san}`,
     );
+  });
+
+  it('uses AIRBRIDGE_SSL_DIR for certificate creation and getLocalCertInfo lookup', () => {
+    const prevSslDir = process.env.AIRBRIDGE_SSL_DIR;
+    const envSslDirA = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'env-ssl-a-'));
+    const envSslDirB = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'env-ssl-b-'));
+    const emptySslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'env-ssl-empty-'),
+    );
+
+    try {
+      process.env.AIRBRIDGE_SSL_DIR = envSslDirA;
+      const credsA = ensureSelfSignedCert(['192.168.1.50'], {
+        hostname: 'Docker-NAS.local',
+      });
+      assert.ok(
+        credsA && credsA.cert && credsA.key && credsA.fingerprint256,
+        'Expected certificate generated in AIRBRIDGE_SSL_DIR',
+      );
+      assert.equal(fs.existsSync(path.join(envSslDirA, 'cert.pem')), true);
+      assert.equal(fs.existsSync(path.join(envSslDirA, 'key.pem')), true);
+      assert.equal(fs.existsSync(path.join(envSslDirA, 'ips.txt')), true);
+
+      const infoA = getLocalCertInfo();
+      assert.ok(infoA);
+      assert.equal(infoA.fingerprint256, credsA.fingerprint256);
+      assert.equal(infoA.certPem, credsA.cert.toString('utf8'));
+
+      // Switching AIRBRIDGE_SSL_DIR to an empty directory must not return stale cached metadata
+      process.env.AIRBRIDGE_SSL_DIR = emptySslDir;
+      assert.equal(getLocalCertInfo(), null);
+
+      // Generate a separate cert in envSslDirB, then switch AIRBRIDGE_SSL_DIR back to envSslDirA
+      // to verify getLocalCertInfo reads cert.pem from disk for the active AIRBRIDGE_SSL_DIR
+      process.env.AIRBRIDGE_SSL_DIR = envSslDirB;
+      const credsB = ensureSelfSignedCert(['192.168.1.51'], {
+        hostname: 'Docker-Pi.local',
+      });
+      assert.ok(credsB && credsB.fingerprint256);
+      assert.notEqual(credsB.fingerprint256, credsA.fingerprint256);
+
+      process.env.AIRBRIDGE_SSL_DIR = envSslDirA;
+      const reloadedInfoA = getLocalCertInfo();
+      assert.ok(reloadedInfoA);
+      assert.equal(reloadedInfoA.fingerprint256, credsA.fingerprint256);
+    } finally {
+      if (prevSslDir === undefined) {
+        delete process.env.AIRBRIDGE_SSL_DIR;
+      } else {
+        process.env.AIRBRIDGE_SSL_DIR = prevSslDir;
+      }
+    }
   });
 });
 

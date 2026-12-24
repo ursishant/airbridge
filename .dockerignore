@@ -1,0 +1,44 @@
+# Version control and CI
+.git
+.gitignore
+.github
+.githooks
+
+# Dependencies
+node_modules
+**/node_modules
+
+# Build outputs
+dist
+frontend/dist
+frontend/dist-ssr
+server/public
+
+# Local user data, uploads, and downloads
+uploads/*
+downloads
+scratch
+.airbridge_state.json
+
+# Packaging, desktop bundles, and docs
+AirBridge.app
+AirBridge.icns
+AirBridge-*
+docs
+tools
+bin/test
+scripts
+
+# Host helper scripts
+*.bat
+*.ps1
+*.sh
+
+# Tests and environment files
+server/test
+.env
+.env.*
+*.log
+.DS_Store
+.vscode
+.idea
