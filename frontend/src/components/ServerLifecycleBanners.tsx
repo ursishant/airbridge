@@ -126,7 +126,7 @@ export const ServerLifecycleBanners: React.FC<ServerLifecycleBannersProps> = ({
       {/* Persistent Removed by Host (4004) Banner */}
       {!isConnected && connectionState === 'kicked' && (
         <ConnectionStatusBanner
-          role="alert"
+          role="region"
           ariaLabel={t('app.removedByHostAria')}
           borderClassName="border-rose-500/40"
           paddingClassName="p-5"
@@ -175,7 +175,7 @@ export const ServerLifecycleBanners: React.FC<ServerLifecycleBannersProps> = ({
       {/* Persistent Server Restart / Address Migration Banner */}
       {serverMigration && (
         <ConnectionStatusBanner
-          role={serverMigration.status === 'manual_required' ? 'alert' : 'status'}
+          role="region"
           ariaLabel={t('app.serverMigrationAria')}
           testId="server-migration-banner"
           borderClassName="border-amber-500/40"
@@ -252,7 +252,7 @@ export const ServerLifecycleBanners: React.FC<ServerLifecycleBannersProps> = ({
       {/* Persistent Server Stopped Banner */}
       {!isConnected && connectionState === 'server_stopped' && (
         <ConnectionStatusBanner
-          role="alert"
+          role="region"
           ariaLabel={t('app.serverStoppedAria')}
           testId="server-stopped-banner"
           borderClassName="border-rose-500/40"
@@ -276,7 +276,7 @@ export const ServerLifecycleBanners: React.FC<ServerLifecycleBannersProps> = ({
         connectionState !== 'server_stopped' &&
         !roomFullInfo && (
           <ConnectionStatusBanner
-            role="status"
+            role="region"
             ariaLabel={t('common.disconnected')}
             borderClassName="border-amber-500/40"
             paddingClassName="p-4 sm:p-5"

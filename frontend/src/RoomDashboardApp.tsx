@@ -8,7 +8,6 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { StageTextModal } from './components/StageTextModal';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -28,7 +27,7 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
-import { ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
+import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
 import {
   LazyCameraRapidSnap,
   LazyCommandPaletteModal,
@@ -42,6 +41,8 @@ import {
   LazyOnTheGoModal,
   LazyPeerChat,
   LazyRingingModal,
+  LazyStageTextModal,
+  LazyTransferTray,
   LazyUniversalClipboard,
   createPrefetchHandlers,
   preloadTab,
@@ -63,6 +64,8 @@ const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
 const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
+const StageTextModal = LazyStageTextModal.Component;
+const TransferTray = LazyTransferTray.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import { sanitizeChatAttachments } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
@@ -86,6 +89,7 @@ import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQu
 import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
+import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
 import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
 import {
   scanDataTransferItems,
@@ -96,7 +100,6 @@ import {
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
-import { TransferTray } from './components/TransferTray';
 import { isWebCryptoAvailable } from './utils/e2ee';
 import {
   consumeStagedShares,
@@ -744,6 +747,37 @@ const RoomDashboardContent: React.FC = () => {
   const lastAnnouncedRoomFullRef = useRef<string | null>(null);
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
   const announcedShareRequestIdsRef = useRef<Set<string>>(new Set());
+
+  const kickedAnnouncement =
+    !isConnected && connectionState === 'kicked'
+      ? `${t('app.kickedTitle')}. ${kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')} (Code 4004)`
+      : null;
+  const serverStoppedAnnouncement =
+    !isConnected && connectionState === 'server_stopped'
+      ? `${t('app.serverStoppedTitle')}. ${t('app.serverStoppedDesc')}`
+      : null;
+  const serverMigrationAnnouncement = serverMigration
+    ? serverMigration.status === 'manual_required'
+      ? `${t('app.serverMovedTitle')}. ${t('app.serverMovedDesc', { origin: serverMigration.targetOrigin })}`
+      : `${t('app.serverRestartingTitle')}. ${t('app.serverRestartingDesc', { origin: serverMigration.targetOrigin })}`
+    : null;
+  const offlineAnnouncement =
+    !isConnected &&
+    !serverMigration &&
+    connectionState !== 'kicked' &&
+    connectionState !== 'room_full' &&
+    connectionState !== 'server_stopped' &&
+    !roomFullInfo
+      ? `${connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}. ${lastCloseEvent?.reason || t('app.offlineBanner')}${lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}${connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}`
+      : null;
+
+  useStatusAnnouncement(kickedAnnouncement, 'assertive');
+  useStatusAnnouncement(serverStoppedAnnouncement, 'assertive');
+  useStatusAnnouncement(
+    serverMigrationAnnouncement,
+    serverMigration?.status === 'manual_required' ? 'assertive' : 'polite'
+  );
+  useStatusAnnouncement(offlineAnnouncement, 'polite');
 
   useEffect(() => {
     if (!roomFullInfo) {
@@ -1543,7 +1577,7 @@ const RoomDashboardContent: React.FC = () => {
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
                       color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
                     }}
-                    title="Toggle automatic clipboard sync"
+                    title={t('app.liveClipToggleTitle')}
                   >
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
@@ -1659,6 +1693,7 @@ const RoomDashboardContent: React.FC = () => {
                           handleOpenStageTextModal('');
                         }
                       }}
+                      {...createPrefetchHandlers(LazyStageTextModal.preload)}
                       className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
                       title={t('app.stageForPeer')}
                       data-testid="quick-paste-stage-btn"
@@ -1691,10 +1726,12 @@ const RoomDashboardContent: React.FC = () => {
                         }
                       }}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${resolveClipboardSenderName(clipboardItems[0], {
-                        peerPreferences,
-                        roomDirectory,
-                      })}`}
+                      title={t('app.copyLatestClipboardTitle', {
+                        from: resolveClipboardSenderName(clipboardItems[0], {
+                          peerPreferences,
+                          roomDirectory,
+                        }),
+                      })}
                     >
                       {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
@@ -1928,14 +1965,24 @@ const RoomDashboardContent: React.FC = () => {
       </nav>
 
       {/* Collapsible Dockable Transfer Queue Tray */}
-      <TransferTray
-        showToast={showToast}
-        autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
-        onUnlockEncryptedDownload={(target) => {
-          setActiveTab('files');
-          setDecryptTarget({ ...target });
-        }}
-      />
+      {transferJobs.length > 0 && (
+        <Suspense
+          fallback={
+            <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:end-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto">
+              <InlineLoadingShell title={t('transferTray.title')} />
+            </div>
+          }
+        >
+          <TransferTray
+            showToast={showToast}
+            autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
+            onUnlockEncryptedDownload={(target) => {
+              setActiveTab('files');
+              setDecryptTarget({ ...target });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Modals */}
       {isQrOpen && (
@@ -2148,14 +2195,33 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
-      <StageTextModal
-        isOpen={stageTextModal.isOpen}
-        initialText={stageTextModal.initialText}
-        editingItemName={stageTextModal.editingItemName}
-        fallbackHint={stageTextModal.fallbackHint}
-        onSubmit={handleSubmitStageTextModal}
-        onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
-      />
+      {stageTextModal.isOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={
+                stageTextModal.editingItemName
+                  ? t('stagingQueue.editTextTitle')
+                  : t('stagingQueue.stageTextTitle')
+              }
+              onClose={() =>
+                setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+              }
+            />
+          }
+        >
+          <StageTextModal
+            isOpen={stageTextModal.isOpen}
+            initialText={stageTextModal.initialText}
+            editingItemName={stageTextModal.editingItemName}
+            fallbackHint={stageTextModal.fallbackHint}
+            onSubmit={handleSubmitStageTextModal}
+            onClose={() =>
+              setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+            }
+          />
+        </Suspense>
+      )}
     </div>
     </LazyMotion>
     </MotionConfig>

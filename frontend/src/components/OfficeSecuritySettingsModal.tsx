@@ -14,6 +14,7 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import {
   BYTES_PER_MB,
   TRANSFER_SPEED_PRESETS_MBS,
@@ -237,7 +238,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     tabs: HOST_SETTINGS_TABS,
     activeTab: effectiveHostTab,
     onChange: handleRequestTabChange,
-    label: t('hostSettings.tabsLabel'),
+    labelKey: 'hostSettings.tabsLabel',
     panelMode: 'per-tab',
   });
   const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
@@ -316,6 +317,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
       setSavedNetworkSnapshot(null);
       setSpeedSaveStatus('idle');
@@ -326,6 +328,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setLoadingNetwork(false);
       setAutostartLoading(false);
       setConfirmingStop(false);
+      setUpdateCheckError('');
       setRefreshingAdapters(false);
       setSavedNetworkSnapshot(null);
       setSpeedSaveStatus('idle');
@@ -542,15 +545,27 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (!res.ok) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          if (isHost) {
+            setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+          }
+          return;
+        }
         const data = await res.json().catch(() => null);
-        if (!cancelled && data && typeof data === 'object') {
+        if (cancelled) return;
+        if (data && typeof data === 'object') {
           setUpdateStatus(data as UpdateStatusInfo);
           setUpdateCheckError('');
+        } else if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
         }
       })
       .catch((err) => {
         if (cancelled || isAbortError(err)) return;
+        if (isHost) {
+          setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+        }
       });
     return () => {
       cancelled = true;
@@ -559,7 +574,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         updateStatusAbortRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, isHost]);
 
   const handleCheckForUpdates = useCallback(async () => {
     if (!isHost || isCheckingUpdates) return;
@@ -1109,7 +1124,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalEnabled(!next);
-      showToast('Failed to toggle office security');
+      showToast(t('officeSecurity.toggleFailed'));
     }
   };
 
@@ -1125,7 +1140,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     } catch {
       setLocalRequireApproval(!next);
-      showToast('Failed to update approval mode');
+      showToast(t('officeSecurity.approvalModeUpdateFailed'));
     }
   };
 
@@ -1190,7 +1205,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const ok = await copyToClipboard(pin);
     if (ok) {
       setCopiedPin(true);
-      showToast(`Copied PIN: ${pin}`);
+      showToast(t('officeSecurity.copiedPin', { pin }));
       setTimeout(() => setCopiedPin(false), 2000);
     }
   };
@@ -1213,6 +1228,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const auditViewState = getAuditLogViewState(auditState);
+  useStatusAnnouncement(
+    isOpen && isHost && effectiveHostTab === 'security' && auditViewState === 'loading'
+      ? t('officeSecurity.auditLoading')
+      : null,
+    'polite'
+  );
 
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
@@ -1220,7 +1241,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isHost && localEnabled) {
       const result = await mintJoinTicket();
       if (!result.ok) {
-        showToast('Could not generate single-use join link');
+        showToast(t('officeSecurity.singleUseLinkGenerateFailed'));
         return;
       }
       ticket = result.ticket;
@@ -1231,8 +1252,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setCopiedLink(true);
       showToast(
         urlToCopy.includes('?ticket=')
-          ? 'Copied single-use QR join link (expires in 5m)'
-          : 'Copied room link'
+          ? t('officeSecurity.singleUseLinkCopiedToast')
+          : t('officeSecurity.roomLinkCopiedToast')
       );
       setTimeout(() => setCopiedLink(false), 2000);
     }
@@ -1407,7 +1428,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 {t('networkSettings.customSpeedLimit')}
               </label>
               <div className="flex items-center gap-1.5 min-w-0">
-                <div className="ab-input w-28 px-2.5 py-1.5 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
+                <div className="ab-input w-28 px-2.5 py-0 flex items-center justify-end gap-1.5 focus-within:ring-2 focus-within:ring-[#0071E3]">
                   <input
                     ref={customSpeedInputRef}
                     id="airbridge-transfer-speed-limit"
@@ -1434,7 +1455,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                       }
                     }}
                     disabled={networkInputsDisabled}
-                    className="w-full min-w-0 bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+                    className="w-full min-w-0 py-1.5 min-h-[24px] bg-transparent text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
                   />
                   <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
                     MB/s
@@ -2117,7 +2138,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                                 }}
                                 disabled={approvingId === req.id}
                                 className="ab-btn-success flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 shadow-sm transition-all duration-150 disabled:opacity-60 cursor-pointer"
-                                title="Approve access"
+                                title={t('officeSecurity.approveAccessTitle')}
                               >
                                 {approvingId === req.id ? (
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -2193,7 +2214,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                         type="button"
                         onClick={handleGenerateNewPin}
                         disabled={!isHost || isGeneratingPin}
-                        className="apple-press text-[11px] font-semibold text-ab-accent flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+                        className="apple-press ab-target-min px-1.5 text-[11px] font-semibold text-ab-accent gap-1 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
                       >
                         <RefreshCw className={`w-3 h-3 ${isGeneratingPin ? 'animate-spin' : ''}`} />
                         <span>{t('officeSecurity.regeneratePin')}</span>
@@ -2214,7 +2235,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     </div>
 
                     <p className="text-[11px] text-ab-textSecondary">
-                      Colleagues typing the host IP in their browser must enter this PIN to access the shared folder.
+                      {t('officeSecurity.pinAccessHint')}
                     </p>
                   </div>
 
@@ -2224,7 +2245,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     className="ab-btn ab-btn-ghost w-full py-2.5 px-4 text-xs font-semibold cursor-pointer"
                   >
                     {copiedLink ? <Check className="w-4 h-4 text-[#10B981]" /> : <Copy className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />}
-                    <span>{copiedLink ? 'Single-Use Link Copied' : 'Copy Single-Use Join Link (5m)'}</span>
+                    <span>{copiedLink ? t('officeSecurity.singleUseLinkCopied') : t('officeSecurity.copySingleUseLink')}</span>
                   </button>
                 </m.div>
               ) : (
@@ -2238,10 +2259,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 >
                   <p className="font-bold flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
-                    <span>Public Local Network Mode</span>
+                    <span>{t('officeSecurity.publicModeTitle')}</span>
                   </p>
                   <p className="text-[11px] leading-relaxed">
-                    Anyone on this Wi-Fi network who visits your IP can browse and download shared files. Enable Office Protection to isolate files to your group of 5.
+                    {t('officeSecurity.publicModeDesc')}
                   </p>
                 </m.div>
               )}
@@ -2285,7 +2306,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     type="button"
                     onClick={() => void fetchAuditEvents()}
                     disabled={auditState.loading}
-                    className="text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] flex items-center gap-1 hover:underline disabled:opacity-60 cursor-pointer"
+                    className="ab-target-min px-1.5 text-[11px] font-semibold text-[#0071E3] dark:text-[#38BDF8] gap-1 hover:underline disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${auditState.loading ? 'animate-spin' : ''}`} />
                     <span>{t('common.refresh')}</span>
@@ -2317,8 +2338,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
                 {auditViewState === 'loading' ? (
                   <div
-                    role="status"
-                    aria-label={t('officeSecurity.auditLoading')}
+                    data-testid="audit-log-loading"
                     className="space-y-1.5"
                   >
                     <span className="sr-only">{t('officeSecurity.auditLoading')}</span>
@@ -2372,7 +2392,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                               onClick={() => setExpandedAuditIds((prev) => toggleExpandedAuditId(prev, ev.id))}
                               aria-expanded={isExpanded}
                               title={ev.detail}
-                              className="w-full text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
+                              className="w-full min-h-[24px] py-1 text-start mt-0.5 text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white flex items-start justify-between gap-1.5 transition-colors cursor-pointer"
                             >
                               <span className={isExpanded ? 'whitespace-pre-wrap break-words min-w-0 flex-1' : 'truncate min-w-0 flex-1'}>
                                 {ev.detail}
@@ -2395,7 +2415,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             {/* Explanatory footer */}
             <div className="mt-5 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-center">
               <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                With Host Approval active, unexpected devices on the corporate Wi-Fi cannot see or download files even with the PIN.
+                {t('officeSecurity.hostApprovalFooter')}
               </p>
               {!isHost && installedVersionTag && (
                 <p
