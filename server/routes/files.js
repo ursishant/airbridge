@@ -32,6 +32,9 @@ const {
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const {
+  getUploadSession: defaultGetUploadSession,
+} = require('../lib/uploadSession');
+const {
   createRangeGrant,
   insertCommittedRange,
   reserveInFlightRange,
@@ -133,6 +136,7 @@ function createFilesRouter(options) {
     getUploadsDir,
     storageManager,
     uploadPreflightManager: injectedPreflightManager,
+    getUploadSession = defaultGetUploadSession,
     uploadCollisionMeta,
     CHUNKS_TEMP_DIR,
     upload,
@@ -1286,9 +1290,20 @@ function createFilesRouter(options) {
         return res.status(400).json({ error: 'No files uploaded' });
       }
 
-      const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
       const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
       const activeUploadsDir = path.resolve(resolveUploadsDir());
+      const uploadSession = getUploadSession(req, {
+        getUploadsDir: resolveUploadsDir,
+        chunksTempDir: safeChunksDir,
+        stateStore,
+      });
+      const legacyMetaMap = uploadCollisionMeta
+        ? uploadCollisionMeta.get(req)
+        : null;
+      const metaMap =
+        uploadSession && uploadSession.metaMap && uploadSession.metaMap.size > 0
+          ? uploadSession.metaMap
+          : legacyMetaMap || uploadSession?.metaMap || null;
 
       if (!(await hasSufficientDiskSpace())) {
         await Promise.all(
@@ -1425,21 +1440,6 @@ function createFilesRouter(options) {
       const targetedMeta = parseTargetedOptions(req.body);
       const uploadedFiles = [];
       const skippedFiles = [];
-      const rootContextByPath = new Map();
-      const getRootContext = (rootDir) => {
-        const resolvedRoot = path.resolve(rootDir);
-        let ctx = rootContextByPath.get(resolvedRoot);
-        if (!ctx) {
-          ctx = {
-            realRootPromise: resolveVaultRealRootAsync(resolvedRoot).catch(
-              () => null,
-            ),
-            verifiedDirs: new Set(),
-          };
-          rootContextByPath.set(resolvedRoot, ctx);
-        }
-        return ctx;
-      };
 
       const processedFiles = await mapWithConcurrency(
         req.files,
@@ -1464,26 +1464,14 @@ function createFilesRouter(options) {
             };
           }
 
-          const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-          const fileUploadsRoot = path.resolve(
-            fileMeta?.uploadsRoot || activeUploadsDir,
-          );
-          const rootCtx = getRootContext(fileUploadsRoot);
-          const realRoot = await rootCtx.realRootPromise;
-          const canonical = await canonicalizeVaultPathAsync(
+          const {
+            relFromUploads,
+            stat: uploadedStat,
             fileUploadsRoot,
-            resolvedFilePath,
-            {
-              realRoot,
-              verifiedDirs: rootCtx.verifiedDirs,
-            },
-          );
-          const relFromUploads =
-            canonical.ok && canonical.relFromUploads
-              ? canonical.relFromUploads
-              : path
-                  .relative(fileUploadsRoot, resolvedFilePath)
-                  .replace(/\\/g, '/');
+            fileMeta,
+          } = await uploadSession.finalizeUploadedFile(file, activeUploadsDir, {
+            metaMap,
+          });
           const isInsideFolder = relFromUploads.includes('/');
           const topFolder = isInsideFolder
             ? relFromUploads.split('/')[0]
@@ -1497,14 +1485,11 @@ function createFilesRouter(options) {
               : null);
           if (
             uploadedDigest &&
-            fileUploadsRoot === path.resolve(resolveUploadsDir())
+            fileUploadsRoot === path.resolve(resolveUploadsDir()) &&
+            uploadedStat &&
+            uploadedStat.isFile()
           ) {
-            const uploadedStat = await fs.promises
-              .stat(resolvedFilePath)
-              .catch(() => null);
-            if (uploadedStat && uploadedStat.isFile()) {
-              seedFileSha256Cache(relFromUploads, uploadedStat, uploadedDigest);
-            }
+            seedFileSha256Cache(relFromUploads, uploadedStat, uploadedDigest);
           }
 
           return {
