@@ -239,9 +239,11 @@ function resolveSniServername(hostname) {
 
 /**
  * Performs a TLS-only handshake (no HTTP bytes sent) to inspect the peer's
- * X.509 SHA-256 fingerprint.
+ * X.509 SHA-256 fingerprint. Callers may set `options.verifyCertificate = true`
+ * to require system CA validation; by default, untrusted/self-signed leaf
+ * certificates are inspected without transmitting any application data.
  */
-function inspectTlsFingerprint(baseUrl, timeoutMs = 1500) {
+function inspectTlsFingerprint(baseUrl, timeoutMs = 1500, options = {}) {
   return new Promise((resolve) => {
     let urlObj;
     try {
@@ -258,6 +260,7 @@ function inspectTlsFingerprint(baseUrl, timeoutMs = 1500) {
     const host = urlObj.hostname.replace(/^\[|\]$/g, '');
     const port = Number(urlObj.port) || 443;
     const servername = resolveSniServername(host);
+    const rejectUnauthorized = Boolean(options && options.verifyCertificate);
     let settled = false;
     let socket = null;
 
@@ -286,7 +289,7 @@ function inspectTlsFingerprint(baseUrl, timeoutMs = 1500) {
         host,
         port,
         servername,
-        rejectUnauthorized: false,
+        rejectUnauthorized,
       });
     } catch {
       finish(null);
