@@ -184,7 +184,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
 
   it('includes enum presets and subcommand actions in all three shells', () => {
     const enumGroups = [
-      ['15m', '1h', '24h'],
+      ['15m', '1h', '24h', '3d', '7d'],
       ['darwin', 'win32', 'linux'],
       ['on', 'off', 'status'],
       ['bash', 'zsh', 'fish'],
@@ -203,6 +203,15 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
       assert.ok(
         fishScript.includes(joined),
         `Fish completion missing enum values: ${joined}`,
+      );
+    }
+
+    for (const flag of ['--qr-max-downloads', '--qr-single-use']) {
+      assert.ok(bashScript.includes(flag), `Bash missing ${flag}`);
+      assert.ok(zshScript.includes(flag), `Zsh missing ${flag}`);
+      assert.ok(
+        fishScript.includes(`-l ${flag.slice(2)}`),
+        `Fish missing ${flag}`,
       );
     }
   });
@@ -271,7 +280,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.equal(probe.status, 0, probe.stderr);
     assert.match(probe.stdout, /CMD:completions/);
     assert.match(probe.stdout, /SHELLS:bash zsh fish/);
-    assert.match(probe.stdout, /EXPIRE:15m 1h 24h/);
+    assert.match(probe.stdout, /EXPIRE:15m 1h 24h 3d 7d/);
     assert.match(probe.stdout, /AUTO:on off status/);
   });
 });

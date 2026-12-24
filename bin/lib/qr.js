@@ -3,13 +3,18 @@
 const path = require('node:path');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 const { isLoopbackHost } = require('./serverControl');
+const {
+  EXPIRY_PRESET_KEYS,
+  DEFAULT_EXPIRY_KEY,
+  normalizeMaxDownloads,
+} = require('../../server/lib/shareLinkPolicy');
 
 const DEFAULT_SERVER_QR_PATH = path.resolve(
   __dirname,
   '../../server/node_modules/qrcode-terminal',
 );
 
-const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
+const VALID_QR_EXPIRE_PRESETS = new Set(EXPIRY_PRESET_KEYS);
 
 function resolveQrCodeTerminal(options = {}) {
   if (Object.prototype.hasOwnProperty.call(options, 'qrModule')) {
@@ -130,7 +135,9 @@ async function createShareLinkForUpload(options = {}) {
     uploadedFiles = [],
     pin = null,
     qrPin = null,
-    qrExpire = '1h',
+    qrExpire = DEFAULT_EXPIRY_KEY,
+    qrMaxDownloads = null,
+    qrSingleUse = false,
     fetchImpl = fetch,
     qrModule,
     requireFn,
@@ -142,14 +149,39 @@ async function createShareLinkForUpload(options = {}) {
     throw new Error('Cannot create QR share link: no uploaded files found.');
   }
 
+  if (
+    qrSingleUse &&
+    qrMaxDownloads !== null &&
+    qrMaxDownloads !== undefined &&
+    Number(qrMaxDownloads) !== 1
+  ) {
+    throw new Error(
+      `Cannot combine --qr-single-use with --qr-max-downloads ${qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
+    );
+  }
+
+  const normalizedLimit = normalizeMaxDownloads(
+    qrMaxDownloads === null ? undefined : qrMaxDownloads,
+    qrSingleUse ? true : undefined,
+  );
+  if (!normalizedLimit.ok) {
+    throw new Error(normalizedLimit.error);
+  }
+  const resolvedMaxDownloads = normalizedLimit.value;
+  const resolvedSingleUse = resolvedMaxDownloads === 1;
+
   const body = {
     mode: 'send',
     paths,
-    expiresIn: qrExpire || '1h',
+    expiresIn: qrExpire || DEFAULT_EXPIRY_KEY,
     requirePin: Boolean(qrPin),
   };
   if (qrPin) {
     body.pin = qrPin;
+  }
+  if (resolvedMaxDownloads !== null) {
+    body.maxDownloads = resolvedMaxDownloads;
+    body.singleUse = resolvedSingleUse;
   }
 
   const response = await fetchImpl(`${baseUrl}/api/share-links`, {
@@ -188,15 +220,28 @@ async function createShareLinkForUpload(options = {}) {
 
   const qrText = renderQrString(shareUrl, qrRenderOpts);
 
+  const responseMaxDownloads =
+    typeof payload.maxDownloads === 'number'
+      ? payload.maxDownloads
+      : payload.singleUse
+        ? 1
+        : resolvedMaxDownloads;
+  const responseSingleUse =
+    typeof payload.singleUse === 'boolean'
+      ? payload.singleUse
+      : responseMaxDownloads === 1;
+
   return {
     id: payload.id || null,
     token: payload.token || null,
     sharePath,
     shareUrl,
-    expiresIn: payload.expiresIn || qrExpire || '1h',
+    expiresIn: payload.expiresIn || qrExpire || DEFAULT_EXPIRY_KEY,
     expiresAt: payload.expiresAt || null,
     requirePin: Boolean(payload.requirePin),
     pin: payload.pin || null,
+    maxDownloads: responseMaxDownloads,
+    singleUse: responseSingleUse,
     qrText,
   };
 }

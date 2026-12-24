@@ -107,7 +107,106 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     );
     assert.throws(
       () => parseArgs(['send', '--qr-expire', '99h', 'file.txt']),
-      /15m, 1h, 24h/i,
+      /15m, 1h, 24h, 3d, 7d/i,
+    );
+
+    // Multi-day expiry presets and download-cap flags
+    const parsed3d = parseArgs(['send', '--qr-expire', '3d', 'file.txt']);
+    assert.equal(parsed3d.qr, true);
+    assert.equal(parsed3d.qrExpire, '3d');
+    assert.equal(parsed3d.qrMaxDownloads, null);
+    assert.equal(parsed3d.qrSingleUse, false);
+
+    const parsed7dCap = parseArgs([
+      'send',
+      '--qr-expire=7D',
+      '--qr-max-downloads',
+      '5',
+      'file.txt',
+    ]);
+    assert.equal(parsed7dCap.qr, true);
+    assert.equal(parsed7dCap.qrExpire, '7d');
+    assert.equal(parsed7dCap.qrMaxDownloads, 5);
+    assert.equal(parsed7dCap.qrSingleUse, false);
+
+    const parsedMax1000 = parseArgs([
+      'send',
+      '--qr-max-downloads=1000',
+      'file.txt',
+    ]);
+    assert.equal(parsedMax1000.qr, true);
+    assert.equal(parsedMax1000.qrMaxDownloads, 1000);
+    assert.equal(parsedMax1000.qrSingleUse, false);
+
+    const parsedSingleUse = parseArgs(['send', '--qr-single-use', 'file.txt']);
+    assert.equal(parsedSingleUse.qr, true);
+    assert.equal(parsedSingleUse.qrMaxDownloads, 1);
+    assert.equal(parsedSingleUse.qrSingleUse, true);
+
+    const parsedCapOne = parseArgs([
+      'send',
+      '--qr-max-downloads',
+      '1',
+      'file.txt',
+    ]);
+    assert.equal(parsedCapOne.qr, true);
+    assert.equal(parsedCapOne.qrMaxDownloads, 1);
+    assert.equal(parsedCapOne.qrSingleUse, true);
+
+    const parsedSingleWithOneA = parseArgs([
+      'send',
+      '--qr-single-use',
+      '--qr-max-downloads',
+      '1',
+      'file.txt',
+    ]);
+    assert.equal(parsedSingleWithOneA.qrMaxDownloads, 1);
+    assert.equal(parsedSingleWithOneA.qrSingleUse, true);
+
+    const parsedSingleWithOneB = parseArgs([
+      'send',
+      '--qr-max-downloads',
+      '1',
+      '--qr-single-use',
+      'file.txt',
+    ]);
+    assert.equal(parsedSingleWithOneB.qrMaxDownloads, 1);
+    assert.equal(parsedSingleWithOneB.qrSingleUse, true);
+
+    // Invalid download caps
+    for (const bad of ['0', '1001', 'abc', '1.5', '-1', '']) {
+      assert.throws(
+        () => parseArgs(['send', '--qr-max-downloads', bad, 'file.txt']),
+        /1.*1000/i,
+      );
+    }
+    assert.throws(
+      () => parseArgs(['send', '--qr-max-downloads']),
+      /Missing value for --qr-max-downloads/i,
+    );
+
+    // Conflicting --qr-single-use and --qr-max-downloads
+    assert.throws(
+      () =>
+        parseArgs([
+          'send',
+          '--qr-single-use',
+          '--qr-max-downloads',
+          '3',
+          'file.txt',
+        ]),
+      /Cannot combine --qr-single-use with --qr-max-downloads 3/i,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'send',
+          '--qr-max-downloads',
+          '5',
+          '--qr-single-use',
+          'file.txt',
+        ]),
+      /Cannot combine --qr-single-use with --qr-max-downloads 5/i,
     );
 
     const help = getHelpText();
@@ -118,7 +217,9 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     assert.match(help, /--exclude-file <path>/);
     assert.match(help, /--name <filename>/);
     assert.match(help, /--qr-pin/);
-    assert.match(help, /--qr-expire/);
+    assert.match(help, /--qr-expire <15m\|1h\|24h\|3d\|7d>/);
+    assert.match(help, /--qr-max-downloads <1-1000>/);
+    assert.match(help, /--qr-single-use/);
   });
 
   it('rejects --name combined with file or folder paths and fails fast on ambiguous piped/flag invocations', async () => {
@@ -918,8 +1019,163 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
         qrOut,
         /Share link:\s+https?:\/\/[^/\s]+:\d+\/s\/[A-Za-z0-9_-]+/,
       );
+      assert.match(qrOut, /Expires in:\s+15m/);
       assert.match(qrOut, /Share PIN:\s+7391/);
       assert.ok(qrOut.includes('\u2588') || qrOut.includes('\u2580'));
+
+      // 8b. --qr-expire 3d and --qr-expire 7d + --qr-max-downloads 5 (human and --json)
+      const stdoutQr3d = createCaptureStream();
+      const stderrQr3d = createCaptureStream();
+      const codeQr3d = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-expire',
+          '3d',
+          '--json',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQr3d,
+          stderr: stderrQr3d,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeQr3d, 0, stderrQr3d.getText());
+      const qr3dJson = JSON.parse(stdoutQr3d.getText());
+      assert.equal(qr3dJson.shareLink.expiresIn, '3d');
+      assert.equal(qr3dJson.shareLink.maxDownloads, null);
+      assert.equal(qr3dJson.shareLink.singleUse, false);
+
+      const stdoutQr7dCap = createCaptureStream();
+      const stderrQr7dCap = createCaptureStream();
+      const codeQr7dCap = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-expire',
+          '7d',
+          '--qr-max-downloads',
+          '5',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQr7dCap,
+          stderr: stderrQr7dCap,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeQr7dCap, 0, stderrQr7dCap.getText());
+      const qr7dCapOut = stdoutQr7dCap.getText();
+      assert.match(qr7dCapOut, /Expires in:\s+7d/);
+      assert.match(qr7dCapOut, /Download limit:\s+5 downloads/);
+
+      const stdoutQr7dCapJson = createCaptureStream();
+      const stderrQr7dCapJson = createCaptureStream({ isTTY: true });
+      const codeQr7dCapJson = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-expire',
+          '7d',
+          '--qr-max-downloads',
+          '5',
+          '--json',
+          qrFile,
+        ],
+        {
+          stdout: stdoutQr7dCapJson,
+          stderr: stderrQr7dCapJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeQr7dCapJson, 0, stderrQr7dCapJson.getText());
+      assert.equal(stderrQr7dCapJson.getText(), '');
+      const qr7dCapJson = JSON.parse(stdoutQr7dCapJson.getText());
+      assert.equal(qr7dCapJson.shareLink.expiresIn, '7d');
+      assert.equal(qr7dCapJson.shareLink.maxDownloads, 5);
+      assert.equal(qr7dCapJson.shareLink.singleUse, false);
+      assert.equal(stdoutQr7dCapJson.getText().includes('\u2588'), false);
+
+      // 8c. --qr-single-use implicitly enables --qr (human and --json)
+      const stdoutSingleUse = createCaptureStream();
+      const stderrSingleUse = createCaptureStream();
+      const codeSingleUse = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', '--qr-single-use', qrFile],
+        {
+          stdout: stdoutSingleUse,
+          stderr: stderrSingleUse,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeSingleUse, 0, stderrSingleUse.getText());
+      const singleUseOut = stdoutSingleUse.getText();
+      assert.match(singleUseOut, /Share link:\s+https?:\/\/[^/\s]+:\d+\/s\//);
+      assert.match(singleUseOut, /Expires in:\s+1h/);
+      assert.match(singleUseOut, /Download limit:\s+1 download \(single-use\)/);
+
+      const stdoutSingleUseJson = createCaptureStream();
+      const stderrSingleUseJson = createCaptureStream();
+      const codeSingleUseJson = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-single-use',
+          '--json',
+          qrFile,
+        ],
+        {
+          stdout: stdoutSingleUseJson,
+          stderr: stderrSingleUseJson,
+          cwd: workDir,
+        },
+      );
+      assert.equal(codeSingleUseJson, 0, stderrSingleUseJson.getText());
+      const singleUseJson = JSON.parse(stdoutSingleUseJson.getText());
+      assert.equal(singleUseJson.shareLink.maxDownloads, 1);
+      assert.equal(singleUseJson.shareLink.singleUse, true);
+
+      // 8d. Invalid/conflicting share flags fail fast before any upload/network call
+      const stdoutConflict = createCaptureStream();
+      const stderrConflict = createCaptureStream();
+      let fetchCalledOnConflict = false;
+      const codeConflict = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr-single-use',
+          '--qr-max-downloads',
+          '3',
+          qrFile,
+        ],
+        {
+          stdout: stdoutConflict,
+          stderr: stderrConflict,
+          cwd: workDir,
+          fetchImpl: () => {
+            fetchCalledOnConflict = true;
+            throw new Error('should not upload on validation error');
+          },
+        },
+      );
+      assert.equal(codeConflict, 1);
+      assert.equal(fetchCalledOnConflict, false);
+      assert.match(
+        stderrConflict.getText(),
+        /Cannot combine --qr-single-use with --qr-max-downloads 3/i,
+      );
 
       // Plain URL fallback when qrcode-terminal is unavailable
       const stdoutQrFallback = createCaptureStream();
@@ -966,6 +1222,8 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
       assert.match(qrJsonParsed.shareLink.url, /^https?:\/\/[^/\s]+:\d+\/s\//);
       assert.equal(qrJsonParsed.shareLink.requirePin, true);
       assert.equal(qrJsonParsed.shareLink.pin, '1234');
+      assert.equal(qrJsonParsed.shareLink.maxDownloads, null);
+      assert.equal(qrJsonParsed.shareLink.singleUse, false);
       assert.equal(stdoutQrJson.getText().includes('\u2588'), false);
     } finally {
       await new Promise((resolve) => server.close(resolve));

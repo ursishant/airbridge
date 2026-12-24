@@ -1331,6 +1331,8 @@ async function runCli(argv, io = {}) {
           pin: target.pin,
           qrPin: parsed.qrPin,
           qrExpire: parsed.qrExpire,
+          qrMaxDownloads: parsed.qrMaxDownloads,
+          qrSingleUse: parsed.qrSingleUse,
           fetchImpl: io.fetchImpl || undefined,
         };
         if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
@@ -1365,6 +1367,8 @@ async function runCli(argv, io = {}) {
                       expiresAt: shareLink.expiresAt,
                       requirePin: shareLink.requirePin,
                       pin: shareLink.pin,
+                      maxDownloads: shareLink.maxDownloads,
+                      singleUse: shareLink.singleUse,
                     },
                   }
                 : {}),
@@ -1393,6 +1397,18 @@ async function runCli(argv, io = {}) {
         }
         if (shareLink) {
           stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
+          if (shareLink.expiresIn) {
+            stdout.write(`Expires in: ${shareLink.expiresIn}\n`);
+          }
+          if (
+            shareLink.maxDownloads !== null &&
+            shareLink.maxDownloads !== undefined
+          ) {
+            const limitLabel = shareLink.singleUse
+              ? '1 download (single-use)'
+              : `${shareLink.maxDownloads} downloads`;
+            stdout.write(`Download limit: ${limitLabel}\n`);
+          }
           if (shareLink.requirePin && shareLink.pin) {
             stdout.write(`Share PIN:  ${shareLink.pin}\n`);
           }

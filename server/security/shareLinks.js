@@ -6,23 +6,19 @@ const {
   createRangeGrant,
   insertCommittedRange,
 } = require('../lib/rangeIntervals');
+const {
+  EXPIRY_PRESETS_MS,
+  DEFAULT_EXPIRY_KEY,
+  MIN_EXPIRY_MS,
+  MAX_EXPIRY_MS,
+  MAX_DOWNLOAD_LIMIT,
+  normalizeMaxDownloads,
+} = require('../lib/shareLinkPolicy');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
 // tokens and PIN access grants can never be verified as office_user sessions.
 const SHARE_LINK_SECRET = crypto.randomBytes(32).toString('hex');
 
-const EXPIRY_PRESETS_MS = Object.freeze({
-  '15m': 15 * 60 * 1000,
-  '1h': 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '3d': 3 * 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-});
-
-const DEFAULT_EXPIRY_KEY = '1h';
-const MIN_EXPIRY_MS = 60 * 1000;
-const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_DOWNLOAD_LIMIT = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
@@ -422,35 +418,6 @@ function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
     }
   }
   return false;
-}
-
-function normalizeMaxDownloads(maxDownloads, singleUse) {
-  if (maxDownloads !== undefined) {
-    if (maxDownloads === null || maxDownloads === '') {
-      return { ok: true, value: null };
-    }
-    const parsed =
-      typeof maxDownloads === 'number'
-        ? maxDownloads
-        : typeof maxDownloads === 'string' && maxDownloads.trim() !== ''
-          ? Number(maxDownloads.trim())
-          : NaN;
-    if (
-      !Number.isInteger(parsed) ||
-      parsed < 1 ||
-      parsed > MAX_DOWNLOAD_LIMIT
-    ) {
-      return {
-        ok: false,
-        error: `Download limit must be a whole number between 1 and ${MAX_DOWNLOAD_LIMIT}`,
-      };
-    }
-    return { ok: true, value: parsed };
-  }
-  if (singleUse !== undefined) {
-    return { ok: true, value: singleUse ? 1 : null };
-  }
-  return { ok: true, value: null };
 }
 
 function isLinkExhausted(rec) {

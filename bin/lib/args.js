@@ -1,6 +1,13 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
+const {
+  EXPIRY_PRESET_KEYS,
+  DEFAULT_EXPIRY_KEY,
+  MIN_DOWNLOAD_LIMIT,
+  MAX_DOWNLOAD_LIMIT,
+  normalizeMaxDownloads,
+} = require('../../server/lib/shareLinkPolicy');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -9,7 +16,7 @@ const MAX_CONCURRENCY = 64;
 const DEFAULT_DISCOVER_TIMEOUT_MS = 2000;
 const MIN_DISCOVER_TIMEOUT_MS = 50;
 const MAX_DISCOVER_TIMEOUT_MS = 60000;
-const VALID_QR_EXPIRE_PRESETS = new Set(['15m', '1h', '24h']);
+const VALID_QR_EXPIRE_PRESETS = new Set(EXPIRY_PRESET_KEYS);
 const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
 const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
 const REMEMBER_IMPLICIT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -228,10 +235,23 @@ const CLI_SPEC = Object.freeze({
     Object.freeze({
       flags: Object.freeze(['--qr-expire']),
       valueType: 'enum',
-      valueHint: '<15m|1h|24h>',
-      values: Object.freeze(['15m', '1h', '24h']),
+      valueHint: `<${EXPIRY_PRESET_KEYS.join('|')}>`,
+      values: EXPIRY_PRESET_KEYS,
       repeatable: false,
-      description: 'Expiry preset for --qr share link (default: 1h)',
+      description: `Expiry preset for --qr share link (default: ${DEFAULT_EXPIRY_KEY})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-max-downloads']),
+      valueType: 'number',
+      valueHint: `<${MIN_DOWNLOAD_LIMIT}-${MAX_DOWNLOAD_LIMIT}>`,
+      repeatable: false,
+      description: `Max downloads for --qr share link (${MIN_DOWNLOAD_LIMIT}-${MAX_DOWNLOAD_LIMIT})`,
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--qr-single-use']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Expire --qr share link after 1 download (implies --qr)',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
@@ -379,10 +399,26 @@ function parseQrExpire(value, flagName) {
   const trimmed = String(value).trim().toLowerCase();
   if (!VALID_QR_EXPIRE_PRESETS.has(trimmed)) {
     throw new Error(
-      `Invalid expiry for ${flagName}: ${value} (expected one of: 15m, 1h, 24h)`,
+      `Invalid expiry for ${flagName}: ${value} (expected one of: ${EXPIRY_PRESET_KEYS.join(', ')})`,
     );
   }
   return trimmed;
+}
+
+function parseQrMaxDownloads(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid download limit for ${flagName}: ${value} (expected a whole number between ${MIN_DOWNLOAD_LIMIT} and ${MAX_DOWNLOAD_LIMIT})`,
+    );
+  }
+  const normalized = normalizeMaxDownloads(trimmed);
+  if (!normalized.ok) {
+    throw new Error(
+      `Invalid download limit for ${flagName}: ${value} (${normalized.error})`,
+    );
+  }
+  return normalized.value;
 }
 
 function parseTimeoutMs(value, flagName) {
@@ -455,7 +491,11 @@ function getHelpText() {
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
     '  --qr                        Create a share link and print a LAN QR code after sending',
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
-    '  --qr-expire <15m|1h|24h>    Expiry preset for --qr share link (default: 1h)',
+    `  --qr-expire <${EXPIRY_PRESET_KEYS.join('|')}>`,
+    `                              Expiry preset for --qr share link (default: ${DEFAULT_EXPIRY_KEY})`,
+    `  --qr-max-downloads <${MIN_DOWNLOAD_LIMIT}-${MAX_DOWNLOAD_LIMIT}>`,
+    `                              Max downloads for --qr share link (${MIN_DOWNLOAD_LIMIT}-${MAX_DOWNLOAD_LIMIT}; implies --qr)`,
+    '  --qr-single-use             Expire --qr share link after 1 download (implies --qr)',
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
@@ -549,7 +589,9 @@ function parseArgs(argv, env = process.env) {
     excludeFiles: [],
     qr: false,
     qrPin: null,
-    qrExpire: '1h',
+    qrExpire: DEFAULT_EXPIRY_KEY,
+    qrMaxDownloads: null,
+    qrSingleUse: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -689,6 +731,33 @@ function parseArgs(argv, env = process.env) {
         arg.slice('--qr-expire='.length),
         '--qr-expire',
       );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-max-downloads') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --qr-max-downloads');
+      }
+      parsed.qrMaxDownloads = parseQrMaxDownloads(
+        argv[++i],
+        '--qr-max-downloads',
+      );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg.startsWith('--qr-max-downloads=')) {
+      parsed.qrMaxDownloads = parseQrMaxDownloads(
+        arg.slice('--qr-max-downloads='.length),
+        '--qr-max-downloads',
+      );
+      parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--qr-single-use') {
+      parsed.qrSingleUse = true;
       parsed.qr = true;
       continue;
     }
@@ -1193,6 +1262,22 @@ function parseArgs(argv, env = process.env) {
     throw new Error(
       '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
     );
+  }
+
+  if (
+    parsed.qrSingleUse &&
+    parsed.qrMaxDownloads !== null &&
+    parsed.qrMaxDownloads !== 1
+  ) {
+    throw new Error(
+      `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
+    );
+  }
+  if (parsed.qrSingleUse && parsed.qrMaxDownloads === null) {
+    parsed.qrMaxDownloads = 1;
+  }
+  if (parsed.qrMaxDownloads === 1) {
+    parsed.qrSingleUse = true;
   }
 
   if (parsed.command === 'get' && parsed.stdout && parsed.json) {
