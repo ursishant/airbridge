@@ -1186,6 +1186,7 @@ async function uploadStdin(options) {
 
   let bufferedChunks = [];
   let totalRead = 0;
+  let tempDir = null;
   let tempPath = null;
   let encryptedTempPath = null;
   let tempStream = null;
@@ -1203,11 +1204,14 @@ async function uploadStdin(options) {
         bufferedChunks.push(buf);
       } else {
         if (!tempStream) {
-          tempPath = path.join(
-            os.tmpdir(),
-            `airbridge-stdin-${crypto.randomBytes(8).toString('hex')}.tmp`,
+          tempDir = await fs.promises.mkdtemp(
+            path.join(os.tmpdir(), 'airbridge-stdin-'),
           );
-          tempStream = fs.createWriteStream(tempPath, { mode: 0o600 });
+          tempPath = path.join(tempDir, 'stdin.tmp');
+          tempStream = fs.createWriteStream(tempPath, {
+            flags: 'wx',
+            mode: 0o600,
+          });
           for (const prev of bufferedChunks) {
             tempStream.write(prev);
           }
@@ -1236,10 +1240,7 @@ async function uploadStdin(options) {
       let uploadFilePath = tempPath;
       let uploadSize = totalRead;
       if (shouldEncrypt) {
-        encryptedTempPath = path.join(
-          os.tmpdir(),
-          `airbridge-stdin-enc-${crypto.randomBytes(8).toString('hex')}.abenc`,
-        );
+        encryptedTempPath = path.join(tempDir, 'stdin.abenc');
         const encRes = await encryptFileAesGcm(
           tempPath,
           encryptedTempPath,
@@ -1319,11 +1320,10 @@ async function uploadStdin(options) {
     if (tempStream && !tempStream.destroyed) {
       tempStream.destroy();
     }
-    if (tempPath) {
-      await fs.promises.unlink(tempPath).catch(() => {});
-    }
-    if (encryptedTempPath) {
-      await fs.promises.unlink(encryptedTempPath).catch(() => {});
+    if (tempDir) {
+      await fs.promises
+        .rm(tempDir, { recursive: true, force: true })
+        .catch(() => {});
     }
   }
 }

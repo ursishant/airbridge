@@ -249,14 +249,20 @@ async function encryptFileAesGcm(
   });
   cipher.setAAD(header);
 
-  const outStream = fs.createWriteStream(outputPath, { mode: 0o600 });
-  const inStream = fs.createReadStream(inputPath, {
-    highWaterMark: STREAM_CHUNK_BYTES,
-  });
-
+  let outFh = null;
+  let outStream = null;
+  let inStream = null;
+  let createdOutputFile = false;
   let writtenBytes = 0;
 
   try {
+    outFh = await fs.promises.open(outputPath, 'wx', 0o600);
+    createdOutputFile = true;
+    outStream = outFh.createWriteStream();
+    outFh = null;
+    inStream = fs.createReadStream(inputPath, {
+      highWaterMark: STREAM_CHUNK_BYTES,
+    });
     await writeStreamChunk(outStream, header);
     writtenBytes += header.length;
 
@@ -298,13 +304,18 @@ async function encryptFileAesGcm(
       encryptedName: getEncryptedFilename(name),
     };
   } catch (err) {
-    if (!inStream.destroyed) {
+    if (outFh) {
+      await outFh.close().catch(() => {});
+    }
+    if (inStream && !inStream.destroyed) {
       inStream.destroy();
     }
-    if (!outStream.destroyed) {
+    if (outStream && !outStream.destroyed) {
       outStream.destroy();
     }
-    await fs.promises.unlink(outputPath).catch(() => {});
+    if (createdOutputFile) {
+      await fs.promises.unlink(outputPath).catch(() => {});
+    }
     throw err;
   }
 }
@@ -411,8 +422,10 @@ async function decryptFileAesGcm(
   }
 
   let fh = null;
+  let outFh = null;
   let outStream = null;
   let inStream = null;
+  let createdOutputFile = false;
 
   try {
     fh = await fs.promises.open(encryptedFilePath, 'r');
@@ -458,7 +471,10 @@ async function decryptFileAesGcm(
     decipher.setAAD(header);
     decipher.setAuthTag(authTag);
 
-    outStream = fs.createWriteStream(tempOutputPath, { mode: 0o600 });
+    outFh = await fs.promises.open(tempOutputPath, 'wx', 0o600);
+    createdOutputFile = true;
+    outStream = outFh.createWriteStream();
+    outFh = null;
 
     const ciphertextStart = HEADER_BYTES;
     const ciphertextEnd = totalSize - GCM_TAG_BYTES - 1;
@@ -553,13 +569,18 @@ async function decryptFileAesGcm(
     if (fh) {
       await fh.close().catch(() => {});
     }
+    if (outFh) {
+      await outFh.close().catch(() => {});
+    }
     if (inStream && !inStream.destroyed) {
       inStream.destroy();
     }
     if (outStream && !outStream.destroyed) {
       outStream.destroy();
     }
-    await fs.promises.unlink(tempOutputPath).catch(() => {});
+    if (createdOutputFile) {
+      await fs.promises.unlink(tempOutputPath).catch(() => {});
+    }
     throw err;
   }
 }

@@ -322,6 +322,32 @@ describe('ABENC1 crypto & cross-compatibility with frontend/src/utils/e2ee.ts', 
     assert.equal(getEncryptedFilename('foo.pdf'), 'foo.pdf.abenc');
     assert.equal(getEncryptedFilename('foo.pdf.abenc'), 'foo.pdf.abenc');
   });
+
+  it('refuses to overwrite pre-existing output files or symlinks (O_EXCL)', async () => {
+    const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'excl-'));
+    const plainSrc = path.join(workDir, 'plain.txt');
+    const encFile = path.join(workDir, 'plain.txt.abenc');
+    const victimFile = path.join(workDir, 'victim.txt');
+    const symlinkTarget = path.join(workDir, 'link.tmp');
+    fs.writeFileSync(plainSrc, 'secret payload');
+    fs.writeFileSync(victimFile, 'DO_NOT_OVERWRITE');
+    fs.symlinkSync(victimFile, symlinkTarget);
+
+    await assert.rejects(
+      () => encryptFileAesGcm(plainSrc, symlinkTarget, 'pw123'),
+      { code: 'EEXIST' },
+    );
+    assert.equal(fs.readFileSync(victimFile, 'utf8'), 'DO_NOT_OVERWRITE');
+    assert.equal(fs.lstatSync(symlinkTarget).isSymbolicLink(), true);
+
+    await encryptFileAesGcm(plainSrc, encFile, 'pw123');
+    await assert.rejects(
+      () => decryptFileAesGcm(encFile, symlinkTarget, 'pw123'),
+      { code: 'EEXIST' },
+    );
+    assert.equal(fs.readFileSync(victimFile, 'utf8'), 'DO_NOT_OVERWRITE');
+    assert.equal(fs.lstatSync(symlinkTarget).isSymbolicLink(), true);
+  });
 });
 
 describe('CLI E2EE & share-link argument parsing and helpers', () => {

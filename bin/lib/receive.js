@@ -571,11 +571,16 @@ function createPassphraseCache(passphraseOptions = {}) {
   };
 }
 
-function makeTempFilePath(prefix, ext = '.tmp') {
-  return path.join(
-    os.tmpdir(),
-    `${prefix}-${process.pid}-${crypto.randomBytes(8).toString('hex')}${ext}`,
+async function createPrivateTempFile(prefix, filename) {
+  const tempDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), `${prefix}-`),
   );
+  return {
+    tempDir,
+    tempPath: path.join(tempDir, filename),
+    cleanup: () =>
+      fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {}),
+  };
 }
 
 async function decryptEncryptedTempToFile({
@@ -588,7 +593,10 @@ async function decryptEncryptedTempToFile({
   inFlightDirs = null,
 }) {
   const passphrase = await getPassphrase();
-  const tempPlainPath = makeTempFilePath('airbridge-dec-plain', '.tmp');
+  const { tempPath: tempPlainPath, cleanup } = await createPrivateTempFile(
+    'airbridge-dec-plain',
+    'payload.tmp',
+  );
   try {
     const decrypted = await decryptFileAesGcm(
       encryptedPath,
@@ -612,9 +620,8 @@ async function decryptEncryptedTempToFile({
       mimeType: decrypted.mimeType,
       decrypted: true,
     };
-  } catch (err) {
-    await fs.promises.unlink(tempPlainPath).catch(() => {});
-    throw err;
+  } finally {
+    await cleanup();
   }
 }
 
@@ -625,7 +632,10 @@ async function decryptEncryptedTempToStdout({
   stdout,
 }) {
   const passphrase = await getPassphrase();
-  const tempPlainPath = makeTempFilePath('airbridge-dec-stdout', '.tmp');
+  const { tempPath: tempPlainPath, cleanup } = await createPrivateTempFile(
+    'airbridge-dec-stdout',
+    'payload.tmp',
+  );
   try {
     const decrypted = await decryptFileAesGcm(
       encryptedPath,
@@ -644,7 +654,7 @@ async function decryptEncryptedTempToStdout({
       decrypted: true,
     };
   } finally {
-    await fs.promises.unlink(tempPlainPath).catch(() => {});
+    await cleanup();
   }
 }
 
@@ -1843,7 +1853,10 @@ async function downloadTargets(options) {
 
       const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
       if (shouldDecryptStdout) {
-        const tempEncPath = makeTempFilePath('airbridge-dl-enc', '.abenc');
+        const { tempPath: tempEncPath, cleanup } = await createPrivateTempFile(
+          'airbridge-dl-enc',
+          'payload.abenc',
+        );
         try {
           await downloadUrlToFile({
             url: fileUrl,
@@ -1885,7 +1898,7 @@ async function downloadTargets(options) {
           }
           throw err;
         } finally {
-          await fs.promises.unlink(tempEncPath).catch(() => {});
+          await cleanup();
         }
       }
 
@@ -1961,7 +1974,8 @@ async function downloadTargets(options) {
         const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
 
         if (shouldDecryptTarget) {
-          const tempEncPath = makeTempFilePath('airbridge-dl-enc', '.abenc');
+          const { tempPath: tempEncPath, cleanup } =
+            await createPrivateTempFile('airbridge-dl-enc', 'payload.abenc');
           try {
             await downloadUrlToFile({
               url: fileUrl,
@@ -2017,7 +2031,7 @@ async function downloadTargets(options) {
             }
             throw err;
           } finally {
-            await fs.promises.unlink(tempEncPath).catch(() => {});
+            await cleanup();
           }
         }
 
@@ -2585,7 +2599,8 @@ async function downloadShareLinks(options) {
 
       if (toStdout) {
         if (shouldDecryptFile) {
-          const tempEncPath = makeTempFilePath('airbridge-share-enc', '.abenc');
+          const { tempPath: tempEncPath, cleanup } =
+            await createPrivateTempFile('airbridge-share-enc', 'payload.abenc');
           try {
             await downloadUrlToFile({
               url: downloadUrl,
@@ -2616,7 +2631,7 @@ async function downloadShareLinks(options) {
               totalBytes: decRes.size,
             };
           } finally {
-            await fs.promises.unlink(tempEncPath).catch(() => {});
+            await cleanup();
           }
         }
 
@@ -2638,7 +2653,10 @@ async function downloadShareLinks(options) {
       }
 
       if (shouldDecryptFile) {
-        const tempEncPath = makeTempFilePath('airbridge-share-enc', '.abenc');
+        const { tempPath: tempEncPath, cleanup } = await createPrivateTempFile(
+          'airbridge-share-enc',
+          'payload.abenc',
+        );
         try {
           await downloadUrlToFile({
             url: downloadUrl,
@@ -2669,7 +2687,7 @@ async function downloadShareLinks(options) {
             decrypted: true,
           });
         } finally {
-          await fs.promises.unlink(tempEncPath).catch(() => {});
+          await cleanup();
         }
         continue;
       }
