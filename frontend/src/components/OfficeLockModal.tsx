@@ -1,4 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
+import { createSequentialPoller } from '../utils/sequentialPoller';
 import React, { useState, useEffect, useId, useRef } from 'react';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
@@ -64,25 +65,31 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   useEffect(() => {
     if (!isOpen || !isWaitingApproval || isConnected) return;
 
-    let isMounted = true;
-    const interval = setInterval(async () => {
-      try {
-        const headers = getAuthHeaders();
-        const res = await fetch(serverUrl('/api/office/approval-status'), { headers });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.approved && isMounted) {
-            setIsWaitingApproval(false);
-            showToast(t('officeLock.hostApproved'));
-            window.location.reload();
+    const poller = createSequentialPoller({
+      intervalMs: 2000,
+      poll: async ({ signal, stop }) => {
+        try {
+          const headers = getAuthHeaders();
+          const res = await fetch(serverUrl('/api/office/approval-status'), { headers, signal });
+          if (signal.aborted) return;
+          if (res.ok) {
+            const data = await res.json();
+            if (signal.aborted) return;
+            if (data.approved) {
+              stop();
+              setIsWaitingApproval(false);
+              showToast(t('officeLock.hostApproved'));
+              window.location.reload();
+            }
           }
-        }
-      } catch {}
-    }, 2000);
+        } catch {}
+      },
+    });
+
+    poller.start();
 
     return () => {
-      isMounted = false;
-      clearInterval(interval);
+      poller.stop();
     };
   }, [isOpen, isWaitingApproval, isConnected, showToast, t]);
 

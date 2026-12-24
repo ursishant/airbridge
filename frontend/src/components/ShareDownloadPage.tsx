@@ -47,6 +47,7 @@ import {
   canPreviewSharedItem,
   extractAndStripSharePinFromUrl,
 } from '../utils/shareLinkSync';
+import { createSequentialPoller } from '../utils/sequentialPoller';
 import {
   extractFilesFromList,
   scanDataTransferItems,
@@ -886,70 +887,73 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   // Poll host approval status when a guest request is pending
   useEffect(() => {
     if (!pendingApproval) return;
-    let cancelled = false;
 
-    const checkStatus = async () => {
-      try {
-        const headers: Record<string, string> = { Accept: 'application/json' };
-        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+    const poller = createSequentialPoller({
+      intervalMs: 1200,
+      poll: async ({ signal, stop }) => {
+        try {
+          const headers: Record<string, string> = { Accept: 'application/json' };
+          if (accessToken) headers['x-airbridge-share-access'] = accessToken;
 
-        const res = await fetch(
-          serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
-          { headers }
-        );
-        const data = await res.json().catch(() => ({}));
+          const res = await fetch(
+            serverUrl(`/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(pendingApproval.requestId)}`),
+            { headers, signal }
+          );
+          const data = await res.json().catch(() => ({}));
 
-        if (cancelled) return;
+          if (signal.aborted) return;
 
-        if (res.status === 410 || res.status === 404) {
-          setPendingApproval(null);
-          if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
-            setMeta(null);
-            setErrorState({
-              status: data.status as ShareErrorStatus,
-              message: data.error || 'This share link is no longer active',
-            });
-          } else {
-            setApprovalFeedback(data.error || 'Approval request expired. Please try again.');
+          if (res.status === 410 || res.status === 404) {
+            stop();
+            setPendingApproval(null);
+            if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
+              setMeta(null);
+              setErrorState({
+                status: data.status as ShareErrorStatus,
+                message: data.error || 'This share link is no longer active',
+              });
+            } else {
+              setApprovalFeedback(data.error || 'Approval request expired. Please try again.');
+            }
+            return;
           }
-          return;
-        }
 
-        if (data.status === 'approved' && typeof data.approvalToken === 'string') {
-          const action = pendingApproval.action;
-          const itemIdx = pendingApproval.itemIndex;
-          setPendingApproval(null);
-          setApprovalFeedback('');
-          if (action === 'upload') {
-            void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
-          } else if (pendingDecryptPassphraseRef.current) {
-            const activePass = pendingDecryptPassphraseRef.current;
+          if (data.status === 'approved' && typeof data.approvalToken === 'string') {
+            stop();
+            const action = pendingApproval.action;
+            const itemIdx = pendingApproval.itemIndex;
+            setPendingApproval(null);
+            setApprovalFeedback('');
+            if (action === 'upload') {
+              void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+            } else if (pendingDecryptPassphraseRef.current) {
+              const activePass = pendingDecryptPassphraseRef.current;
+              pendingDecryptPassphraseRef.current = '';
+              void decryptAndSaveWithUrl(activePass, data.approvalToken);
+            } else {
+              void triggerBrowserDownload(itemIdx, data.approvalToken);
+            }
+          } else if (data.status === 'declined') {
+            stop();
             pendingDecryptPassphraseRef.current = '';
-            void decryptAndSaveWithUrl(activePass, data.approvalToken);
-          } else {
-            void triggerBrowserDownload(itemIdx, data.approvalToken);
+            setPendingApproval(null);
+            setApprovalFeedback('The host declined your request.');
+          } else if (data.status === 'expired') {
+            stop();
+            pendingDecryptPassphraseRef.current = '';
+            setPendingApproval(null);
+            setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
           }
-        } else if (data.status === 'declined') {
-          pendingDecryptPassphraseRef.current = '';
-          setPendingApproval(null);
-          setApprovalFeedback('The host declined your request.');
-        } else if (data.status === 'expired') {
-          pendingDecryptPassphraseRef.current = '';
-          setPendingApproval(null);
-          setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
+        } catch {
+          // Ignore transient network poll hiccups and aborts
         }
-      } catch {
-        // Ignore transient network poll hiccups
-      }
-    };
+      },
+    });
 
-    const timer = setInterval(() => {
-      void checkStatus();
-    }, 1200);
+    poller.start();
 
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      poller.stop();
     };
   }, [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]);
 
