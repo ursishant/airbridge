@@ -23,7 +23,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -121,7 +121,9 @@ function HarnessApp() {
   const [outboxMessages, setOutboxMessages] = useState([]);
   const [isHost, setIsHost] = useState(true);
   const [allowChat, setAllowChat] = useState(true);
-  const [retriedIds, setRetriedIds] = useState([]);
+  const retriedIdsRef = useRef([]);
+  const outboxCountRef = useRef(0);
+  outboxCountRef.current = outboxMessages.length;
   const [unreadByChannel] = useState({
     [ROOM_BROADCAST_CHANNEL]: 3,
     'peer-1': 2,
@@ -135,14 +137,15 @@ function HarnessApp() {
       setDevices(INITIAL_DEVICES);
     };
     window.__setOutboxMessages = (items) => {
+      outboxCountRef.current = items.length;
       setOutboxMessages(items);
     };
     window.__setChatPermission = (nextIsHost, nextAllowChat) => {
       setIsHost(nextIsHost);
       setAllowChat(nextAllowChat);
     };
-    window.__getRetriedIds = () => retriedIds;
-    window.__getOutboxCount = () => outboxMessages.length;
+    window.__getRetriedIds = () => [...retriedIdsRef.current];
+    window.__getOutboxCount = () => outboxCountRef.current;
     return () => {
       delete window.__disconnectPeer;
       delete window.__resetDevices;
@@ -151,7 +154,7 @@ function HarnessApp() {
       delete window.__getRetriedIds;
       delete window.__getOutboxCount;
     };
-  }, [retriedIds, outboxMessages.length]);
+  }, []);
 
   if (mode === 'header') {
     return React.createElement(
@@ -237,13 +240,21 @@ function HarnessApp() {
         return true;
       },
       onCancelOutboxMessage: (id) => {
-        setOutboxMessages((prev) => prev.filter((m) => m.id !== id));
+        setOutboxMessages((prev) => {
+          const next = prev.filter((m) => m.id !== id);
+          outboxCountRef.current = next.length;
+          return next;
+        });
       },
       onCancelOutboxMessagesForChannel: (channelId) => {
-        setOutboxMessages((prev) => prev.filter((m) => m.targetId !== channelId));
+        setOutboxMessages((prev) => {
+          const next = prev.filter((m) => m.targetId !== channelId);
+          outboxCountRef.current = next.length;
+          return next;
+        });
       },
       onRetryOutboxMessage: (id) => {
-        setRetriedIds((prev) => [...prev, id]);
+        retriedIdsRef.current = [...retriedIdsRef.current, id];
         return true;
       },
       onRingDevice: () => {},
@@ -451,6 +462,11 @@ async function testPeerChatTabListAndUnreadLabels(browser, baseUrl) {
     await page.keyboard.press('ArrowRight');
     await assertTabState(page, 2, 3);
     await page.getByRole('button', { name: 'Dismiss iPad Air channel' }).click();
+    await page.waitForFunction(
+      () => document.querySelectorAll('[role="tablist"] [role="tab"]').length === 2,
+      null,
+      { timeout: 3000 }
+    );
     await assertTabState(page, 0, 2);
 
     console.log('  [PASS] PeerChat useTabList keyboard navigation, tabpanel wiring, offline tab focus, and unread labels');
@@ -470,6 +486,11 @@ async function testPeerChatOutboxAndDismissGuard(browser, baseUrl) {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=chat`);
     await page.waitForSelector('[role="tablist"][aria-label="Chat channels"]', { timeout: 5000 });
+    await page.waitForFunction(
+      () => typeof window.__setOutboxMessages === 'function',
+      null,
+      { timeout: 5000 }
+    );
 
     // Seed both a queued and a rejected outbox item for online peer iPad Air (peer-2)
     await page.evaluate(() => {
@@ -510,13 +531,16 @@ async function testPeerChatOutboxAndDismissGuard(browser, baseUrl) {
 
     // Clicking Retry on the queued item invokes onRetryOutboxMessage
     await retryButtons.first().click();
+    await page.waitForFunction(() => window.__getRetriedIds().length === 1, null, { timeout: 3000 });
     const retried = await page.evaluate(() => window.__getRetriedIds());
     assert.deepEqual(retried, ['outbox-queued-1']);
 
     // When non-host and chat is disabled, Retry must be hidden
     await page.evaluate(() => window.__setChatPermission(false, false));
+    await retryButtons.first().waitFor({ state: 'detached', timeout: 3000 });
     assert.equal(await retryButtons.count(), 0, 'Retry must be hidden when chat is disabled for non-host');
     await page.evaluate(() => window.__setChatPermission(true, true));
+    await retryButtons.first().waitFor({ state: 'visible', timeout: 3000 });
 
     // Disconnect iPad Air -> attempt to dismiss while queued messages exist
     await page.evaluate(() => window.__disconnectPeer('peer-2'));
@@ -540,6 +564,7 @@ async function testPeerChatOutboxAndDismissGuard(browser, baseUrl) {
 
     // Clicking "Keep tab open" closes the guard and preserves tab + queued messages
     await page.getByRole('button', { name: 'Keep tab open' }).click();
+    await guardRegion.waitFor({ state: 'detached', timeout: 3000 });
     assert.equal(await guardRegion.count(), 0, 'Dismiss guard must close on Keep tab open');
     assert.equal(await page.evaluate(() => window.__getOutboxCount()), 2, 'Queued messages must remain');
     await assertTabState(page, 2, 3);
@@ -548,6 +573,14 @@ async function testPeerChatOutboxAndDismissGuard(browser, baseUrl) {
     await page.getByRole('button', { name: 'Dismiss iPad Air channel' }).click();
     await guardRegion.waitFor({ state: 'visible', timeout: 3000 });
     await page.getByRole('button', { name: 'Cancel queued & dismiss' }).click();
+    await guardRegion.waitFor({ state: 'detached', timeout: 3000 });
+    await page.waitForFunction(
+      () =>
+        window.__getOutboxCount() === 0 &&
+        document.querySelectorAll('[role="tablist"] [role="tab"]').length === 2,
+      null,
+      { timeout: 3000 }
+    );
 
     assert.equal(await page.evaluate(() => window.__getOutboxCount()), 0, 'Queued messages must be canceled');
     await assertTabState(page, 0, 2);
