@@ -13,6 +13,11 @@ const PARITY_SCRIPT = path.join(
   'scripts',
   'check-version-parity.mjs',
 );
+const STANDALONE_RUNTIME_SCRIPT = path.join(
+  REPO_ROOT,
+  'scripts',
+  'check-standalone-runtime.mjs',
+);
 
 function createFixtureRepo(versions) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-release-test-'));
@@ -121,5 +126,191 @@ test('check-version-parity supports GITHUB_REF_NAME env var and rejects invalid 
     assert.match(badTagResult.stderr, /must start with "v"/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+function createValidStandaloneManifest(version = '20.20.2') {
+  return {
+    version,
+    archives: {
+      'darwin-arm64.tar.xz': {
+        filename: `node-v${version}-darwin-arm64.tar.xz`,
+        sha256: 'a'.repeat(64),
+      },
+      'darwin-x64.tar.xz': {
+        filename: `node-v${version}-darwin-x64.tar.xz`,
+        sha256: 'b'.repeat(64),
+      },
+      'linux-x64.tar.xz': {
+        filename: `node-v${version}-linux-x64.tar.xz`,
+        sha256: 'c'.repeat(64),
+      },
+      'win-x64.zip': {
+        filename: `node-v${version}-win-x64.zip`,
+        sha256: 'd'.repeat(64),
+      },
+    },
+  };
+}
+
+function createStandaloneManifestFixture(content) {
+  const dir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-standalone-runtime-test-'),
+  );
+  const scriptsDir = path.join(dir, 'scripts');
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  const manifestPath = path.join(scriptsDir, 'standalone-node-runtime.json');
+  const serialized =
+    typeof content === 'string' ? content : JSON.stringify(content, null, 2);
+  fs.writeFileSync(manifestPath, serialized);
+  return { dir, manifestPath };
+}
+
+function runStandaloneRuntime(args = []) {
+  return spawnSync(process.execPath, [STANDALONE_RUNTIME_SCRIPT, ...args], {
+    encoding: 'utf8',
+  });
+}
+
+test('check-standalone-runtime passes on the repository manifest', () => {
+  const result = runStandaloneRuntime();
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(
+    result.stdout,
+    /Standalone Node runtime manifest is valid for Node v20\.\d+\.\d+ \(4 targets\)\./,
+  );
+});
+
+test('check-standalone-runtime passes on valid fixture via --root and --file', () => {
+  const { dir, manifestPath } = createStandaloneManifestFixture(
+    createValidStandaloneManifest('20.21.0'),
+  );
+  try {
+    const byRoot = runStandaloneRuntime(['--root', dir]);
+    assert.equal(byRoot.status, 0, byRoot.stderr || byRoot.stdout);
+    assert.match(byRoot.stdout, /Node v20\.21\.0 \(4 targets\)/);
+
+    const byFile = runStandaloneRuntime(['--file', manifestPath]);
+    assert.equal(byFile.status, 0, byFile.stderr || byFile.stdout);
+    assert.match(byFile.stdout, /Node v20\.21\.0 \(4 targets\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('check-standalone-runtime rejects non-20.x versions', () => {
+  for (const badVersion of ['22.1.0', '18.20.2', 'v20.20.2', '20.20']) {
+    const { dir, manifestPath } = createStandaloneManifestFixture(
+      createValidStandaloneManifest(badVersion),
+    );
+    try {
+      const result = runStandaloneRuntime(['--file', manifestPath]);
+      assert.notEqual(
+        result.status,
+        0,
+        `Expected non-zero exit for version "${badVersion}"`,
+      );
+      assert.match(result.stderr, /Invalid "version"/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('check-standalone-runtime rejects missing required archive keys', () => {
+  const requiredKeys = [
+    'darwin-arm64.tar.xz',
+    'darwin-x64.tar.xz',
+    'linux-x64.tar.xz',
+    'win-x64.zip',
+  ];
+
+  for (const missingKey of requiredKeys) {
+    const manifest = createValidStandaloneManifest();
+    delete manifest.archives[missingKey];
+    const { dir, manifestPath } = createStandaloneManifestFixture(manifest);
+    try {
+      const result = runStandaloneRuntime(['--file', manifestPath]);
+      assert.notEqual(
+        result.status,
+        0,
+        `Expected non-zero exit when "${missingKey}" is missing`,
+      );
+      assert.match(result.stderr, /missing archive entry/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('check-standalone-runtime rejects filename mismatch', () => {
+  const manifest = createValidStandaloneManifest('20.20.2');
+  manifest.archives['linux-x64.tar.xz'].filename =
+    'node-v20.20.1-linux-x64.tar.xz';
+  const { dir, manifestPath } = createStandaloneManifestFixture(manifest);
+  try {
+    const result = runStandaloneRuntime(['--file', manifestPath]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /filename mismatch for "linux-x64\.tar\.xz"/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('check-standalone-runtime rejects invalid sha256 digests', () => {
+  const invalidDigests = [
+    'A'.repeat(64),
+    'a'.repeat(63),
+    'a'.repeat(65),
+    `${'a'.repeat(63)}g`,
+    '',
+  ];
+
+  for (const badDigest of invalidDigests) {
+    const manifest = createValidStandaloneManifest();
+    manifest.archives['win-x64.zip'].sha256 = badDigest;
+    const { dir, manifestPath } = createStandaloneManifestFixture(manifest);
+    try {
+      const result = runStandaloneRuntime(['--file', manifestPath]);
+      assert.notEqual(
+        result.status,
+        0,
+        `Expected non-zero exit for sha256 "${badDigest}"`,
+      );
+      assert.match(result.stderr, /invalid "sha256" for "win-x64\.zip"/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('check-standalone-runtime rejects unexpected archive keys and malformed JSON', () => {
+  const extraManifest = createValidStandaloneManifest();
+  extraManifest.archives['linux-arm64.tar.xz'] = {
+    filename: 'node-v20.20.2-linux-arm64.tar.xz',
+    sha256: 'e'.repeat(64),
+  };
+  const extraFixture = createStandaloneManifestFixture(extraManifest);
+  try {
+    const result = runStandaloneRuntime(['--file', extraFixture.manifestPath]);
+    assert.notEqual(result.status, 0);
+    assert.match(
+      result.stderr,
+      /Unexpected archive key "linux-arm64\.tar\.xz"/,
+    );
+  } finally {
+    fs.rmSync(extraFixture.dir, { recursive: true, force: true });
+  }
+
+  const malformedFixture = createStandaloneManifestFixture('{ not valid json');
+  try {
+    const result = runStandaloneRuntime([
+      '--file',
+      malformedFixture.manifestPath,
+    ]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Invalid JSON/);
+  } finally {
+    fs.rmSync(malformedFixture.dir, { recursive: true, force: true });
   }
 });

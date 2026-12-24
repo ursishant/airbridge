@@ -19,6 +19,7 @@
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:server": "npm --prefix server run check",
     "check:versions": "node scripts/check-version-parity.mjs",
+    "check:standalone-runtime": "node scripts/check-standalone-runtime.mjs",
     "lint:non-frontend": "oxlint --deny-warnings bin server scripts",
     "format:check": "prettier --check \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",
     "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\"",

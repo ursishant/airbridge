@@ -81,7 +81,7 @@ node --test scripts/check-syntax.test.mjs
 node --test scripts/release-scripts.test.mjs
 ```
 
-- Runs in the `cli` CI job to verify CLI and script syntax, syntax checker unit tests, and release version-parity tests.
+- Runs in the `cli` CI job to verify CLI and script syntax, syntax checker unit tests, and release script tests (version parity and standalone runtime manifest validation).
 
 ### Workflow Lint
 
@@ -103,9 +103,11 @@ npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
 npm --prefix tools/standalone audit --audit-level=high
 ./tools/standalone/node_modules/esbuild/bin/esbuild --version
 node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
+npm run check:standalone-runtime
 ```
 
-- Verifies the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, and resolves the platform `esbuild` binary without lifecycle scripts.
+- Runs automatically in the `standalone-toolchain` (`Standalone Toolchain`) job in `.github/workflows/ci.yml` on every pull request and push to `main`.
+- Verifies the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, resolves the platform `esbuild` binary without lifecycle scripts, and validates `scripts/standalone-node-runtime.json`.
 - Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip`.
 
 ### Shell Scripts
@@ -136,7 +138,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files, runs `node scripts/check-standalone-runtime.mjs` when `scripts/standalone-node-runtime.json` is staged, validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 
