@@ -900,5 +900,16 @@
   "aboutUpdates.readyCalloutBodyBefore": "Redémarrez AirBridge manuellement ou exécutez",
   "aboutUpdates.readyCalloutBodyAfter": "dans votre terminal pour appliquer la nouvelle version.",
   "aboutUpdates.checkFailed": "Échec de la vérification des mises à jour",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.attachmentsCount": "Pièces jointes ({count} / {max})",
+  "chat.attachmentUploaded": "Envoyé",
+  "chat.attachmentQueued": "En attente",
+  "chat.attachmentFailed": "Échec de l’envoi",
+  "chat.waitingApprovalShort": "En attente d’approbation...",
+  "chat.cancelAttachmentAria": "Annuler {name}",
+  "chat.waitingForUploads": "En attente des envois...",
+  "chat.expandAttachments": "Déplier les pièces jointes",
+  "chat.collapseAttachments": "Replier les pièces jointes",
+  "chat.channelHasDraft": "Brouillon non envoyé",
+  "chat.attachmentLimitExceeded": "Vous ne pouvez joindre que {max} fichiers par message. {dropped} fichier(s) n’ont pas été ajoutés."
 }

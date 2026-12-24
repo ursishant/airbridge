@@ -1290,6 +1290,18 @@ function createFilesRouter(options) {
       const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
       const activeUploadsDir = path.resolve(resolveUploadsDir());
 
+      const isRequestAborted = () =>
+        Boolean(req.aborted || res.destroyed || res.writableEnded);
+
+      if (isRequestAborted()) {
+        await cleanupBatchUploadFiles(req.files, {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+        });
+        return;
+      }
+
       if (!(await hasSufficientDiskSpace())) {
         await Promise.all(
           req.files.map(async (f) => {
@@ -1516,6 +1528,15 @@ function createFilesRouter(options) {
           };
         },
       );
+
+      if (isRequestAborted()) {
+        await cleanupBatchUploadFiles(req.files, {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+        });
+        return;
+      }
 
       const targetedRelPaths = [];
       for (const item of processedFiles) {

@@ -900,5 +900,16 @@
   "aboutUpdates.readyCalloutBodyBefore": "Reinicia AirBridge manualmente o ejecuta",
   "aboutUpdates.readyCalloutBodyAfter": "en tu terminal para aplicar la nueva versión.",
   "aboutUpdates.checkFailed": "Error al buscar actualizaciones",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.attachmentsCount": "Adjuntos ({count} / {max})",
+  "chat.attachmentUploaded": "Subido",
+  "chat.attachmentQueued": "En cola",
+  "chat.attachmentFailed": "Error al subir",
+  "chat.waitingApprovalShort": "Esperando aprobación...",
+  "chat.cancelAttachmentAria": "Cancelar {name}",
+  "chat.waitingForUploads": "Esperando subidas...",
+  "chat.expandAttachments": "Expandir adjuntos",
+  "chat.collapseAttachments": "Contraer adjuntos",
+  "chat.channelHasDraft": "Tiene borrador sin enviar",
+  "chat.attachmentLimitExceeded": "Solo se pueden adjuntar {max} archivos por mensaje. No se añadieron {dropped} archivo(s)."
 }

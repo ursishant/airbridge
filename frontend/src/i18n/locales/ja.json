@@ -900,5 +900,16 @@
   "aboutUpdates.readyCalloutBodyBefore": "AirBridge を手動で再起動するか、ターミナルで",
   "aboutUpdates.readyCalloutBodyAfter": "を実行して新しいバージョンを適用してください。",
   "aboutUpdates.checkFailed": "アップデートの確認に失敗しました",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.attachmentsCount": "添付ファイル ({count} / {max})",
+  "chat.attachmentUploaded": "アップロード済み",
+  "chat.attachmentQueued": "待機中",
+  "chat.attachmentFailed": "アップロード失敗",
+  "chat.waitingApprovalShort": "承認を待っています...",
+  "chat.cancelAttachmentAria": "{name} をキャンセル",
+  "chat.waitingForUploads": "アップロード完了を待機中...",
+  "chat.expandAttachments": "添付ファイルを展開",
+  "chat.collapseAttachments": "添付ファイルを折りたたむ",
+  "chat.channelHasDraft": "未送信の下書きがあります",
+  "chat.attachmentLimitExceeded": "1つのメッセージに添付できるのは最大 {max} 件です。{dropped} 件のファイルは追加されませんでした。"
 }

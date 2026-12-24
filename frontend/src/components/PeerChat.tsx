@@ -16,6 +16,12 @@ import {
   Paperclip,
   FileText,
   FileX2,
+  Video,
+  Music,
+  FileArchive,
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
   Download,
   Loader2,
   Upload,
@@ -53,6 +59,13 @@ import {
   isImageChatAttachment,
 } from '../utils/chatAttachments';
 import {
+  isAbortError,
+  partitionFilesForChatLimit,
+  resolveSendableAttachments,
+  type ChatAttachmentUploadCallbacks,
+  type StagedChatFile,
+} from '../utils/chatAttachmentUpload';
+import {
   ROOM_BROADCAST_CHANNEL,
   buildDmChannelList,
   filterMessagesForChannel,
@@ -67,11 +80,25 @@ import { LazyFilePreviewModal } from '../utils/lazyRegistry';
 
 const FilePreviewModal = LazyFilePreviewModal.Component;
 
-interface StagedChatFile {
-  id: string;
-  file: File;
-  previewUrl?: string;
-  isImage: boolean;
+function getStagedFileIconKind(file: File): 'video' | 'audio' | 'archive' | 'document' {
+  const mime = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  if (mime.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|m4v)$/.test(name)) {
+    return 'video';
+  }
+  if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac)$/.test(name)) {
+    return 'audio';
+  }
+  if (
+    mime.includes('zip') ||
+    mime.includes('tar') ||
+    mime.includes('gzip') ||
+    mime.includes('7z') ||
+    /\.(zip|tar|gz|tgz|rar|7z)$/.test(name)
+  ) {
+    return 'archive';
+  }
+  return 'document';
 }
 
 interface PeerChatProps {
@@ -93,7 +120,15 @@ interface PeerChatProps {
   onCancelOutboxMessage?: (id: string) => void;
   onRetryOutboxMessage?: (id: string) => boolean;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
-  onUploadChatAttachments?: (files: File[], targetId?: string | null) => Promise<ChatAttachment[] | null>;
+  onUploadChatAttachment?: (
+    file: File,
+    targetId?: string | null,
+    callbacks?: ChatAttachmentUploadCallbacks
+  ) => Promise<ChatAttachment>;
+  onCleanupChatAttachments?: (
+    attachments: ChatAttachment[],
+    options?: { keepalive?: boolean }
+  ) => Promise<void> | void;
   onRegisterPasteHandler?: (handler: ((files: File[]) => boolean) | null) => void;
   allowUploads?: boolean;
   allowChat?: boolean;
@@ -128,7 +163,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   onCancelOutboxMessage,
   onRetryOutboxMessage,
   onPasteFiles,
-  onUploadChatAttachments,
+  onUploadChatAttachment,
+  onCleanupChatAttachments,
   onRegisterPasteHandler,
   allowUploads = true,
   allowChat = true,
@@ -149,14 +185,17 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   unreadByChannel = {},
 }) => {
   const { t, locale } = useTranslation();
-  const [inputText, setInputText] = useState(initialDraft || '');
+  const [draftsByChannel, setDraftsByChannel] = useState<Record<string, string>>((): Record<string, string> =>
+    initialDraft ? { [ROOM_BROADCAST_CHANNEL]: initialDraft } : {}
+  );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
   const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
-  const [stagedFiles, setStagedFiles] = useState<StagedChatFile[]>([]);
-  const [isUploadingAttachments, setIsUploadingAttachments] = useState(false);
+  const [stagedFilesByChannel, setStagedFilesByChannel] = useState<Record<string, StagedChatFile[]>>({});
+  const [overflowWarningByChannel, setOverflowWarningByChannel] = useState<Record<string, string | null>>({});
+  const [isAttachmentTrayCollapsed, setIsAttachmentTrayCollapsed] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [rawFallbackKeys, setRawFallbackKeys] = useState<Set<string>>(() => new Set());
   const [unavailableKeys, setUnavailableKeys] = useState<Set<string>>(() => new Set());
@@ -165,48 +204,261 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef(0);
-  const stagedFilesRef = useRef<StagedChatFile[]>([]);
+  const stagedFilesByChannelRef = useRef<Record<string, StagedChatFile[]>>({});
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const cancelledUploadIdsRef = useRef<Set<string>>(new Set());
+  const onCleanupChatAttachmentsRef = useRef(onCleanupChatAttachments);
 
   useEffect(() => {
-    stagedFilesRef.current = stagedFiles;
-  }, [stagedFiles]);
+    stagedFilesByChannelRef.current = stagedFilesByChannel;
+  }, [stagedFilesByChannel]);
 
   useEffect(() => {
+    onCleanupChatAttachmentsRef.current = onCleanupChatAttachments;
+  }, [onCleanupChatAttachments]);
+
+  useEffect(() => {
+    const controllers = uploadControllersRef.current;
     return () => {
-      for (const item of stagedFilesRef.current) {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+      const unsentAttachments: ChatAttachment[] = [];
+      for (const items of Object.values(stagedFilesByChannelRef.current)) {
+        for (const item of items) {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+          if (item.uploadedAttachment) {
+            unsentAttachments.push(item.uploadedAttachment);
+          }
         }
+      }
+      if (unsentAttachments.length > 0) {
+        void onCleanupChatAttachmentsRef.current?.(unsentAttachments, { keepalive: true });
       }
     };
   }, []);
 
-  const clearStagedFiles = useCallback(() => {
-    setStagedFiles((prev) => {
-      for (const item of prev) {
+  const activeChannelId = controlledChannelId ?? uncontrolledChannelId;
+  const isBroadcastChannel = !activeChannelId || activeChannelId === ROOM_BROADCAST_CHANNEL;
+  const activeTabId = isBroadcastChannel ? ROOM_BROADCAST_CHANNEL : activeChannelId;
+
+  const inputText = draftsByChannel[activeTabId] ?? '';
+  const setInputText = useCallback(
+    (nextText: string) => {
+      setDraftsByChannel((prev) => {
+        if ((prev[activeTabId] ?? '') === nextText) return prev;
+        return { ...prev, [activeTabId]: nextText };
+      });
+    },
+    [activeTabId]
+  );
+
+  const stagedFiles = useMemo(
+    () => stagedFilesByChannel[activeTabId] ?? [],
+    [stagedFilesByChannel, activeTabId]
+  );
+  const overflowWarning = overflowWarningByChannel[activeTabId] ?? null;
+
+  const { readyAttachments, uploadingCount } = useMemo(
+    () => resolveSendableAttachments(stagedFiles),
+    [stagedFiles]
+  );
+  const hasUploadingFiles = uploadingCount > 0;
+
+  const updateStagedFile = useCallback(
+    (channelId: string, cardId: string, updater: (item: StagedChatFile) => StagedChatFile) => {
+      setStagedFilesByChannel((prev) => {
+        const list = prev[channelId];
+        if (!list || list.length === 0) return prev;
+        let changed = false;
+        const nextList = list.map((item) => {
+          if (item.id !== cardId) return item;
+          changed = true;
+          return updater(item);
+        });
+        if (!changed) return prev;
+        return { ...prev, [channelId]: nextList };
+      });
+    },
+    []
+  );
+
+  const startEagerUpload = useCallback(
+    async (channelId: string, cardId: string, file: File) => {
+      const existingController = uploadControllersRef.current.get(cardId);
+      if (existingController) {
+        existingController.abort();
+      }
+      const controller = new AbortController();
+      uploadControllersRef.current.set(cardId, controller);
+      cancelledUploadIdsRef.current.delete(cardId);
+
+      updateStagedFile(channelId, cardId, (item) => ({
+        ...item,
+        status: 'uploading',
+        progress: 0,
+        waitingApproval: false,
+        error: undefined,
+      }));
+
+      if (!onUploadChatAttachment) {
+        uploadControllersRef.current.delete(cardId);
+        updateStagedFile(channelId, cardId, (item) => ({
+          ...item,
+          status: 'error',
+          progress: 0,
+          waitingApproval: false,
+          error: t('chat.attachmentFailed'),
+        }));
+        return;
+      }
+
+      const targetId = channelId === ROOM_BROADCAST_CHANNEL ? null : channelId;
+      try {
+        const uploaded = await onUploadChatAttachment(file, targetId, {
+          signal: controller.signal,
+          onProgress: (percent) => {
+            if (cancelledUploadIdsRef.current.has(cardId)) return;
+            updateStagedFile(channelId, cardId, (item) =>
+              item.status === 'uploading' && item.progress !== percent
+                ? { ...item, progress: percent }
+                : item
+            );
+          },
+          onWaitingApproval: (waiting) => {
+            if (cancelledUploadIdsRef.current.has(cardId)) return;
+            updateStagedFile(channelId, cardId, (item) =>
+              item.waitingApproval !== waiting ? { ...item, waitingApproval: waiting } : item
+            );
+          },
+        });
+
+        uploadControllersRef.current.delete(cardId);
+        if (cancelledUploadIdsRef.current.has(cardId)) {
+          cancelledUploadIdsRef.current.delete(cardId);
+          void onCleanupChatAttachmentsRef.current?.([uploaded]);
+          return;
+        }
+
+        updateStagedFile(channelId, cardId, (item) => ({
+          ...item,
+          status: 'uploaded',
+          progress: 100,
+          waitingApproval: false,
+          uploadedAttachment: uploaded,
+          error: undefined,
+        }));
+      } catch (err) {
+        uploadControllersRef.current.delete(cardId);
+        if (isAbortError(err) || cancelledUploadIdsRef.current.has(cardId)) {
+          cancelledUploadIdsRef.current.delete(cardId);
+          return;
+        }
+        const message =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : t('chat.attachmentFailed');
+        updateStagedFile(channelId, cardId, (item) => ({
+          ...item,
+          status: 'error',
+          progress: 0,
+          waitingApproval: false,
+          error: message,
+        }));
+      }
+    },
+    [onUploadChatAttachment, updateStagedFile, t]
+  );
+
+  const clearChannelStagedFiles = useCallback(
+    (channelId: string, cleanupVault: boolean) => {
+      const currentItems = stagedFilesByChannelRef.current[channelId] ?? [];
+      const uploadedToClean: ChatAttachment[] = [];
+      for (const item of currentItems) {
+        cancelledUploadIdsRef.current.add(item.id);
+        const controller = uploadControllersRef.current.get(item.id);
+        if (controller) {
+          controller.abort();
+          uploadControllersRef.current.delete(item.id);
+        }
         if (item.previewUrl) {
           URL.revokeObjectURL(item.previewUrl);
         }
+        if (cleanupVault && item.uploadedAttachment) {
+          uploadedToClean.push(item.uploadedAttachment);
+        }
       }
-      return [];
-    });
-  }, []);
+      setStagedFilesByChannel((prev) => {
+        if (!prev[channelId] || prev[channelId].length === 0) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+      setOverflowWarningByChannel((prev) => {
+        if (!prev[channelId]) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+      if (cleanupVault && uploadedToClean.length > 0) {
+        void onCleanupChatAttachmentsRef.current?.(uploadedToClean);
+      }
+    },
+    []
+  );
 
-  const removeStagedFile = useCallback((id: string) => {
-    setStagedFiles((prev) => {
-      const target = prev.find((item) => item.id === id);
+  const removeStagedFile = useCallback(
+    (id: string) => {
+      const channelId = activeTabId;
+      const list = stagedFilesByChannelRef.current[channelId] ?? [];
+      const target = list.find((item) => item.id === id);
+
+      cancelledUploadIdsRef.current.add(id);
+      const controller = uploadControllersRef.current.get(id);
+      if (controller) {
+        controller.abort();
+        uploadControllersRef.current.delete(id);
+      }
       if (target?.previewUrl) {
         URL.revokeObjectURL(target.previewUrl);
       }
-      return prev.filter((item) => item.id !== id);
-    });
-  }, []);
 
-  const activeChannelId = controlledChannelId ?? uncontrolledChannelId;
+      setStagedFilesByChannel((prev) => {
+        const prevList = prev[channelId];
+        if (!prevList) return prev;
+        const nextList = prevList.filter((item) => item.id !== id);
+        if (nextList.length === 0) {
+          const next = { ...prev };
+          delete next[channelId];
+          return next;
+        }
+        return { ...prev, [channelId]: nextList };
+      });
+
+      if (target?.uploadedAttachment) {
+        void onCleanupChatAttachmentsRef.current?.([target.uploadedAttachment]);
+      }
+    },
+    [activeTabId]
+  );
+
+  const retryStagedFile = useCallback(
+    (id: string) => {
+      const channelId = activeTabId;
+      const list = stagedFilesByChannelRef.current[channelId] ?? [];
+      const target = list.find((item) => item.id === id);
+      if (!target) return;
+      void startEagerUpload(channelId, target.id, target.file);
+    },
+    [activeTabId, startEagerUpload]
+  );
+
   const handleSelectChannel = useCallback(
     (channelId: string) => {
       setEditingOutboxId(null);
-      clearStagedFiles();
       setDismissedChannelIds((prev) => {
         if (!prev.has(channelId)) return prev;
         const next = new Set(prev);
@@ -219,7 +471,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         setUncontrolledChannelId(channelId);
       }
     },
-    [onSelectChannel, clearStagedFiles]
+    [onSelectChannel]
   );
 
   const handleDismissOfflineChannel = (channelId: string) => {
@@ -237,7 +489,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   if (initialDraft !== prevInitialDraft) {
     setPrevInitialDraft(initialDraft);
     if (initialDraft) {
-      setInputText(initialDraft);
+      setDraftsByChannel((prev) => ({ ...prev, [activeTabId]: initialDraft }));
     }
   }
 
@@ -280,8 +532,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     return map;
   }, [roomDirectory]);
 
-  const isBroadcastChannel = !activeChannelId || activeChannelId === ROOM_BROADCAST_CHANNEL;
-  const activeTabId = isBroadcastChannel ? ROOM_BROADCAST_CHANNEL : activeChannelId;
   const dmChannels = useMemo(
     () =>
       buildDmChannelList({
@@ -417,25 +667,73 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         );
       }
 
-      setStagedFiles((prev) => {
-        const remainingSlots = Math.max(0, MAX_CHAT_ATTACHMENTS - prev.length);
-        if (remainingSlots === 0) return prev;
-        const toAdd: StagedChatFile[] = shareable.slice(0, remainingSlots).map((entry) => {
-          const isImage = isImageChatAttachment({ name: entry.file.name, mimetype: entry.file.type });
-          return {
-            id: `staged_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            file: entry.file,
-            isImage,
-            previewUrl: isImage ? URL.createObjectURL(entry.file) : undefined,
-          };
+      const channelId = activeTabId;
+      const existing = stagedFilesByChannelRef.current[channelId] ?? [];
+      const { accepted, droppedCount } = partitionFilesForChatLimit(
+        existing.length,
+        shareable,
+        MAX_CHAT_ATTACHMENTS
+      );
+
+      if (droppedCount > 0) {
+        const warningMsg = t('chat.attachmentLimitExceeded', {
+          max: MAX_CHAT_ATTACHMENTS,
+          dropped: droppedCount,
         });
-        return [...prev, ...toAdd];
+        showToast(warningMsg, 'error');
+        setOverflowWarningByChannel((prev) => ({ ...prev, [channelId]: warningMsg }));
+      } else {
+        setOverflowWarningByChannel((prev) => {
+          if (!prev[channelId]) return prev;
+          const next = { ...prev };
+          delete next[channelId];
+          return next;
+        });
+      }
+
+      if (accepted.length === 0) {
+        composerInputRef.current?.focus();
+        return true;
+      }
+
+      const toAdd: StagedChatFile[] = accepted.map((entry) => {
+        const isImage = isImageChatAttachment({ name: entry.file.name, mimetype: entry.file.type });
+        return {
+          id: `staged_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          file: entry.file,
+          isImage,
+          previewUrl: isImage ? URL.createObjectURL(entry.file) : undefined,
+          status: 'queued',
+          progress: 0,
+        };
       });
+
+      setStagedFilesByChannel((prev) => ({
+        ...prev,
+        [channelId]: [...(prev[channelId] ?? []), ...toAdd],
+      }));
+      setIsAttachmentTrayCollapsed(false);
+
+      for (const item of toAdd) {
+        void startEagerUpload(channelId, item.id, item.file);
+      }
 
       composerInputRef.current?.focus();
       return true;
     },
-    [isOfficeLocked, isConnected, isHost, allowUploads, allowChat, isOfflineDm, selectedPeerName, showToast, t]
+    [
+      isOfficeLocked,
+      isConnected,
+      isHost,
+      allowUploads,
+      allowChat,
+      isOfflineDm,
+      selectedPeerName,
+      activeTabId,
+      startEagerUpload,
+      showToast,
+      t,
+    ]
   );
 
   useEffect(() => {
@@ -465,6 +763,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     }
     if (!isHost && !allowUploads) {
       showToast('File uploads are disabled by the room host', 'error');
+      return;
+    }
+    if (!isHost && !allowChat) {
+      showToast('Peer chat is disabled by the room host', 'error');
       return;
     }
     if (isOfflineDm) {
@@ -617,10 +919,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const handleSend = async (e?: React.SubmitEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
-    if (isUploadingAttachments) return;
+    if (hasUploadingFiles) return;
     const trimmed = inputText.trim();
     const hasStaged = stagedFiles.length > 0;
-    if (!trimmed && !hasStaged) return;
+    const hasReadyAttachments = readyAttachments.length > 0;
+    if (!trimmed && !hasReadyAttachments) return;
 
     if (activeEditingOutbox && onUpdateOutboxMessage) {
       if (!trimmed) return;
@@ -646,26 +949,38 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       return;
     }
 
-    if (hasStaged) {
-      if (!onUploadChatAttachments) return;
-      setIsUploadingAttachments(true);
-      try {
-        const uploaded = await onUploadChatAttachments(
-          stagedFiles.map((item) => item.file),
-          isBroadcastChannel ? null : activeChannelId
+    if (hasReadyAttachments) {
+      const sent = isBroadcastChannel
+        ? onSendMessage(trimmed, undefined, undefined, readyAttachments)
+        : onSendMessage(trimmed, activeChannelId, selectedPeerName, readyAttachments);
+      if (sent) {
+        setInputText('');
+        const channelId = activeTabId;
+        const sentIds = new Set(
+          stagedFiles
+            .filter((item) => item.status === 'uploaded' && item.uploadedAttachment)
+            .map((item) => item.id)
         );
-        if (!uploaded || uploaded.length === 0) {
-          return;
+        for (const item of stagedFiles) {
+          if (sentIds.has(item.id) && item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
         }
-        const sent = isBroadcastChannel
-          ? onSendMessage(trimmed, undefined, undefined, uploaded)
-          : onSendMessage(trimmed, activeChannelId, selectedPeerName, uploaded);
-        if (sent) {
-          setInputText('');
-          clearStagedFiles();
-        }
-      } finally {
-        setIsUploadingAttachments(false);
+        setStagedFilesByChannel((prev) => {
+          const remaining = (prev[channelId] ?? []).filter((item) => !sentIds.has(item.id));
+          if (remaining.length === 0) {
+            const next = { ...prev };
+            delete next[channelId];
+            return next;
+          }
+          return { ...prev, [channelId]: remaining };
+        });
+        setOverflowWarningByChannel((prev) => {
+          if (!prev[channelId]) return prev;
+          const next = { ...prev };
+          delete next[channelId];
+          return next;
+        });
       }
       return;
     }
@@ -712,6 +1027,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   };
 
   const broadcastUnread = unreadByChannel[ROOM_BROADCAST_CHANNEL] || 0;
+  const hasChannelDraft = (channelId: string): boolean =>
+    Boolean(
+      (draftsByChannel[channelId] && draftsByChannel[channelId].trim().length > 0) ||
+      (stagedFilesByChannel[channelId] && stagedFilesByChannel[channelId].length > 0)
+    );
+  const broadcastHasDraft = hasChannelDraft(ROOM_BROADCAST_CHANNEL);
+  const canSendNow =
+    !hasUploadingFiles &&
+    (Boolean(inputText.trim()) || (readyAttachments.length > 0 && !isOfflineDm && !activeEditingOutbox));
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-3">
@@ -799,6 +1123,17 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   ? t('chat.roomBroadcastCount', { count: otherDevices.length })
                   : t('chat.roomBroadcast')}
               </span>
+              {!isBroadcastChannel && broadcastHasDraft && (
+                <>
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ background: 'var(--status-warning-bar)' }}
+                    title={t('chat.channelHasDraft')}
+                    aria-hidden="true"
+                  />
+                  <span className="sr-only">{` ${t('chat.channelHasDraft')}`}</span>
+                </>
+              )}
               {!isBroadcastChannel && broadcastUnread > 0 && (
                 <span className="sr-only">
                   {` ${t('chat.unreadLabel', { count: broadcastUnread })}`}
@@ -808,6 +1143,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
             {dmChannels.map((channel, index) => {
               const isSelected = activeTabId === channel.id;
+              const channelHasDraft = hasChannelDraft(channel.id);
               const tabProps = getTabProps(channel.id);
               const tabOrder = (index + 1) * 2;
               return (
@@ -851,6 +1187,17 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   <span className={`truncate ${channel.isOnline ? 'max-w-[140px]' : 'max-w-[130px]'}`}>
                     {channel.name}
                   </span>
+                  {!isSelected && channelHasDraft && (
+                    <>
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ background: 'var(--status-warning-bar)' }}
+                        title={t('chat.channelHasDraft')}
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">{` ${t('chat.channelHasDraft')}`}</span>
+                    </>
+                  )}
                   {!channel.isOnline && (
                     <span
                       className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
@@ -1459,54 +1806,263 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </p>
           )}
 
+          {overflowWarning && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs"
+              style={{
+                background: 'color-mix(in srgb, var(--danger) 10%, var(--surface-alt))',
+                border: '1px solid color-mix(in srgb, var(--danger) 35%, var(--border))',
+                color: 'var(--status-danger-text)',
+              }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{overflowWarning}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setOverflowWarningByChannel((prev) => {
+                    const next = { ...prev };
+                    delete next[activeTabId];
+                    return next;
+                  })
+                }
+                className={`min-w-6 min-h-6 w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0 hover:opacity-80 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{ color: 'var(--status-danger-text)' }}
+                aria-label={t('common.close')}
+                title={t('common.close')}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {stagedFiles.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {stagedFiles.map((item) => (
-                <div
-                  key={item.id}
-                  className="inline-flex items-center gap-2 ps-1.5 pe-1.5 py-1 rounded-full max-w-full"
-                  style={{
-                    background: 'var(--surface-alt)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  {item.isImage && item.previewUrl ? (
-                    <img
-                      src={item.previewUrl}
-                      alt={item.file.name}
-                      className="w-6 h-6 rounded-full object-cover shrink-0"
-                      style={{ border: '1px solid var(--border)' }}
-                    />
-                  ) : (
-                    <div
-                      className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
-                      style={{
-                        background: 'var(--accent-soft)',
-                        color: 'var(--accent)',
-                      }}
-                    >
-                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                    </div>
-                  )}
+            <div
+              className="rounded-xl p-3 space-y-2.5"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <span
-                    className="text-[11px] font-mono truncate max-w-[200px]"
-                    style={{ color: 'var(--text-primary)' }}
+                    className="text-xs font-medium tabular-nums"
+                    style={{ color: 'var(--text-secondary)' }}
                   >
-                    {item.file.name} · {formatByteCount(item.file.size)}
+                    {t('chat.attachmentsCount', {
+                      count: stagedFiles.length,
+                      max: MAX_CHAT_ATTACHMENTS,
+                    })}
                   </span>
                   <button
                     type="button"
-                    onClick={() => removeStagedFile(item.id)}
-                    disabled={isUploadingAttachments}
-                    className={`min-w-6 min-h-6 w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 transition-colors hover:opacity-80 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                    style={{ color: 'var(--text-secondary)' }}
-                    aria-label={t('chat.removeAttachmentAria', { name: item.file.name })}
-                    title={t('chat.removeAttachmentAria', { name: item.file.name })}
+                    onClick={() => setIsAttachmentTrayCollapsed((prev) => !prev)}
+                    className={`min-w-6 min-h-6 w-6 h-6 rounded-lg inline-flex items-center justify-center transition-colors hover:opacity-80 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                    style={{ color: 'var(--text-tertiary)' }}
+                    aria-expanded={!isAttachmentTrayCollapsed}
+                    aria-label={
+                      isAttachmentTrayCollapsed
+                        ? t('chat.expandAttachments')
+                        : t('chat.collapseAttachments')
+                    }
+                    title={
+                      isAttachmentTrayCollapsed
+                        ? t('chat.expandAttachments')
+                        : t('chat.collapseAttachments')
+                    }
                   >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    {isAttachmentTrayCollapsed ? (
+                      <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
                   </button>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => clearChannelStagedFiles(activeTabId, true)}
+                  className={`min-h-6 px-1.5 rounded text-xs font-medium transition-colors hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {t('common.clearAll')}
+                </button>
+              </div>
+
+              {!isAttachmentTrayCollapsed && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto">
+                  {stagedFiles.map((item) => {
+                    const isUploading = item.status === 'uploading' || item.status === 'queued';
+                    const isFailed = item.status === 'error';
+                    const isUploaded = item.status === 'uploaded';
+                    const iconKind = getStagedFileIconKind(item.file);
+                    const actionAria = isUploading
+                      ? t('chat.cancelAttachmentAria', { name: item.file.name })
+                      : t('chat.removeAttachmentAria', { name: item.file.name });
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl relative overflow-hidden flex flex-col justify-between"
+                        style={{
+                          background: 'var(--surface)',
+                          border: isFailed
+                            ? '1px solid color-mix(in srgb, var(--danger) 45%, var(--border))'
+                            : '1px solid var(--border)',
+                        }}
+                      >
+                        <div className="p-2.5 flex items-start gap-2.5">
+                          {item.isImage && item.previewUrl ? (
+                            <img
+                              src={item.previewUrl}
+                              alt={item.file.name}
+                              className="w-10 h-10 rounded-lg object-cover shrink-0"
+                              style={{ border: '1px solid var(--border)' }}
+                            />
+                          ) : (
+                            <div
+                              className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
+                              style={
+                                isFailed
+                                  ? {
+                                      background: 'color-mix(in srgb, var(--danger) 14%, var(--surface-alt))',
+                                      border: '1px solid color-mix(in srgb, var(--danger) 35%, var(--border))',
+                                      color: 'var(--status-danger-text)',
+                                    }
+                                  : {
+                                      background: 'var(--surface-alt)',
+                                      border: '1px solid var(--border)',
+                                      color: isUploading ? 'var(--accent)' : 'var(--text-secondary)',
+                                    }
+                              }
+                            >
+                              {iconKind === 'video' ? (
+                                <Video className="w-4 h-4" aria-hidden="true" />
+                              ) : iconKind === 'audio' ? (
+                                <Music className="w-4 h-4" aria-hidden="true" />
+                              ) : iconKind === 'archive' ? (
+                                <FileArchive className="w-4 h-4" aria-hidden="true" />
+                              ) : (
+                                <FileText className="w-4 h-4" aria-hidden="true" />
+                              )}
+                            </div>
+                          )}
+
+                          <div className="min-w-0 flex-1 pe-6">
+                            <p
+                              className="text-xs font-medium truncate"
+                              style={{ color: 'var(--text-primary)' }}
+                              title={item.file.name}
+                            >
+                              {item.file.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              <span
+                                className="text-[11px] font-mono tabular-nums"
+                                style={{ color: 'var(--text-tertiary)' }}
+                              >
+                                {formatByteCount(item.file.size)}
+                              </span>
+
+                              {isUploaded && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"
+                                  style={{
+                                    background: 'color-mix(in srgb, var(--success) 15%, transparent)',
+                                    color: 'var(--status-success-text)',
+                                  }}
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style={{ background: 'var(--success)' }}
+                                    aria-hidden="true"
+                                  />
+                                  {t('chat.attachmentUploaded')}
+                                </span>
+                              )}
+
+                              {item.status === 'queued' && (
+                                <span
+                                  className="text-[11px] font-medium"
+                                  style={{ color: 'var(--text-tertiary)' }}
+                                >
+                                  {t('chat.attachmentQueued')}
+                                </span>
+                              )}
+
+                              {item.status === 'uploading' && (
+                                <span
+                                  className="text-[11px] font-mono tabular-nums"
+                                  style={{ color: 'var(--accent)' }}
+                                >
+                                  {item.waitingApproval
+                                    ? t('chat.waitingApprovalShort')
+                                    : `${item.progress}%`}
+                                </span>
+                              )}
+
+                              {isFailed && (
+                                <>
+                                  <span
+                                    className="text-[11px] font-medium"
+                                    style={{ color: 'var(--status-danger-text)' }}
+                                    title={item.error}
+                                  >
+                                    {t('chat.attachmentFailed')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => retryStagedFile(item.id)}
+                                    className={`min-h-6 px-1 -my-1 rounded text-[11px] font-semibold hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                    style={{ color: 'var(--accent)' }}
+                                  >
+                                    {t('common.retry')}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => removeStagedFile(item.id)}
+                            className={`absolute top-1.5 end-1.5 min-w-6 min-h-6 w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors hover:opacity-80 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                            style={{ color: 'var(--text-secondary)' }}
+                            aria-label={actionAria}
+                            title={actionAria}
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+
+                        {isUploading && (
+                          <div
+                            role="progressbar"
+                            aria-valuenow={item.progress}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={item.file.name}
+                            className="w-full h-0.5"
+                            style={{ background: 'var(--border)' }}
+                          >
+                            <div
+                              className="h-full transition-all duration-200"
+                              style={{
+                                width: `${Math.max(item.status === 'queued' ? 4 : item.progress, 2)}%`,
+                                background: 'var(--accent)',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1523,7 +2079,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             <button
               type="button"
               onClick={handleAttachButtonClick}
-              disabled={isOfflineDm || Boolean(activeEditingOutbox) || isUploadingAttachments}
+              disabled={isOfflineDm || Boolean(activeEditingOutbox)}
               className="ab-btn ab-btn-ghost w-10 h-10 p-0 shrink-0"
               title={
                 isOfflineDm
@@ -1554,8 +2110,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   e.nativeEvent.stopPropagation();
                 }
               }}
-              placeholder={isUploadingAttachments ? t('chat.uploadingAttachments') : composerPlaceholder}
-              disabled={isUploadingAttachments}
+              placeholder={composerPlaceholder}
               className="ab-input flex-1 min-h-10 py-2.5 px-3.5 text-sm leading-5 resize-none"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1569,14 +2124,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             />
             <button
               type="submit"
-              disabled={
-                isUploadingAttachments ||
-                (!inputText.trim() && (stagedFiles.length === 0 || isOfflineDm || Boolean(activeEditingOutbox)))
-              }
+              disabled={!canSendNow}
               className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
               title={
-                isUploadingAttachments
-                  ? t('chat.uploadingAttachments')
+                hasUploadingFiles
+                  ? t('chat.waitingForUploads')
                   : activeEditingOutbox
                     ? t('common.save')
                     : isOfflineDm
@@ -1584,7 +2136,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       : t('chat.send')
               }
               aria-label={
-                isUploadingAttachments
+                hasUploadingFiles
                   ? t('chat.uploadingAttachments')
                   : activeEditingOutbox
                     ? t('common.save')
@@ -1593,7 +2145,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       : t('chat.send')
               }
             >
-              {isUploadingAttachments ? (
+              {hasUploadingFiles ? (
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
               ) : activeEditingOutbox ? (
                 <Check className="w-4 h-4" aria-hidden="true" />

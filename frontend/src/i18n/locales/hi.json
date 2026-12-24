@@ -900,5 +900,16 @@
   "aboutUpdates.readyCalloutBodyBefore": "नया संस्करण लागू करने के लिए AirBridge को मैन्युअल रूप से पुनः आरंभ करें या टर्मिनल में",
   "aboutUpdates.readyCalloutBodyAfter": "चलाएं।",
   "aboutUpdates.checkFailed": "अपडेट जांचने में विफल",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.attachmentsCount": "अटैचमेंट ({count} / {max})",
+  "chat.attachmentUploaded": "अपलोड हो गया",
+  "chat.attachmentQueued": "कतार में",
+  "chat.attachmentFailed": "अपलोड विफल",
+  "chat.waitingApprovalShort": "मंज़ूरी की प्रतीक्षा...",
+  "chat.cancelAttachmentAria": "{name} रद्द करें",
+  "chat.waitingForUploads": "अपलोड की प्रतीक्षा...",
+  "chat.expandAttachments": "अटैचमेंट फैलाएं",
+  "chat.collapseAttachments": "अटैचमेंट समेटें",
+  "chat.channelHasDraft": "अधूरा ड्राफ्ट है",
+  "chat.attachmentLimitExceeded": "प्रति संदेश केवल {max} फ़ाइलें जोड़ी जा सकती हैं। {dropped} फ़ाइल(ें) नहीं जोड़ी गईं।"
 }

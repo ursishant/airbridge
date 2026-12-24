@@ -900,5 +900,16 @@
   "aboutUpdates.readyCalloutBodyBefore": "أعد تشغيل AirBridge يدويًا أو شغّل",
   "aboutUpdates.readyCalloutBodyAfter": "في الطرفية لتطبيق الإصدار الجديد.",
   "aboutUpdates.checkFailed": "فشل التحقق من التحديثات",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.attachmentsCount": "المرفقات ({count} / {max})",
+  "chat.attachmentUploaded": "تم الرفع",
+  "chat.attachmentQueued": "في الانتظار",
+  "chat.attachmentFailed": "فشل الرفع",
+  "chat.waitingApprovalShort": "بانتظار الموافقة...",
+  "chat.cancelAttachmentAria": "إلغاء {name}",
+  "chat.waitingForUploads": "بانتظار اكتمال الرفع...",
+  "chat.expandAttachments": "توسيع المرفقات",
+  "chat.collapseAttachments": "طي المرفقات",
+  "chat.channelHasDraft": "يوجد مسودة غير مرسلة",
+  "chat.attachmentLimitExceeded": "يمكن إرفاق {max} ملفًا كحد أقصى لكل رسالة. لم تتم إضافة {dropped} ملف(ات)."
 }

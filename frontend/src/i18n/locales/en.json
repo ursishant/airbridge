@@ -900,5 +900,16 @@
   "aboutUpdates.readyCalloutBodyBefore": "Restart AirBridge manually or run",
   "aboutUpdates.readyCalloutBodyAfter": "in your terminal to apply the new version.",
   "aboutUpdates.checkFailed": "Failed to check for updates",
-  "aboutUpdates.readonlyVersion": "AirBridge {version}"
+  "aboutUpdates.readonlyVersion": "AirBridge {version}",
+  "chat.attachmentsCount": "Attachments ({count} / {max})",
+  "chat.attachmentUploaded": "Uploaded",
+  "chat.attachmentQueued": "Queued",
+  "chat.attachmentFailed": "Upload failed",
+  "chat.waitingApprovalShort": "Waiting for approval...",
+  "chat.cancelAttachmentAria": "Cancel {name}",
+  "chat.waitingForUploads": "Waiting for uploads...",
+  "chat.expandAttachments": "Expand attachments",
+  "chat.collapseAttachments": "Collapse attachments",
+  "chat.channelHasDraft": "Has unsent draft",
+  "chat.attachmentLimitExceeded": "Only {max} files can be attached per message. {dropped} file(s) were not added."
 }
