@@ -791,6 +791,51 @@ describe('Security & Auth Unit Tests', () => {
       );
       assert.match(headers['Content-Security-Policy'], /object-src 'none'/);
 
+      const hostHeaders = {};
+      applySecurityHeaders(
+        { headers: { host: '192.168.1.42:5050' } },
+        {
+          setHeader: (k, v) => {
+            hostHeaders[k] = v;
+          },
+        },
+        () => {},
+      );
+      assert.match(
+        hostHeaders['Content-Security-Policy'],
+        /connect-src 'self' http:\/\/192\.168\.1\.42:\* https:\/\/192\.168\.1\.42:\* ws: wss:;/,
+      );
+
+      const ipv6Headers = {};
+      applySecurityHeaders(
+        { headers: { host: '[::1]:5050' } },
+        {
+          setHeader: (k, v) => {
+            ipv6Headers[k] = v;
+          },
+        },
+        () => {},
+      );
+      assert.match(
+        ipv6Headers['Content-Security-Policy'],
+        /connect-src 'self' http:\/\/\[::1\]:\* https:\/\/\[::1\]:\* ws: wss:;/,
+      );
+
+      const malformedHeaders = {};
+      applySecurityHeaders(
+        { headers: { host: "evil.test; script-src 'unsafe-inline'" } },
+        {
+          setHeader: (k, v) => {
+            malformedHeaders[k] = v;
+          },
+        },
+        () => {},
+      );
+      assert.match(
+        malformedHeaders['Content-Security-Policy'],
+        /connect-src 'self' ws: wss:;/,
+      );
+
       const noStoreHeaders = {};
       let noStoreNext = false;
       applyNoStoreHeaders(

@@ -14,6 +14,36 @@ const APP_CSP =
   "worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; " +
   "form-action 'self'; frame-ancestors 'self'";
 
+const SAFE_CSP_HOST_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$/i;
+
+function extractCspProbeHost(req) {
+  const rawHost =
+    typeof req?.headers?.host === 'string' ? req.headers.host.trim() : '';
+  if (!rawHost || /[\s;,'"/?#\\@]/.test(rawHost)) return null;
+  try {
+    const parsed = new URL(`http://${rawHost}`);
+    if (parsed.username || parsed.password) return null;
+    const hostname = parsed.hostname;
+    if (!hostname || !SAFE_CSP_HOST_RE.test(hostname)) {
+      return null;
+    }
+    return hostname;
+  } catch {
+    return null;
+  }
+}
+
+function buildAppCsp(req) {
+  const probeHost = extractCspProbeHost(req);
+  if (!probeHost) {
+    return APP_CSP;
+  }
+  return APP_CSP.replace(
+    "connect-src 'self' ws: wss:;",
+    `connect-src 'self' http://${probeHost}:* https://${probeHost}:* ws: wss:;`,
+  );
+}
+
 const DEFAULT_CORS_ALLOWED_HEADERS = [
   'Authorization',
   'Content-Type',
@@ -93,7 +123,7 @@ function enforceSameSiteFetch(req, res, next) {
   return next();
 }
 
-function applySecurityHeaders(_req, res, next) {
+function applySecurityHeaders(req, res, next) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -103,7 +133,7 @@ function applySecurityHeaders(_req, res, next) {
   );
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-  res.setHeader('Content-Security-Policy', APP_CSP);
+  res.setHeader('Content-Security-Policy', buildAppCsp(req));
   next();
 }
 
@@ -218,6 +248,7 @@ function createSocketRateLimiter({ maxMessages = 60, windowMs = 10000 } = {}) {
 
 module.exports = {
   APP_CSP,
+  buildAppCsp,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,

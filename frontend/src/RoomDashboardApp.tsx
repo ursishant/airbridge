@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense, lazy } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Link2, FileText } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
@@ -48,6 +48,7 @@ import {
 } from './utils/lazyRegistry';
 
 const loadMotionFeatures = () => import('./motionFeatures').then((mod) => mod.default);
+const ServerLifecycleBanners = lazy(() => import('./components/ServerLifecycleBanners'));
 
 const FirstRunPairingStage = LazyFirstRunPairingStage.Component;
 const OfficeLockModal = LazyOfficeLockModal.Component;
@@ -102,93 +103,6 @@ import {
   formatSharedText,
   readAndClearShareQueryParams,
 } from './utils/shareTarget';
-
-type ConnectionStatusBannerIconTone = 'danger' | 'warning';
-
-const CONNECTION_STATUS_BANNER_ICON_STYLES: Record<ConnectionStatusBannerIconTone, React.CSSProperties> = {
-  danger: { background: 'rgba(225, 29, 72, 0.1)', color: 'var(--status-danger-text)' },
-  warning: { background: 'rgba(245, 158, 11, 0.12)', color: 'var(--status-warning-text)' },
-};
-
-interface ConnectionStatusBannerProps {
-  role: 'alert' | 'region' | 'status';
-  ariaLabel: string;
-  testId?: string;
-  borderClassName: string;
-  paddingClassName: string;
-  iconTone: ConnectionStatusBannerIconTone;
-  icon: React.ReactNode;
-  title: string;
-  description: React.ReactNode;
-  primaryActionLabel?: string;
-  diagnosticsLabel?: string;
-  onPrimaryAction?: () => void;
-  onOpenDiagnostics?: () => void;
-  actions?: React.ReactNode;
-}
-
-const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
-  role,
-  ariaLabel,
-  testId,
-  borderClassName,
-  paddingClassName,
-  iconTone,
-  icon,
-  title,
-  description,
-  primaryActionLabel,
-  diagnosticsLabel,
-  onPrimaryAction,
-  onOpenDiagnostics,
-  actions,
-}) => (
-  <div
-    role={role}
-    aria-label={ariaLabel}
-    data-testid={testId}
-    className={`ab-card ${paddingClassName} flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${borderClassName}`}
-  >
-    <div className="flex items-center gap-3 min-w-0">
-      <div
-        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-        style={CONNECTION_STATUS_BANNER_ICON_STYLES[iconTone]}
-      >
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-          {title}
-        </h2>
-        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-          {description}
-        </p>
-      </div>
-    </div>
-    <div className="flex flex-wrap items-center gap-2 shrink-0 self-stretch sm:self-auto">
-      {actions ?? (
-        <>
-          <button
-            type="button"
-            onClick={onPrimaryAction}
-            className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-          >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{primaryActionLabel}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenDiagnostics}
-            className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-          >
-            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{diagnosticsLabel}</span>
-          </button>
-        </>
-      )}
-    </div>
-  </div>
-);
 
 const RoomDashboardContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
@@ -258,8 +172,11 @@ const RoomDashboardContent: React.FC = () => {
   const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
-  const [copiedMigrationAddress, setCopiedMigrationAddress] = useState(false);
   const myDeviceIdRef = useRef<string>('');
+
+  useEffect(() => {
+    void import('./components/ServerLifecycleBanners').catch(() => {});
+  }, []);
 
   const {
     isConnected,
@@ -1360,174 +1277,23 @@ const RoomDashboardContent: React.FC = () => {
         tabIndex={-1}
         className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
-        {/* Persistent Removed by Host (4004) Banner */}
-        {!isConnected && connectionState === 'kicked' && (
-          <ConnectionStatusBanner
-            role="alert"
-            ariaLabel={t('app.removedByHostAria')}
-            borderClassName="border-rose-500/40"
-            paddingClassName="p-5"
-            iconTone="danger"
-            icon={<UserX className="w-5 h-5" aria-hidden="true" />}
-            title={t('app.kickedTitle')}
-            description={
-              <>
-                {kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')}{' '}
-                <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>(Code 4004)</span>
-              </>
-            }
-            primaryActionLabel={t('app.rejoin')}
-            diagnosticsLabel={t('header.diagnostics')}
-            onPrimaryAction={retryConnection}
-            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-          />
-        )}
-
-        {/* Room Full Capacity Notice (4003) */}
-        {(roomFullInfo || (!isConnected && connectionState === 'room_full')) && (
-          <ConnectionStatusBanner
-            role="region"
-            ariaLabel={t('app.roomFullTitle')}
-            borderClassName="border-amber-500/40"
-            paddingClassName="p-5"
-            iconTone="warning"
-            icon={<Users className="w-5 h-5" aria-hidden="true" />}
-            title={
-              roomFullInfo
-                ? `${t('app.roomFullTitle')} (${roomFullInfo.currentCount}/${roomFullInfo.maxParticipants})`
-                : t('app.roomFullTitle')
-            }
-            description={
-              roomFullInfo
-                ? t('app.roomFullDesc', { limit: roomFullInfo.maxParticipants })
-                : lastCloseEvent?.reason || t('app.roomFullDesc', { limit: '' })
-            }
-            primaryActionLabel={t('common.retry')}
-            diagnosticsLabel={t('header.diagnostics')}
-            onPrimaryAction={retryConnection}
-            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-          />
-        )}
-
-        {/* Persistent Server Restart / Address Migration Banner */}
-        {serverMigration && (
-          <ConnectionStatusBanner
-            role={serverMigration.status === 'manual_required' ? 'alert' : 'status'}
-            ariaLabel={t('app.serverMigrationAria')}
-            testId="server-migration-banner"
-            borderClassName="border-amber-500/40"
-            paddingClassName="p-5"
-            iconTone="warning"
-            icon={
-              <RefreshCw
-                className={`w-5 h-5 ${serverMigration.status === 'probing' ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-            }
-            title={
-              serverMigration.status === 'manual_required'
-                ? t('app.serverMovedTitle')
-                : t('app.serverRestartingTitle')
-            }
-            description={
-              <>
-                <span>
-                  {serverMigration.status === 'manual_required'
-                    ? t('app.serverMovedDesc', { origin: serverMigration.targetOrigin })
-                    : t('app.serverRestartingDesc', { origin: serverMigration.targetOrigin })}
-                </span>
-                <span dir="ltr" className="block text-[11px] font-mono mt-1 truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  {serverMigration.targetUrl}
-                </span>
-              </>
-            }
-            actions={
-              <>
-                <a
-                  href={serverMigration.targetUrl}
-                  className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('app.openNewAddress')}</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await copyToClipboard(serverMigration.targetUrl);
-                    if (ok) {
-                      setCopiedMigrationAddress(true);
-                      showToast(t('app.addressCopied'), 'success');
-                      setTimeout(() => setCopiedMigrationAddress(false), 2000);
-                    }
-                  }}
-                  className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-                >
-                  {copiedMigrationAddress ? (
-                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>{copiedMigrationAddress ? t('common.copied') : t('app.copyAddress')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={retryServerMigration}
-                  className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 flex-1 sm:flex-none"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('common.retry')}</span>
-                </button>
-              </>
-            }
-          />
-        )}
-
-        {/* Persistent Server Stopped Banner */}
-        {!isConnected && connectionState === 'server_stopped' && (
-          <ConnectionStatusBanner
-            role="alert"
-            ariaLabel={t('app.serverStoppedAria')}
-            testId="server-stopped-banner"
-            borderClassName="border-rose-500/40"
-            paddingClassName="p-5"
-            iconTone="danger"
-            icon={<Power className="w-5 h-5" aria-hidden="true" />}
-            title={t('app.serverStoppedTitle')}
-            description={t('app.serverStoppedDesc')}
-            primaryActionLabel={t('troubleshooter.reconnect')}
-            diagnosticsLabel={t('header.diagnostics')}
-            onPrimaryAction={retryConnection}
-            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-          />
-        )}
-
-        {/* Persistent Offline / Reconnecting Recovery Banner */}
-        {!isConnected &&
-          !serverMigration &&
-          connectionState !== 'kicked' &&
-          connectionState !== 'room_full' &&
-          connectionState !== 'server_stopped' &&
-          !roomFullInfo && (
-          <ConnectionStatusBanner
-            role="status"
-            ariaLabel={t('common.disconnected')}
-            borderClassName="border-amber-500/40"
-            paddingClassName="p-4 sm:p-5"
-            iconTone={connectionState === 'offline' ? 'danger' : 'warning'}
-            icon={<WifiOff className="w-5 h-5" aria-hidden="true" />}
-            title={connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}
-            description={
-              <>
-                {lastCloseEvent?.reason || t('app.offlineBanner')}
-                {lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}
-                {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}
-              </>
-            }
-            primaryActionLabel={t('troubleshooter.reconnect')}
-            diagnosticsLabel={t('header.diagnostics')}
-            onPrimaryAction={retryConnection}
-            onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-          />
+        {/* Connection Status, Restart Migration & Server Stopped Banners */}
+        {(serverMigration || roomFullInfo || !isConnected) && (
+          <Suspense fallback={<TabLoadingShell title={t('common.loading')} />}>
+            <ServerLifecycleBanners
+              isConnected={isConnected}
+              connectionState={connectionState}
+              kickedInfo={kickedInfo}
+              lastCloseEvent={lastCloseEvent}
+              roomFullInfo={roomFullInfo}
+              reconnectAttempt={reconnectAttempt}
+              serverMigration={serverMigration}
+              onRetryMigration={retryServerMigration}
+              onRetryConnection={retryConnection}
+              onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+              showToast={showToast}
+            />
+          </Suspense>
         )}
         {/* Live Host Connection Approval Banner */}
         <AnimatePresence>
