@@ -284,4 +284,44 @@ describe('DmOutboxController state machine', () => {
     );
     assert.deepEqual(h.deletedIds, ['m1', 'm2']);
   });
+
+  it('preserves sanitized attachments across rejection, attachment-only edit, and retry dispatch', () => {
+    const h = createTestHarness();
+    h.controller.hydrate([], new Set());
+    h.controller.updateEnvironment(makeOnlineEnv());
+
+    const attachment = {
+      name: 'report.pdf',
+      relativePath: 'docs/report.pdf',
+      path: '/api/files/docs/report.pdf',
+      size: 2048,
+      mimetype: 'application/pdf',
+    };
+
+    h.controller.trackDirectDmSend({
+      id: 'att-msg-1',
+      text: '',
+      from: 'MacBook',
+      fromId: MY_ID,
+      targetId: PEER_PIXEL.id,
+      targetName: PEER_PIXEL.name,
+      attachments: [attachment],
+      timestamp: 500,
+    });
+
+    const rejected = h.controller.handleMessageRejected({
+      id: 'att-msg-1',
+      targetId: PEER_PIXEL.id,
+      reason: 'peer_offline',
+    });
+    assert.equal(rejected.rejected, true);
+    assert.equal(h.controller.getMessages().length, 1);
+    assert.deepEqual(h.controller.getMessages()[0].attachments, [attachment]);
+
+    // Clearing caption on an attachment-only message is allowed and triggers flush when online
+    const updated = h.controller.update('att-msg-1', '   ');
+    assert.equal(updated, true);
+    assert.equal(h.sentPayloads.length, 1);
+    assert.deepEqual(h.sentPayloads[0].attachments, [attachment]);
+  });
 });

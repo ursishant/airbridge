@@ -1,4 +1,5 @@
 import type { ChatMessage, ConnectedDevice } from '../hooks/useWebSocket';
+import { sanitizeChatAttachments } from './chatAttachments.ts';
 import type { PendingOutboxMessage } from './chatChannels';
 import { OUTBOX_LIMIT_PER_PEER } from './historyStore.ts';
 
@@ -217,6 +218,7 @@ export function createDmOutboxController(options: DmOutboxControllerOptions): Dm
         fromId: item.fromId || env.myDeviceId,
         targetId: item.targetId,
         ...(item.targetName ? { targetName: item.targetName } : {}),
+        ...(item.attachments && item.attachments.length > 0 ? { attachments: item.attachments } : {}),
         timestamp: item.timestamp,
       };
 
@@ -394,10 +396,12 @@ export function createDmOutboxController(options: DmOutboxControllerOptions): Dm
     },
 
     update(id, text) {
-      const trimmed = text.trim();
-      if (!id || !trimmed) return false;
+      if (!id) return false;
       const existing = messages.find((m) => m.id === id);
       if (!existing || existing.status === 'sending') return false;
+      const trimmed = text.trim();
+      const hasAttachments = Boolean(existing.attachments && existing.attachments.length > 0);
+      if (!trimmed && !hasAttachments) return false;
 
       const updated: PendingOutboxMessage = {
         ...existing,
@@ -516,10 +520,15 @@ export function createDmOutboxController(options: DmOutboxControllerOptions): Dm
         existingOutbox?.targetName ||
         (typeof inFlight?.targetName === 'string' ? inFlight.targetName : undefined);
 
+      const resolvedAttachments = sanitizeChatAttachments(
+        existingOutbox?.attachments ?? inFlight?.attachments
+      );
+
       const rejectedEntry: PendingOutboxMessage = existingOutbox
         ? {
             ...existingOutbox,
             ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+            ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
             status: 'rejected',
             errorReason: reason,
           }
@@ -530,12 +539,13 @@ export function createDmOutboxController(options: DmOutboxControllerOptions): Dm
             fromId: inFlight?.fromId || env.myDeviceId,
             targetId: resolvedTargetId,
             ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+            ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
             timestamp: inFlight?.timestamp || now(),
             status: 'rejected',
             errorReason: reason,
           };
 
-      if (!rejectedEntry.text) return { rejected: false };
+      if (!rejectedEntry.text && !rejectedEntry.attachments?.length) return { rejected: false };
 
       const currentPeerCount = messages.filter(
         (m) => m.targetId === resolvedTargetId && m.id !== rejectedId
