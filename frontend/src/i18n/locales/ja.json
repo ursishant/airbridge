@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "{count} 件のファイルをホストのボールトにアップロードしました · ワンタイムリンク完了",
   "shareDownload.downloadEncryptedFile": "暗号化ファイルをダウンロード",
   "shareDownload.decryptingFile": "ファイルを復号中...",
+  "shareDownload.decryptingProgress": "ファイル復号の進捗",
+  "shareDownload.encryptedDownloadProgress": "暗号化ファイルダウンロードの進捗",
   "shareDownload.downloadingPercent": "ダウンロード中 {percent}%",
   "shareDownload.downloadingGeneric": "ダウンロード中...",
   "shareDownload.decryptedLocally": "ブラウザ内でローカルに復号されます",

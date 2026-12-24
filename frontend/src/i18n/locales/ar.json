@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "تم رفع {count} ملفات إلى خزنة المضيف · اكتمل الرابط لمرة واحدة",
   "shareDownload.downloadEncryptedFile": "تنزيل الملف المشفر",
   "shareDownload.decryptingFile": "جارٍ فك تشفير الملف...",
+  "shareDownload.decryptingProgress": "تقدم فك تشفير الملف",
+  "shareDownload.encryptedDownloadProgress": "تقدم تنزيل الملف المشفر",
   "shareDownload.downloadingPercent": "جارٍ التنزيل {percent}%",
   "shareDownload.downloadingGeneric": "جارٍ التنزيل...",
   "shareDownload.decryptedLocally": "يُفك تشفيره محليًا في متصفحك",

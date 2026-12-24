@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "{count} Dateien in den Host-Tresor hochgeladen · Einmallink abgeschlossen",
   "shareDownload.downloadEncryptedFile": "Verschlüsselte Datei herunterladen",
   "shareDownload.decryptingFile": "Datei wird entschlüsselt...",
+  "shareDownload.decryptingProgress": "Fortschritt der Dateientschlüsselung",
+  "shareDownload.encryptedDownloadProgress": "Download-Fortschritt der verschlüsselten Datei",
   "shareDownload.downloadingPercent": "Wird heruntergeladen ({percent}%)",
   "shareDownload.downloadingGeneric": "Wird heruntergeladen...",
   "shareDownload.decryptedLocally": "Lokal in deinem Browser entschlüsselt",

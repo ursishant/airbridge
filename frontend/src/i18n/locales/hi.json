@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "होस्ट वॉल्ट में {count} फ़ाइलें अपलोड की गईं · एकल-उपयोग लिंक पूर्ण",
   "shareDownload.downloadEncryptedFile": "एन्क्रिप्टेड फ़ाइल डाउनलोड करें",
   "shareDownload.decryptingFile": "फ़ाइल डिक्रिप्ट हो रही है...",
+  "shareDownload.decryptingProgress": "फ़ाइल डिक्रिप्ट करने की प्रगति",
+  "shareDownload.encryptedDownloadProgress": "एन्क्रिप्टेड फ़ाइल डाउनलोड की प्रगति",
   "shareDownload.downloadingPercent": "डाउनलोड हो रहा है {percent}%",
   "shareDownload.downloadingGeneric": "डाउनलोड हो रहा है...",
   "shareDownload.decryptedLocally": "आपके ब्राउज़र में स्थानीय रूप से डिक्रिप्ट किया गया",

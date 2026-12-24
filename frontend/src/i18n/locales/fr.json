@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "{count} fichiers envoyés dans le coffre de l’hôte · Lien à usage unique terminé",
   "shareDownload.downloadEncryptedFile": "Télécharger le fichier chiffré",
   "shareDownload.decryptingFile": "Déchiffrement du fichier...",
+  "shareDownload.decryptingProgress": "Progression du déchiffrement du fichier",
+  "shareDownload.encryptedDownloadProgress": "Progression du téléchargement du fichier chiffré",
   "shareDownload.downloadingPercent": "Téléchargement {percent}%",
   "shareDownload.downloadingGeneric": "Téléchargement...",
   "shareDownload.decryptedLocally": "Déchiffré localement dans votre navigateur",

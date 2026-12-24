@@ -2138,7 +2138,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         </div>
                         <ProgressBar
                           value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                          label={decryptStage === 'decrypting' ? t('shareDownload.decryptingFile') : t('shareDownload.downloadingEncrypted')}
+                          label={
+                            decryptStage === 'decrypting'
+                              ? t('shareDownload.decryptingProgress')
+                              : t('shareDownload.encryptedDownloadProgress')
+                          }
                           valueText={
                             decryptStage === 'decrypting'
                               ? t('shareDownload.decryptingFile')

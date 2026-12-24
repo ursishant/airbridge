@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "已上传 {count} 个文件到主机保险库 · 一次性链接已完成",
   "shareDownload.downloadEncryptedFile": "下载加密文件",
   "shareDownload.decryptingFile": "正在解密文件...",
+  "shareDownload.decryptingProgress": "文件解密进度",
+  "shareDownload.encryptedDownloadProgress": "加密文件下载进度",
   "shareDownload.downloadingPercent": "正在下载 {percent}%",
   "shareDownload.downloadingGeneric": "正在下载...",
   "shareDownload.decryptedLocally": "在您的浏览器本地解密",

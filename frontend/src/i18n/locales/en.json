@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "Uploaded {count} files to host vault · Single-use link completed",
   "shareDownload.downloadEncryptedFile": "Download encrypted file",
   "shareDownload.decryptingFile": "Decrypting file...",
+  "shareDownload.decryptingProgress": "Decrypting file progress",
+  "shareDownload.encryptedDownloadProgress": "Encrypted file download progress",
   "shareDownload.downloadingPercent": "Downloading {percent}%",
   "shareDownload.downloadingGeneric": "Downloading...",
   "shareDownload.decryptedLocally": "Decrypted locally in your browser",

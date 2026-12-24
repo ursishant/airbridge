@@ -967,6 +967,8 @@
   "shareDownload.uploadedManyToVaultSingleUse": "Se subieron {count} archivos a la bóveda del host · Enlace de un solo uso completado",
   "shareDownload.downloadEncryptedFile": "Descargar archivo cifrado",
   "shareDownload.decryptingFile": "Descifrando archivo...",
+  "shareDownload.decryptingProgress": "Progreso del descifrado del archivo",
+  "shareDownload.encryptedDownloadProgress": "Progreso de descarga del archivo cifrado",
   "shareDownload.downloadingPercent": "Descargando {percent}%",
   "shareDownload.downloadingGeneric": "Descargando...",
   "shareDownload.decryptedLocally": "Descifrado localmente en tu navegador",
