@@ -639,11 +639,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         })
       : sendItems.length === 1
         ? sendItems[0].isDirectory
-          ? t('shareLink.sendFolderSubtitle', {
+          ? t('shareLink.sendOneFolderSubtitle', {
               name: sendItems[0].name,
               size: formatByteCount(sendItems[0].size),
             })
-          : t('shareLink.sendFileSubtitle', {
+          : t('shareLink.sendOneFileSubtitle', {
               name: sendItems[0].name,
               size: formatByteCount(sendItems[0].size),
             })
@@ -830,10 +830,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {t('shareLink.preCreateTitle')}
+                      {t('shareLink.setupTitle')}
                     </p>
                     <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                      {t('shareLink.preCreateDesc')}
+                      {t('shareLink.setupDesc')}
                     </p>
                   </div>
                 </div>
@@ -871,8 +871,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--success)' }} />
                   <span>
                     {hasHttps
-                      ? t('shareLink.encryptedHttpsNotice')
-                      : t('shareLink.encryptedHttpNotice')}
+                      ? t('shareLink.encryptedNoticeHttps')
+                      : t('shareLink.encryptedNoticeHttp')}
                   </span>
                 </div>
               )}

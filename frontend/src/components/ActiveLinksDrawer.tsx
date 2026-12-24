@@ -199,7 +199,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     {t('shareLink.noActiveLinks')}
                   </p>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    {t('shareLink.emptyGuidance')}
+                    {t('shareLink.emptyHint')}
                   </p>
                 </div>
               ) : (
