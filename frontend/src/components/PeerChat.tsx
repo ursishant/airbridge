@@ -477,6 +477,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
 
   const handleDismissOfflineChannel = (channelId: string) => {
+    const hasQueuedMessages = outboxMessages.some((item) => item.targetId === channelId);
+    if (hasQueuedMessages) {
+      return;
+    }
     setDismissedChannelIds((prev) => {
       const next = new Set(prev);
       next.add(channelId);
@@ -931,10 +935,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     const trimmed = inputText.trim();
     const hasStaged = stagedFiles.length > 0;
     const hasReadyAttachments = readyAttachments.length > 0;
-    if (!trimmed && !hasReadyAttachments) return;
 
     if (activeEditingOutbox && onUpdateOutboxMessage) {
-      if (!trimmed) return;
+      const editingHasAttachments = Boolean(
+        activeEditingOutbox.attachments && activeEditingOutbox.attachments.length > 0
+      );
+      if (!trimmed && !editingHasAttachments) return;
       const updated = onUpdateOutboxMessage(activeEditingOutbox.id, trimmed);
       if (updated) {
         setEditingOutboxId(null);
@@ -956,6 +962,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
       return;
     }
+
+    if (!trimmed && !hasReadyAttachments) return;
 
     if (hasReadyAttachments) {
       const sent = isBroadcastChannel
@@ -1043,7 +1051,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const broadcastHasDraft = hasChannelDraft(ROOM_BROADCAST_CHANNEL);
   const canSendNow =
     !hasUploadingFiles &&
-    (Boolean(inputText.trim()) || (readyAttachments.length > 0 && !isOfflineDm && !activeEditingOutbox));
+    (activeEditingOutbox
+      ? Boolean(inputText.trim()) ||
+        Boolean(activeEditingOutbox.attachments && activeEditingOutbox.attachments.length > 0)
+      : Boolean(inputText.trim()) || (readyAttachments.length > 0 && !isOfflineDm));
 
   return (
     <div className="max-w-3xl mx-auto w-full space-y-3">
@@ -1230,14 +1241,18 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
           {dmChannels.map((channel, index) => {
             if (channel.isOnline) return null;
+            const hasQueued = channel.queuedCount > 0;
             return (
               <CompactButton
                 key={`dismiss-${channel.id}`}
                 variant="icon"
+                disabled={hasQueued}
                 onClick={() => handleDismissOfflineChannel(channel.id)}
                 title={t('chat.dismissChannelAria', { name: channel.name })}
                 aria-label={t('chat.dismissChannelAria', { name: channel.name })}
-                className="apple-press w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors opacity-80 hover:opacity-100"
+                className={`apple-press w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors ${
+                  hasQueued ? 'opacity-35 cursor-not-allowed' : 'opacity-80 hover:opacity-100'
+                }`}
                 style={{
                   order: (index + 1) * 2 + 1,
                   background: 'var(--surface-alt)',
@@ -1727,9 +1742,33 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           color: 'var(--text-primary)',
                         }}
                       >
-                        <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
-                          {item.text}
-                        </p>
+                        {item.text.trim().length > 0 && (
+                          <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
+                            {item.text}
+                          </p>
+                        )}
+
+                        {Array.isArray(item.attachments) && item.attachments.length > 0 && (
+                          <div className={item.text.trim().length > 0 ? 'mt-2 flex flex-wrap gap-1.5' : 'flex flex-wrap gap-1.5'}>
+                            {item.attachments.map((att, attIdx) => (
+                              <div
+                                key={`${item.id}-outbox-att-${attIdx}-${att.relativePath}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg max-w-full text-[11px]"
+                                style={{
+                                  background: 'var(--surface)',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              >
+                                <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                                <span className="font-medium truncate max-w-[180px]">{att.name}</span>
+                                <span className="font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                                  {formatByteCount(att.size)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                         <div
                           className="mt-2 pt-1.5 border-t flex flex-wrap items-center justify-between gap-3 text-[11px]"
@@ -1748,7 +1787,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           </span>
 
                           <div className="flex items-center gap-2">
-                            {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
+                            {(item.status === 'rejected' || item.status === 'queued') && isSelectedPeerOnline && onRetryOutboxMessage && (
                               <CompactButton
                                 variant="text"
                                 onClick={() => onRetryOutboxMessage(item.id)}
