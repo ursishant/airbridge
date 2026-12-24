@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "Copiar {url}",
   "app.liveClipToggleTitle": "Activar o desactivar la sincronización automática del portapapeles",
   "app.copyLatestClipboardTitle": "Copiar lo último de {from}",
-  "officeSecurity.approveAccessTitle": "Aprobar acceso"
+  "officeSecurity.approveAccessTitle": "Aprobar acceso",
+  "chat.dismissPendingTitle": "¿Cancelar mensajes pendientes?",
+  "chat.dismissPendingMessage": "{name} tiene {count} mensaje(s) pendiente(s) por enviar. ¿Cancelarlos para cerrar esta pestaña?",
+  "chat.dismissPendingConfirm": "Cancelar y cerrar"
 }

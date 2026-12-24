@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "{url} kopieren",
   "app.liveClipToggleTitle": "Automatische Zwischenablage-Synchronisierung umschalten",
   "app.copyLatestClipboardTitle": "Neuestes von {from} kopieren",
-  "officeSecurity.approveAccessTitle": "Zugriff genehmigen"
+  "officeSecurity.approveAccessTitle": "Zugriff genehmigen",
+  "chat.dismissPendingTitle": "Ausstehende Nachrichten abbrechen?",
+  "chat.dismissPendingMessage": "{name} hat {count} ausstehende Nachricht(en). Abbrechen, um diesen Tab zu schließen?",
+  "chat.dismissPendingConfirm": "Abbrechen & schließen"
 }

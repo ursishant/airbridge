@@ -1,4 +1,5 @@
 import type { ChatMessage, ConnectedDevice } from '../hooks/useWebSocket';
+import type { ChatAttachment } from './chatAttachments.ts';
 import type { RoomDirectoryEntry } from './roomDirectory';
 import {
   resolvePeerLabel,
@@ -17,6 +18,7 @@ export interface PendingOutboxMessage {
   fromId: string;
   targetId: string;
   targetName?: string;
+  attachments?: ChatAttachment[];
   timestamp: number;
   status: OutboxMessageStatus;
   errorReason?: string;
@@ -253,7 +255,7 @@ export function buildDmChannelList(params: BuildDmChannelListParams): DmChannelI
     const queuedCount = outbox?.count || 0;
     const isOnline = Boolean(onlineDev);
 
-    if (!isOnline && id !== activeChannelId && dismissedChannelIds?.has(id)) {
+    if (!isOnline && id !== activeChannelId && queuedCount === 0 && dismissedChannelIds?.has(id)) {
       continue;
     }
 

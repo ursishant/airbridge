@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "{url} をコピー",
   "app.liveClipToggleTitle": "自動クリップボード同期を切り替え",
   "app.copyLatestClipboardTitle": "{from} の最新項目をコピー",
-  "officeSecurity.approveAccessTitle": "アクセスを承認"
+  "officeSecurity.approveAccessTitle": "アクセスを承認",
+  "chat.dismissPendingTitle": "送信待ちのメッセージをキャンセルしますか？",
+  "chat.dismissPendingMessage": "{name} への送信待ちメッセージが {count} 件あります。キャンセルしてこのタブを閉じますか？",
+  "chat.dismissPendingConfirm": "キャンセルして閉じる"
 }

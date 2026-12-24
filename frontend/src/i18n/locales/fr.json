@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "Copier {url}",
   "app.liveClipToggleTitle": "Activer ou désactiver la synchronisation automatique du presse-papiers",
   "app.copyLatestClipboardTitle": "Copier le dernier élément de {from}",
-  "officeSecurity.approveAccessTitle": "Approuver l’accès"
+  "officeSecurity.approveAccessTitle": "Approuver l’accès",
+  "chat.dismissPendingTitle": "Annuler les messages en attente ?",
+  "chat.dismissPendingMessage": "{name} a {count} message(s) en attente d'envoi. Les annuler pour fermer cet onglet ?",
+  "chat.dismissPendingConfirm": "Annuler et fermer"
 }

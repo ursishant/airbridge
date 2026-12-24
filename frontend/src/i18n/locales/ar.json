@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "نسخ {url}",
   "app.liveClipToggleTitle": "تبديل مزامنة الحافظة التلقائية",
   "app.copyLatestClipboardTitle": "نسخ الأحدث من {from}",
-  "officeSecurity.approveAccessTitle": "الموافقة على الوصول"
+  "officeSecurity.approveAccessTitle": "الموافقة على الوصول",
+  "chat.dismissPendingTitle": "إلغاء الرسائل المعلقة؟",
+  "chat.dismissPendingMessage": "يوجد لدى {name} عدد {count} رسالة معلقة بانتظار الإرسال. هل تريد إلغاءها لإغلاق هذا التبويب؟",
+  "chat.dismissPendingConfirm": "إلغاء وإغلاق"
 }

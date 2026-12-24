@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "Copy {url}",
   "app.liveClipToggleTitle": "Toggle automatic clipboard sync",
   "app.copyLatestClipboardTitle": "Copy latest from {from}",
-  "officeSecurity.approveAccessTitle": "Approve access"
+  "officeSecurity.approveAccessTitle": "Approve access",
+  "chat.dismissPendingTitle": "Cancel pending messages?",
+  "chat.dismissPendingMessage": "{name} has {count} pending message(s) waiting to send. Cancel them to dismiss this tab?",
+  "chat.dismissPendingConfirm": "Cancel & Dismiss"
 }

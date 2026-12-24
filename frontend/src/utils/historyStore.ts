@@ -251,7 +251,8 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
         : '';
     if (!targetId) continue;
     const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
-    if (!text) continue;
+    const attachments = sanitizeChatAttachments(candidate.attachments);
+    if (!text && attachments.length === 0) continue;
     const timestamp =
       typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
         ? candidate.timestamp
@@ -274,6 +275,7 @@ export function sanitizeOutboxMessages(items: unknown[]): PendingOutboxMessage[]
       fromId: typeof candidate.fromId === 'string' ? candidate.fromId : '',
       targetId,
       ...(targetName ? { targetName } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
       timestamp,
       status,
       ...(errorReason ? { errorReason } : {}),
@@ -930,11 +932,22 @@ export async function putOutboxMessage(message: PendingOutboxMessage): Promise<v
   const db = await openHistoryDB();
   if (!db || storeGenerations.outbox !== gen || !db.objectStoreNames.contains(STORE_OUTBOX)) return;
 
+  const sanitizedAttachments = sanitizeChatAttachments(message.attachments);
+  const record: PendingOutboxMessage = {
+    ...message,
+    text: typeof message.text === 'string' ? message.text.trim() : '',
+    ...(sanitizedAttachments.length > 0 ? { attachments: sanitizedAttachments } : {}),
+  };
+  if (sanitizedAttachments.length === 0) {
+    delete record.attachments;
+  }
+  if (!record.text && sanitizedAttachments.length === 0) return;
+
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_OUTBOX, 'readwrite');
       const store = tx.objectStore(STORE_OUTBOX);
-      store.put(message);
+      store.put(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

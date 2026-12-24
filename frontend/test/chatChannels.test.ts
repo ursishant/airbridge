@@ -249,6 +249,91 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(peerBItems[0].errorReason, 'peer_offline');
   });
 
+  it('preserves valid attachments in sanitizeOutboxMessages, permits attachment-only entries, and strips unsafe paths', () => {
+    const sanitized = sanitizeOutboxMessages([
+      {
+        id: 'att-only',
+        text: '   ',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        targetName: 'Pixel 9 Pro',
+        timestamp: 1000,
+        status: 'rejected',
+        errorReason: 'peer_offline',
+        attachments: [
+          {
+            name: 'shot.png',
+            relativePath: 'shot.png',
+            path: '/evil/shot.png',
+            size: 12000,
+            mimetype: 'image/png',
+          },
+          {
+            name: '.env',
+            relativePath: '.env',
+            path: '/api/files/.env',
+            size: 40,
+          },
+        ],
+      },
+      {
+        id: 'invalid-empty',
+        text: '  ',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        timestamp: 2000,
+        status: 'queued',
+        attachments: [
+          {
+            name: 'passwd',
+            relativePath: '../etc/passwd',
+            path: '/api/files/passwd',
+            size: 10,
+          },
+        ],
+      },
+    ]);
+
+    assert.equal(sanitized.length, 1);
+    assert.equal(sanitized[0].id, 'att-only');
+    assert.equal(sanitized[0].text, '');
+    assert.equal(sanitized[0].attachments?.length, 1);
+    assert.equal(sanitized[0].attachments?.[0].path, '/api/files/shot.png');
+  });
+
+  it('never hides offline channels with queued outbox messages in buildDmChannelList even if dismissed', () => {
+    const outbox: PendingOutboxMessage[] = [
+      {
+        id: 'q-hidden-guard',
+        text: 'Still pending',
+        from: 'Me',
+        fromId: myId,
+        targetId: peerA,
+        targetName: 'Pixel 9 Pro',
+        timestamp: 5000,
+        status: 'queued',
+      },
+    ];
+
+    const channels = buildDmChannelList({
+      otherDevices: [],
+      chatMessages: sampleMessages,
+      unreadByChannel: {},
+      outboxMessages: outbox,
+      myDeviceId: myId,
+      activeChannelId: ROOM_BROADCAST_CHANNEL,
+      dismissedChannelIds: new Set([peerA, peerB]),
+    });
+
+    // peerB has no queued items so it is hidden; peerA has queuedCount === 1 so it stays visible
+    assert.deepEqual(
+      channels.map((c) => ({ id: c.id, queuedCount: c.queuedCount })),
+      [{ id: peerA, queuedCount: 1 }]
+    );
+  });
+
   it('resolves local nicknames and room aliases in buildDmChannelList and sorts favorited online peers first', () => {
     const onlineDevices: ConnectedDevice[] = [
       { id: 'peer-z', name: 'Zeta Phone', os: 'Android', ip: '192.168.1.10', connectedAt: 100 },

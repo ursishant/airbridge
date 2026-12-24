@@ -154,6 +154,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [inputText, setInputText] = useState(initialDraft || '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [pendingDismissChannelId, setPendingDismissChannelId] = useState<string | null>(null);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
   const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
@@ -224,7 +225,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     [onSelectChannel, clearStagedFiles]
   );
 
-  const handleDismissOfflineChannel = (channelId: string) => {
+  const dismissOfflineChannelNow = (channelId: string) => {
     setDismissedChannelIds((prev) => {
       const next = new Set(prev);
       next.add(channelId);
@@ -233,6 +234,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     if (activeChannelId === channelId) {
       handleSelectChannel(ROOM_BROADCAST_CHANNEL);
     }
+  };
+
+  const handleDismissOfflineChannel = (channelId: string) => {
+    const hasPending = outboxMessages.some((item) => item.targetId === channelId);
+    if (hasPending) {
+      setPendingDismissChannelId(channelId);
+      return;
+    }
+    dismissOfflineChannelNow(channelId);
   };
 
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
@@ -345,6 +355,28 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const activeEditingOutbox = useMemo(
     () => (editingOutboxId ? visibleOutboxMessages.find((m) => m.id === editingOutboxId) || null : null),
     [editingOutboxId, visibleOutboxMessages]
+  );
+
+  const editingOutboxHasAttachments = Boolean(
+    activeEditingOutbox &&
+    Array.isArray(activeEditingOutbox.attachments) &&
+    activeEditingOutbox.attachments.length > 0
+  );
+
+  const pendingDismissChannel = useMemo(
+    () =>
+      pendingDismissChannelId
+        ? dmChannels.find((c) => c.id === pendingDismissChannelId) || null
+        : null,
+    [pendingDismissChannelId, dmChannels]
+  );
+
+  const pendingDismissCount = useMemo(
+    () =>
+      pendingDismissChannelId
+        ? outboxMessages.filter((item) => item.targetId === pendingDismissChannelId).length
+        : 0,
+    [pendingDismissChannelId, outboxMessages]
   );
 
   useEffect(() => {
@@ -627,10 +659,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     if (isUploadingAttachments) return;
     const trimmed = inputText.trim();
     const hasStaged = stagedFiles.length > 0;
-    if (!trimmed && !hasStaged) return;
+    if (!trimmed && !hasStaged && !editingOutboxHasAttachments) return;
 
     if (activeEditingOutbox && onUpdateOutboxMessage) {
-      if (!trimmed) return;
+      if (!trimmed && !editingOutboxHasAttachments) return;
       const updated = onUpdateOutboxMessage(activeEditingOutbox.id, trimmed);
       if (updated) {
         setEditingOutboxId(null);
@@ -1357,6 +1389,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       ? t('chat.outboxRejected')
                       : t('chat.outboxQueued');
                 const isEditingItem = activeEditingOutbox?.id === item.id;
+                const itemAttachments = Array.isArray(item.attachments) ? item.attachments : [];
+                const canRetry =
+                  (item.status === 'rejected' || item.status === 'queued') &&
+                  isSelectedPeerOnline &&
+                  Boolean(onRetryOutboxMessage);
 
                 return (
                   <m.div
@@ -1379,9 +1416,104 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           color: 'var(--text-primary)',
                         }}
                       >
-                        <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
-                          {item.text}
-                        </p>
+                        {item.text.trim().length > 0 && (
+                          <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
+                            {item.text}
+                          </p>
+                        )}
+
+                        {itemAttachments.length > 0 && (
+                          <div className={`${item.text.trim().length > 0 ? 'mt-2' : ''} space-y-1.5`}>
+                            {itemAttachments.map((att, attIdx) => {
+                              const attKey = `outbox:${item.id}:${att.relativePath}:${attIdx}`;
+                              const isImage = isImageChatAttachment(att);
+                              const paths = buildChatAttachmentPaths(att);
+                              const useRaw = rawFallbackKeys.has(attKey);
+                              const isUnavailable = unavailableKeys.has(attKey);
+                              const imageSrc = appendAuthQueryParams(
+                                serverUrl(useRaw ? paths.rawPreviewPath : paths.thumbnailPath)
+                              );
+
+                              if (isImage && !isUnavailable) {
+                                return (
+                                  <div
+                                    key={attKey}
+                                    className="rounded-xl overflow-hidden"
+                                    style={{
+                                      background: 'var(--surface)',
+                                      border: '1px solid var(--border)',
+                                      color: 'var(--text-primary)',
+                                    }}
+                                  >
+                                    <img
+                                      src={imageSrc}
+                                      alt={att.name}
+                                      className="w-full max-h-36 object-cover block bg-black/5 dark:bg-black/20"
+                                      loading="lazy"
+                                      onError={() => {
+                                        if (!useRaw) {
+                                          setRawFallbackKeys((prev) => {
+                                            const next = new Set(prev);
+                                            next.add(attKey);
+                                            return next;
+                                          });
+                                        } else {
+                                          setUnavailableKeys((prev) => {
+                                            const next = new Set(prev);
+                                            next.add(attKey);
+                                            return next;
+                                          });
+                                        }
+                                      }}
+                                    />
+                                    <div
+                                      className="px-2.5 py-1.5 flex items-center justify-between gap-2"
+                                      style={{ borderTop: '1px solid var(--border)' }}
+                                    >
+                                      <span className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                                        {att.name}
+                                      </span>
+                                      <span className="text-[11px] font-mono shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                                        {formatByteCount(att.size)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div
+                                  key={attKey}
+                                  className="flex items-center gap-2 px-2.5 py-2 rounded-xl"
+                                  style={{
+                                    background: 'var(--surface)',
+                                    border: '1px solid var(--border)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                >
+                                  <div
+                                    className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                                    style={{
+                                      background: 'var(--accent-soft)',
+                                      border: '1px solid var(--border)',
+                                      color: 'var(--accent)',
+                                    }}
+                                  >
+                                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                                      {att.name}
+                                    </p>
+                                    <p className="text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                                      {formatByteCount(att.size)}
+                                    </p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         <div
                           className="mt-2 pt-1.5 border-t flex flex-wrap items-center justify-between gap-3 text-[11px]"
@@ -1400,7 +1532,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           </span>
 
                           <div className="flex items-center gap-2">
-                            {item.status === 'rejected' && isSelectedPeerOnline && onRetryOutboxMessage && (
+                            {canRetry && onRetryOutboxMessage && (
                               <CompactButton
                                 variant="text"
                                 onClick={() => onRetryOutboxMessage(item.id)}
@@ -1582,7 +1714,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               type="submit"
               disabled={
                 isUploadingAttachments ||
-                (!inputText.trim() && (stagedFiles.length === 0 || isOfflineDm || Boolean(activeEditingOutbox)))
+                (!inputText.trim() &&
+                  !editingOutboxHasAttachments &&
+                  (stagedFiles.length === 0 || isOfflineDm || Boolean(activeEditingOutbox)))
               }
               className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
               title={
@@ -1629,6 +1763,29 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           if (canClearChat && onClearChat) void onClearChat();
         }}
         onClose={() => setIsClearConfirmOpen(false)}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDismissChannelId && pendingDismissCount > 0)}
+        title={t('chat.dismissPendingTitle')}
+        message={t('chat.dismissPendingMessage', {
+          name: pendingDismissChannel?.name || pendingDismissChannelId || '',
+          count: pendingDismissCount,
+        })}
+        confirmLabel={t('chat.dismissPendingConfirm')}
+        onConfirm={() => {
+          if (pendingDismissChannelId) {
+            const toCancel = outboxMessages.filter(
+              (item) => item.targetId === pendingDismissChannelId
+            );
+            for (const item of toCancel) {
+              handleCancelOutbox(item.id);
+            }
+            dismissOfflineChannelNow(pendingDismissChannelId);
+          }
+          setPendingDismissChannelId(null);
+        }}
+        onClose={() => setPendingDismissChannelId(null)}
       />
 
       {previewAttachment && (

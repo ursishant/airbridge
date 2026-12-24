@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "复制 {url}",
   "app.liveClipToggleTitle": "切换自动剪贴板同步",
   "app.copyLatestClipboardTitle": "复制来自 {from} 的最新内容",
-  "officeSecurity.approveAccessTitle": "批准访问"
+  "officeSecurity.approveAccessTitle": "批准访问",
+  "chat.dismissPendingTitle": "取消待发送消息？",
+  "chat.dismissPendingMessage": "{name} 有 {count} 条待发送消息。要取消这些消息并关闭此标签页吗？",
+  "chat.dismissPendingConfirm": "取消并关闭"
 }

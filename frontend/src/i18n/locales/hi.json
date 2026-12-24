@@ -987,5 +987,8 @@
   "troubleshooter.copyUrlTitle": "{url} कॉपी करें",
   "app.liveClipToggleTitle": "स्वचालित क्लिपबोर्ड सिंक टॉगल करें",
   "app.copyLatestClipboardTitle": "{from} से नवीनतम कॉपी करें",
-  "officeSecurity.approveAccessTitle": "एक्सेस स्वीकृत करें"
+  "officeSecurity.approveAccessTitle": "एक्सेस स्वीकृत करें",
+  "chat.dismissPendingTitle": "लंबित संदेश रद्द करें?",
+  "chat.dismissPendingMessage": "{name} के लिए {count} संदेश भेजे जाने की प्रतीक्षा में हैं। इस टैब को बंद करने के लिए उन्हें रद्द करें?",
+  "chat.dismissPendingConfirm": "रद्द करें और बंद करें"
 }
