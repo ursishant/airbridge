@@ -1,17 +1,4 @@
-import {
-  getMobileSaveHint,
-  isIosDevice,
-  isMobileDevice,
-  supportsServiceWorkerStream,
-} from './downloadCapabilities';
 import { isLoopbackServer, serverUrl } from './serverUrl';
-
-export {
-  getMobileSaveHint,
-  isIosDevice,
-  isMobileDevice,
-  supportsServiceWorkerStream,
-};
 import { appendAuthQueryParams, getAuthHeaders, getDownloadToken, ensureDownloadToken } from './device';
 import { withTransferGuard } from './transferGuard';
 import {
@@ -20,6 +7,19 @@ import {
   createStreamingSha256Session,
   type StreamingSha256Session,
 } from './sha256';
+import {
+  getMobileSaveHint,
+  isIosDevice,
+  isMobileDevice,
+  supportsServiceWorkerStream,
+} from './downloadCapabilities';
+
+export {
+  getMobileSaveHint,
+  isIosDevice,
+  isMobileDevice,
+  supportsServiceWorkerStream,
+};
 
 export interface DownloadProgressInfo {
   percent: number;

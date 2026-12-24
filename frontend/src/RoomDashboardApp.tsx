@@ -89,6 +89,7 @@ import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQu
 import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
+import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
 import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
 import {
   scanDataTransferItems,
@@ -820,6 +821,18 @@ const RoomDashboardContent: React.FC = () => {
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
   const announcedShareRequestIdsRef = useRef<Set<string>>(new Set());
 
+  const kickedAnnouncement =
+    !isConnected && connectionState === 'kicked'
+      ? `${t('app.kickedTitle')}. ${kickedInfo?.message || lastCloseEvent?.reason || t('app.kickedDesc')} (Code 4004)`
+      : null;
+  const offlineAnnouncement =
+    !isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo
+      ? `${connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}. ${lastCloseEvent?.reason || t('app.offlineBanner')}${lastCloseEvent?.code ? ` (Code ${lastCloseEvent.code})` : ''}${connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}`
+      : null;
+
+  useStatusAnnouncement(kickedAnnouncement, 'assertive');
+  useStatusAnnouncement(offlineAnnouncement, 'polite');
+
   useEffect(() => {
     if (!roomFullInfo) {
       lastAnnouncedRoomFullRef.current = null;
@@ -1355,7 +1368,7 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
           <ConnectionStatusBanner
-            role="alert"
+            role="region"
             ariaLabel={t('app.removedByHostAria')}
             borderClassName="border-rose-500/40"
             paddingClassName="p-5"
@@ -1404,7 +1417,7 @@ const RoomDashboardContent: React.FC = () => {
         {/* Persistent Offline / Reconnecting Recovery Banner */}
         {!isConnected && connectionState !== 'kicked' && connectionState !== 'room_full' && !roomFullInfo && (
           <ConnectionStatusBanner
-            role="status"
+            role="region"
             ariaLabel={t('common.disconnected')}
             borderClassName="border-amber-500/40"
             paddingClassName="p-4 sm:p-5"
@@ -1672,7 +1685,7 @@ const RoomDashboardContent: React.FC = () => {
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
                       color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
                     }}
-                    title="Toggle automatic clipboard sync"
+                    title={t('app.liveClipToggleTitle')}
                   >
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
@@ -1821,10 +1834,12 @@ const RoomDashboardContent: React.FC = () => {
                         }
                       }}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
-                      title={`Copy latest from ${resolveClipboardSenderName(clipboardItems[0], {
-                        peerPreferences,
-                        roomDirectory,
-                      })}`}
+                      title={t('app.copyLatestClipboardTitle', {
+                        from: resolveClipboardSenderName(clipboardItems[0], {
+                          peerPreferences,
+                          roomDirectory,
+                        }),
+                      })}
                     >
                       {copiedLatestClip ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedLatestClip ? 'Copied' : 'Copy'}</span>
@@ -2061,7 +2076,7 @@ const RoomDashboardContent: React.FC = () => {
       {transferJobs.length > 0 && (
         <Suspense
           fallback={
-            <div className="fixed bottom-4 end-4 z-40 w-[340px] max-w-[calc(100vw-2rem)]">
+            <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:end-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto">
               <InlineLoadingShell title={t('transferTray.title')} />
             </div>
           }
@@ -2295,7 +2310,9 @@ const RoomDashboardContent: React.FC = () => {
                   ? t('stagingQueue.editTextTitle')
                   : t('stagingQueue.stageTextTitle')
               }
-              onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
+              onClose={() =>
+                setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+              }
             />
           }
         >
@@ -2305,7 +2322,9 @@ const RoomDashboardContent: React.FC = () => {
             editingItemName={stageTextModal.editingItemName}
             fallbackHint={stageTextModal.fallbackHint}
             onSubmit={handleSubmitStageTextModal}
-            onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
+            onClose={() =>
+              setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
+            }
           />
         </Suspense>
       )}
