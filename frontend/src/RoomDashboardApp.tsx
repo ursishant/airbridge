@@ -8,7 +8,6 @@ import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { DragDropPortal } from './components/DragDropPortal';
 import { AirDropRadar } from './components/AirDropRadar';
-import { StageTextModal } from './components/StageTextModal';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
 import {
   M3AirDropIcon,
@@ -28,7 +27,7 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 
-import { ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
+import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
 import {
   LazyCameraRapidSnap,
   LazyCommandPaletteModal,
@@ -42,10 +41,13 @@ import {
   LazyOnTheGoModal,
   LazyPeerChat,
   LazyRingingModal,
+  LazyStageTextModal,
+  LazyTransferTray,
   LazyUniversalClipboard,
   createPrefetchHandlers,
   preloadTab,
 } from './utils/lazyRegistry';
+import { prefetchTransferEngine } from './utils/transferEngineLoader';
 
 const loadMotionFeatures = () => import('./motionFeatures').then((mod) => mod.default);
 
@@ -62,6 +64,8 @@ const NetworkTroubleshooterModal = LazyNetworkTroubleshooterModal.Component;
 const OfficeSecuritySettingsModal = LazyOfficeSecuritySettingsModal.Component;
 const IncomingTransferModal = LazyIncomingTransferModal.Component;
 const CommandPaletteModal = LazyCommandPaletteModal.Component;
+const StageTextModal = LazyStageTextModal.Component;
+const TransferTray = LazyTransferTray.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import { sanitizeChatAttachments } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
@@ -95,7 +99,6 @@ import {
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
-import { TransferTray } from './components/TransferTray';
 import { isWebCryptoAvailable } from './utils/e2ee';
 import {
   consumeStagedShares,
@@ -759,6 +762,8 @@ const RoomDashboardContent: React.FC = () => {
       dragCounter++;
       if (e.dataTransfer?.types?.includes('Files')) {
         setIsGlobalDragging(true);
+        void prefetchTransferEngine();
+        void LazyTransferTray.preload();
       }
     };
 
@@ -1783,6 +1788,7 @@ const RoomDashboardContent: React.FC = () => {
                           handleOpenStageTextModal('');
                         }
                       }}
+                      {...createPrefetchHandlers(LazyStageTextModal.preload)}
                       className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
                       title={t('app.stageForPeer')}
                       data-testid="quick-paste-stage-btn"
@@ -2052,14 +2058,24 @@ const RoomDashboardContent: React.FC = () => {
       </nav>
 
       {/* Collapsible Dockable Transfer Queue Tray */}
-      <TransferTray
-        showToast={showToast}
-        autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
-        onUnlockEncryptedDownload={(target) => {
-          setActiveTab('files');
-          setDecryptTarget({ ...target });
-        }}
-      />
+      {transferJobs.length > 0 && (
+        <Suspense
+          fallback={
+            <div className="fixed bottom-4 end-4 z-40 w-[340px] max-w-[calc(100vw-2rem)]">
+              <InlineLoadingShell title={t('transferTray.title')} />
+            </div>
+          }
+        >
+          <TransferTray
+            showToast={showToast}
+            autoClearCompletedTransfers={uiPrefs.autoClearCompletedTransfers}
+            onUnlockEncryptedDownload={(target) => {
+              setActiveTab('files');
+              setDecryptTarget({ ...target });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Modals */}
       {isQrOpen && (
@@ -2270,14 +2286,29 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
-      <StageTextModal
-        isOpen={stageTextModal.isOpen}
-        initialText={stageTextModal.initialText}
-        editingItemName={stageTextModal.editingItemName}
-        fallbackHint={stageTextModal.fallbackHint}
-        onSubmit={handleSubmitStageTextModal}
-        onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
-      />
+      {stageTextModal.isOpen && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={
+                stageTextModal.editingItemName
+                  ? t('stagingQueue.editTextTitle')
+                  : t('stagingQueue.stageTextTitle')
+              }
+              onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
+            />
+          }
+        >
+          <StageTextModal
+            isOpen={stageTextModal.isOpen}
+            initialText={stageTextModal.initialText}
+            editingItemName={stageTextModal.editingItemName}
+            fallbackHint={stageTextModal.fallbackHint}
+            onSubmit={handleSubmitStageTextModal}
+            onClose={() => setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))}
+          />
+        </Suspense>
+      )}
     </div>
     </LazyMotion>
     </MotionConfig>

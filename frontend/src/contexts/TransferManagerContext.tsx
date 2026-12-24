@@ -1,10 +1,13 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import {
-  createTransferManager,
-  type TransferJob,
-  type TransferManager,
-  type TransferManagerCallbacks,
+import type {
+  TransferJob,
+  TransferManagerCallbacks,
 } from '../utils/transferManager';
+import {
+  createLazyTransferManagerController,
+  scheduleIdleTransferEnginePrefetch,
+  type LazyTransferManagerController,
+} from '../utils/transferEngineLoader';
 import {
   TransferManagerContext,
   type TransferManagerContextValue,
@@ -19,13 +22,22 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
   callbacks,
   children,
 }) => {
-  const [manager] = useState<TransferManager>(() => createTransferManager({ callbacks }));
+  const [manager] = useState<LazyTransferManagerController>(() =>
+    createLazyTransferManagerController({ callbacks })
+  );
 
   useEffect(() => {
     if (callbacks) {
       manager.setCallbacks(callbacks);
     }
   }, [manager, callbacks]);
+
+  useEffect(() => {
+    const cancelIdlePrefetch = scheduleIdleTransferEnginePrefetch();
+    return () => {
+      cancelIdlePrefetch();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {

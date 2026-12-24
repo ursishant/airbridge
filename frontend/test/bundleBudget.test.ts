@@ -191,4 +191,66 @@ describe('frontend production bundle budget', () => {
       `ShareDownloadPage static import graph should exclude ${motionFeaturesChunk}`
     );
   });
+
+  it('splits transfer-engine and lazy tray/modals out of the initial RoomDashboardApp graph', () => {
+    assert.ok(
+      fs.existsSync(INDEX_HTML_PATH),
+      `Missing ${INDEX_HTML_PATH}. Run "npm run build" in frontend/ before running bundle budget tests.`
+    );
+
+    const assets = fs.readdirSync(ASSETS_DIR);
+    const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+    const entryMatch = html.match(/<script\s+type="module"[^>]+src="\/assets\/(index-[^"]+\.js)"/);
+    assert.ok(entryMatch, 'Expected built index.html to reference /assets/index-*.js');
+
+    const dashboardChunk = assets.find((file) => /^RoomDashboardApp-.*\.js$/.test(file));
+    assert.ok(dashboardChunk, 'Expected RoomDashboardApp-*.js chunk in build output');
+
+    const transferEngineChunk = assets.find((file) => /^transfer-engine-.*\.js$/.test(file));
+    assert.ok(transferEngineChunk, 'Expected dedicated transfer-engine-*.js chunk in build output');
+
+    const lazyChunks = [
+      { label: 'TransferTray', file: assets.find((f) => /^TransferTray-.*\.js$/.test(f)) },
+      { label: 'StageTextModal', file: assets.find((f) => /^StageTextModal-.*\.js$/.test(f)) },
+      { label: 'TextSnippetModal', file: assets.find((f) => /^TextSnippetModal-.*\.js$/.test(f)) },
+      { label: 'ClipboardQrModal', file: assets.find((f) => /^ClipboardQrModal-.*\.js$/.test(f)) },
+    ];
+    for (const entry of lazyChunks) {
+      assert.ok(entry.file, `Expected lazy ${entry.label}-*.js chunk in build output`);
+    }
+
+    const initialGraph = collectStaticImportGraph([entryMatch[1], dashboardChunk]);
+    assert.ok(
+      !initialGraph.includes(transferEngineChunk),
+      `Deferred ${transferEngineChunk} must not be in the synchronous initial import graph of RoomDashboardApp`
+    );
+    for (const entry of lazyChunks) {
+      assert.ok(
+        entry.file && !initialGraph.includes(entry.file),
+        `Lazy ${entry.file} must not be in the synchronous initial import graph of RoomDashboardApp`
+      );
+    }
+
+    const dashboardBuf = fs.readFileSync(path.join(ASSETS_DIR, dashboardChunk));
+    const dashboardRawBytes = dashboardBuf.length;
+    const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
+    assert.ok(
+      dashboardRawBytes <= 170_000,
+      `RoomDashboardApp raw size (${(dashboardRawBytes / 1000).toFixed(2)} kB) exceeded 170 kB target`
+    );
+    assert.ok(
+      dashboardGzipBytes <= 46_000,
+      `RoomDashboardApp gzip size (${(dashboardGzipBytes / 1000).toFixed(2)} kB) exceeded 46 kB target`
+    );
+
+    const clipboardChunk = assets.find((file) => /^UniversalClipboard-.*\.js$/.test(file));
+    const vendorQrChunk = assets.find((file) => /^vendor-qr-.*\.js$/.test(file));
+    assert.ok(clipboardChunk, 'Expected UniversalClipboard-*.js chunk in build output');
+    assert.ok(vendorQrChunk, 'Expected vendor-qr-*.js chunk in build output');
+    const clipboardGraph = collectStaticImportGraph([clipboardChunk]);
+    assert.ok(
+      !clipboardGraph.includes(vendorQrChunk),
+      `UniversalClipboard static import graph must not pull ${vendorQrChunk}`
+    );
+  });
 });

@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
 import { useTranslation } from '../i18n';
+import { createPrefetchHandlers } from '../utils/lazyCore';
+import { prefetchTransferEngine } from '../utils/transferEngineLoader';
 import {
   formatDecryptButtonLabel,
   formatDownloadButtonLabel,
@@ -164,6 +166,7 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
       type="button"
       onClick={onDownload}
       disabled={isDownloading}
+      {...createPrefetchHandlers(prefetchTransferEngine)}
       className={`ab-btn ab-btn-primary h-8 ${primaryPaddingClass} text-xs`}
     >
       {isDownloading ? (

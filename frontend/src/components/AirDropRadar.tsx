@@ -20,8 +20,10 @@ import {
   LazyDevicePairingQR,
   LazyFirstRunPairingStage,
   LazyStagingQueueCard,
+  LazyTransferTray,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
+import { prefetchTransferEngine } from '../utils/transferEngineLoader';
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
@@ -241,7 +243,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
       {/* Center Stage Drop Zone */}
       <div
-        onDragEnter={() => { void LazyStagingQueueCard.preload(); }}
+        onMouseEnter={() => { void prefetchTransferEngine(); }}
+        onDragEnter={() => {
+          void LazyStagingQueueCard.preload();
+          void prefetchTransferEngine();
+          void LazyTransferTray.preload();
+        }}
         onDragOver={(e) => { e.preventDefault(); setIsDraggingStage(true); }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {

@@ -28,6 +28,11 @@ export default defineConfig({
             { name: 'vendor-react', test: /node_modules\/(react|react-dom|scheduler)\// },
             { name: 'vendor-icons', test: /node_modules\/lucide-react/ },
             { name: 'vendor-qr', test: /node_modules\/(qrcode|qrcode\.react)/ },
+            {
+              name: 'transfer-engine',
+              test: /src[\\/]utils[\\/](transferManager|download|chunkedUpload|sha256|transferGuard|uploadActivityWatchdog|autoClearTransfers)\.ts$/,
+              includeDependenciesRecursively: false,
+            },
           ],
         },
       },
