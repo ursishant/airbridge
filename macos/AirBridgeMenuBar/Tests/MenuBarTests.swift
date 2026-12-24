@@ -93,4 +93,9 @@ private func runTests() {
     exit(failedCount == 0 ? 0 : 1)
 }
 
-runTests()
+@main
+enum MenuBarTestsMain {
+    static func main() {
+        runTests()
+    }
+}
