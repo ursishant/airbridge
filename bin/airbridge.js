@@ -89,7 +89,10 @@ function formatTable(headers, rows) {
 }
 
 function maybeRememberTarget(parsed, target, serverState, profileOptions) {
-  if (!parsed || !parsed.remember) return null;
+  const shouldRemember =
+    Boolean(parsed && parsed.remember) ||
+    Boolean(target && target.tofuAccepted && target.hostAlias);
+  if (!shouldRemember) return null;
   const { deriveHostAlias, upsertHostProfile } = require('./lib/hostProfiles');
   const infoHostname =
     serverState &&
@@ -99,9 +102,15 @@ function maybeRememberTarget(parsed, target, serverState, profileOptions) {
       : null;
   const hostname = infoHostname || target.hostname || undefined;
   const alias =
-    typeof parsed.remember === 'string'
+    parsed && typeof parsed.remember === 'string'
       ? parsed.remember
       : target.hostAlias || deriveHostAlias(target.baseUrl, hostname);
+  const isHttpsTarget =
+    typeof target.baseUrl === 'string' && target.baseUrl.startsWith('https://');
+  const effectiveTlsFingerprint =
+    target.tlsFingerprint ||
+    (isHttpsTarget && serverState && serverState.tlsFingerprint) ||
+    undefined;
   const saved = upsertHostProfile(
     {
       alias,
@@ -111,10 +120,149 @@ function maybeRememberTarget(parsed, target, serverState, profileOptions) {
         target.pin !== null && target.pin !== undefined
           ? target.pin
           : undefined,
+      tlsFingerprint: effectiveTlsFingerprint,
     },
     profileOptions,
   );
   return saved.redacted;
+}
+
+async function promptInteractiveTofu({
+  baseUrl,
+  hostAlias,
+  observedFingerprint,
+  stdin,
+  stderr,
+  io,
+}) {
+  if (typeof io.confirmTlsFingerprint === 'function') {
+    return Boolean(
+      await io.confirmTlsFingerprint({
+        baseUrl,
+        hostAlias,
+        observedFingerprint,
+      }),
+    );
+  }
+  if (!stdin || !stdin.isTTY) {
+    return false;
+  }
+  const readline = require('node:readline');
+  const label = hostAlias ? `"${hostAlias}" (${baseUrl})` : baseUrl;
+  stderr.write(
+    `\nUnknown TLS certificate for ${label}\n  SHA-256 fingerprint: ${observedFingerprint}\n`,
+  );
+  const rl = readline.createInterface({
+    input: stdin,
+    output: stderr,
+  });
+  return new Promise((resolve) => {
+    rl.question('Trust this certificate fingerprint? [y/N] ', (answer) => {
+      rl.close();
+      const normalized = String(answer || '')
+        .trim()
+        .toLowerCase();
+      resolve(normalized === 'y' || normalized === 'yes');
+    });
+  });
+}
+
+async function prepareTlsContext({ parsed, target, stdin, stderr, io }) {
+  const isHttps =
+    target &&
+    typeof target.baseUrl === 'string' &&
+    target.baseUrl.startsWith('https://');
+  if (!isHttps) {
+    return {
+      tlsOptions: null,
+      fetchImpl: io.fetchImpl || undefined,
+      probeImpl: io.probeImpl || undefined,
+    };
+  }
+
+  const { createTlsFetch, createTlsAgent } = require('./lib/tlsTransport');
+
+  if (target.insecure) {
+    stderr.write(
+      'Warning: TLS certificate verification is disabled (--insecure) for this command.\n',
+    );
+    const tlsOptions = {
+      insecure: true,
+      agent: createTlsAgent({ insecure: true }),
+    };
+    return {
+      tlsOptions,
+      fetchImpl: io.fetchImpl || createTlsFetch(tlsOptions),
+      probeImpl: io.probeImpl || undefined,
+    };
+  }
+
+  if (target.tlsFingerprint) {
+    const tlsOptions = {
+      tlsFingerprint: target.tlsFingerprint,
+      agent: createTlsAgent({ tlsFingerprint: target.tlsFingerprint }),
+    };
+    return {
+      tlsOptions,
+      fetchImpl: io.fetchImpl || createTlsFetch(tlsOptions),
+      probeImpl: io.probeImpl || undefined,
+    };
+  }
+
+  if (target.trustOnFirstUse || (parsed && parsed.remember)) {
+    const probeFn =
+      io.probeImpl || require('./lib/serverControl').probeAirBridge;
+    const probe = await probeFn(target.baseUrl, 1500);
+    if (
+      probe &&
+      probe.status === 'tls_untrusted' &&
+      probe.observedFingerprint
+    ) {
+      const canPrompt =
+        typeof io.confirmTlsFingerprint === 'function' ||
+        Boolean(stdin && stdin.isTTY);
+      if (!canPrompt) {
+        throw new Error(
+          [
+            `TLS certificate for ${target.baseUrl} is not trusted and cannot be confirmed in a non-interactive shell.`,
+            `  Server SHA-256: ${probe.observedFingerprint}`,
+            `Re-run with --fingerprint ${probe.observedFingerprint} (or --insecure for a one-off command).`,
+          ].join('\n'),
+        );
+      }
+      const accepted = await promptInteractiveTofu({
+        baseUrl: target.baseUrl,
+        hostAlias: target.hostAlias || null,
+        observedFingerprint: probe.observedFingerprint,
+        stdin,
+        stderr,
+        io,
+      });
+      if (!accepted) {
+        throw new Error(
+          'TLS certificate fingerprint was not trusted. Connection aborted.',
+        );
+      }
+      target.tlsFingerprint = probe.observedFingerprint;
+      target.tofuAccepted = true;
+      const tlsOptions = {
+        tlsFingerprint: probe.observedFingerprint,
+        agent: createTlsAgent({ tlsFingerprint: probe.observedFingerprint }),
+      };
+      return {
+        tlsOptions,
+        fetchImpl: io.fetchImpl || createTlsFetch(tlsOptions),
+        probeImpl: io.probeImpl || undefined,
+      };
+    }
+  }
+
+  const tlsOptions = {};
+  return {
+    tlsOptions,
+    fetchImpl: io.fetchImpl || createTlsFetch(tlsOptions),
+    probeImpl: io.probeImpl || undefined,
+  };
 }
 
 async function runCli(argv, io = {}) {
@@ -247,6 +395,7 @@ async function runCli(argv, io = {}) {
               baseUrl: onlyHost.baseUrl,
               hostname: onlyHost.hostname || undefined,
               pin: parsed.pin || undefined,
+              tlsFingerprint: onlyHost.tlsFingerprint || undefined,
             },
             profileOptions,
           );
@@ -291,10 +440,12 @@ async function runCli(argv, io = {}) {
         return 0;
       }
 
+      const { formatShortFingerprint } = require('./lib/tlsTransport');
       const rows = hosts.map((host) => [
         host.displayName || 'AirBridge',
         host.baseUrl,
         host.httpsUrl || '-',
+        host.tlsFingerprint ? formatShortFingerprint(host.tlsFingerprint) : '-',
         host.hostname || '-',
         host.reachable === true
           ? 'reachable'
@@ -303,7 +454,7 @@ async function runCli(argv, io = {}) {
             : '-',
       ]);
       stdout.write(
-        `${formatTable(['NAME', 'LAN URL', 'HTTPS URL', 'HOSTNAME', 'STATUS'], rows)}\n`,
+        `${formatTable(['NAME', 'LAN URL', 'HTTPS URL', 'TLS', 'HOSTNAME', 'STATUS'], rows)}\n`,
       );
       if (rememberedHost) {
         stdout.write(
@@ -360,15 +511,19 @@ async function runCli(argv, io = {}) {
           );
           return 0;
         }
+        const { formatShortFingerprint } = require('./lib/tlsTransport');
         const rows = listed.hosts.map((host) => [
           host.isDefault ? '*' : '',
           host.alias,
           host.baseUrl,
           host.hostname || '-',
           host.hasPin ? '****' : '-',
+          host.tlsFingerprint
+            ? formatShortFingerprint(host.tlsFingerprint)
+            : '-',
         ]);
         stdout.write(
-          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN'], rows)}\n`,
+          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN', 'TLS'], rows)}\n`,
         );
         return 0;
       }
@@ -398,11 +553,87 @@ async function runCli(argv, io = {}) {
 
         const probeFn =
           io.probeImpl || require('./lib/serverControl').probeAirBridge;
+        const { formatTlsErrorMessage } = require('./lib/tlsTransport');
+        let effectiveTlsFingerprint =
+          parsed.cliFlags.tlsFingerprint !== null
+            ? parsed.cliFlags.tlsFingerprint
+            : parsed.envConfig.tlsFingerprint !== null
+              ? parsed.envConfig.tlsFingerprint
+              : undefined;
+        const isHttpsUrl =
+          typeof rawUrl === 'string' &&
+          rawUrl.trim().toLowerCase().startsWith('https://');
+        if (isHttpsUrl && parsed.insecure) {
+          stderr.write(
+            'Warning: TLS certificate verification is disabled (--insecure) for this command.\n',
+          );
+        }
+        const probeTlsOptions = isHttpsUrl
+          ? parsed.insecure
+            ? { insecure: true }
+            : effectiveTlsFingerprint
+              ? { tlsFingerprint: effectiveTlsFingerprint }
+              : null
+          : null;
         let probe = null;
         try {
-          probe = await probeFn(rawUrl, 1000);
+          probe = probeTlsOptions
+            ? await probeFn(rawUrl, 1000, probeTlsOptions)
+            : await probeFn(rawUrl, 1000);
         } catch {
           probe = { status: 'unreachable' };
+        }
+        if (probe && probe.status === 'tls_fingerprint_mismatch') {
+          throw new Error(
+            formatTlsErrorMessage(
+              {
+                status: probe.status,
+                expectedFingerprint: probe.expectedFingerprint || null,
+                observedFingerprint: probe.observedFingerprint || null,
+              },
+              { baseUrl: rawUrl, hostAlias: alias },
+            ),
+          );
+        }
+        if (
+          probe &&
+          probe.status === 'tls_untrusted' &&
+          probe.observedFingerprint &&
+          parsed.trustOnFirstUse
+        ) {
+          const canPrompt =
+            typeof io.confirmTlsFingerprint === 'function' ||
+            Boolean(stdin && stdin.isTTY);
+          if (!canPrompt) {
+            throw new Error(
+              [
+                `TLS certificate for ${rawUrl} is not trusted and cannot be confirmed in a non-interactive shell.`,
+                `  Server SHA-256: ${probe.observedFingerprint}`,
+                `Re-run with --fingerprint ${probe.observedFingerprint} to pin it.`,
+              ].join('\n'),
+            );
+          }
+          const accepted = await promptInteractiveTofu({
+            baseUrl: rawUrl,
+            hostAlias: alias,
+            observedFingerprint: probe.observedFingerprint,
+            stdin,
+            stderr,
+            io,
+          });
+          if (!accepted) {
+            throw new Error(
+              'TLS certificate fingerprint was not trusted. Host profile was not saved.',
+            );
+          }
+          effectiveTlsFingerprint = probe.observedFingerprint;
+          try {
+            probe = await probeFn(rawUrl, 1000, {
+              tlsFingerprint: effectiveTlsFingerprint,
+            });
+          } catch {
+            probe = { status: 'unreachable' };
+          }
         }
         const reachable = Boolean(probe && probe.status === 'ready');
         const probedHostname =
@@ -425,6 +656,7 @@ async function runCli(argv, io = {}) {
             baseUrl: rawUrl,
             hostname: parsed.hostname || probedHostname || undefined,
             pin: effectivePin,
+            tlsFingerprint: effectiveTlsFingerprint,
             setDefault: parsed.setDefault,
           },
           profileOptions,
@@ -449,6 +681,9 @@ async function runCli(argv, io = {}) {
           );
           if (saved.redacted.hasPin) {
             stdout.write('  PIN:        saved (****)\n');
+          }
+          if (saved.redacted.tlsFingerprint) {
+            stdout.write(`  TLS Pin:    ${saved.redacted.tlsFingerprint}\n`);
           }
           if (saved.redacted.hostname) {
             stdout.write(`  Hostname:   ${saved.redacted.hostname}\n`);
@@ -550,6 +785,13 @@ async function runCli(argv, io = {}) {
         ...profileOptions,
         allowDefaultHost: false,
       });
+      const tlsCtx = await prepareTlsContext({
+        parsed,
+        target,
+        stdin,
+        stderr,
+        io,
+      });
       const status = await getServerStatus({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -561,10 +803,40 @@ async function runCli(argv, io = {}) {
         env,
         appDataDir: io.appDataDir || undefined,
         homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
+        probeImpl: tlsCtx.probeImpl,
+        tlsOptions: tlsCtx.tlsOptions,
       });
+      const isTlsErrorStatus =
+        status.status === 'tls_untrusted' ||
+        status.status === 'tls_fingerprint_mismatch';
+      const rememberedHost = status.running
+        ? maybeRememberTarget(
+            parsed,
+            target,
+            {
+              info: { hostname: status.hostname },
+              tlsFingerprint: status.tlsFingerprint,
+            },
+            profileOptions,
+          )
+        : null;
       if (parsed.json) {
-        stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...status,
+              ...(rememberedHost ? { rememberedHost } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return isTlsErrorStatus ? 1 : 0;
+      } else if (isTlsErrorStatus) {
+        stderr.write(
+          `Error: ${status.tlsErrorMessage || `TLS verification failed (${status.status}).`}\n`,
+        );
+        return 1;
       } else if (status.running) {
         stdout.write('AirBridge server: running\n');
         if (status.isRemote && status.hostAlias) {
@@ -594,6 +866,14 @@ async function runCli(argv, io = {}) {
         stdout.write(`  LAN URL:    ${status.url}\n`);
         if (status.httpsUrl) {
           stdout.write(`  HTTPS URL:  ${status.httpsUrl}\n`);
+        }
+        if (status.tlsFingerprint) {
+          stdout.write(`  TLS SHA256: ${status.tlsFingerprint}\n`);
+        }
+        if (rememberedHost) {
+          stdout.write(
+            `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+          );
         }
       } else if (status.isRemote) {
         const targetLabel = status.hostAlias
@@ -808,6 +1088,13 @@ async function runCli(argv, io = {}) {
         ...profileOptions,
         allowDefaultHost: true,
       });
+      const tlsCtx = await prepareTlsContext({
+        parsed,
+        target,
+        stdin,
+        stderr,
+        io,
+      });
       const serverState = await ensureServerRunning({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -817,13 +1104,14 @@ async function runCli(argv, io = {}) {
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        probeImpl: tlsCtx.probeImpl,
+        tlsOptions: tlsCtx.tlsOptions,
       });
 
       const { files } = await listRemoteFiles({
         baseUrl: target.baseUrl,
         pin: target.pin,
-        fetchImpl: io.fetchImpl || undefined,
+        fetchImpl: tlsCtx.fetchImpl,
       });
 
       const rememberedHost = maybeRememberTarget(
@@ -885,6 +1173,13 @@ async function runCli(argv, io = {}) {
         ...profileOptions,
         allowDefaultHost: true,
       });
+      const tlsCtx = await prepareTlsContext({
+        parsed,
+        target,
+        stdin,
+        stderr,
+        io,
+      });
       const serverState = await ensureServerRunning({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -894,7 +1189,8 @@ async function runCli(argv, io = {}) {
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        probeImpl: tlsCtx.probeImpl,
+        tlsOptions: tlsCtx.tlsOptions,
       });
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
@@ -937,7 +1233,7 @@ async function runCli(argv, io = {}) {
           archiveStream: parsed.archiveStream,
           pin: target.pin,
           stdout,
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: tlsCtx.fetchImpl,
           progress,
           signal: downloadAbortController.signal,
         });
@@ -1055,6 +1351,13 @@ async function runCli(argv, io = {}) {
         ...profileOptions,
         allowDefaultHost: true,
       });
+      const tlsCtx = await prepareTlsContext({
+        parsed,
+        target,
+        stdin,
+        stderr,
+        io,
+      });
       const serverState = await ensureServerRunning({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -1064,7 +1367,8 @@ async function runCli(argv, io = {}) {
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        probeImpl: tlsCtx.probeImpl,
+        tlsOptions: tlsCtx.tlsOptions,
       });
 
       const result = await fetchPeers({
@@ -1072,6 +1376,8 @@ async function runCli(argv, io = {}) {
         pin: target.pin,
         timeoutMs: io.wsTimeoutMs || undefined,
         WebSocketImpl: io.WebSocketImpl || undefined,
+        tlsOptions: tlsCtx.tlsOptions,
+        hostAlias: target.hostAlias,
       });
 
       const rememberedHost = maybeRememberTarget(
@@ -1140,6 +1446,13 @@ async function runCli(argv, io = {}) {
       });
 
       if (parsed.get) {
+        const tlsCtx = await prepareTlsContext({
+          parsed,
+          target,
+          stdin,
+          stderr,
+          io,
+        });
         const serverState = await ensureServerRunning({
           baseUrl: target.baseUrl,
           host: target.host,
@@ -1149,13 +1462,14 @@ async function runCli(argv, io = {}) {
           autoStart: parsed.autoStart && !target.disableAutoStart,
           projectRoot,
           env,
-          probeImpl: io.probeImpl || undefined,
+          probeImpl: tlsCtx.probeImpl,
+          tlsOptions: tlsCtx.tlsOptions,
         });
 
         const { items, latest } = await fetchClipboardHistory({
           baseUrl: target.baseUrl,
           pin: target.pin,
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: tlsCtx.fetchImpl,
         });
 
         const rememberedHost = maybeRememberTarget(
@@ -1204,6 +1518,13 @@ async function runCli(argv, io = {}) {
         );
       }
 
+      const tlsCtx = await prepareTlsContext({
+        parsed,
+        target,
+        stdin,
+        stderr,
+        io,
+      });
       const serverState = await ensureServerRunning({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -1213,7 +1534,8 @@ async function runCli(argv, io = {}) {
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        probeImpl: tlsCtx.probeImpl,
+        tlsOptions: tlsCtx.tlsOptions,
       });
 
       const response = await pushClipboardText({
@@ -1221,7 +1543,7 @@ async function runCli(argv, io = {}) {
         text,
         sender: parsed.sender || undefined,
         pin: target.pin,
-        fetchImpl: io.fetchImpl || undefined,
+        fetchImpl: tlsCtx.fetchImpl,
       });
 
       const rememberedHost = maybeRememberTarget(
@@ -1321,6 +1643,13 @@ async function runCli(argv, io = {}) {
       }
       const excludePatterns = excludeValidation.patterns;
 
+      const tlsCtx = await prepareTlsContext({
+        parsed,
+        target,
+        stdin,
+        stderr,
+        io,
+      });
       const serverState = await ensureServerRunning({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -1330,7 +1659,8 @@ async function runCli(argv, io = {}) {
         autoStart: parsed.autoStart && !target.disableAutoStart,
         projectRoot,
         env,
-        probeImpl: io.probeImpl || undefined,
+        probeImpl: tlsCtx.probeImpl,
+        tlsOptions: tlsCtx.tlsOptions,
       });
 
       const progress = createProgressReporter({
@@ -1367,7 +1697,7 @@ async function runCli(argv, io = {}) {
             recipients: parsed.recipients,
             sender: parsed.sender || undefined,
             pin: target.pin,
-            fetchImpl: io.fetchImpl || undefined,
+            fetchImpl: tlsCtx.fetchImpl,
             signal: abortController.signal,
             progress,
             parallelThresholdBytes: io.parallelThresholdBytes,
@@ -1395,7 +1725,7 @@ async function runCli(argv, io = {}) {
                 recipients: parsed.recipients,
                 excludePatterns,
                 sender: parsed.sender || undefined,
-                fetchImpl: io.fetchImpl || undefined,
+                fetchImpl: tlsCtx.fetchImpl,
               });
               skippedHidden = Array.isArray(response && response.skippedHidden)
                 ? response.skippedHidden
@@ -1425,7 +1755,7 @@ async function runCli(argv, io = {}) {
               recipients: parsed.recipients,
               sender: parsed.sender || undefined,
               pin: target.pin,
-              fetchImpl: io.fetchImpl || undefined,
+              fetchImpl: tlsCtx.fetchImpl,
               signal: abortController.signal,
               progress,
               parallelThresholdBytes: io.parallelThresholdBytes,
@@ -1469,7 +1799,7 @@ async function runCli(argv, io = {}) {
           qrExpire: parsed.qrExpire,
           qrMaxDownloads: parsed.qrMaxDownloads,
           qrSingleUse: parsed.qrSingleUse,
-          fetchImpl: io.fetchImpl || undefined,
+          fetchImpl: tlsCtx.fetchImpl,
         };
         if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
           qrOptions.qrModule = io.qrModule;

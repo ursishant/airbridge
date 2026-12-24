@@ -1,6 +1,12 @@
 'use strict';
 
 const path = require('node:path');
+const {
+  classifyTlsError,
+  formatTlsErrorMessage,
+  createTlsAgent,
+  hasCustomTlsOptions,
+} = require('./tlsTransport');
 
 const DEFAULT_WS_TIMEOUT_MS = 5000;
 const DEFAULT_SERVER_WS_PATH = path.resolve(
@@ -8,18 +14,7 @@ const DEFAULT_SERVER_WS_PATH = path.resolve(
   '../../server/node_modules/ws',
 );
 
-function resolveWebSocketCtor(options = {}) {
-  const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
-    options,
-    'globalWebSocket',
-  );
-  const globalCtor = hasGlobalOverride
-    ? options.globalWebSocket
-    : globalThis.WebSocket;
-  if (typeof globalCtor === 'function') {
-    return globalCtor;
-  }
-
+function loadServerWsCtor(options = {}) {
   const requireFn = options.requireFn || require;
   const wsModulePath = options.wsModulePath || DEFAULT_SERVER_WS_PATH;
 
@@ -35,7 +30,36 @@ function resolveWebSocketCtor(options = {}) {
       return ctor;
     }
   } catch {
-    // Fall through to actionable runtime error
+    // Unavailable
+  }
+  return null;
+}
+
+function resolveWebSocketCtor(options = {}) {
+  if (options.preferWsPackage) {
+    const wsCtor = loadServerWsCtor(options);
+    if (wsCtor) {
+      return wsCtor;
+    }
+    throw new Error(
+      'Custom TLS verification for "airbridge peers" over wss:// requires the "ws" package in server/node_modules (run "cd server && npm install").',
+    );
+  }
+
+  const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
+    options,
+    'globalWebSocket',
+  );
+  const globalCtor = hasGlobalOverride
+    ? options.globalWebSocket
+    : globalThis.WebSocket;
+  if (typeof globalCtor === 'function') {
+    return globalCtor;
+  }
+
+  const wsCtor = loadServerWsCtor(options);
+  if (wsCtor) {
+    return wsCtor;
   }
 
   throw new Error(
@@ -122,7 +146,18 @@ async function decodeMessageData(eventOrRaw) {
   return String(data || '');
 }
 
-function formatWsErrorMessage(errEvent) {
+function formatWsErrorMessage(errEvent, context = {}) {
+  const errObj =
+    errEvent && errEvent.error && typeof errEvent.error === 'object'
+      ? errEvent.error
+      : errEvent && typeof errEvent === 'object'
+        ? errEvent
+        : null;
+  const tlsInfo = classifyTlsError(errObj);
+  if (tlsInfo) {
+    return formatTlsErrorMessage(tlsInfo, context);
+  }
+
   const rawMessage =
     (errEvent && errEvent.error && errEvent.error.message) ||
     (errEvent && errEvent.message) ||
@@ -169,15 +204,33 @@ function fetchPeers(options) {
     timeoutMs = DEFAULT_WS_TIMEOUT_MS,
     name = 'AirBridge CLI',
     WebSocketImpl = null,
+    tlsOptions = null,
+    hostAlias = null,
   } = options;
 
-  const WebSocketCtor = WebSocketImpl || resolveWebSocketCtor();
   const wsUrl = buildPeersWsUrl(baseUrl, { pin, name });
+  const isWss = wsUrl.startsWith('wss://');
+  const useCustomTls = isWss && hasCustomTlsOptions(tlsOptions);
+  const WebSocketCtor =
+    WebSocketImpl ||
+    resolveWebSocketCtor({
+      preferWsPackage: useCustomTls,
+    });
+  const wsClientOptions =
+    !WebSocketImpl && useCustomTls
+      ? {
+          agent:
+            (tlsOptions && tlsOptions.agent) ||
+            createTlsAgent(tlsOptions || {}),
+        }
+      : null;
 
   return new Promise((resolve, reject) => {
     let ws;
     try {
-      ws = new WebSocketCtor(wsUrl);
+      ws = wsClientOptions
+        ? new WebSocketCtor(wsUrl, wsClientOptions)
+        : new WebSocketCtor(wsUrl);
     } catch (err) {
       reject(
         new Error(
@@ -303,7 +356,7 @@ function fetchPeers(options) {
 
     const onError = (errEvent) => {
       if (settled) return;
-      lastErrorMessage = formatWsErrorMessage(errEvent);
+      lastErrorMessage = formatWsErrorMessage(errEvent, { baseUrl, hostAlias });
       settleReject(new Error(lastErrorMessage), true);
     };
 

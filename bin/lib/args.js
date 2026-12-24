@@ -2,6 +2,7 @@
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
 const { normalizeHostAlias } = require('./hostProfiles');
+const { parseTlsFingerprint } = require('./tlsTransport');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5050;
@@ -344,6 +345,28 @@ const CLI_SPEC = Object.freeze({
       description: 'Office Security Room PIN for remote hosts',
     }),
     Object.freeze({
+      flags: Object.freeze(['--fingerprint']),
+      valueType: 'string',
+      valueHint: '<sha256>',
+      repeatable: false,
+      description:
+        'Pin expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--trust-on-first-use', '--tofu']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Inspect and confirm an unknown HTTPS certificate fingerprint on first use',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--insecure']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Skip TLS certificate verification for this command only (unsafe)',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--sender']),
       valueType: 'string',
       valueHint: '<name>',
@@ -560,6 +583,10 @@ function getHelpText() {
     '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
     '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
+    '  --fingerprint <sha256>      Pin expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    '  --trust-on-first-use, --tofu',
+    '                              Inspect and confirm an unknown HTTPS certificate fingerprint on first use',
+    '  --insecure                  Skip TLS certificate verification for this command only (unsafe)',
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
@@ -574,6 +601,7 @@ function getHelpText() {
     '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
     '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
     '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
+    '  AIRBRIDGE_TLS_FINGERPRINT   Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
     '',
     'Notes:',
     '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
@@ -597,6 +625,10 @@ function parseArgs(argv, env = process.env) {
     : null;
   const envPin = readEnvString(env, 'AIRBRIDGE_PIN');
   const envHostAlias = readEnvString(env, 'AIRBRIDGE_HOST_ALIAS');
+  const rawEnvTlsFingerprint = readEnvString(env, 'AIRBRIDGE_TLS_FINGERPRINT');
+  const envTlsFingerprint = rawEnvTlsFingerprint
+    ? parseTlsFingerprint(rawEnvTlsFingerprint, 'AIRBRIDGE_TLS_FINGERPRINT')
+    : null;
 
   const envConfig = {
     url: envUrl,
@@ -605,6 +637,7 @@ function parseArgs(argv, env = process.env) {
     legacyPort,
     pin: envPin,
     hostAlias: envHostAlias,
+    tlsFingerprint: envTlsFingerprint,
   };
 
   const cliFlags = {
@@ -613,6 +646,7 @@ function parseArgs(argv, env = process.env) {
     port: null,
     pin: null,
     hostAlias: null,
+    tlsFingerprint: null,
   };
 
   const defaultPort = envPort ?? legacyPort ?? DEFAULT_PORT;
@@ -651,6 +685,9 @@ function parseArgs(argv, env = process.env) {
     portExplicit: envPort !== null || hasLegacyPort,
     url: envUrl,
     pin: envPin,
+    tlsFingerprint: envTlsFingerprint,
+    trustOnFirstUse: false,
+    insecure: false,
     hostAlias: envHostAlias,
     hostAliasExplicit: false,
     remember: null,
@@ -1039,6 +1076,34 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--fingerprint') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --fingerprint');
+      }
+      cliFlags.tlsFingerprint = parseTlsFingerprint(argv[++i], '--fingerprint');
+      parsed.tlsFingerprint = cliFlags.tlsFingerprint;
+      continue;
+    }
+
+    if (arg.startsWith('--fingerprint=')) {
+      cliFlags.tlsFingerprint = parseTlsFingerprint(
+        arg.slice('--fingerprint='.length),
+        '--fingerprint',
+      );
+      parsed.tlsFingerprint = cliFlags.tlsFingerprint;
+      continue;
+    }
+
+    if (arg === '--trust-on-first-use' || arg === '--tofu') {
+      parsed.trustOnFirstUse = true;
+      continue;
+    }
+
+    if (arg === '--insecure') {
+      parsed.insecure = true;
+      continue;
+    }
+
     if (arg === '--host-alias') {
       if (i + 1 >= argv.length) {
         throw new Error('Missing value for --host-alias');
@@ -1349,6 +1414,12 @@ function parseArgs(argv, env = process.env) {
   if (parsed.command === 'get' && parsed.resume && parsed.zip) {
     throw new Error(
       'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
+  }
+
+  if (parsed.insecure && cliFlags.tlsFingerprint) {
+    throw new Error(
+      'Cannot combine --insecure with --fingerprint. Use --fingerprint <sha256> to verify the certificate or --insecure to skip verification.',
     );
   }
 

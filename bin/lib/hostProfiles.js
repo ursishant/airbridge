@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { normalizeTlsFingerprint } = require('./tlsTransport');
 
 const HOSTS_SCHEMA_VERSION = 1;
 const ALIAS_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -121,6 +122,10 @@ function sanitizeStoredProfile(aliasKey, raw) {
       : null;
   const pin =
     typeof raw.pin === 'string' && raw.pin.trim() ? raw.pin.trim() : null;
+  const tlsFingerprint =
+    typeof raw.tlsFingerprint === 'string' && raw.tlsFingerprint.trim()
+      ? normalizeTlsFingerprint(raw.tlsFingerprint)
+      : null;
   const updatedAt =
     typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
       ? raw.updatedAt.trim()
@@ -131,6 +136,7 @@ function sanitizeStoredProfile(aliasKey, raw) {
     baseUrl,
     hostname,
     pin,
+    tlsFingerprint,
     updatedAt,
   };
 }
@@ -217,6 +223,9 @@ function saveHostProfiles(store, options = {}) {
     if (profile.pin) {
       entry.pin = profile.pin;
     }
+    if (profile.tlsFingerprint) {
+      entry.tlsFingerprint = profile.tlsFingerprint;
+    }
     serializableHosts[alias] = entry;
   }
 
@@ -262,12 +271,15 @@ function saveHostProfiles(store, options = {}) {
 function redactHostProfile(profile, defaultHost = null) {
   if (!profile) return null;
   const hasPin = Boolean(profile.pin);
+  const tlsFingerprint = profile.tlsFingerprint || null;
   return {
     alias: profile.alias,
     baseUrl: profile.baseUrl,
     hostname: profile.hostname || null,
     hasPin,
     pin: hasPin ? '****' : null,
+    tlsFingerprint,
+    hasTlsFingerprint: Boolean(tlsFingerprint),
     isDefault: defaultHost === profile.alias,
     updatedAt: profile.updatedAt,
   };
@@ -309,11 +321,29 @@ function upsertHostProfile(input, options = {}) {
     pin = existing ? existing.pin : null;
   }
 
+  let tlsFingerprint;
+  if (input.tlsFingerprint !== undefined) {
+    if (input.tlsFingerprint === null || input.tlsFingerprint === '') {
+      tlsFingerprint = null;
+    } else {
+      const normalized = normalizeTlsFingerprint(input.tlsFingerprint);
+      if (!normalized) {
+        throw new Error(
+          `Invalid SHA-256 TLS certificate fingerprint: ${input.tlsFingerprint}`,
+        );
+      }
+      tlsFingerprint = normalized;
+    }
+  } else {
+    tlsFingerprint = existing ? existing.tlsFingerprint || null : null;
+  }
+
   const profile = {
     alias,
     baseUrl,
     hostname,
     pin,
+    tlsFingerprint,
     updatedAt: new Date().toISOString(),
   };
 

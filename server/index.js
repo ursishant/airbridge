@@ -2555,6 +2555,10 @@ const mdnsResponder = createMdnsResponder({
   getNetworkIps,
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
+  getTlsFingerprint: () => {
+    const info = getLocalCertInfo();
+    return info && info.fingerprint256 ? info.fingerprint256 : null;
+  },
   getDisplayName: () => getSanitizedHostname(),
 });
 

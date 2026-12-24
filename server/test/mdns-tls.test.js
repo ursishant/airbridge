@@ -449,6 +449,67 @@ describe('TLS certificate .local SANs', () => {
       `Expected IP:192.168.1.42 in SAN: ${san}`,
     );
   });
+
+  it('publishes fp=<sha256> in mDNS TXT records when HTTPS is enabled and refreshes on cert change', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    let httpsPort = 5443;
+    let fingerprint =
+      'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
+
+    const responder = createMdnsResponder({
+      hostname: 'Secure-Mac.local',
+      getDisplayName: () => 'Secure Mac',
+      getNetworkIps: () => ({
+        primaryIp: '192.168.1.50',
+        allIps: [{ address: '192.168.1.50' }],
+      }),
+      getHttpPort: () => 5050,
+      getHttpsPort: () => httpsPort,
+      getTlsFingerprint: () => fingerprint,
+      pollIntervalMs: 0,
+      createMdns: factory,
+    });
+
+    assert.equal(responder.start(), true);
+    const mock = created[0];
+    mock.emit('ready');
+
+    const getTxtStrings = (answers) => {
+      const txt = answers.find((r) => r.type === 'TXT');
+      assert.ok(txt && Array.isArray(txt.data));
+      return txt.data.map((buf) => buf.toString('utf8'));
+    };
+
+    const initialTxt = getTxtStrings(mock.responses[0].packet.answers);
+    assert.ok(initialTxt.includes('https=5443'));
+    assert.ok(initialTxt.includes(`fp=${fingerprint}`));
+
+    // Rotating fingerprint triggers refresh and publishes updated fp=
+    fingerprint =
+      '11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00';
+    assert.equal(responder.refresh(), true);
+    const rotatedTxt = getTxtStrings(
+      mock.responses[mock.responses.length - 1].packet.answers,
+    );
+    assert.ok(rotatedTxt.includes(`fp=${fingerprint}`));
+
+    // Disabling HTTPS omits https= and fp=
+    httpsPort = null;
+    assert.equal(responder.refresh(), true);
+    const httpOnlyTxt = getTxtStrings(
+      mock.responses[mock.responses.length - 1].packet.answers,
+    );
+    assert.equal(
+      httpOnlyTxt.some((entry) => entry.startsWith('https=')),
+      false,
+    );
+    assert.equal(
+      httpOnlyTxt.some((entry) => entry.startsWith('fp=')),
+      false,
+    );
+
+    await responder.stop();
+  });
 });
 
 describe('GET /api/info and /api/diagnostics mDNS fields', () => {

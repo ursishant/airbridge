@@ -15,6 +15,12 @@ const {
   getHostTokenFilePath,
 } = require('../../server/security/hostRuntimeToken');
 const { loadHostProfiles, getHostProfile } = require('./hostProfiles');
+const {
+  classifyTlsError,
+  formatTlsErrorMessage,
+  createTlsAgent,
+  extractPeerCertificateFingerprint,
+} = require('./tlsTransport');
 
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
@@ -166,8 +172,13 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   };
 
   // 1. Explicit CLI --url or --host
+  const trustOnFirstUse = Boolean(parsed && parsed.trustOnFirstUse);
+  const insecure = Boolean(parsed && parsed.insecure);
+
   if (cliFlags.url) {
     const parts = parseUrlParts(cliFlags.url, '--url');
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint || envConfig.tlsFingerprint || null;
     return {
       host: parts.host,
       port: parts.port,
@@ -178,6 +189,14 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         cliFlags.pin !== null && cliFlags.pin !== undefined
           ? cliFlags.pin
           : envConfig.pin || null,
+      tlsFingerprint,
+      tlsFingerprintSource: cliFlags.tlsFingerprint
+        ? 'cli'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : null,
+      trustOnFirstUse,
+      insecure,
       hostAlias: null,
       hostname: null,
       targetSource: 'cli',
@@ -189,6 +208,8 @@ function resolveCliConnectionTarget(parsed, options = {}) {
     const port =
       cliFlags.port ?? envConfig.port ?? envConfig.legacyPort ?? 5050;
     const baseUrl = formatBaseUrl(cliFlags.host, port);
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint || envConfig.tlsFingerprint || null;
     return {
       host: cliFlags.host,
       port,
@@ -199,6 +220,14 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         cliFlags.pin !== null && cliFlags.pin !== undefined
           ? cliFlags.pin
           : envConfig.pin || null,
+      tlsFingerprint,
+      tlsFingerprintSource: cliFlags.tlsFingerprint
+        ? 'cli'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : null,
+      trustOnFirstUse,
+      insecure,
       hostAlias: null,
       hostname: null,
       targetSource: 'cli',
@@ -227,6 +256,18 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       cliFlags.pin !== null && cliFlags.pin !== undefined
         ? cliFlags.pin
         : profile.pin || envConfig.pin || null;
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint ||
+      profile.tlsFingerprint ||
+      envConfig.tlsFingerprint ||
+      null;
+    const tlsFingerprintSource = cliFlags.tlsFingerprint
+      ? 'cli'
+      : profile.tlsFingerprint
+        ? 'profile'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : null;
     return {
       host: parts.host,
       port,
@@ -234,6 +275,10 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       url: baseUrl,
       portExplicit: true,
       pin,
+      tlsFingerprint,
+      tlsFingerprintSource,
+      trustOnFirstUse,
+      insecure,
       hostAlias: profile.alias,
       hostname: profile.hostname || null,
       targetSource: 'host-alias',
@@ -245,6 +290,8 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   if (cliFlags.port !== null && cliFlags.port !== undefined) {
     const host = envConfig.host || '127.0.0.1';
     const baseUrl = formatBaseUrl(host, cliFlags.port);
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint || envConfig.tlsFingerprint || null;
     return {
       host,
       port: cliFlags.port,
@@ -255,6 +302,14 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         cliFlags.pin !== null && cliFlags.pin !== undefined
           ? cliFlags.pin
           : envConfig.pin || null,
+      tlsFingerprint,
+      tlsFingerprintSource: cliFlags.tlsFingerprint
+        ? 'cli'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : null,
+      trustOnFirstUse,
+      insecure,
       hostAlias: null,
       hostname: null,
       targetSource: 'cli',
@@ -265,6 +320,8 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   // 3. Environment variables (AIRBRIDGE_URL > AIRBRIDGE_HOST/AIRBRIDGE_PORT > AIRBRIDGE_HOST_ALIAS)
   if (envConfig.url) {
     const parts = parseUrlParts(envConfig.url, 'AIRBRIDGE_URL');
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint || envConfig.tlsFingerprint || null;
     return {
       host: parts.host,
       port: parts.port,
@@ -275,6 +332,14 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         cliFlags.pin !== null && cliFlags.pin !== undefined
           ? cliFlags.pin
           : envConfig.pin || null,
+      tlsFingerprint,
+      tlsFingerprintSource: cliFlags.tlsFingerprint
+        ? 'cli'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : null,
+      trustOnFirstUse,
+      insecure,
       hostAlias: null,
       hostname: null,
       targetSource: 'env',
@@ -289,6 +354,8 @@ function resolveCliConnectionTarget(parsed, options = {}) {
     const host = envConfig.host || '127.0.0.1';
     const port = envConfig.port ?? envConfig.legacyPort ?? 5050;
     const baseUrl = formatBaseUrl(host, port);
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint || envConfig.tlsFingerprint || null;
     return {
       host,
       port,
@@ -299,6 +366,14 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         cliFlags.pin !== null && cliFlags.pin !== undefined
           ? cliFlags.pin
           : envConfig.pin || null,
+      tlsFingerprint,
+      tlsFingerprintSource: cliFlags.tlsFingerprint
+        ? 'cli'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : null,
+      trustOnFirstUse,
+      insecure,
       hostAlias: null,
       hostname: null,
       targetSource: 'env',
@@ -321,6 +396,18 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       cliFlags.pin !== null && cliFlags.pin !== undefined
         ? cliFlags.pin
         : envConfig.pin || profile.pin || null;
+    const tlsFingerprint =
+      cliFlags.tlsFingerprint ||
+      envConfig.tlsFingerprint ||
+      profile.tlsFingerprint ||
+      null;
+    const tlsFingerprintSource = cliFlags.tlsFingerprint
+      ? 'cli'
+      : envConfig.tlsFingerprint
+        ? 'env'
+        : profile.tlsFingerprint
+          ? 'profile'
+          : null;
     return {
       host: parts.host,
       port: parts.port,
@@ -328,6 +415,10 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       url: parts.baseUrl,
       portExplicit: true,
       pin,
+      tlsFingerprint,
+      tlsFingerprintSource,
+      trustOnFirstUse,
+      insecure,
       hostAlias: profile.alias,
       hostname: profile.hostname || null,
       targetSource: 'env-host-alias',
@@ -351,6 +442,18 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         cliFlags.pin !== null && cliFlags.pin !== undefined
           ? cliFlags.pin
           : envConfig.pin || profile.pin || null;
+      const tlsFingerprint =
+        cliFlags.tlsFingerprint ||
+        envConfig.tlsFingerprint ||
+        profile.tlsFingerprint ||
+        null;
+      const tlsFingerprintSource = cliFlags.tlsFingerprint
+        ? 'cli'
+        : envConfig.tlsFingerprint
+          ? 'env'
+          : profile.tlsFingerprint
+            ? 'profile'
+            : null;
       return {
         host: parts.host,
         port: parts.port,
@@ -358,6 +461,10 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         url: parts.baseUrl,
         portExplicit: true,
         pin,
+        tlsFingerprint,
+        tlsFingerprintSource,
+        trustOnFirstUse,
+        insecure,
         hostAlias: profile.alias,
         hostname: profile.hostname || null,
         targetSource: 'default-host',
@@ -369,6 +476,11 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   // 5. Local loopback fallback (127.0.0.1:5050 or legacy PORT)
   const host = (parsed && parsed.host) || '127.0.0.1';
   const port = (parsed && parsed.port) || 5050;
+  const tlsFingerprint =
+    cliFlags.tlsFingerprint ||
+    envConfig.tlsFingerprint ||
+    (parsed && parsed.tlsFingerprint) ||
+    null;
   return {
     host,
     port,
@@ -379,6 +491,14 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       cliFlags.pin !== null && cliFlags.pin !== undefined
         ? cliFlags.pin
         : envConfig.pin || (parsed && parsed.pin) || null,
+    tlsFingerprint,
+    tlsFingerprintSource: cliFlags.tlsFingerprint
+      ? 'cli'
+      : envConfig.tlsFingerprint
+        ? 'env'
+        : null,
+    trustOnFirstUse,
+    insecure,
     hostAlias: null,
     hostname: null,
     targetSource: 'default-local',
@@ -444,7 +564,7 @@ function isAirBridgeInfo(info) {
   );
 }
 
-function probeAirBridge(baseUrl, timeoutMs = 1000) {
+function probeAirBridge(baseUrl, timeoutMs = 1000, tlsOptions = null) {
   return new Promise((resolve) => {
     let urlObj;
     try {
@@ -454,8 +574,19 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
       return;
     }
 
-    const client = urlObj.protocol === 'https:' ? https : http;
+    const isHttps = urlObj.protocol === 'https:';
+    const client = isHttps ? https : http;
     const effectiveTimeoutMs = Math.max(100, timeoutMs);
+    let observedFingerprint = null;
+    const agent = isHttps
+      ? (tlsOptions && tlsOptions.agent) ||
+        createTlsAgent({
+          ...tlsOptions,
+          onObservedFingerprint: (fp) => {
+            observedFingerprint = fp;
+          },
+        })
+      : false;
     let settled = false;
     const finish = (result) => {
       if (settled) return;
@@ -467,13 +598,25 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
     const request = client.get(
       {
         protocol: urlObj.protocol,
-        hostname: urlObj.hostname,
-        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+        hostname: urlObj.hostname.replace(/^\[|\]$/g, ''),
+        port: urlObj.port || (isHttps ? 443 : 80),
         path: urlObj.pathname,
-        agent: false,
+        agent,
         headers: { Accept: 'application/json' },
       },
       (response) => {
+        if (isHttps && !observedFingerprint && response.socket) {
+          if (response.socket._airbridgeTlsFingerprint) {
+            observedFingerprint = response.socket._airbridgeTlsFingerprint;
+          } else if (typeof response.socket.getPeerCertificate === 'function') {
+            try {
+              observedFingerprint = extractPeerCertificateFingerprint(
+                response.socket.getPeerCertificate(false),
+              );
+            } catch {}
+          }
+        }
+
         const chunks = [];
         let total = 0;
 
@@ -491,7 +634,13 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
           try {
             const info = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (response.statusCode === 200 && isAirBridgeInfo(info)) {
-              finish({ status: 'ready', info });
+              finish({
+                status: 'ready',
+                info,
+                ...(observedFingerprint
+                  ? { tlsFingerprint: observedFingerprint }
+                  : {}),
+              });
             } else {
               finish({ status: 'occupied', statusCode: response.statusCode });
             }
@@ -520,6 +669,18 @@ function probeAirBridge(baseUrl, timeoutMs = 1000) {
     }, effectiveTimeoutMs);
 
     request.on('error', (err) => {
+      const tlsInfo = classifyTlsError(err);
+      if (tlsInfo) {
+        finish({
+          status: tlsInfo.status,
+          expectedFingerprint: tlsInfo.expectedFingerprint,
+          observedFingerprint:
+            tlsInfo.observedFingerprint || observedFingerprint || null,
+          error: err,
+        });
+        return;
+      }
+
       const code = err && err.code;
       if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
         finish({ status: 'dns_error', error: err });
@@ -583,6 +744,22 @@ function buildRecoveryHint({ host, hostAlias, targetSource, autoStart }) {
 
 function formatProbeFailureMessage(probe, context) {
   const { baseUrl, port, host, hostAlias, targetSource, autoStart } = context;
+
+  if (
+    probe &&
+    (probe.status === 'tls_fingerprint_mismatch' ||
+      probe.status === 'tls_untrusted')
+  ) {
+    return formatTlsErrorMessage(
+      {
+        status: probe.status,
+        expectedFingerprint: probe.expectedFingerprint || null,
+        observedFingerprint: probe.observedFingerprint || null,
+      },
+      { baseUrl, hostAlias },
+    );
+  }
+
   const targetDesc = formatTargetDescription({
     baseUrl,
     hostAlias,
@@ -642,11 +819,21 @@ async function ensureServerRunning(options) {
     timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
     env = process.env,
     probeImpl = probeAirBridge,
+    tlsOptions = null,
   } = options;
 
-  const initial = await probeImpl(baseUrl, 1000);
+  const invokeProbe = (url, timeout) =>
+    tlsOptions ? probeImpl(url, timeout, tlsOptions) : probeImpl(url, timeout);
+
+  const initial = await invokeProbe(baseUrl, 1000);
   if (initial.status === 'ready') {
-    return { started: false, info: initial.info };
+    return {
+      started: false,
+      info: initial.info,
+      ...(initial.tlsFingerprint
+        ? { tlsFingerprint: initial.tlsFingerprint }
+        : {}),
+    };
   }
 
   const errorContext = {
@@ -719,12 +906,19 @@ async function ensureServerRunning(options) {
       );
     }
 
-    const probe = await probeImpl(
+    const probe = await invokeProbe(
       baseUrl,
       Math.min(1000, Math.max(100, deadline - Date.now())),
     );
     if (probe.status === 'ready') {
-      return { started: true, pid: child.pid || null, info: probe.info };
+      return {
+        started: true,
+        pid: child.pid || null,
+        info: probe.info,
+        ...(probe.tlsFingerprint
+          ? { tlsFingerprint: probe.tlsFingerprint }
+          : {}),
+      };
     }
     if (probe.status === 'occupied') {
       throw new Error(
@@ -761,7 +955,7 @@ async function callHostLifecycleEndpoint(
   return { ok: response.ok, status: response.status, payload };
 }
 
-function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
+function probeUpdateStatus(baseUrl, timeoutMs = 1000, tlsOptions = null) {
   return new Promise((resolve) => {
     let urlObj;
     try {
@@ -771,7 +965,11 @@ function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
       return;
     }
 
-    const client = urlObj.protocol === 'https:' ? https : http;
+    const isHttps = urlObj.protocol === 'https:';
+    const client = isHttps ? https : http;
+    const agent = isHttps
+      ? (tlsOptions && tlsOptions.agent) || createTlsAgent(tlsOptions || {})
+      : false;
     let settled = false;
     const finish = (result) => {
       if (settled) return;
@@ -783,10 +981,10 @@ function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
     const request = client.get(
       {
         protocol: urlObj.protocol,
-        hostname: urlObj.hostname,
-        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+        hostname: urlObj.hostname.replace(/^\[|\]$/g, ''),
+        port: urlObj.port || (isHttps ? 443 : 80),
         path: urlObj.pathname,
-        agent: false,
+        agent,
         headers: { Accept: 'application/json' },
       },
       (response) => {
@@ -842,12 +1040,15 @@ function probeUpdateStatus(baseUrl, timeoutMs = 1000) {
 async function getServerStatus(options = {}) {
   const resolved = resolveTargetServerEndpoint(options);
   const probeImpl = options.probeImpl || probeAirBridge;
-  const probe = await probeImpl(resolved.baseUrl, 1200);
+  const tlsOptions = options.tlsOptions || null;
+  const probe = tlsOptions
+    ? await probeImpl(resolved.baseUrl, 1200, tlsOptions)
+    : await probeImpl(resolved.baseUrl, 1200);
   const running = probe.status === 'ready';
   const info = running ? probe.info : null;
   const isLoopback = isLoopbackHost(resolved.host);
   const updateStatus = running
-    ? await probeUpdateStatus(resolved.baseUrl, 1200)
+    ? await probeUpdateStatus(resolved.baseUrl, 1200, tlsOptions)
     : null;
   const version =
     updateStatus &&
@@ -901,6 +1102,24 @@ async function getServerStatus(options = {}) {
     hostname: (info && info.hostname) || null,
     primaryIp,
     downloadsDir: (info && info.downloadsDir) || null,
+    tlsFingerprint:
+      (probe && probe.tlsFingerprint) || (info && info.tlsFingerprint) || null,
+    ...(probe &&
+    (probe.status === 'tls_untrusted' ||
+      probe.status === 'tls_fingerprint_mismatch')
+      ? {
+          expectedFingerprint: probe.expectedFingerprint || null,
+          observedFingerprint: probe.observedFingerprint || null,
+          tlsErrorMessage: formatProbeFailureMessage(probe, {
+            baseUrl: resolved.baseUrl,
+            port: resolved.port,
+            host: resolved.host,
+            hostAlias: options.hostAlias || null,
+            targetSource: options.targetSource || null,
+            autoStart: false,
+          }),
+        }
+      : {}),
   };
 }
 

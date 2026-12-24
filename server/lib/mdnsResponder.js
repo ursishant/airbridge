@@ -102,6 +102,7 @@ function createMdnsResponder(options = {}) {
     getNetworkIps = () => ({ primaryIp: '', allIps: [] }),
     getHttpPort = () => 5050,
     getHttpsPort = () => null,
+    getTlsFingerprint = () => null,
     getDisplayName = () => os.hostname(),
     hostname = os.hostname(),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -127,8 +128,22 @@ function createMdnsResponder(options = {}) {
   let currentIp = null;
   let currentHttpPort = null;
   let currentHttpsPort = null;
+  let currentTlsFingerprint = null;
   let cachedRecords = null;
   let pollTimer = null;
+
+  function sanitizeTlsFingerprint(rawFingerprint) {
+    if (typeof rawFingerprint !== 'string') return null;
+    const cleaned = rawFingerprint.trim();
+    if (!cleaned) return null;
+    const hex = cleaned.replace(/[:\s-]+/g, '').toUpperCase();
+    if (!/^[0-9A-F]{64}$/.test(hex)) return null;
+    const pairs = [];
+    for (let i = 0; i < 64; i += 2) {
+      pairs.push(hex.slice(i, i + 2));
+    }
+    return pairs.join(':');
+  }
 
   function resolveCurrentTarget() {
     let primaryIp = null;
@@ -145,13 +160,22 @@ function createMdnsResponder(options = {}) {
       Number.isInteger(Number(rawHttps)) && Number(rawHttps) > 0
         ? Number(rawHttps)
         : null;
-    return { primaryIp, httpPort, httpsPort };
+    let tlsFingerprint = null;
+    if (httpsPort && typeof getTlsFingerprint === 'function') {
+      try {
+        tlsFingerprint = sanitizeTlsFingerprint(getTlsFingerprint());
+      } catch {}
+    }
+    return { primaryIp, httpPort, httpsPort, tlsFingerprint };
   }
 
-  function buildTxtData(httpPort, httpsPort) {
+  function buildTxtData(httpPort, httpsPort, tlsFingerprint = null) {
     const entries = ['path=/', `http=${httpPort}`];
     if (httpsPort) {
       entries.push(`https=${httpsPort}`);
+      if (tlsFingerprint) {
+        entries.push(`fp=${tlsFingerprint}`);
+      }
     }
     return entries.map((entry) => Buffer.from(entry, 'utf8'));
   }
@@ -160,6 +184,7 @@ function createMdnsResponder(options = {}) {
     ip,
     httpPort,
     httpsPort,
+    tlsFingerprint = null,
     ttl = DEFAULT_TTL_SECONDS,
   }) {
     const records = [
@@ -192,7 +217,7 @@ function createMdnsResponder(options = {}) {
         type: 'TXT',
         ttl,
         flush: true,
-        data: buildTxtData(httpPort, httpsPort),
+        data: buildTxtData(httpPort, httpsPort, tlsFingerprint),
       },
     ];
 
@@ -225,27 +250,31 @@ function createMdnsResponder(options = {}) {
 
   function announce() {
     if (!active || !mdns) return;
-    const { primaryIp, httpPort, httpsPort } = resolveCurrentTarget();
+    const { primaryIp, httpPort, httpsPort, tlsFingerprint } =
+      resolveCurrentTarget();
     currentIp = primaryIp;
     currentHttpPort = httpPort;
     currentHttpsPort = httpsPort;
+    currentTlsFingerprint = tlsFingerprint;
 
     if (!currentIp) return;
     const answers = buildServiceRecords({
       ip: currentIp,
       httpPort: currentHttpPort,
       httpsPort: currentHttpsPort,
+      tlsFingerprint: currentTlsFingerprint,
       ttl: DEFAULT_TTL_SECONDS,
     });
     safeRespond({ answers });
   }
 
-  function getCachedRecords(ip, httpPort, httpsPort) {
+  function getCachedRecords(ip, httpPort, httpsPort, tlsFingerprint = null) {
     if (
       cachedRecords &&
       cachedRecords.ip === ip &&
       cachedRecords.httpPort === httpPort &&
-      cachedRecords.httpsPort === httpsPort
+      cachedRecords.httpsPort === httpsPort &&
+      cachedRecords.tlsFingerprint === tlsFingerprint
     ) {
       return cachedRecords;
     }
@@ -254,6 +283,7 @@ function createMdnsResponder(options = {}) {
       ip,
       httpPort,
       httpsPort,
+      tlsFingerprint,
       aRecord: {
         name: localHostname,
         type: 'A',
@@ -278,7 +308,7 @@ function createMdnsResponder(options = {}) {
         type: 'TXT',
         ttl: DEFAULT_TTL_SECONDS,
         flush: true,
-        data: buildTxtData(httpPort, httpsPort),
+        data: buildTxtData(httpPort, httpsPort, tlsFingerprint),
       },
       ptrRecord: {
         name: SERVICE_TYPE,
@@ -357,14 +387,21 @@ function createMdnsResponder(options = {}) {
 
     if (!matchedActions) return;
 
-    const { primaryIp, httpPort, httpsPort } = resolveCurrentTarget();
+    const { primaryIp, httpPort, httpsPort, tlsFingerprint } =
+      resolveCurrentTarget();
     if (!primaryIp) return;
     currentIp = primaryIp;
     currentHttpPort = httpPort;
     currentHttpsPort = httpsPort;
+    currentTlsFingerprint = tlsFingerprint;
 
     const { aRecord, srvRecord, txtRecord, ptrRecord, enumPtrRecord } =
-      getCachedRecords(currentIp, currentHttpPort, currentHttpsPort);
+      getCachedRecords(
+        currentIp,
+        currentHttpPort,
+        currentHttpsPort,
+        currentTlsFingerprint,
+      );
 
     const BIT_A = 1;
     const BIT_SRV = 2;
@@ -415,10 +452,13 @@ function createMdnsResponder(options = {}) {
 
   function refresh() {
     if (!active || !mdns) return false;
-    const { primaryIp, httpPort, httpsPort } = resolveCurrentTarget();
+    const { primaryIp, httpPort, httpsPort, tlsFingerprint } =
+      resolveCurrentTarget();
     const ipChanged = primaryIp !== currentIp;
     const portsChanged =
-      httpPort !== currentHttpPort || httpsPort !== currentHttpsPort;
+      httpPort !== currentHttpPort ||
+      httpsPort !== currentHttpsPort ||
+      tlsFingerprint !== currentTlsFingerprint;
 
     if (!ipChanged && !portsChanged) {
       return false;
@@ -441,12 +481,14 @@ function createMdnsResponder(options = {}) {
     currentIp = primaryIp;
     currentHttpPort = httpPort;
     currentHttpsPort = httpsPort;
+    currentTlsFingerprint = tlsFingerprint;
 
     if (isValidIpv4(currentIp)) {
       const answers = buildServiceRecords({
         ip: currentIp,
         httpPort: currentHttpPort,
         httpsPort: currentHttpsPort,
+        tlsFingerprint: currentTlsFingerprint,
         ttl: DEFAULT_TTL_SECONDS,
       });
       safeRespond({ answers });
@@ -484,6 +526,7 @@ function createMdnsResponder(options = {}) {
     currentIp = initial.primaryIp;
     currentHttpPort = initial.httpPort;
     currentHttpsPort = initial.httpsPort;
+    currentTlsFingerprint = initial.tlsFingerprint;
 
     try {
       mdns = createMdns({ reuseAddr: true });
@@ -561,6 +604,7 @@ function createMdnsResponder(options = {}) {
             ip: currentIp,
             httpPort: currentHttpPort || 5050,
             httpsPort: currentHttpsPort,
+            tlsFingerprint: currentTlsFingerprint,
             ttl: 0,
           });
           instance.respond({ answers: goodbyeAnswers }, null, destroySocket);

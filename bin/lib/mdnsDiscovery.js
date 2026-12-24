@@ -4,6 +4,7 @@ const dgram = require('node:dgram');
 const os = require('node:os');
 
 const { probeAirBridge } = require('./serverControl');
+const { normalizeTlsFingerprint } = require('./tlsTransport');
 
 const MDNS_MULTICAST_ADDR = '224.0.0.251';
 const MDNS_PORT = 5353;
@@ -388,6 +389,10 @@ function createDiscoveryAccumulator(serviceType = AIRBRIDGE_SERVICE_TYPE) {
         parsePositivePort(srv && srv.port) ||
         5050;
       const httpsPort = parsePositivePort(txtMap.https);
+      const tlsFingerprint =
+        typeof txtMap.fp === 'string'
+          ? normalizeTlsFingerprint(txtMap.fp)
+          : null;
       const hostForUrl = ip || hostname;
       const baseUrl = `http://${hostForUrl}:${httpPort}`;
       const httpsUrl = httpsPort ? `https://${hostForUrl}:${httpsPort}` : null;
@@ -411,6 +416,7 @@ function createDiscoveryAccumulator(serviceType = AIRBRIDGE_SERVICE_TYPE) {
         httpsPort,
         baseUrl,
         httpsUrl,
+        tlsFingerprint,
         txt: plainTxt,
       });
     }
@@ -632,6 +638,11 @@ async function discoverAirBridgeHosts(options = {}) {
             }
             if (probe.info.httpsUrl && !host.httpsUrl) {
               host.httpsUrl = probe.info.httpsUrl;
+            }
+            if (probe.info.tlsFingerprint && !host.tlsFingerprint) {
+              host.tlsFingerprint = normalizeTlsFingerprint(
+                probe.info.tlsFingerprint,
+              );
             }
           }
         } catch {
