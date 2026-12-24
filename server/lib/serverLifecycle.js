@@ -113,11 +113,25 @@ function createServerLifecycleManager(deps) {
     BOOT_HOST_SECRET,
     getNetworkIps,
     ensureSelfSignedCert,
+    getTlsCertStatus,
+    setTlsRuntimeStatus,
     handleUpgradeRequest,
     onStop,
     httpsModule = https,
     wsDrainDelayMs = 40,
   } = deps;
+
+  function reportTlsStatus(nextStatus) {
+    if (typeof setTlsRuntimeStatus === 'function') {
+      setTlsRuntimeStatus(nextStatus);
+    }
+  }
+
+  function resolveCertGenerator() {
+    const certStatus =
+      typeof getTlsCertStatus === 'function' ? getTlsCertStatus() : null;
+    return certStatus?.generator || 'node-crypto';
+  }
 
   let rebinding = false;
   let stopping = false;
@@ -215,13 +229,42 @@ function createServerLifecycleManager(deps) {
         ? ensureSelfSignedCert(allIpAddrs)
         : null;
     if (!creds) {
+      const certStatus =
+        typeof getTlsCertStatus === 'function' ? getTlsCertStatus() : null;
+      const errorCode = certStatus?.errorCode || 'TLS_CERT_ERROR';
+      const errorMessage =
+        certStatus?.errorMessage || 'Failed to initialize TLS certificate';
+      reportTlsStatus({
+        status: 'error',
+        errorCode,
+        errorMessage,
+        generator: certStatus?.generator || 'node-crypto',
+      });
+      console.warn(`[TLS] HTTPS disabled: ${errorMessage} (${errorCode})`);
       return { httpsServer: null, httpsPort: null };
     }
 
     const nextHttps = createConfiguredHttpsServer(creds);
     const boundPort = await listenServer(nextHttps, httpsPort, '0.0.0.0');
-    nextHttps.on('error', () => {
+    reportTlsStatus({
+      status: 'ready',
+      errorCode: null,
+      errorMessage: null,
+      generator: resolveCertGenerator(),
+    });
+    nextHttps.on('error', (err) => {
       if (rebinding || stopping) return;
+      const errorCode = (err && err.code) || 'TLS_BIND_ERROR';
+      const errorMessage = formatBindError(err, httpsPort, 'HTTPS');
+      reportTlsStatus({
+        status: 'error',
+        errorCode,
+        errorMessage,
+        generator: resolveCertGenerator(),
+      });
+      console.warn(
+        `[TLS] HTTPS listener error on port ${httpsPort}: ${errorMessage} (${errorCode})`,
+      );
       setActiveHttpsPort(null);
       setAllowedOriginPorts({
         httpPort: getActiveHttpPort(),
@@ -340,12 +383,31 @@ function createServerLifecycleManager(deps) {
           boundHttpsPort = httpsResult.httpsPort;
           setHttpsServer(boundHttpsServer);
           setActiveHttpsPort(boundHttpsPort);
+        } else if (!target.httpsEnabled) {
+          reportTlsStatus({
+            status: 'disabled',
+            errorCode: null,
+            errorMessage: null,
+            generator: resolveCertGenerator(),
+          });
         }
       } catch (bindErr) {
         const failedLabel = boundHttpPort === null ? 'HTTP' : 'HTTPS';
         const failedPort =
           boundHttpPort === null ? target.httpPort : target.httpsPort;
         const message = formatBindError(bindErr, failedPort, failedLabel);
+        if (failedLabel === 'HTTPS') {
+          const errorCode = (bindErr && bindErr.code) || 'TLS_BIND_ERROR';
+          console.warn(
+            `[TLS] HTTPS rebind failed on port ${failedPort}: ${message} (${errorCode})`,
+          );
+          reportTlsStatus({
+            status: 'error',
+            errorCode,
+            errorMessage: message,
+            generator: resolveCertGenerator(),
+          });
+        }
 
         // Tear down any partially opened listener before rolling back
         if (boundHttpsServer) {

@@ -95,6 +95,7 @@ const {
 const {
   ensureSelfSignedCert,
   getLocalCertInfo,
+  getLocalTlsStatus,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -2558,12 +2559,22 @@ const mdnsResponder = createMdnsResponder({
   getDisplayName: () => getSanitizedHostname(),
 });
 
+let tlsRuntimeStatus = null;
+
+function getTlsStatus() {
+  if (tlsRuntimeStatus) {
+    return { ...tlsRuntimeStatus };
+  }
+  return getLocalTlsStatus();
+}
+
 const sharedInfoOptions = {
   getNetworkIps,
   PORT,
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
+  getTlsStatus,
   getMdnsInfo: () => mdnsResponder.getStatus(),
   getSanitizedHostname,
   isWindows,
@@ -2621,6 +2632,10 @@ const serverLifecycle = createServerLifecycleManager({
   BOOT_HOST_SECRET,
   getNetworkIps,
   ensureSelfSignedCert,
+  getTlsCertStatus: getLocalTlsStatus,
+  setTlsRuntimeStatus: (nextStatus) => {
+    tlsRuntimeStatus = nextStatus ? { ...nextStatus } : null;
+  },
   handleUpgradeRequest,
   onStop: async () => {
     if (osClipboardPoller) {
@@ -3800,7 +3815,30 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         ...(net.allIps || []).map((a) => a.address),
       ].filter(Boolean);
       const creds = !HTTPS_ENABLED ? null : ensureSelfSignedCert(allIpAddrs);
-      if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
+      if (!HTTPS_ENABLED) {
+        tlsRuntimeStatus = {
+          status: 'disabled',
+          errorCode: null,
+          errorMessage: null,
+          generator: getLocalTlsStatus().generator,
+        };
+      } else if (!creds) {
+        const certStatus = getLocalTlsStatus();
+        tlsRuntimeStatus = certStatus;
+        console.warn(
+          `[TLS] HTTPS disabled: ${certStatus.errorMessage || 'Failed to initialize TLS certificate'} (${certStatus.errorCode || 'TLS_CERT_ERROR'})`,
+        );
+      } else if (REQUESTED_HTTPS_PORT <= 0 || REQUESTED_HTTPS_PORT > 65535) {
+        tlsRuntimeStatus = {
+          status: 'error',
+          errorCode: 'INVALID_HTTPS_PORT',
+          errorMessage: `Invalid HTTPS port: ${REQUESTED_HTTPS_PORT}`,
+          generator: getLocalTlsStatus().generator,
+        };
+        console.warn(
+          `[TLS] HTTPS disabled: ${tlsRuntimeStatus.errorMessage} (${tlsRuntimeStatus.errorCode})`,
+        );
+      } else {
         try {
           httpsServer = https.createServer(
             {
@@ -3818,8 +3856,22 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
           httpsServer.maxRequestsPerSocket = 0;
           httpsServer.timeout = 0;
           httpsServer.on('upgrade', handleUpgradeRequest);
-          httpsServer.on('error', () => {
+          httpsServer.on('error', (err) => {
             activeHttpsPort = null;
+            const errorCode = (err && err.code) || 'TLS_BIND_ERROR';
+            const errorMessage =
+              err && err.message
+                ? err.message
+                : `Failed to bind HTTPS port ${REQUESTED_HTTPS_PORT}`;
+            tlsRuntimeStatus = {
+              status: 'error',
+              errorCode,
+              errorMessage,
+              generator: getLocalTlsStatus().generator,
+            };
+            console.warn(
+              `[TLS] HTTPS failed on port ${REQUESTED_HTTPS_PORT}: ${errorMessage} (${errorCode})`,
+            );
             setAllowedOriginPorts({
               httpPort: activeHttpPort,
               httpsPort: null,
@@ -3831,6 +3883,12 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
               httpsAddr && typeof httpsAddr === 'object' && httpsAddr.port
                 ? httpsAddr.port
                 : REQUESTED_HTTPS_PORT;
+            tlsRuntimeStatus = {
+              status: 'ready',
+              errorCode: null,
+              errorMessage: null,
+              generator: getLocalTlsStatus().generator,
+            };
             setAllowedOriginPorts({
               httpPort: activeHttpPort,
               httpsPort: activeHttpsPort,
@@ -3845,8 +3903,22 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
               );
             }
           });
-        } catch {
+        } catch (err) {
           activeHttpsPort = null;
+          const errorCode = (err && err.code) || 'TLS_INIT_ERROR';
+          const errorMessage =
+            err && err.message
+              ? err.message
+              : 'Failed to initialize HTTPS server';
+          tlsRuntimeStatus = {
+            status: 'error',
+            errorCode,
+            errorMessage,
+            generator: getLocalTlsStatus().generator,
+          };
+          console.warn(
+            `[TLS] HTTPS failed to start: ${errorMessage} (${errorCode})`,
+          );
           setAllowedOriginPorts({ httpPort: activeHttpPort, httpsPort: null });
         }
       }

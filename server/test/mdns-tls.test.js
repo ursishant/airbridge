@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const EventEmitter = require('events');
 const crypto = require('crypto');
 const fs = require('fs');
+const https = require('https');
 const os = require('os');
 const path = require('path');
 
@@ -23,6 +24,8 @@ const {
 const {
   buildCertSanList,
   ensureSelfSignedCert,
+  getLocalCertInfo,
+  getLocalTlsStatus,
 } = require('../security/tlsCert');
 const { server, stateStore } = require('../index');
 
@@ -413,8 +416,8 @@ describe('mDNS responder lifecycle', () => {
   });
 });
 
-describe('TLS certificate .local SANs', () => {
-  it('embeds sanitized DNS:<hostname>.local and valid hostname SANs in generated cert.pem', () => {
+describe('TLS certificate in-process X.509 generation and .local SANs', () => {
+  it('generates a valid X.509 v3 cert in-process with PATH cleared and embeds DNS/IPv4 SANs', () => {
     const sanList = buildCertSanList(
       ['192.168.1.42'],
       "Ishant's MacBook Pro.local",
@@ -425,16 +428,48 @@ describe('TLS certificate .local SANs', () => {
     assert.ok(sanList.includes('IP:192.168.1.42'));
 
     const tempSslDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'ssl-'));
-    const creds = ensureSelfSignedCert(['192.168.1.42'], {
-      sslDir: tempSslDir,
-      hostname: 'MacBook-Pro.local',
-    });
+    const origPath = process.env.PATH;
+    process.env.PATH = '';
+    let creds;
+    try {
+      creds = ensureSelfSignedCert(['192.168.1.42'], {
+        sslDir: tempSslDir,
+        hostname: 'MacBook-Pro.local',
+      });
+    } finally {
+      process.env.PATH = origPath;
+    }
+
     assert.ok(
-      creds && creds.cert && creds.key,
-      'Expected self-signed certificate to be generated',
+      creds && creds.cert && creds.key && creds.fingerprint256,
+      'Expected self-signed certificate to be generated with empty PATH',
     );
 
     const x509 = new crypto.X509Certificate(creds.cert);
+    assert.ok(
+      x509.subject.includes('CN=AirBridge Local'),
+      `Expected CN=AirBridge Local in subject: ${x509.subject}`,
+    );
+    assert.ok(
+      x509.issuer.includes('CN=AirBridge Local'),
+      `Expected CN=AirBridge Local in issuer: ${x509.issuer}`,
+    );
+    assert.equal(x509.verify(x509.publicKey), true);
+    assert.equal(x509.fingerprint256, creds.fingerprint256);
+    assert.equal(x509.ca, false);
+    assert.ok(
+      Array.isArray(x509.keyUsage) &&
+        x509.keyUsage.includes('1.3.6.1.5.5.7.3.1'),
+      `Expected serverAuth EKU OID in keyUsage: ${JSON.stringify(x509.keyUsage)}`,
+    );
+
+    const validWindowMs = Date.parse(x509.validTo) - Date.parse(x509.validFrom);
+    const expectedWindowMs = 825 * 24 * 60 * 60 * 1000;
+    assert.ok(
+      Math.abs(validWindowMs - expectedWindowMs) < 60 * 1000,
+      `Expected ~825-day validity window, got ${validWindowMs}ms`,
+    );
+
     const san = x509.subjectAltName || '';
     assert.ok(
       san.includes('DNS:macbook-pro.local'),
@@ -445,9 +480,201 @@ describe('TLS certificate .local SANs', () => {
       `Expected DNS:localhost in SAN: ${san}`,
     );
     assert.ok(
+      san.includes('IP Address:127.0.0.1'),
+      `Expected IP:127.0.0.1 in SAN: ${san}`,
+    );
+    assert.ok(
       san.includes('IP Address:192.168.1.42'),
       `Expected IP:192.168.1.42 in SAN: ${san}`,
     );
+
+    const status = getLocalTlsStatus();
+    assert.deepEqual(status, {
+      status: 'ready',
+      errorCode: null,
+      errorMessage: null,
+      generator: 'node-crypto',
+    });
+
+    const certInfo = getLocalCertInfo();
+    assert.equal(certInfo.fingerprint256, creds.fingerprint256);
+    assert.ok(certInfo.certPem.includes('BEGIN CERTIFICATE'));
+    assert.equal(certInfo.certPem.includes('PRIVATE KEY'), false);
+  });
+
+  it('completes a TLS handshake using an HTTPS server with the generated certificate', async () => {
+    const tempSslDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'ssl-tls-'));
+    const creds = ensureSelfSignedCert(['127.0.0.1'], {
+      sslDir: tempSslDir,
+      hostname: 'handshake-host.local',
+    });
+    assert.ok(creds && creds.key && creds.cert);
+
+    const tlsServer = https.createServer(
+      { key: creds.key, cert: creds.cert },
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('tls-ok');
+      },
+    );
+    await new Promise((resolve) => tlsServer.listen(0, '127.0.0.1', resolve));
+    const { port } = tlsServer.address();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        const req = https.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: '/',
+            rejectUnauthorized: false,
+          },
+          (res) => {
+            const peerCert = res.socket.getPeerCertificate();
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              body += chunk;
+            });
+            res.on('end', () => {
+              resolve({
+                statusCode: res.statusCode,
+                body,
+                fingerprint256: peerCert?.fingerprint256,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+      assert.equal(result.statusCode, 200);
+      assert.equal(result.body, 'tls-ok');
+      assert.equal(result.fingerprint256, creds.fingerprint256);
+    } finally {
+      tlsServer.closeAllConnections?.();
+      await new Promise((resolve) => tlsServer.close(resolve));
+    }
+  });
+
+  it('reuses valid certificates when unchanged and regenerates on SAN change or <30-day expiry', () => {
+    const tempSslDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'ssl-reuse-'));
+    const first = ensureSelfSignedCert(['192.168.1.42'], {
+      sslDir: tempSslDir,
+      hostname: 'reuse-host.local',
+    });
+    const second = ensureSelfSignedCert(['192.168.1.42'], {
+      sslDir: tempSslDir,
+      hostname: 'reuse-host.local',
+    });
+    assert.equal(second.fingerprint256, first.fingerprint256);
+
+    const changedSan = ensureSelfSignedCert(['192.168.1.99'], {
+      sslDir: tempSslDir,
+      hostname: 'reuse-host.local',
+    });
+    assert.notEqual(changedSan.fingerprint256, first.fingerprint256);
+    const changedX509 = new crypto.X509Certificate(changedSan.cert);
+    assert.ok(changedX509.subjectAltName.includes('IP Address:192.168.1.99'));
+
+    const expiringDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-expiring-'),
+    );
+    const expiring = ensureSelfSignedCert(['127.0.0.1'], {
+      sslDir: expiringDir,
+      hostname: 'expiring-host.local',
+      validityDays: 10,
+    });
+    const renewed = ensureSelfSignedCert(['127.0.0.1'], {
+      sslDir: expiringDir,
+      hostname: 'expiring-host.local',
+    });
+    assert.notEqual(renewed.fingerprint256, expiring.fingerprint256);
+    const renewedX509 = new crypto.X509Certificate(renewed.cert);
+    const remainingDays =
+      (Date.parse(renewedX509.validTo) - Date.now()) / (24 * 60 * 60 * 1000);
+    assert.ok(
+      remainingDays > 800,
+      `Expected renewed cert to have >800 days validity, got ${remainingDays}`,
+    );
+  });
+
+  it('tracks TLS errors on symlinked sslDir and exposes structured status in /api/info and /api/diagnostics', async () => {
+    const realTargetDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-target-'),
+    );
+    const symlinkSslDir = path.join(TEST_ROOT_DIR, 'ssl-symlink');
+    fs.symlinkSync(realTargetDir, symlinkSslDir);
+
+    const failed = ensureSelfSignedCert(['127.0.0.1'], {
+      sslDir: symlinkSslDir,
+    });
+    assert.equal(failed, null);
+    const tlsStatus = getLocalTlsStatus();
+    assert.equal(tlsStatus.status, 'error');
+    assert.equal(tlsStatus.errorCode, 'TLS_SYMLINK_REJECTED');
+    assert.ok(
+      typeof tlsStatus.errorMessage === 'string' &&
+        tlsStatus.errorMessage.length > 0,
+    );
+    assert.equal(tlsStatus.generator, 'node-crypto');
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const infoRes = await fetch(`${baseUrl}/api/info`);
+      assert.equal(infoRes.status, 200);
+      const infoText = await infoRes.text();
+      assert.equal(infoText.includes('PRIVATE KEY'), false);
+      const info = JSON.parse(infoText);
+      assert.equal(info.httpsPort, null);
+      assert.equal(info.tls.status, 'error');
+      assert.equal(info.tls.errorCode, 'TLS_SYMLINK_REJECTED');
+      assert.ok(
+        typeof info.tls.errorMessage === 'string' &&
+          info.tls.errorMessage.length > 0,
+      );
+      assert.equal(info.tls.generator, 'node-crypto');
+
+      const diagRes = await fetch(`${baseUrl}/api/diagnostics`);
+      assert.equal(diagRes.status, 200);
+      const diagText = await diagRes.text();
+      assert.equal(diagText.includes('PRIVATE KEY'), false);
+      const diag = JSON.parse(diagText);
+      assert.equal(diag.ports.https, null);
+      assert.equal(diag.tls.enabled, false);
+      assert.equal(diag.tls.status, 'error');
+      assert.equal(diag.tls.errorCode, 'TLS_SYMLINK_REJECTED');
+      assert.ok(
+        typeof diag.tls.errorMessage === 'string' &&
+          diag.tls.errorMessage.length > 0,
+      );
+      assert.equal(diag.tls.generator, 'node-crypto');
+
+      // Re-initialize valid cert and verify /api/office/tls-cert contract
+      const validDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'ssl-valid-'));
+      const validCreds = ensureSelfSignedCert(['127.0.0.1'], {
+        sslDir: validDir,
+        hostname: 'cert-endpoint.local',
+      });
+      assert.ok(validCreds && validCreds.fingerprint256);
+
+      const certRes = await fetch(`${baseUrl}/api/office/tls-cert`);
+      assert.equal(certRes.status, 200);
+      assert.equal(
+        certRes.headers.get('x-certificate-sha256'),
+        validCreds.fingerprint256,
+      );
+      const certPem = await certRes.text();
+      assert.ok(certPem.includes('BEGIN CERTIFICATE'));
+      assert.equal(certPem.includes('PRIVATE KEY'), false);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
 

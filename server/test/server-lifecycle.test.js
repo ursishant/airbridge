@@ -556,4 +556,94 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       await closeServer(httpServer);
     }
   });
+
+  it('reports TLS error status and logs a warning when certificate generation fails during rebind', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'tls-fail-rebind-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const portB = await getFreePort();
+    const httpsPort = await getFreePort();
+
+    const app = express();
+    app.get('/ping', (_req, res) => res.json({ ok: true }));
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let writtenTokenPort = portA;
+    const tlsStatuses = [];
+    const warnings = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(' '));
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      getWrittenRuntimeTokenPort: () => writtenTokenPort,
+      setWrittenRuntimeTokenPort: (next) => {
+        writtenTokenPort = next;
+      },
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => null,
+      getTlsCertStatus: () => ({
+        status: 'error',
+        errorCode: 'EACCES',
+        errorMessage: 'Permission denied creating TLS directory',
+        generator: 'node-crypto',
+      }),
+      setTlsRuntimeStatus: (status) => tlsStatuses.push(status),
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      const result = await lifecycle.rebind({
+        httpPort: portB,
+        httpsEnabled: true,
+        httpsPort,
+      });
+
+      assert.equal(result.ok, true);
+      assert.equal(result.activeRuntime.httpPort, portB);
+      assert.equal(result.activeRuntime.httpsPort, null);
+      assert.ok(
+        tlsStatuses.some(
+          (s) =>
+            s.status === 'error' &&
+            s.errorCode === 'EACCES' &&
+            s.errorMessage.includes('Permission denied'),
+        ),
+      );
+      assert.ok(
+        warnings.some((msg) => msg.includes('[TLS]') && msg.includes('EACCES')),
+      );
+    } finally {
+      console.warn = origWarn;
+      await closeServer(httpServer);
+    }
+  });
 });

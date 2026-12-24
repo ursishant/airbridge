@@ -17,8 +17,42 @@ const {
   BOOT_HOST_SECRET,
   getHostAddresses,
 } = require('../middleware/auth');
-const { getLocalCertInfo } = require('../security');
+const { getLocalCertInfo, getLocalTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+
+function resolveTlsStatus({ getTlsStatus, activeHttpsPort }) {
+  const raw =
+    typeof getTlsStatus === 'function' ? getTlsStatus() : getLocalTlsStatus();
+  const generator =
+    raw && typeof raw.generator === 'string' && raw.generator
+      ? raw.generator
+      : 'node-crypto';
+  if (activeHttpsPort) {
+    return {
+      status: 'ready',
+      errorCode: null,
+      errorMessage: null,
+      generator,
+    };
+  }
+  if (raw && typeof raw === 'object') {
+    return {
+      status:
+        typeof raw.status === 'string' && raw.status
+          ? raw.status
+          : 'uninitialized',
+      errorCode: raw.errorCode || null,
+      errorMessage: raw.errorMessage || null,
+      generator,
+    };
+  }
+  return {
+    status: 'uninitialized',
+    errorCode: null,
+    errorMessage: null,
+    generator,
+  };
+}
 
 function normalizePort(value, fallback = null) {
   const num = Number(value);
@@ -115,6 +149,7 @@ function createServerInfoBuilder(options) {
     getHttpPort,
     getHttpsPort,
     getCertInfo,
+    getTlsStatus,
     getMdnsInfo,
     getSanitizedHostname,
     isWindows,
@@ -163,6 +198,7 @@ function createServerInfoBuilder(options) {
         ? getCertInfo()
         : getLocalCertInfo()
       : null;
+    const tlsStatus = resolveTlsStatus({ getTlsStatus, activeHttpsPort });
     const isAllowedOrigin = isAllowedBrowserOrigin(req, {
       httpPort: activeHttpPort,
       httpsPort: activeHttpsPort,
@@ -193,6 +229,7 @@ function createServerInfoBuilder(options) {
       port: activeHttpPort,
       httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
+      tls: tlsStatus,
       url: `http://${net.primaryIp}:${activeHttpPort}`,
       httpsUrl: activeHttpsPort
         ? `https://${net.primaryIp}:${activeHttpsPort}`
@@ -249,6 +286,8 @@ function createInfoRouter(options) {
     PORT,
     getHttpPort,
     getHttpsPort,
+    getCertInfo,
+    getTlsStatus,
     getSanitizedHostname,
     isWindows,
     isMac,
@@ -357,6 +396,12 @@ function createInfoRouter(options) {
       isEncrypted && localPort ? localPort : httpsPort,
       null,
     );
+    const certInfo = activeHttpsPort
+      ? typeof getCertInfo === 'function'
+        ? getCertInfo()
+        : getLocalCertInfo()
+      : null;
+    const tlsStatus = resolveTlsStatus({ getTlsStatus, activeHttpsPort });
 
     const uniqueDevices = getUniqueDevices();
     const wsClientCount =
@@ -389,6 +434,11 @@ function createInfoRouter(options) {
       ports: {
         http: activeHttpPort,
         https: activeHttpsPort,
+      },
+      tls: {
+        enabled: Boolean(activeHttpsPort),
+        ...tlsStatus,
+        fingerprint256: certInfo?.fingerprint256 || null,
       },
       primaryIp: net.primaryIp,
       interfaces,
