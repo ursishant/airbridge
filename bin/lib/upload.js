@@ -12,6 +12,14 @@ const {
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
+const {
+  isEncryptedPayloadFilename,
+  getEncryptedFilename,
+  getEncryptedRelativePath,
+  inferMimeType,
+  encryptBufferAesGcm,
+  encryptFileAesGcm,
+} = require('./e2ee');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -1147,11 +1155,21 @@ async function uploadStdin(options) {
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    encrypt = false,
+    passphrase = null,
   } = options;
+
+  if (encrypt && (typeof passphrase !== 'string' || passphrase.length === 0)) {
+    throw new Error('Passphrase is required to encrypt');
+  }
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
   const safeName = sanitizeStdinFilename(filename);
+  const shouldEncrypt = Boolean(
+    encrypt && !isEncryptedPayloadFilename(safeName),
+  );
+  const uploadName = shouldEncrypt ? getEncryptedFilename(safeName) : safeName;
   const threshold = Math.max(
     1,
     Number(parallelThresholdBytes) || DEFAULT_PARALLEL_THRESHOLD_BYTES,
@@ -1162,13 +1180,14 @@ async function uploadStdin(options) {
       phase: 'Reading stdin',
       totalBytes: null,
       totalFiles: 1,
-      label: safeName,
+      label: uploadName,
     });
   }
 
   let bufferedChunks = [];
   let totalRead = 0;
   let tempPath = null;
+  let encryptedTempPath = null;
   let tempStream = null;
 
   try {
@@ -1214,14 +1233,34 @@ async function uploadStdin(options) {
       });
       tempStream = null;
 
+      let uploadFilePath = tempPath;
+      let uploadSize = totalRead;
+      if (shouldEncrypt) {
+        encryptedTempPath = path.join(
+          os.tmpdir(),
+          `airbridge-stdin-enc-${crypto.randomBytes(8).toString('hex')}.abenc`,
+        );
+        const encRes = await encryptFileAesGcm(
+          tempPath,
+          encryptedTempPath,
+          passphrase,
+          {
+            name: safeName,
+            mimeType: inferMimeType(safeName),
+          },
+        );
+        uploadFilePath = encRes.outputPath;
+        uploadSize = encRes.size;
+      }
+
       return await uploadItems({
         baseUrl,
         items: [
           {
-            fullPath: tempPath,
-            relativePath: safeName,
-            filename: safeName,
-            size: totalRead,
+            fullPath: uploadFilePath,
+            relativePath: uploadName,
+            filename: uploadName,
+            size: uploadSize,
           },
         ],
         recipients,
@@ -1237,13 +1276,20 @@ async function uploadStdin(options) {
       });
     }
 
-    const payloadBuf = Buffer.concat(bufferedChunks, totalRead);
+    let payloadBuf = Buffer.concat(bufferedChunks, totalRead);
+    if (shouldEncrypt) {
+      payloadBuf = await encryptBufferAesGcm(payloadBuf, passphrase, {
+        name: safeName,
+        mimeType: inferMimeType(safeName),
+      });
+    }
+    const uploadSize = payloadBuf.length;
     if (progress) {
       progress.start({
         phase: 'Uploading',
-        totalBytes: totalRead,
+        totalBytes: uploadSize,
         totalFiles: 1,
-        label: safeName,
+        label: uploadName,
       });
     }
 
@@ -1252,9 +1298,9 @@ async function uploadStdin(options) {
       items: [
         {
           blob: new Blob([payloadBuf]),
-          relativePath: safeName,
-          filename: safeName,
-          size: totalRead,
+          relativePath: uploadName,
+          filename: uploadName,
+          size: uploadSize,
         },
       ],
       recipients,
@@ -1275,6 +1321,9 @@ async function uploadStdin(options) {
     }
     if (tempPath) {
       await fs.promises.unlink(tempPath).catch(() => {});
+    }
+    if (encryptedTempPath) {
+      await fs.promises.unlink(encryptedTempPath).catch(() => {});
     }
   }
 }
@@ -1320,7 +1369,13 @@ async function uploadPathsStreaming(options) {
     smallBatchMaxBytes = DEFAULT_SMALL_BATCH_MAX_BYTES,
     maxInflightSmallBatches = DEFAULT_MAX_INFLIGHT_SMALL_BATCHES,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
+    encrypt = false,
+    passphrase = null,
   } = options;
+
+  if (encrypt && (typeof passphrase !== 'string' || passphrase.length === 0)) {
+    throw new Error('Passphrase is required to encrypt');
+  }
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
@@ -1378,6 +1433,9 @@ async function uploadPathsStreaming(options) {
   let firstError = null;
   let yieldedCount = 0;
   let discoveryComplete = false;
+  let encTempDir = null;
+  let encFileCounter = 0;
+  let encryptedBytesDelta = 0;
 
   if (progress) {
     progress.start({
@@ -1473,6 +1531,12 @@ async function uploadPathsStreaming(options) {
       throw createAbortError('Upload cancelled.');
     }
 
+    if (encrypt) {
+      encTempDir = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), 'airbridge-enc-'),
+      );
+    }
+
     const walker = walkUploadItems(inputPaths, cwd, {
       excludePatterns,
       signal: coordinatorAbort.signal,
@@ -1488,7 +1552,7 @@ async function uploadPathsStreaming(options) {
         ) {
           progress.update(
             {
-              totalBytes: discoveredBytes,
+              ...(encrypt ? {} : { totalBytes: discoveredBytes }),
               totalFiles: discoveredFiles,
             },
             false,
@@ -1497,7 +1561,7 @@ async function uploadPathsStreaming(options) {
       },
     });
 
-    for await (const item of walker) {
+    for await (const rawItem of walker) {
       if (firstError) {
         throw firstError;
       }
@@ -1506,6 +1570,31 @@ async function uploadPathsStreaming(options) {
       }
 
       yieldedCount += 1;
+
+      let item = rawItem;
+      if (encrypt && !isEncryptedPayloadFilename(rawItem.filename)) {
+        const tempEncPath = path.join(
+          encTempDir,
+          `${encFileCounter++}-${crypto.randomBytes(6).toString('hex')}.abenc`,
+        );
+        const encRes = await encryptFileAesGcm(
+          rawItem.fullPath,
+          tempEncPath,
+          passphrase,
+          {
+            name: rawItem.filename,
+            mimeType: inferMimeType(rawItem.filename),
+          },
+        );
+        encryptedBytesDelta += encRes.size - (Number(rawItem.size) || 0);
+        item = {
+          fullPath: tempEncPath,
+          relativePath: getEncryptedRelativePath(rawItem.relativePath),
+          filename: getEncryptedFilename(rawItem.filename),
+          size: encRes.size,
+        };
+      }
+
       const itemSize = Number(item.size) || 0;
 
       if (item.fullPath && itemSize >= threshold) {
@@ -1591,7 +1680,7 @@ async function uploadPathsStreaming(options) {
     if (progress) {
       progress.update(
         {
-          totalBytes: walkState.discoveredBytes,
+          totalBytes: walkState.discoveredBytes + encryptedBytesDelta,
           totalFiles: walkState.discoveredFiles,
         },
         true,
@@ -1623,6 +1712,11 @@ async function uploadPathsStreaming(options) {
     }
     if (progress) {
       progress.finish();
+    }
+    if (encTempDir) {
+      await fs.promises
+        .rm(encTempDir, { recursive: true, force: true })
+        .catch(() => {});
     }
   }
 }

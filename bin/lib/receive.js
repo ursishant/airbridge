@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
@@ -14,8 +15,18 @@ const {
 } = require('./zipExtract');
 const { SerializableSha256 } = require('./serializableSha256');
 const { buildAuthHeaders, parseErrorResponse } = require('./httpHelpers');
+const {
+  isEncryptedPayloadFilename,
+  decryptFileAesGcm,
+  promptSecret,
+  resolvePassphrase,
+} = require('./e2ee');
 
 const DEFAULT_CONCURRENCY = 6;
+const DEFAULT_APPROVAL_POLL_MS = 1000;
+const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
+const RESUME_DECRYPT_ERROR_MESSAGE =
+  'Cannot combine --resume with ABENC1 decryption (decryption requires the full header and trailing 16-byte GCM tag). Pass --keep-encrypted to resume raw ciphertext, or omit --resume.';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
 const CHECKPOINT_VERSION = 1;
@@ -418,6 +429,288 @@ function resolveSafeOutputPath(outDir, relPath) {
   };
 }
 
+function parseShareLinkUrl(rawTarget) {
+  if (typeof rawTarget !== 'string') return null;
+  const trimmed = rawTarget.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+
+  let urlObj;
+  try {
+    urlObj = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+    return null;
+  }
+
+  const match = /^\/s\/([^/]+)\/?$/.exec(urlObj.pathname);
+  if (!match) return null;
+
+  let token;
+  try {
+    token = decodeURIComponent(match[1]).trim();
+  } catch {
+    return null;
+  }
+  if (!token) return null;
+
+  let itemIndex = null;
+  const rawItem = urlObj.searchParams.get('item');
+  if (rawItem !== null && rawItem !== '') {
+    if (/^\d+$/.test(rawItem)) {
+      itemIndex = Number(rawItem);
+    }
+  }
+
+  return {
+    origin: urlObj.origin,
+    token,
+    itemIndex,
+    url: trimmed,
+  };
+}
+
+function resolveDecryptedOutputPath(parentDir, rawMetadataName) {
+  if (typeof rawMetadataName !== 'string') {
+    throw new Error('Unsafe decrypted filename rejected: expected a string.');
+  }
+  if (rawMetadataName.includes('\0')) {
+    throw new Error(
+      `Unsafe decrypted filename rejected (null byte): ${rawMetadataName}`,
+    );
+  }
+  const trimmed = rawMetadataName.trim();
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    /^[a-zA-Z]:/.test(trimmed)
+  ) {
+    throw new Error(`Unsafe decrypted filename rejected: ${rawMetadataName}`);
+  }
+
+  const { safeRel, destPath } = resolveSafeOutputPath(parentDir, trimmed);
+  if (safeRel.includes('/')) {
+    throw new Error(`Unsafe decrypted filename rejected: ${rawMetadataName}`);
+  }
+
+  return {
+    safeName: safeRel,
+    destPath,
+  };
+}
+
+async function commitTempFileToDest(
+  tempPath,
+  destPath,
+  { overwrite = false, createdDirs = null, inFlightDirs = null } = {},
+) {
+  await ensureDirCached(path.dirname(destPath), createdDirs, inFlightDirs);
+
+  if (!overwrite) {
+    try {
+      await fs.promises.access(destPath);
+      const err = new Error(
+        `File already exists: ${destPath} (pass --overwrite to replace it).`,
+      );
+      err.code = 'EEXIST';
+      throw err;
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+
+  try {
+    await fs.promises.rename(tempPath, destPath);
+  } catch (err) {
+    if (!err || err.code !== 'EXDEV') {
+      throw err;
+    }
+    const readStream = fs.createReadStream(tempPath);
+    const { fileStream, createdFile } = await openOutputFileStream(
+      destPath,
+      overwrite,
+      { flags: overwrite ? 'w' : 'wx', isAppend: false },
+    );
+    try {
+      for await (const chunk of readStream) {
+        await writeChunkWithBackpressure(fileStream, chunk);
+      }
+      await closeOutputFileStream(fileStream);
+      await fs.promises.unlink(tempPath).catch(() => {});
+    } catch (copyErr) {
+      if (!readStream.destroyed) {
+        readStream.destroy();
+      }
+      await cleanupOutputFileStream(fileStream, destPath, {
+        createdFile,
+        overwrite,
+        preservePartial: false,
+      });
+      throw copyErr;
+    }
+  }
+}
+
+function createPassphraseCache(passphraseOptions = {}) {
+  let cachedPromise = null;
+  return () => {
+    if (!cachedPromise) {
+      cachedPromise = resolvePassphrase(passphraseOptions).catch((err) => {
+        cachedPromise = null;
+        throw err;
+      });
+    }
+    return cachedPromise;
+  };
+}
+
+function makeTempFilePath(prefix, ext = '.tmp') {
+  return path.join(
+    os.tmpdir(),
+    `${prefix}-${process.pid}-${crypto.randomBytes(8).toString('hex')}${ext}`,
+  );
+}
+
+async function decryptEncryptedTempToFile({
+  encryptedPath,
+  parentDir,
+  fallbackName,
+  overwrite = false,
+  getPassphrase,
+  createdDirs = null,
+  inFlightDirs = null,
+}) {
+  const passphrase = await getPassphrase();
+  const tempPlainPath = makeTempFilePath('airbridge-dec-plain', '.tmp');
+  try {
+    const decrypted = await decryptFileAesGcm(
+      encryptedPath,
+      tempPlainPath,
+      passphrase,
+      fallbackName,
+    );
+    const { safeName, destPath } = resolveDecryptedOutputPath(
+      parentDir,
+      decrypted.name,
+    );
+    await commitTempFileToDest(tempPlainPath, destPath, {
+      overwrite,
+      createdDirs,
+      inFlightDirs,
+    });
+    return {
+      name: safeName,
+      localPath: destPath,
+      size: decrypted.size,
+      mimeType: decrypted.mimeType,
+      decrypted: true,
+    };
+  } catch (err) {
+    await fs.promises.unlink(tempPlainPath).catch(() => {});
+    throw err;
+  }
+}
+
+async function decryptEncryptedTempToStdout({
+  encryptedPath,
+  fallbackName,
+  getPassphrase,
+  stdout,
+}) {
+  const passphrase = await getPassphrase();
+  const tempPlainPath = makeTempFilePath('airbridge-dec-stdout', '.tmp');
+  try {
+    const decrypted = await decryptFileAesGcm(
+      encryptedPath,
+      tempPlainPath,
+      passphrase,
+      fallbackName,
+    );
+    const stream = fs.createReadStream(tempPlainPath);
+    for await (const chunk of stream) {
+      await writeChunkWithBackpressure(stdout, chunk);
+    }
+    return {
+      name: decrypted.name,
+      size: decrypted.size,
+      mimeType: decrypted.mimeType,
+      decrypted: true,
+    };
+  } finally {
+    await fs.promises.unlink(tempPlainPath).catch(() => {});
+  }
+}
+
+async function maybeDecryptDownloadedEntries({
+  entries,
+  outDir,
+  decrypt = false,
+  keepEncrypted = false,
+  resume = false,
+  overwrite = false,
+  getPassphrase,
+  createdDirs = null,
+  inFlightDirs = null,
+}) {
+  if (keepEncrypted || !Array.isArray(entries) || entries.length === 0) {
+    return entries;
+  }
+
+  const results = [];
+  const resolvedRoot = path.resolve(outDir);
+
+  for (const entry of entries) {
+    const targetName =
+      (entry && (entry.remotePath || path.basename(entry.localPath || ''))) ||
+      '';
+    const shouldDecrypt =
+      Boolean(decrypt) || isEncryptedPayloadFilename(targetName);
+    if (!shouldDecrypt || !entry || !entry.localPath) {
+      results.push(entry);
+      continue;
+    }
+
+    if (resume) {
+      throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
+    }
+
+    const parentDir = path.dirname(entry.localPath);
+    const decrypted = await decryptEncryptedTempToFile({
+      encryptedPath: entry.localPath,
+      parentDir,
+      fallbackName: path.basename(targetName),
+      overwrite,
+      getPassphrase,
+      createdDirs,
+      inFlightDirs,
+    });
+
+    if (path.resolve(decrypted.localPath) !== path.resolve(entry.localPath)) {
+      await fs.promises.unlink(entry.localPath).catch(() => {});
+    }
+
+    const relFromOutDir = path
+      .relative(resolvedRoot, decrypted.localPath)
+      .replace(/\\/g, '/');
+
+    results.push({
+      remotePath: relFromOutDir || decrypted.name,
+      localPath: decrypted.localPath,
+      size: decrypted.size,
+      decrypted: true,
+    });
+  }
+
+  return results;
+}
+
 function encodeRemotePath(rawPath) {
   const safeRel = normalizeSafeRelativePath(rawPath);
   return safeRel.split('/').map(encodeURIComponent).join('/');
@@ -597,6 +890,7 @@ async function downloadUrlToStream(options) {
   const {
     url,
     pin = null,
+    extraHeaders = {},
     destinationStream,
     fetchImpl = fetch,
     progress = null,
@@ -610,7 +904,7 @@ async function downloadUrlToStream(options) {
 
   const response = await fetchImpl(url, {
     method: 'GET',
-    headers: buildAuthHeaders(pin),
+    headers: buildAuthHeaders(pin, extraHeaders),
     ...(signal ? { signal } : {}),
   });
 
@@ -639,6 +933,7 @@ async function downloadUrlToFile(options) {
     overwrite = false,
     resume = false,
     pin = null,
+    extraHeaders: callerExtraHeaders = {},
     resumeToken = null,
     createdDirs = null,
     inFlightDirs = null,
@@ -684,7 +979,7 @@ async function downloadUrlToFile(options) {
     }
   }
 
-  const extraHeaders = {};
+  const extraHeaders = { ...callerExtraHeaders };
   if (resume) {
     extraHeaders['X-Request-Content-SHA256'] = '1';
     extraHeaders.Range = `bytes=${existingSize}-`;
@@ -1002,6 +1297,7 @@ async function downloadArchiveToDir(options) {
     outDir,
     overwrite = false,
     pin = null,
+    extraHeaders = {},
     createdDirs = null,
     inFlightDirs = null,
     fetchImpl = fetch,
@@ -1015,7 +1311,7 @@ async function downloadArchiveToDir(options) {
 
   const response = await fetchImpl(url, {
     method: 'GET',
-    headers: buildAuthHeaders(pin),
+    headers: buildAuthHeaders(pin, extraHeaders),
     ...(signal ? { signal } : {}),
   });
 
@@ -1257,14 +1553,36 @@ async function downloadTargets(options) {
     archiveStream = true,
     pin = null,
     stdout = process.stdout,
+    stderr = process.stderr,
+    stdin = process.stdin,
     fetchImpl = fetch,
     progress = null,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
     signal = null,
+    decrypt = false,
+    keepEncrypted = false,
+    passphrase = null,
+    passphraseEnv = null,
+    passphraseFile = null,
+    env = process.env,
+    cwd = process.cwd(),
+    promptImpl = null,
   } = options;
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const getPassphrase = createPassphraseCache({
+    passphrase,
+    passphraseEnv,
+    passphraseFile,
+    env,
+    cwd,
+    promptIfMissing: true,
+    promptLabel: 'Passphrase: ',
+    stdin,
+    stderr,
+    promptImpl,
+  });
 
   if (all && targets.length > 0) {
     throw new Error('Cannot specify both --all and explicit remote paths.');
@@ -1288,6 +1606,14 @@ async function downloadTargets(options) {
     throw new Error(
       'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
     );
+  }
+
+  if (decrypt && keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+
+  if (resume && !keepEncrypted && decrypt) {
+    throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
   }
 
   const activeProgress = toStdout ? null : progress;
@@ -1392,14 +1718,25 @@ async function downloadTargets(options) {
             bandwidthLimiter: limiter,
             signal,
           });
-          const totalBytes = extracted.reduce(
+          const finalized = await maybeDecryptDownloadedEntries({
+            entries: extracted,
+            outDir,
+            decrypt,
+            keepEncrypted,
+            resume,
+            overwrite,
+            getPassphrase,
+            createdDirs,
+            inFlightDirs,
+          });
+          const totalBytes = finalized.reduce(
             (sum, f) => sum + (Number(f.size) || 0),
             0,
           );
           return {
             mode: 'files',
             outDir: path.resolve(outDir),
-            files: extracted,
+            files: finalized,
             totalBytes,
           };
         } catch (err) {
@@ -1451,14 +1788,26 @@ async function downloadTargets(options) {
         downloaded.push(...batch);
       }
 
-      const totalBytes = downloaded.reduce(
+      const finalizedAll = await maybeDecryptDownloadedEntries({
+        entries: downloaded,
+        outDir,
+        decrypt,
+        keepEncrypted,
+        resume,
+        overwrite,
+        getPassphrase,
+        createdDirs,
+        inFlightDirs,
+      });
+
+      const totalBytes = finalizedAll.reduce(
         (sum, f) => sum + (Number(f.size) || 0),
         0,
       );
       return {
         mode: 'files',
         outDir: path.resolve(outDir),
-        files: downloaded,
+        files: finalizedAll,
         totalBytes,
       };
     }
@@ -1486,7 +1835,60 @@ async function downloadTargets(options) {
         };
       }
 
+      const shouldDecryptStdout =
+        !keepEncrypted && (decrypt || isEncryptedPayloadFilename(safeTarget));
+      if (resume && shouldDecryptStdout) {
+        throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
+      }
+
       const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
+      if (shouldDecryptStdout) {
+        const tempEncPath = makeTempFilePath('airbridge-dl-enc', '.abenc');
+        try {
+          await downloadUrlToFile({
+            url: fileUrl,
+            destPath: tempEncPath,
+            overwrite: true,
+            resume: false,
+            pin,
+            fetchImpl,
+            bandwidthLimiter: limiter,
+            signal,
+          });
+          const decRes = await decryptEncryptedTempToStdout({
+            encryptedPath: tempEncPath,
+            fallbackName: path.posix.basename(safeTarget),
+            getPassphrase,
+            stdout,
+          });
+          return {
+            mode: 'stdout',
+            files: [
+              {
+                remotePath: decRes.name,
+                localPath: '-',
+                size: decRes.size,
+                decrypted: true,
+              },
+            ],
+            totalBytes: decRes.size,
+          };
+        } catch (err) {
+          if (
+            err &&
+            err.statusCode === 400 &&
+            /not a file/i.test(err.message)
+          ) {
+            throw new Error(
+              `Cannot stream directory "${safeTarget}" to stdout without --zip.`,
+            );
+          }
+          throw err;
+        } finally {
+          await fs.promises.unlink(tempEncPath).catch(() => {});
+        }
+      }
+
       try {
         const res = await downloadUrlToStream({
           url: fileUrl,
@@ -1548,9 +1950,77 @@ async function downloadTargets(options) {
           ];
         }
 
+        const shouldDecryptTarget =
+          !keepEncrypted && (decrypt || isEncryptedPayloadFilename(safeTarget));
+        if (resume && shouldDecryptTarget) {
+          throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
+        }
+
         // Target is either a file or a directory (top-level or nested)
         const fileUrl = `${baseUrl}/api/files/${encodedTarget}`;
         const { destPath } = resolveSafeOutputPath(outDir, safeTarget);
+
+        if (shouldDecryptTarget) {
+          const tempEncPath = makeTempFilePath('airbridge-dl-enc', '.abenc');
+          try {
+            await downloadUrlToFile({
+              url: fileUrl,
+              destPath: tempEncPath,
+              overwrite: true,
+              resume: false,
+              pin,
+              fetchImpl,
+              progress: activeProgress,
+              label: safeTarget,
+              addTotalFromHeader: true,
+              bandwidthLimiter: limiter,
+              signal,
+            });
+            const decrypted = await decryptEncryptedTempToFile({
+              encryptedPath: tempEncPath,
+              parentDir: path.dirname(destPath),
+              fallbackName: path.posix.basename(safeTarget),
+              overwrite,
+              getPassphrase,
+              createdDirs,
+              inFlightDirs,
+            });
+            const relFromOutDir = path
+              .relative(path.resolve(outDir), decrypted.localPath)
+              .replace(/\\/g, '/');
+            return [
+              {
+                remotePath: relFromOutDir || decrypted.name,
+                localPath: decrypted.localPath,
+                size: decrypted.size,
+                decrypted: true,
+              },
+            ];
+          } catch (err) {
+            if (
+              err &&
+              err.statusCode === 400 &&
+              /not a file/i.test(err.message)
+            ) {
+              const folderEntries = await downloadTargetFolder(safeTarget);
+              return maybeDecryptDownloadedEntries({
+                entries: folderEntries,
+                outDir,
+                decrypt,
+                keepEncrypted,
+                resume,
+                overwrite,
+                getPassphrase,
+                createdDirs,
+                inFlightDirs,
+              });
+            }
+            throw err;
+          } finally {
+            await fs.promises.unlink(tempEncPath).catch(() => {});
+          }
+        }
+
         try {
           const res = await downloadUrlToFile({
             url: fileUrl,
@@ -1582,7 +2052,18 @@ async function downloadTargets(options) {
             err.statusCode === 400 &&
             /not a file/i.test(err.message)
           ) {
-            return downloadTargetFolder(safeTarget);
+            const folderEntries = await downloadTargetFolder(safeTarget);
+            return maybeDecryptDownloadedEntries({
+              entries: folderEntries,
+              outDir,
+              decrypt,
+              keepEncrypted,
+              resume,
+              overwrite,
+              getPassphrase,
+              createdDirs,
+              inFlightDirs,
+            });
           }
           throw err;
         }
@@ -1610,15 +2091,643 @@ async function downloadTargets(options) {
   }
 }
 
+function sleepWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const err = new Error('Download cancelled.');
+      err.name = 'AbortError';
+      err.code = 'ABORT_ERR';
+      reject(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const err = new Error('Download cancelled.');
+      err.name = 'AbortError';
+      err.code = 'ABORT_ERR';
+      reject(err);
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+async function fetchShareLinkMeta({
+  origin,
+  token,
+  fetchImpl = fetch,
+  signal = null,
+}) {
+  const metaUrl = `${origin}/api/share/${encodeURIComponent(token)}/meta`;
+  const response = await fetchImpl(metaUrl, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) {
+    throw await parseErrorResponse(
+      response,
+      'Failed to fetch share link metadata',
+    );
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('Server returned invalid JSON for share link metadata.');
+  }
+}
+
+async function verifyShareLinkPin({
+  origin,
+  token,
+  pin = null,
+  stdin = process.stdin,
+  stderr = process.stderr,
+  promptImpl = null,
+  fetchImpl = fetch,
+  signal = null,
+}) {
+  let effectivePin =
+    typeof pin === 'string' && pin.trim().length > 0 ? pin.trim() : null;
+  if (!effectivePin) {
+    const prompted = await promptSecret({
+      prompt: 'Share PIN: ',
+      stdin,
+      stderr,
+      promptImpl,
+    });
+    if (typeof prompted === 'string' && prompted.trim().length > 0) {
+      effectivePin = prompted.trim();
+    }
+  }
+  if (!effectivePin) {
+    throw new Error(
+      'This share link requires a PIN. Pass --pin <pin>, set AIRBRIDGE_PIN, or run in an interactive terminal.',
+    );
+  }
+
+  const verifyUrl = `${origin}/api/share/${encodeURIComponent(token)}/verify`;
+  const response = await fetchImpl(verifyUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ pin: effectivePin }),
+    ...(signal ? { signal } : {}),
+  });
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const baseMsg =
+      (payload && typeof payload.error === 'string' && payload.error) ||
+      `Share PIN verification failed (HTTP ${response.status})`;
+    const suffix =
+      response.status === 401 &&
+      payload &&
+      typeof payload.remainingAttempts === 'number'
+        ? ` (${payload.remainingAttempts} attempt(s) remaining)`
+        : '';
+    const err = new Error(`${baseMsg}${suffix}`);
+    err.statusCode = response.status;
+    if (payload && payload.locked) {
+      err.locked = true;
+    }
+    throw err;
+  }
+
+  return {
+    verified: Boolean(payload && payload.verified),
+    accessToken:
+      payload && typeof payload.accessToken === 'string'
+        ? payload.accessToken
+        : '',
+  };
+}
+
+async function requestShareLinkApproval({
+  origin,
+  token,
+  itemIndex = null,
+  shareHeaders = {},
+  sender = null,
+  stderr = process.stderr,
+  quiet = false,
+  fetchImpl = fetch,
+  signal = null,
+  approvalPollIntervalMs = DEFAULT_APPROVAL_POLL_MS,
+  approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS,
+}) {
+  const requestUrl = `${origin}/api/share/${encodeURIComponent(token)}/request-access`;
+  const reqBody = {
+    deviceLabel:
+      typeof sender === 'string' && sender.trim()
+        ? sender.trim()
+        : `AirBridge CLI (${os.hostname()})`,
+  };
+  if (itemIndex !== null && itemIndex !== undefined) {
+    reqBody.itemIndex = itemIndex;
+  }
+
+  const response = await fetchImpl(requestUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...shareHeaders,
+    },
+    body: JSON.stringify(reqBody),
+    ...(signal ? { signal } : {}),
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(
+      response,
+      'Failed to request download access from host',
+    );
+  }
+
+  let reqPayload;
+  try {
+    reqPayload = await response.json();
+  } catch {
+    throw new Error('Server returned invalid JSON for access request.');
+  }
+
+  if (reqPayload && reqPayload.status === 'approved') {
+    return reqPayload.approvalToken || '';
+  }
+  if (!reqPayload || reqPayload.status !== 'pending' || !reqPayload.requestId) {
+    throw new Error(
+      `Host rejected download access (status: ${(reqPayload && reqPayload.status) || 'unknown'}).`,
+    );
+  }
+
+  if (!quiet && stderr && typeof stderr.write === 'function') {
+    stderr.write('Waiting for host approval...\n');
+  }
+
+  const pollInterval = Math.max(
+    20,
+    Number(approvalPollIntervalMs) || DEFAULT_APPROVAL_POLL_MS,
+  );
+  const timeoutMs = Math.max(
+    100,
+    Number(approvalTimeoutMs) || DEFAULT_APPROVAL_TIMEOUT_MS,
+  );
+  const deadline = Date.now() + timeoutMs;
+  const statusUrl = `${origin}/api/share/${encodeURIComponent(token)}/request-status/${encodeURIComponent(reqPayload.requestId)}`;
+
+  while (Date.now() < deadline) {
+    await sleepWithAbort(pollInterval, signal);
+    const statusRes = await fetchImpl(statusUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...shareHeaders,
+      },
+      ...(signal ? { signal } : {}),
+    });
+
+    if (!statusRes.ok) {
+      throw await parseErrorResponse(
+        statusRes,
+        'Failed to poll host approval status',
+      );
+    }
+
+    let statusPayload;
+    try {
+      statusPayload = await statusRes.json();
+    } catch {
+      throw new Error('Server returned invalid JSON for approval status.');
+    }
+
+    if (statusPayload && statusPayload.status === 'approved') {
+      return statusPayload.approvalToken || '';
+    }
+    if (
+      statusPayload &&
+      (statusPayload.status === 'declined' ||
+        statusPayload.status === 'denied' ||
+        statusPayload.status === 'rejected')
+    ) {
+      throw new Error('Download request was denied by the host.');
+    }
+    if (statusPayload && statusPayload.status === 'expired') {
+      throw new Error('Download approval request expired.');
+    }
+  }
+
+  throw new Error('Timed out waiting for host approval.');
+}
+
+async function downloadShareLinks(options) {
+  const {
+    shareLinks = [],
+    outDir = process.cwd(),
+    toStdout = false,
+    zip = false,
+    overwrite = false,
+    resume = false,
+    pin = null,
+    sender = null,
+    json = false,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    stdin = process.stdin,
+    fetchImpl = fetch,
+    progress = null,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    signal = null,
+    decrypt = false,
+    keepEncrypted = false,
+    passphrase = null,
+    passphraseEnv = null,
+    passphraseFile = null,
+    env = process.env,
+    cwd = process.cwd(),
+    promptImpl = null,
+    approvalPollIntervalMs = DEFAULT_APPROVAL_POLL_MS,
+    approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS,
+  } = options;
+
+  if (!Array.isArray(shareLinks) || shareLinks.length === 0) {
+    throw new Error('At least one share-link URL is required.');
+  }
+  if (toStdout && shareLinks.length > 1) {
+    throw new Error('Cannot stream multiple share links to stdout.');
+  }
+  if (decrypt && keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+  if (resume && !keepEncrypted && decrypt) {
+    throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
+  }
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const getPassphrase = createPassphraseCache({
+    passphrase,
+    passphraseEnv,
+    passphraseFile,
+    env,
+    cwd,
+    promptIfMissing: true,
+    promptLabel: 'Passphrase: ',
+    stdin,
+    stderr,
+    promptImpl,
+  });
+
+  const activeProgress = toStdout ? null : progress;
+  if (activeProgress) {
+    activeProgress.start({
+      phase: 'Downloading',
+      totalBytes: null,
+      totalFiles: null,
+    });
+  }
+
+  const createdDirs = new Set();
+  const inFlightDirs = new Map();
+  const downloaded = [];
+
+  try {
+    for (const share of shareLinks) {
+      const { origin, token, itemIndex } = share;
+      const meta = await fetchShareLinkMeta({
+        origin,
+        token,
+        fetchImpl,
+        signal,
+      });
+
+      if (meta && meta.mode === 'receive') {
+        throw new Error(
+          'This share link is configured for receiving uploads only and cannot be downloaded.',
+        );
+      }
+
+      const shareHeaders = {};
+      if (meta && meta.requirePin && !meta.verified) {
+        const verified = await verifyShareLinkPin({
+          origin,
+          token,
+          pin,
+          stdin,
+          stderr,
+          promptImpl,
+          fetchImpl,
+          signal,
+        });
+        if (verified.accessToken) {
+          shareHeaders['x-airbridge-share-access'] = verified.accessToken;
+        }
+      }
+
+      if (meta && meta.autoAccept === false) {
+        const approvalToken = await requestShareLinkApproval({
+          origin,
+          token,
+          itemIndex,
+          shareHeaders,
+          sender,
+          stderr,
+          quiet: Boolean(json || toStdout),
+          fetchImpl,
+          signal,
+          approvalPollIntervalMs,
+          approvalTimeoutMs,
+        });
+        if (approvalToken) {
+          shareHeaders['x-airbridge-share-approval'] = approvalToken;
+        }
+      }
+
+      const selectedItem =
+        itemIndex !== null &&
+        Array.isArray(meta && meta.items) &&
+        meta.items[itemIndex]
+          ? meta.items[itemIndex]
+          : null;
+
+      const isArchivePayload = selectedItem
+        ? Boolean(selectedItem.isDirectory)
+        : Boolean(
+            (meta && meta.isDirectory) ||
+            (meta &&
+              meta.isBundle &&
+              Array.isArray(meta.items) &&
+              meta.items.length > 1),
+          );
+
+      const targetName = selectedItem
+        ? selectedItem.name
+        : (meta && meta.name) ||
+          (Array.isArray(meta && meta.items) &&
+            meta.items[0] &&
+            meta.items[0].name) ||
+          `share-${token.slice(0, 8)}`;
+
+      const downloadUrl =
+        itemIndex !== null
+          ? `${origin}/api/share/${encodeURIComponent(token)}/download?item=${itemIndex}`
+          : `${origin}/api/share/${encodeURIComponent(token)}/download`;
+
+      if (isArchivePayload) {
+        if (resume) {
+          throw new Error(
+            'Cannot combine --resume with folder or bundle share links (ZIP archives are streamed dynamically and do not support byte-range resumption).',
+          );
+        }
+
+        if (toStdout) {
+          const res = await downloadUrlToStream({
+            url: downloadUrl,
+            extraHeaders: shareHeaders,
+            destinationStream: stdout,
+            fetchImpl,
+            bandwidthLimiter: limiter,
+            signal,
+          });
+          return {
+            mode: 'stdout',
+            files: [
+              {
+                remotePath: targetName,
+                localPath: '-',
+                size: res.bytesWritten,
+              },
+            ],
+            totalBytes: res.bytesWritten,
+          };
+        }
+
+        if (zip) {
+          const safeBase = normalizeSafeRelativePath(targetName).replace(
+            /\//g,
+            '_',
+          );
+          const zipName = safeBase.toLowerCase().endsWith('.zip')
+            ? safeBase
+            : `${safeBase}.zip`;
+          const { destPath } = resolveSafeOutputPath(outDir, zipName);
+          const res = await downloadUrlToFile({
+            url: downloadUrl,
+            destPath,
+            overwrite,
+            resume: false,
+            extraHeaders: shareHeaders,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+            progress: activeProgress,
+            label: zipName,
+            addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
+          });
+          downloaded.push({
+            remotePath: zipName,
+            localPath: res.path,
+            size: res.bytesWritten,
+          });
+          continue;
+        }
+
+        const extracted = await downloadArchiveToDir({
+          url: downloadUrl,
+          outDir,
+          overwrite,
+          extraHeaders: shareHeaders,
+          createdDirs,
+          inFlightDirs,
+          fetchImpl,
+          progress: activeProgress,
+          bandwidthLimiter: limiter,
+          signal,
+        });
+        const finalized = await maybeDecryptDownloadedEntries({
+          entries: extracted,
+          outDir,
+          decrypt,
+          keepEncrypted,
+          resume: false,
+          overwrite,
+          getPassphrase,
+          createdDirs,
+          inFlightDirs,
+        });
+        downloaded.push(...finalized);
+        continue;
+      }
+
+      // Single-file share link
+      const shouldDecryptFile =
+        !keepEncrypted && (decrypt || isEncryptedPayloadFilename(targetName));
+      if (resume && shouldDecryptFile) {
+        throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
+      }
+
+      if (toStdout) {
+        if (shouldDecryptFile) {
+          const tempEncPath = makeTempFilePath('airbridge-share-enc', '.abenc');
+          try {
+            await downloadUrlToFile({
+              url: downloadUrl,
+              destPath: tempEncPath,
+              overwrite: true,
+              resume: false,
+              extraHeaders: shareHeaders,
+              fetchImpl,
+              bandwidthLimiter: limiter,
+              signal,
+            });
+            const decRes = await decryptEncryptedTempToStdout({
+              encryptedPath: tempEncPath,
+              fallbackName: path.basename(targetName),
+              getPassphrase,
+              stdout,
+            });
+            return {
+              mode: 'stdout',
+              files: [
+                {
+                  remotePath: decRes.name,
+                  localPath: '-',
+                  size: decRes.size,
+                  decrypted: true,
+                },
+              ],
+              totalBytes: decRes.size,
+            };
+          } finally {
+            await fs.promises.unlink(tempEncPath).catch(() => {});
+          }
+        }
+
+        const res = await downloadUrlToStream({
+          url: downloadUrl,
+          extraHeaders: shareHeaders,
+          destinationStream: stdout,
+          fetchImpl,
+          bandwidthLimiter: limiter,
+          signal,
+        });
+        return {
+          mode: 'stdout',
+          files: [
+            { remotePath: targetName, localPath: '-', size: res.bytesWritten },
+          ],
+          totalBytes: res.bytesWritten,
+        };
+      }
+
+      if (shouldDecryptFile) {
+        const tempEncPath = makeTempFilePath('airbridge-share-enc', '.abenc');
+        try {
+          await downloadUrlToFile({
+            url: downloadUrl,
+            destPath: tempEncPath,
+            overwrite: true,
+            resume: false,
+            extraHeaders: shareHeaders,
+            fetchImpl,
+            progress: activeProgress,
+            label: targetName,
+            addTotalFromHeader: true,
+            bandwidthLimiter: limiter,
+            signal,
+          });
+          const decrypted = await decryptEncryptedTempToFile({
+            encryptedPath: tempEncPath,
+            parentDir: path.resolve(outDir),
+            fallbackName: path.basename(targetName),
+            overwrite,
+            getPassphrase,
+            createdDirs,
+            inFlightDirs,
+          });
+          downloaded.push({
+            remotePath: decrypted.name,
+            localPath: decrypted.localPath,
+            size: decrypted.size,
+            decrypted: true,
+          });
+        } finally {
+          await fs.promises.unlink(tempEncPath).catch(() => {});
+        }
+        continue;
+      }
+
+      const { safeRel, destPath } = resolveSafeOutputPath(outDir, targetName);
+      const res = await downloadUrlToFile({
+        url: downloadUrl,
+        destPath,
+        overwrite,
+        resume,
+        extraHeaders: shareHeaders,
+        createdDirs,
+        inFlightDirs,
+        fetchImpl,
+        progress: activeProgress,
+        label: safeRel,
+        addTotalFromHeader: true,
+        bandwidthLimiter: limiter,
+        signal,
+      });
+      downloaded.push({
+        remotePath: safeRel,
+        localPath: res.path,
+        size: res.bytesWritten,
+        ...(res.resumed ? { resumed: true } : {}),
+        ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
+      });
+    }
+
+    const totalBytes = downloaded.reduce(
+      (sum, f) => sum + (Number(f.size) || 0),
+      0,
+    );
+    return {
+      mode: 'files',
+      outDir: path.resolve(outDir),
+      files: downloaded,
+      totalBytes,
+    };
+  } finally {
+    if (activeProgress) {
+      activeProgress.finish();
+    }
+  }
+}
+
 module.exports = {
   DEFAULT_CONCURRENCY,
   getResumeSidecarPath,
   getSha256CheckpointPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
+  resolveDecryptedOutputPath,
+  parseShareLinkUrl,
   encodeRemotePath,
   ensureDirCached,
   listRemoteFiles,
   downloadUrlToFile,
   downloadTargets,
+  downloadShareLinks,
 };

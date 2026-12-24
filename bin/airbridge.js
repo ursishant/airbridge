@@ -48,6 +48,7 @@ function hasSendOnlyFlags(parsed) {
     parsed.qrPin !== null ||
     parsed.qrMaxDownloads !== null ||
     parsed.qrSingleUse ||
+    parsed.encrypt ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -876,26 +877,51 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'get') {
       const {
-        resolveCliConnectionTarget,
-        ensureServerRunning,
-      } = require('./lib/serverControl');
-      const { downloadTargets } = require('./lib/receive');
+        downloadTargets,
+        downloadShareLinks,
+        parseShareLinkUrl,
+      } = require('./lib/receive');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: true,
-      });
-      const serverState = await ensureServerRunning({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        autoStart: parsed.autoStart && !target.disableAutoStart,
-        projectRoot,
-        env,
-        probeImpl: io.probeImpl || undefined,
-      });
+
+      const parsedShareLinks = (parsed.paths || []).map((rawPath) =>
+        parseShareLinkUrl(rawPath),
+      );
+      const shareLinkCount = parsedShareLinks.filter(Boolean).length;
+      if (shareLinkCount > 0) {
+        if (parsed.all) {
+          throw new Error('Cannot combine --all with share-link URLs.');
+        }
+        if (shareLinkCount !== parsed.paths.length) {
+          throw new Error(
+            'Cannot mix share-link URLs with vault file paths in a single command.',
+          );
+        }
+      }
+      const isShareLinkMode = shareLinkCount > 0;
+
+      let target = null;
+      let serverState = { started: false };
+      if (!isShareLinkMode) {
+        const {
+          resolveCliConnectionTarget,
+          ensureServerRunning,
+        } = require('./lib/serverControl');
+        target = resolveCliConnectionTarget(parsed, {
+          ...profileOptions,
+          allowDefaultHost: true,
+        });
+        serverState = await ensureServerRunning({
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
+          hostAlias: target.hostAlias,
+          targetSource: target.targetSource,
+          autoStart: parsed.autoStart && !target.disableAutoStart,
+          projectRoot,
+          env,
+          probeImpl: io.probeImpl || undefined,
+        });
+      }
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
       const progress = createProgressReporter({
@@ -923,24 +949,65 @@ async function runCli(argv, io = {}) {
 
       let result;
       try {
-        result = await downloadTargets({
-          baseUrl: target.baseUrl,
-          targets: parsed.paths,
-          outDir,
-          toStdout: parsed.stdout,
-          zip: parsed.zip,
-          all: parsed.all,
-          overwrite: parsed.overwrite,
-          resume: parsed.resume,
-          concurrency: parsed.concurrency,
-          throttleBytesPerSec: parsed.throttleBytesPerSec,
-          archiveStream: parsed.archiveStream,
-          pin: target.pin,
-          stdout,
-          fetchImpl: io.fetchImpl || undefined,
-          progress,
-          signal: downloadAbortController.signal,
-        });
+        if (isShareLinkMode) {
+          result = await downloadShareLinks({
+            shareLinks: parsedShareLinks,
+            outDir,
+            toStdout: parsed.stdout,
+            zip: parsed.zip,
+            overwrite: parsed.overwrite,
+            resume: parsed.resume,
+            pin: parsed.cliFlags.pin || parsed.envConfig.pin || null,
+            sender: parsed.sender || undefined,
+            json: parsed.json,
+            stdout,
+            stderr,
+            stdin,
+            fetchImpl: io.fetchImpl || undefined,
+            progress,
+            throttleBytesPerSec: parsed.throttleBytesPerSec,
+            signal: downloadAbortController.signal,
+            decrypt: parsed.decrypt,
+            keepEncrypted: parsed.keepEncrypted,
+            passphrase: parsed.passphrase,
+            passphraseEnv: parsed.passphraseEnv,
+            passphraseFile: parsed.passphraseFile,
+            env,
+            cwd,
+            promptImpl: io.promptImpl || undefined,
+            approvalPollIntervalMs: io.approvalPollIntervalMs || undefined,
+            approvalTimeoutMs: io.approvalTimeoutMs || undefined,
+          });
+        } else {
+          result = await downloadTargets({
+            baseUrl: target.baseUrl,
+            targets: parsed.paths,
+            outDir,
+            toStdout: parsed.stdout,
+            zip: parsed.zip,
+            all: parsed.all,
+            overwrite: parsed.overwrite,
+            resume: parsed.resume,
+            concurrency: parsed.concurrency,
+            throttleBytesPerSec: parsed.throttleBytesPerSec,
+            archiveStream: parsed.archiveStream,
+            pin: target.pin,
+            stdout,
+            stderr,
+            stdin,
+            fetchImpl: io.fetchImpl || undefined,
+            progress,
+            signal: downloadAbortController.signal,
+            decrypt: parsed.decrypt,
+            keepEncrypted: parsed.keepEncrypted,
+            passphrase: parsed.passphrase,
+            passphraseEnv: parsed.passphraseEnv,
+            passphraseFile: parsed.passphraseFile,
+            env,
+            cwd,
+            promptImpl: io.promptImpl || undefined,
+          });
+        }
       } finally {
         process.off('SIGINT', onGetSigInt);
         if (io.signal) {
@@ -948,12 +1015,9 @@ async function runCli(argv, io = {}) {
         }
       }
 
-      const rememberedHost = maybeRememberTarget(
-        parsed,
-        target,
-        serverState,
-        profileOptions,
-      );
+      const rememberedHost = isShareLinkMode
+        ? null
+        : maybeRememberTarget(parsed, target, serverState, profileOptions);
 
       if (parsed.stdout) {
         if (rememberedHost) {
@@ -977,11 +1041,12 @@ async function runCli(argv, io = {}) {
           )}\n`,
         );
       } else {
-        if (serverState.started) {
+        if (serverState.started && target) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         if (result.files.length === 0) {
-          stdout.write(`No shared files to download from ${target.baseUrl}.\n`);
+          const sourceLabel = target ? target.baseUrl : 'share link';
+          stdout.write(`No shared files to download from ${sourceLabel}.\n`);
         } else {
           let downloadedCount = 0;
           let resumedCount = 0;
@@ -1021,7 +1086,9 @@ async function runCli(argv, io = {}) {
               ? ', already complete'
               : file.resumed
                 ? ', resumed'
-                : '';
+                : file.decrypted
+                  ? ', decrypted'
+                  : '';
             stdout.write(
               `  - ${file.remotePath} (${formatBytes(file.size)}${statusSuffix})\n`,
             );
@@ -1321,6 +1388,23 @@ async function runCli(argv, io = {}) {
       }
       const excludePatterns = excludeValidation.patterns;
 
+      let encryptionPassphrase = null;
+      if (parsed.encrypt) {
+        const { resolvePassphrase } = require('./lib/e2ee');
+        encryptionPassphrase = await resolvePassphrase({
+          passphrase: parsed.passphrase,
+          passphraseEnv: parsed.passphraseEnv,
+          passphraseFile: parsed.passphraseFile,
+          env,
+          cwd,
+          promptIfMissing: true,
+          promptLabel: 'Encryption passphrase: ',
+          stdin,
+          stderr,
+          promptImpl: io.promptImpl || undefined,
+        });
+      }
+
       const serverState = await ensureServerRunning({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -1374,12 +1458,15 @@ async function runCli(argv, io = {}) {
             chunkSizeBytes: io.chunkSizeBytes,
             concurrency: parsed.concurrency,
             throttleBytesPerSec: parsed.throttleBytesPerSec,
+            encrypt: parsed.encrypt,
+            passphrase: encryptionPassphrase,
           });
         } else {
           const resolvedPaths = parsed.paths.map((rawPath) =>
             path.resolve(cwd, rawPath),
           );
           const hostToken =
+            !parsed.encrypt &&
             !io.disableLocalStage &&
             !parsed.throttleBytesPerSec &&
             isLoopbackHost(target.host)
@@ -1436,6 +1523,8 @@ async function runCli(argv, io = {}) {
               smallBatchMaxBytes: io.smallBatchMaxBytes,
               maxInflightSmallBatches: io.maxInflightSmallBatches,
               highWaterMark: io.highWaterMark,
+              encrypt: parsed.encrypt,
+              passphrase: encryptionPassphrase,
             });
             skippedHidden = Array.isArray(response && response.skippedHidden)
               ? response.skippedHidden

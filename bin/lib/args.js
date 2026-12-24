@@ -262,6 +262,48 @@ const CLI_SPEC = Object.freeze({
       description: 'Limit the --qr share link to a single download',
     }),
     Object.freeze({
+      flags: Object.freeze(['--encrypt']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Encrypt uploaded files locally in ABENC1 (AES-256-GCM) format',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--decrypt']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Decrypt downloaded ABENC1 payloads',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--keep-encrypted']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Keep downloaded .abenc files encrypted without decrypting',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase']),
+      valueType: 'string',
+      valueHint: '<text>',
+      repeatable: false,
+      description:
+        'Encryption/decryption passphrase (prefer --passphrase-env or --passphrase-file)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase-env']),
+      valueType: 'string',
+      valueHint: '<var>',
+      repeatable: false,
+      description:
+        'Read encryption/decryption passphrase from environment variable',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--passphrase-file']),
+      valueType: 'file',
+      valueHint: '<path>',
+      repeatable: false,
+      description: 'Read encryption/decryption passphrase from file',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--no-progress']),
       valueType: 'boolean',
       repeatable: false,
@@ -506,7 +548,7 @@ function getHelpText() {
     '  airbridge [send] [options] <file-or-folder...>',
     '  airbridge send [options] -',
     '  airbridge ls [options]',
-    '  airbridge get|pull [options] <remote-path...>',
+    '  airbridge get|pull [options] <remote-path|share-url...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
     '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
@@ -548,6 +590,12 @@ function getHelpText() {
     '                              Expiry preset for --qr share link (default: 1h)',
     `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
     '  --qr-single-use             Limit the --qr share link to a single download',
+    '  --encrypt                   Encrypt uploaded files locally in ABENC1 (AES-256-GCM) format',
+    '  --decrypt                   Decrypt downloaded ABENC1 payloads',
+    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting',
+    '  --passphrase <text>         Encryption/decryption passphrase (prefer --passphrase-env or --passphrase-file)',
+    '  --passphrase-env <var>      Read encryption/decryption passphrase from environment variable',
+    '  --passphrase-file <path>    Read encryption/decryption passphrase from file',
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
@@ -573,6 +621,7 @@ function getHelpText() {
     '  AIRBRIDGE_HOST              AirBridge server hostname or IP address',
     '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
     '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
+    '  AIRBRIDGE_PASSPHRASE        E2EE passphrase (avoids exposing passphrase in process lists)',
     '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
     '',
     'Notes:',
@@ -645,6 +694,12 @@ function parseArgs(argv, env = process.env) {
     qrExpire: '1h',
     qrMaxDownloads: null,
     qrSingleUse: false,
+    encrypt: false,
+    decrypt: false,
+    keepEncrypted: false,
+    passphrase: null,
+    passphraseEnv: null,
+    passphraseFile: null,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -812,6 +867,84 @@ function parseArgs(argv, env = process.env) {
     if (arg === '--qr-single-use') {
       parsed.qrSingleUse = true;
       parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--encrypt') {
+      parsed.encrypt = true;
+      continue;
+    }
+
+    if (arg === '--decrypt') {
+      parsed.decrypt = true;
+      continue;
+    }
+
+    if (arg === '--keep-encrypted') {
+      parsed.keepEncrypted = true;
+      continue;
+    }
+
+    if (arg === '--passphrase') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase');
+      }
+      const passVal = argv[++i];
+      if (!passVal) {
+        throw new Error('Missing value for --passphrase');
+      }
+      parsed.passphrase = passVal;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase=')) {
+      const passVal = arg.slice('--passphrase='.length);
+      if (!passVal) {
+        throw new Error('Missing value for --passphrase');
+      }
+      parsed.passphrase = passVal;
+      continue;
+    }
+
+    if (arg === '--passphrase-env') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      const envName = String(argv[++i]).trim();
+      if (!envName) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      parsed.passphraseEnv = envName;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase-env=')) {
+      const envName = arg.slice('--passphrase-env='.length).trim();
+      if (!envName) {
+        throw new Error('Missing value for --passphrase-env');
+      }
+      parsed.passphraseEnv = envName;
+      continue;
+    }
+
+    if (arg === '--passphrase-file') {
+      if (i + 1 >= argv.length) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      const fileVal = String(argv[++i]).trim();
+      if (!fileVal) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      parsed.passphraseFile = fileVal;
+      continue;
+    }
+
+    if (arg.startsWith('--passphrase-file=')) {
+      const fileVal = arg.slice('--passphrase-file='.length).trim();
+      if (!fileVal) {
+        throw new Error('Missing value for --passphrase-file');
+      }
+      parsed.passphraseFile = fileVal;
       continue;
     }
 
@@ -1349,6 +1482,27 @@ function parseArgs(argv, env = process.env) {
   if (parsed.command === 'get' && parsed.resume && parsed.zip) {
     throw new Error(
       'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
+  }
+
+  if (parsed.decrypt && parsed.keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+
+  const passphraseSourceCount = [
+    parsed.passphrase !== null,
+    parsed.passphraseEnv !== null,
+    parsed.passphraseFile !== null,
+  ].filter(Boolean).length;
+  if (passphraseSourceCount > 1) {
+    throw new Error(
+      'Specify only one of --passphrase, --passphrase-env, or --passphrase-file.',
+    );
+  }
+
+  if (parsed.command === 'get' && parsed.resume && parsed.decrypt) {
+    throw new Error(
+      'Cannot combine --resume with ABENC1 decryption (decryption requires the full header and trailing 16-byte GCM tag). Pass --keep-encrypted to resume raw ciphertext, or omit --resume.',
     );
   }
 
