@@ -269,14 +269,41 @@ describe('ABENC1 crypto & cross-compatibility with frontend/src/utils/e2ee.ts', 
       const webEncFile = await frontendE2ee.encryptFileAesGcm(
         webFile,
         passphrase,
+        1024,
       );
       assert.equal(webEncFile.name, 'design.png.abenc');
       const webEncBytes = Buffer.from(await webEncFile.arrayBuffer());
+      assert.equal(hasAbencMagic(webEncBytes), true);
 
       const decByCli = await decryptBufferAesGcm(webEncBytes, passphrase);
       assert.equal(decByCli.name, 'design.png');
       assert.equal(decByCli.mimeType, 'image/png');
       assert.deepEqual(decByCli.bytes, payload);
+
+      // Verify multi-chunk ABENC2 streaming file decryption & tamper rejection
+      const abenc2File = path.join(workDir, 'design.png.abenc');
+      const abenc2DecOut = path.join(workDir, 'design.dec.tmp');
+      fs.writeFileSync(abenc2File, webEncBytes);
+      const streamDecV2 = await decryptFileAesGcm(
+        abenc2File,
+        abenc2DecOut,
+        passphrase,
+      );
+      assert.equal(streamDecV2.name, 'design.png');
+      assert.equal(streamDecV2.mimeType, 'image/png');
+      assert.equal(streamDecV2.size, payload.length);
+      assert.deepEqual(fs.readFileSync(abenc2DecOut), payload);
+
+      const tamperedV2 = Buffer.from(webEncBytes);
+      tamperedV2[tamperedV2.length - 1] ^= 0xff;
+      const tamperedV2File = path.join(workDir, 'tampered.abenc');
+      const tamperedV2Out = path.join(workDir, 'tampered.dec.tmp');
+      fs.writeFileSync(tamperedV2File, tamperedV2);
+      await assert.rejects(
+        () => decryptFileAesGcm(tamperedV2File, tamperedV2Out, passphrase),
+        /Incorrect passphrase or tampered encrypted file/i,
+      );
+      assert.equal(fs.existsSync(tamperedV2Out), false);
 
       const decByFrontend = await frontendE2ee.decryptBufferAesGcm(
         new Uint8Array(cliEncryptedBuf),

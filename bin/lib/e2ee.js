@@ -5,9 +5,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ABENC_MAGIC = Buffer.from([0x41, 0x42, 0x45, 0x4e, 0x43, 0x31]); // "ABENC1"
+const ABENC2_MAGIC = Buffer.from([0x41, 0x42, 0x45, 0x4e, 0x43, 0x32]); // "ABENC2"
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const HEADER_BYTES = ABENC_MAGIC.length + SALT_BYTES + IV_BYTES; // 34 bytes
+const ABENC2_HEADER_BYTES = ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES + 4; // 38 bytes
+const ABENC2_MIN_CHUNK_SIZE = 1024;
+const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024;
 const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
 const KEY_BYTES = 32;
@@ -78,12 +82,80 @@ function inferMimeType(filename) {
   return MIME_BY_EXT[ext] || 'application/octet-stream';
 }
 
-function hasAbencMagic(buf) {
-  if (!buf || buf.length < ABENC_MAGIC.length) return false;
+function detectAbencFormat(buf) {
+  if (!buf || buf.length < ABENC_MAGIC.length) return null;
+  let isV1 = true;
+  let isV2 = true;
   for (let i = 0; i < ABENC_MAGIC.length; i += 1) {
-    if (buf[i] !== ABENC_MAGIC[i]) return false;
+    if (buf[i] !== ABENC_MAGIC[i]) isV1 = false;
+    if (buf[i] !== ABENC2_MAGIC[i]) isV2 = false;
   }
-  return true;
+  if (isV2) return 'ABENC2';
+  if (isV1) return 'ABENC1';
+  return null;
+}
+
+function hasAbencMagic(buf) {
+  return detectAbencFormat(buf) !== null;
+}
+
+function validateAbenc2ChunkSize(chunkSize) {
+  if (
+    !Number.isInteger(chunkSize) ||
+    chunkSize < ABENC2_MIN_CHUNK_SIZE ||
+    chunkSize > ABENC2_MAX_CHUNK_SIZE
+  ) {
+    throw new Error('Invalid ABENC2 chunk size');
+  }
+  return chunkSize;
+}
+
+function deriveAbenc2ChunkNonce(baseNonce, chunkIndex) {
+  const nonce = Buffer.from(baseNonce);
+  let idx = BigInt(chunkIndex);
+  for (let i = IV_BYTES - 1; i >= 4; i -= 1) {
+    nonce[i] ^= Number(idx & 0xffn);
+    idx >>= 8n;
+  }
+  return nonce;
+}
+
+function buildAbenc2Aad(header, chunkIndex, isFinal) {
+  const aad = Buffer.alloc(ABENC2_HEADER_BYTES + 8 + 1);
+  header.copy(aad, 0, 0, ABENC2_HEADER_BYTES);
+  aad.writeBigUInt64BE(BigInt(chunkIndex), ABENC2_HEADER_BYTES);
+  aad[ABENC2_HEADER_BYTES + 8] = isFinal ? 1 : 0;
+  return aad;
+}
+
+function decryptAbenc2Frame(
+  frameBuf,
+  key,
+  header,
+  baseNonce,
+  chunkIndex,
+  isFinal,
+) {
+  if (frameBuf.length < GCM_TAG_BYTES) {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+  const ciphertext = frameBuf.subarray(0, frameBuf.length - GCM_TAG_BYTES);
+  const authTag = frameBuf.subarray(frameBuf.length - GCM_TAG_BYTES);
+  try {
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      deriveAbenc2ChunkNonce(baseNonce, chunkIndex),
+      { authTagLength: GCM_TAG_BYTES },
+    );
+    decipher.setAAD(buildAbenc2Aad(header, chunkIndex, isFinal));
+    decipher.setAuthTag(authTag);
+    const p1 = decipher.update(ciphertext);
+    const p2 = decipher.final();
+    return p2.length > 0 ? Buffer.concat([p1, p2]) : p1;
+  } catch {
+    throw new Error('Incorrect passphrase or tampered encrypted file');
+  }
 }
 
 function encodeMetadata(name, mimeType) {
@@ -337,8 +409,85 @@ function parseMetadataJson(metaBuf, fallbackName) {
   return { name: parsedName, mimeType: parsedMime };
 }
 
+async function decryptAbenc2Buffer(raw, passphrase, fallbackName) {
+  if (raw.length < ABENC2_HEADER_BYTES + 4) {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+
+  const header = raw.subarray(0, ABENC2_HEADER_BYTES);
+  const salt = header.subarray(
+    ABENC2_MAGIC.length,
+    ABENC2_MAGIC.length + SALT_BYTES,
+  );
+  const baseNonce = header.subarray(
+    ABENC2_MAGIC.length + SALT_BYTES,
+    ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
+  );
+  const chunkSize = validateAbenc2ChunkSize(
+    header.readUInt32BE(ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES),
+  );
+  const metaCipherLen = raw.readUInt32BE(ABENC2_HEADER_BYTES);
+  if (
+    metaCipherLen < GCM_TAG_BYTES ||
+    metaCipherLen > MAX_METADATA_BYTES + GCM_TAG_BYTES
+  ) {
+    throw new Error('Corrupted encrypted metadata length');
+  }
+
+  const prefixBytesLength = ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+  if (raw.length < prefixBytesLength + GCM_TAG_BYTES) {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+
+  const key = await deriveAesGcmKey(passphrase, salt);
+  const metaCipherBuf = raw.subarray(
+    ABENC2_HEADER_BYTES + 4,
+    prefixBytesLength,
+  );
+  const metaPlain = decryptAbenc2Frame(
+    metaCipherBuf,
+    key,
+    header,
+    baseNonce,
+    0,
+    false,
+  );
+  const { name, mimeType } = parseMetadataJson(metaPlain, fallbackName);
+
+  const encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
+  const plainChunks = [];
+  let offset = prefixBytesLength;
+  let chunkIndex = 1;
+  while (offset < raw.length) {
+    const remaining = raw.length - offset;
+    const isFinal = remaining <= encryptedFrameSize;
+    const frameLen = isFinal ? remaining : encryptedFrameSize;
+    const frameBuf = raw.subarray(offset, offset + frameLen);
+    const plainChunk = decryptAbenc2Frame(
+      frameBuf,
+      key,
+      header,
+      baseNonce,
+      chunkIndex,
+      isFinal,
+    );
+    if (plainChunk.length > 0) {
+      plainChunks.push(plainChunk);
+    }
+    offset += frameLen;
+    chunkIndex += 1;
+  }
+
+  return {
+    name,
+    mimeType,
+    bytes:
+      plainChunks.length === 1 ? plainChunks[0] : Buffer.concat(plainChunks),
+  };
+}
+
 /**
- * Decrypts an ABENC1 AES-256-GCM Buffer and returns { name, mimeType, bytes }.
+ * Decrypts an ABENC1 or ABENC2 AES-256-GCM Buffer and returns { name, mimeType, bytes }.
  * Matches frontend/src/utils/e2ee.ts byte-for-byte.
  */
 async function decryptBufferAesGcm(
@@ -353,12 +502,19 @@ async function decryptBufferAesGcm(
   const raw = Buffer.isBuffer(encryptedInput)
     ? encryptedInput
     : Buffer.from(encryptedInput);
-  if (raw.length < HEADER_BYTES + GCM_TAG_BYTES) {
+  if (raw.length < ABENC_MAGIC.length) {
     throw new Error('Invalid or truncated encrypted payload');
   }
 
-  if (!hasAbencMagic(raw)) {
+  const format = detectAbencFormat(raw);
+  if (!format) {
     throw new Error('Unsupported encrypted file format');
+  }
+  if (format === 'ABENC2') {
+    return decryptAbenc2Buffer(raw, passphrase, fallbackName);
+  }
+  if (raw.length < HEADER_BYTES + GCM_TAG_BYTES) {
+    throw new Error('Invalid or truncated encrypted payload');
   }
 
   const header = raw.subarray(0, HEADER_BYTES);
@@ -406,9 +562,27 @@ async function decryptBufferAesGcm(
   };
 }
 
+async function readExactBytes(fh, length, position) {
+  const buf = Buffer.alloc(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await fh.read(
+      buf,
+      totalRead,
+      length - totalRead,
+      position + totalRead,
+    );
+    if (bytesRead <= 0) {
+      throw new Error('Invalid or truncated encrypted payload');
+    }
+    totalRead += bytesRead;
+  }
+  return buf;
+}
+
 /**
- * Streams an ABENC1 encrypted file through AES-256-GCM decryption into tempOutputPath.
- * Authenticates the trailing 16-byte GCM tag via decipher.final() before resolving.
+ * Streams an ABENC1 or ABENC2 encrypted file through AES-256-GCM decryption into tempOutputPath.
+ * Authenticates all GCM tags before resolving.
  * Always deletes tempOutputPath on any error so unauthenticated plaintext is never left behind.
  */
 async function decryptFileAesGcm(
@@ -431,18 +605,110 @@ async function decryptFileAesGcm(
     fh = await fs.promises.open(encryptedFilePath, 'r');
     const stat = await fh.stat();
     const totalSize = stat.size;
+    if (totalSize < ABENC_MAGIC.length) {
+      throw new Error('Invalid or truncated encrypted payload');
+    }
+
+    const magicBuf = await readExactBytes(fh, ABENC_MAGIC.length, 0);
+    const format = detectAbencFormat(magicBuf);
+    if (!format) {
+      throw new Error('Unsupported encrypted file format');
+    }
+
+    if (format === 'ABENC2') {
+      if (totalSize < ABENC2_HEADER_BYTES + 4) {
+        throw new Error('Invalid or truncated encrypted payload');
+      }
+      const prefixHead = await readExactBytes(fh, ABENC2_HEADER_BYTES + 4, 0);
+      const header = prefixHead.subarray(0, ABENC2_HEADER_BYTES);
+      const salt = header.subarray(
+        ABENC2_MAGIC.length,
+        ABENC2_MAGIC.length + SALT_BYTES,
+      );
+      const baseNonce = header.subarray(
+        ABENC2_MAGIC.length + SALT_BYTES,
+        ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
+      );
+      const chunkSize = validateAbenc2ChunkSize(
+        header.readUInt32BE(ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES),
+      );
+      const metaCipherLen = prefixHead.readUInt32BE(ABENC2_HEADER_BYTES);
+      if (
+        metaCipherLen < GCM_TAG_BYTES ||
+        metaCipherLen > MAX_METADATA_BYTES + GCM_TAG_BYTES
+      ) {
+        throw new Error('Corrupted encrypted metadata length');
+      }
+      const prefixBytesLength = ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+      if (totalSize < prefixBytesLength + GCM_TAG_BYTES) {
+        throw new Error('Invalid or truncated encrypted payload');
+      }
+
+      const key = await deriveAesGcmKey(passphrase, salt);
+      const metaCipherBuf = await readExactBytes(
+        fh,
+        metaCipherLen,
+        ABENC2_HEADER_BYTES + 4,
+      );
+      const metaPlain = decryptAbenc2Frame(
+        metaCipherBuf,
+        key,
+        header,
+        baseNonce,
+        0,
+        false,
+      );
+      const parsedMeta = parseMetadataJson(metaPlain, fallbackName);
+
+      outFh = await fs.promises.open(tempOutputPath, 'wx', 0o600);
+      createdOutputFile = true;
+      outStream = outFh.createWriteStream();
+      outFh = null;
+
+      const encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
+      let offset = prefixBytesLength;
+      let chunkIndex = 1;
+      let plaintextBytesWritten = 0;
+
+      while (offset < totalSize) {
+        const remaining = totalSize - offset;
+        const isFinal = remaining <= encryptedFrameSize;
+        const frameLen = isFinal ? remaining : encryptedFrameSize;
+        const frameBuf = await readExactBytes(fh, frameLen, offset);
+        const plainChunk = decryptAbenc2Frame(
+          frameBuf,
+          key,
+          header,
+          baseNonce,
+          chunkIndex,
+          isFinal,
+        );
+        if (plainChunk.length > 0) {
+          await writeStreamChunk(outStream, plainChunk);
+          plaintextBytesWritten += plainChunk.length;
+        }
+        offset += frameLen;
+        chunkIndex += 1;
+      }
+
+      await fh.close();
+      fh = null;
+      await closeWriteStream(outStream);
+      outStream = null;
+
+      return {
+        name: parsedMeta.name,
+        mimeType: parsedMeta.mimeType,
+        size: plaintextBytesWritten,
+        tempPath: tempOutputPath,
+      };
+    }
+
     if (totalSize < HEADER_BYTES + GCM_TAG_BYTES) {
       throw new Error('Invalid or truncated encrypted payload');
     }
 
-    const header = Buffer.alloc(HEADER_BYTES);
-    const { bytesRead: headerRead } = await fh.read(header, 0, HEADER_BYTES, 0);
-    if (headerRead !== HEADER_BYTES) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-    if (!hasAbencMagic(header)) {
-      throw new Error('Unsupported encrypted file format');
-    }
+    const header = await readExactBytes(fh, HEADER_BYTES, 0);
 
     const authTag = Buffer.alloc(GCM_TAG_BYTES);
     const { bytesRead: tagRead } = await fh.read(
@@ -769,9 +1035,11 @@ async function resolvePassphrase(options = {}) {
 
 module.exports = {
   ABENC_MAGIC,
+  ABENC2_MAGIC,
   SALT_BYTES,
   IV_BYTES,
   HEADER_BYTES,
+  ABENC2_HEADER_BYTES,
   GCM_TAG_BYTES,
   PBKDF2_ITERATIONS,
   MAX_METADATA_BYTES,
@@ -780,6 +1048,7 @@ module.exports = {
   getEncryptedFilename,
   getEncryptedRelativePath,
   inferMimeType,
+  detectAbencFormat,
   hasAbencMagic,
   deriveAesGcmKey,
   getEncryptedSize,
