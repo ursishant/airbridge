@@ -37,7 +37,7 @@ import {
   type PeerPreference,
 } from '../utils/historyStore';
 import type { PendingOutboxMessage } from '../utils/chatChannels';
-import { createDmOutboxController } from '../utils/dmOutboxController';
+import type { DmOutboxController, OutboxEnvironment } from '../utils/dmOutboxController';
 import {
   getBrowserLanguages,
   getSavedLanguagePreference,
@@ -538,14 +538,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   // Persistent Chat messages hydrated asynchronously from IndexedDB
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [outboxController] = useState(() =>
-    createDmOutboxController({
-      persistence: {
-        put: putOutboxMessage,
-        delete: deleteOutboxMessage,
-      },
-    })
-  );
+  const outboxControllerRef = useRef<DmOutboxController | null>(null);
+  const pendingOutboxOpsRef = useRef<Array<(ctrl: DmOutboxController) => void>>([]);
+  const latestOutboxEnvRef = useRef<OutboxEnvironment | null>(null);
   const [outboxMessages, setOutboxMessages] = useState<PendingOutboxMessage[]>([]);
   const [hasLiveDevices, setHasLiveDevices] = useState(false);
   const [hydratedPeerPreferences, setHydratedPeerPreferences] = useState<PeerPreference[] | null>(null);
@@ -613,29 +608,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [myDeviceId]);
   const connectRef = useRef<() => void>(() => {});
 
-  useEffect(() => {
-    outboxController.setTransport({
-      isOpen: () => Boolean(wsRef.current && wsRef.current.readyState === WebSocket.OPEN),
-      send: (payload) => {
-        const ws = wsRef.current;
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-          throw new Error('WebSocket is not open');
-        }
-        ws.send(JSON.stringify({ type: 'send_message', payload }));
-      },
-    });
-    const unsubscribe = outboxController.subscribe((nextMessages) => {
-      setOutboxMessages(nextMessages);
-    });
-    return () => {
-      unsubscribe();
-      outboxController.setTransport(null);
-      outboxController.dispose();
-    };
-  }, [outboxController]);
+  const runWithOutboxController = useCallback((op: (ctrl: DmOutboxController) => void) => {
+    const ctrl = outboxControllerRef.current;
+    if (ctrl) {
+      op(ctrl);
+    } else {
+      pendingOutboxOpsRef.current.push(op);
+    }
+  }, []);
 
   useEffect(() => {
-    outboxController.updateEnvironment({
+    const nextEnv: OutboxEnvironment = {
       isConnected,
       hasLiveDevices,
       isOfficeLocked,
@@ -644,9 +627,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       myDeviceId,
       deviceName,
       devices,
-    });
+    };
+    latestOutboxEnvRef.current = nextEnv;
+    outboxControllerRef.current?.updateEnvironment(nextEnv);
   }, [
-    outboxController,
     isConnected,
     hasLiveDevices,
     isOfficeLocked,
@@ -660,11 +644,47 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Hydrate persisted chat, clipboard, cached devices, and DM outbox asynchronously from IndexedDB
   useEffect(() => {
     let cancelled = false;
+    let unsubscribeOutbox: (() => void) | null = null;
     const startChatEpoch = chatClearEpochRef.current;
     const startClipboardEpoch = clipboardClearEpochRef.current;
 
+    const controllerPromise = import('../utils/dmOutboxController')
+      .then(({ createDmOutboxController }) => {
+        if (cancelled) return null;
+        const ctrl = createDmOutboxController({
+          persistence: {
+            put: putOutboxMessage,
+            delete: deleteOutboxMessage,
+          },
+        });
+        outboxControllerRef.current = ctrl;
+        ctrl.setTransport({
+          isOpen: () => Boolean(wsRef.current && wsRef.current.readyState === WebSocket.OPEN),
+          send: (payload) => {
+            const ws = wsRef.current;
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+              throw new Error('WebSocket is not open');
+            }
+            ws.send(JSON.stringify({ type: 'send_message', payload }));
+          },
+        });
+        unsubscribeOutbox = ctrl.subscribe((nextMessages) => {
+          setOutboxMessages(nextMessages);
+        });
+        if (latestOutboxEnvRef.current) {
+          ctrl.updateEnvironment(latestOutboxEnvRef.current);
+        }
+        const queuedOps = pendingOutboxOpsRef.current;
+        pendingOutboxOpsRef.current = [];
+        for (const op of queuedOps) {
+          op(ctrl);
+        }
+        return ctrl;
+      })
+      .catch(() => null);
+
     hydrateHistory()
-      .then(({
+      .then(async ({
         chatMessages: persistedChat,
         clipboardItems: persistedClipboard,
         devices: persistedDevices,
@@ -698,9 +718,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           });
         }
 
-        const deliveredIds = new Set(chatMessagesRef.current.map((m) => m.id));
-        outboxController.hydrate(persistedOutbox, deliveredIds);
-
         if (
           !hasLiveClipboardRef.current &&
           clipboardClearEpochRef.current === startClipboardEpoch &&
@@ -717,18 +734,32 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             return capped;
           });
         }
+
+        const ctrl = await controllerPromise;
+        if (cancelled || !ctrl) return;
+        const deliveredIds = new Set(chatMessagesRef.current.map((m) => m.id));
+        ctrl.hydrate(persistedOutbox, deliveredIds);
       })
-      .catch(() => {
+      .catch(async () => {
         if (!cancelled) {
-          outboxController.hydrate([], new Set(chatMessagesRef.current.map((m) => m.id)));
           setHydratedPeerPreferences([]);
+          const ctrl = await controllerPromise;
+          if (!cancelled && ctrl) {
+            ctrl.hydrate([], new Set(chatMessagesRef.current.map((m) => m.id)));
+          }
         }
       });
 
     return () => {
       cancelled = true;
+      unsubscribeOutbox?.();
+      const ctrl = outboxControllerRef.current;
+      outboxControllerRef.current = null;
+      pendingOutboxOpsRef.current = [];
+      ctrl?.setTransport(null);
+      ctrl?.dispose();
     };
-  }, [outboxController]);
+  }, []);
 
   const showToast = useCallback(
     (
@@ -1590,21 +1621,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (!rejectedId) break;
 
               handledRejectionsRef.current.add(rejectedId);
-              const result = outboxController.handleMessageRejected({
-                id: rejectedId,
-                targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
-                targetName: typeof data.targetName === 'string' ? data.targetName : undefined,
-                reason: typeof data.reason === 'string' ? data.reason : undefined,
+              const targetId = typeof data.targetId === 'string' ? data.targetId : undefined;
+              const targetName = typeof data.targetName === 'string' ? data.targetName : undefined;
+              const reason = typeof data.reason === 'string' ? data.reason : undefined;
+              runWithOutboxController((ctrl) => {
+                const result = ctrl.handleMessageRejected({
+                  id: rejectedId,
+                  targetId,
+                  targetName,
+                  reason,
+                });
+                if (!result.rejected && result.reason === 'limit_reached') {
+                  showToast('Outbox is full for this peer', 'error');
+                }
               });
-              if (!result.rejected && result.reason === 'limit_reached') {
-                showToast('Outbox is full for this peer', 'error');
-              }
               break;
             }
 
             case 'chat_message': {
               const incoming: ChatMessage = data.payload;
-              outboxController.handleMessageAck(incoming.id);
+              runWithOutboxController((ctrl) => ctrl.handleMessageAck(incoming.id));
               if (chatMessagesRef.current.some((m) => m.id === incoming.id)) {
                 break;
               }
@@ -1764,7 +1800,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setHasLiveDevices(false);
         markDirectoryOffline();
         wsRef.current = null;
-        outboxController.handleDisconnect();
+        runWithOutboxController((ctrl) => ctrl.handleDisconnect());
         if (isManualDisconnectRef.current) {
           isManualDisconnectRef.current = false;
           return;
@@ -1837,7 +1873,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, outboxController]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, runWithOutboxController]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -2399,7 +2435,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     };
 
     if (cleanTargetId) {
-      outboxController.trackDirectDmSend(newMsg);
+      runWithOutboxController((ctrl) => ctrl.trackDirectDmSend(newMsg));
     }
 
     try {
@@ -2407,19 +2443,21 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       return true;
     } catch {
       if (cleanTargetId) {
-        outboxController.untrackDirectDmSend(newMsg.id);
+        runWithOutboxController((ctrl) => ctrl.untrackDirectDmSend(newMsg.id));
       }
       showToast('Failed to send message', 'error');
       return false;
     }
-  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast, outboxController]);
+  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast, runWithOutboxController]);
 
   const queueChatMessage = useCallback((
     text: string,
     targetId: string,
     targetName?: string | null
   ): boolean => {
-    const result = outboxController.enqueue({ text, targetId, targetName });
+    const ctrl = outboxControllerRef.current;
+    if (!ctrl) return false;
+    const result = ctrl.enqueue({ text, targetId, targetName });
     if (!result.ok) {
       if (result.reason === 'chat_disabled') {
         showToast('Peer chat is disabled by the room host', 'error');
@@ -2429,27 +2467,29 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       return false;
     }
     return true;
-  }, [outboxController, showToast]);
+  }, [showToast]);
 
   const updateOutboxMessage = useCallback((id: string, text: string): boolean => {
-    return outboxController.update(id, text);
-  }, [outboxController]);
+    return outboxControllerRef.current?.update(id, text) ?? false;
+  }, []);
 
   const cancelOutboxMessage = useCallback((id: string): void => {
-    outboxController.cancel(id);
-  }, [outboxController]);
+    outboxControllerRef.current?.cancel(id);
+  }, []);
 
   const cancelOutboxMessagesForChannel = useCallback((channelId: string): number => {
-    return outboxController.cancelForChannel(channelId);
-  }, [outboxController]);
+    return outboxControllerRef.current?.cancelForChannel(channelId) ?? 0;
+  }, []);
 
   const retryOutboxMessage = useCallback((id: string): boolean => {
-    const result = outboxController.retry(id);
+    const ctrl = outboxControllerRef.current;
+    if (!ctrl) return false;
+    const result = ctrl.retry(id);
     if (!result.ok && result.reason === 'chat_disabled') {
       showToast('Peer chat is disabled by the room host', 'error');
     }
     return result.ok;
-  }, [outboxController, showToast]);
+  }, [showToast]);
 
   const clearChat = useCallback(async (): Promise<boolean> => {
     if (isClearingChatRef.current) return false;
