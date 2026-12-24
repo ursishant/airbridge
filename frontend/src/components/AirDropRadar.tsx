@@ -19,6 +19,7 @@ import {
   LazyDevicePairingQR,
   LazyFirstRunPairingStage,
   LazyRoomDirectoryCard,
+  LazyStageTextModal,
   LazyStagingQueueCard,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
@@ -339,6 +340,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                   <button
                     type="button"
                     onClick={onPickText}
+                    {...createPrefetchHandlers(LazyStageTextModal.preload)}
                     className="ab-btn ab-btn-ghost text-xs h-9 px-4"
                     data-testid="radar-pick-text-btn"
                   >

@@ -115,8 +115,32 @@ export const LazyHeaderQuickQr = createLazyComponent(() =>
   import('../components/HeaderQuickQr.tsx').then((m) => ({ default: m.HeaderQuickQr }))
 );
 
+export const LazyHeaderToastStack = createLazyComponent(() =>
+  import('../components/HeaderToastStack.tsx').then((m) => ({ default: m.HeaderToastStack }))
+);
+
 export const LazyRoomDirectoryCard = createLazyComponent(() =>
   import('../components/RoomDirectoryCard.tsx').then((m) => ({ default: m.RoomDirectoryCard }))
+);
+
+export const LazyDragDropPortal = createLazyComponent(() =>
+  import('../components/DragDropPortal.tsx').then((m) => ({ default: m.DragDropPortal }))
+);
+
+export const LazyTransferTray = createLazyComponent(() =>
+  import('../components/TransferTray.tsx').then((m) => ({ default: m.TransferTray }))
+);
+
+export const LazyStageTextModal = createLazyComponent(() =>
+  import('../components/StageTextModal.tsx').then((m) => ({ default: m.StageTextModal }))
+);
+
+export const LazyTextSnippetModal = createLazyComponent(() =>
+  import('../components/TextSnippetModal.tsx').then((m) => ({ default: m.TextSnippetModal }))
+);
+
+export const LazyClipboardQrModal = createLazyComponent(() =>
+  import('../components/ClipboardQrModal.tsx').then((m) => ({ default: m.ClipboardQrModal }))
 );
 
 export function preloadTab(tab: TabType): Promise<void> {

@@ -51,6 +51,7 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
+import { CompactButton } from './CompactButton';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
@@ -61,6 +62,7 @@ import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
   LazyHeaderQuickQr,
+  LazyHeaderToastStack,
   LazyNetworkTroubleshooterModal,
   LazyOfficeSecuritySettingsModal,
   LazyOnTheGoModal,
@@ -70,6 +72,7 @@ import {
 import { useSuspenseLoadingState } from '../utils/suspenseProgress';
 
 const HeaderQuickQr = LazyHeaderQuickQr.Component;
+const HeaderToastStack = LazyHeaderToastStack.Component;
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import {
   copyToClipboard,
@@ -228,7 +231,7 @@ export const Header: React.FC<HeaderProps> = ({
     tabs: ISLAND_TAB_IDS,
     activeTab: islandTab,
     onChange: setIslandTab,
-    label: t('header.islandTabsLabel'),
+    labelKey: 'header.islandTabsLabel',
     panelMode: 'per-tab',
   });
 
@@ -712,13 +715,14 @@ export const Header: React.FC<HeaderProps> = ({
                     {toastIcon[inlineToast.type]}
                     <span className="font-medium truncate">{inlineToast.message}</span>
                     {inlineToast.actionLabel && inlineToast.onAction && (
-                      <button
-                        type="button"
+                      <CompactButton
+                        variant="pill"
+                        insetFocus
                         onClick={inlineToast.onAction}
-                        className={`apple-press ab-focus-inset ab-target-pill shrink-0 text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
+                        className={`apple-press shrink-0 text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
                       >
                         {inlineToast.actionLabel}
-                      </button>
+                      </CompactButton>
                     )}
                   </div>
                 ) : null}
@@ -1756,43 +1760,14 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Floating Multi-Toast Undo Stack anchored below Dynamic Island */}
         {useFloatingToastStack && (
-          <div
-            role="region"
-            aria-label={t('header.notificationsRegion')}
-            data-testid="header-toast-stack"
-            className="mt-2 flex flex-col items-center gap-1.5 w-full max-w-md pointer-events-none"
-          >
-            <AnimatePresence initial={false}>
-              {visibleToasts.map((item, idx) => (
-                <m.div
-                  key={item.id ?? `${item.type}-${idx}-${item.message}`}
-                  layout
-                  initial={{ opacity: 0, y: -6, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -4, scale: 0.97 }}
-                  transition={{ duration: 0.16, ease: 'easeOut' }}
-                  data-testid="toast-stack-pill"
-                  className={`pointer-events-auto max-w-full rounded-full px-3.5 py-1.5 shadow-lg flex items-center gap-2.5 text-xs border ${
-                    isDark
-                      ? 'bg-[#18181B]/95 text-[#FAFAFA] border-white/15'
-                      : 'bg-[#111827]/95 text-[#FAFAFA] border-black/15'
-                  }`}
-                >
-                  {toastIcon[item.type]}
-                  <span className="font-medium truncate min-w-0">{item.message}</span>
-                  {item.actionLabel && item.onAction && (
-                    <button
-                      type="button"
-                      onClick={item.onAction}
-                      className="apple-press ab-focus-inset shrink-0 min-h-[28px] px-3 py-1 rounded-full text-[11px] font-semibold transition-opacity hover:opacity-90 bg-white text-[#111827]"
-                    >
-                      {item.actionLabel}
-                    </button>
-                  )}
-                </m.div>
-              ))}
-            </AnimatePresence>
-          </div>
+          <LazyBoundary label={t('header.notificationsRegion')} visuallyHidden>
+            <HeaderToastStack
+              visibleToasts={visibleToasts}
+              isDark={isDark}
+              ariaLabel={t('header.notificationsRegion')}
+              toastIcon={toastIcon}
+            />
+          </LazyBoundary>
         )}
       </header>
     </>
