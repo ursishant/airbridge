@@ -73,6 +73,7 @@ import {
   stripEncryptedExtension,
 } from '../utils/e2ee';
 import {
+  acquireSaveFileHandle,
   DECRYPT_FETCH_ABORT,
   useEncryptedFileDecrypt,
 } from '../hooks/useEncryptedFileDecrypt';
@@ -110,6 +111,11 @@ interface PendingApprovalState {
   requestId: string;
   action: 'download' | 'upload';
   itemIndex: number | null;
+  label: string;
+}
+
+interface ApprovedDecryptState {
+  approvalToken: string;
   label: string;
 }
 
@@ -189,8 +195,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   });
 
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
+  const [approvedDecrypt, setApprovedDecrypt] = useState<ApprovedDecryptState | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState('');
   const [isRequestingAccess, setIsRequestingAccess] = useState(false);
+  const pendingDecryptPassphraseRef = useRef('');
 
   // Inline preview & lightbox state
   const [previewTarget, setPreviewTarget] = useState<SharePreviewTarget | null>(null);
@@ -267,6 +275,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setAccessToken('');
     setVerified(false);
     setPendingApproval(null);
+    setApprovedDecrypt(null);
     setApprovalFeedback('');
     setPreviewTarget(null);
     setPreviewZoomed(false);
@@ -286,7 +295,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   }
 
   useEffect(() => {
+    pendingDecryptPassphraseRef.current = '';
     return () => {
+      pendingDecryptPassphraseRef.current = '';
       activeUploadAbortRef.current?.();
       activeUploadAbortRef.current = null;
     };
@@ -406,6 +417,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useEffect(() => {
     if (expiresAt === null || errorState) return;
     return scheduleExpiryTimer(expiresAt, () => {
+      pendingDecryptPassphraseRef.current = '';
+      setPendingApproval(null);
+      setApprovedDecrypt(null);
+      setPassphrase('');
       setPreviewTarget(null);
       setMeta(null);
       setErrorState({
@@ -413,7 +428,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         message: 'This share link has expired',
       });
     });
-  }, [expiresAt, errorState]);
+  }, [expiresAt, errorState, setPassphrase]);
 
   // Subscribe to public SSE status events for immediate revocation, expiry, exhaustion, or PIN changes
   const isActiveMeta = Boolean(meta) && !errorState;
@@ -438,6 +453,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         const status = payload.status;
         if (status === 'revoked') {
           es.close();
+          pendingDecryptPassphraseRef.current = '';
+          setPendingApproval(null);
+          setApprovedDecrypt(null);
+          setPassphrase('');
           setPreviewTarget(null);
           setMeta(null);
           setErrorState({
@@ -447,6 +466,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           });
         } else if (status === 'expired') {
           es.close();
+          pendingDecryptPassphraseRef.current = '';
+          setPendingApproval(null);
+          setApprovedDecrypt(null);
+          setPassphrase('');
           setPreviewTarget(null);
           setMeta(null);
           setErrorState({
@@ -456,6 +479,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           });
         } else if (status === 'unavailable') {
           es.close();
+          pendingDecryptPassphraseRef.current = '';
+          setPendingApproval(null);
+          setApprovedDecrypt(null);
+          setPassphrase('');
           setPreviewTarget(null);
           setMeta(null);
           setErrorState({
@@ -484,6 +511,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 : prev
             );
           } else {
+            pendingDecryptPassphraseRef.current = '';
+            setPendingApproval(null);
+            setApprovedDecrypt(null);
+            setPassphrase('');
             const resolvedMode = resolveShareErrorMode(payload.mode, activeMetaMode) ?? 'send';
             const isSingleUseExhausted =
               payload.maxDownloads === 1 ||
@@ -571,7 +602,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta, activeMetaMode, t]);
+  }, [token, isActiveMeta, activeMetaMode, setPassphrase, t]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -753,7 +784,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   );
 
   const decryptAndSaveWithUrl = useCallback(
-    async (activePassphrase: string, approvalToken?: string) => {
+    async (
+      activePassphrase: string,
+      approvalToken?: string,
+      fileHandle?: FileSystemFileHandle | null
+    ) => {
       if (!meta) return;
 
       await decryptAndSave({
@@ -761,6 +796,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         fallbackName: meta.name,
         fallbackTotalBytes: meta.size,
         passphrase: activePassphrase,
+        fileHandle,
         emptyPassphraseError: 'Enter the passphrase to unlock this file.',
         fallbackDecryptError: 'Incorrect passphrase. Please try again.',
         revokeAfterMs: 60_000,
@@ -776,11 +812,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           }
 
           if (res.status === 403) {
+            setPassphrase('');
             setApprovalFeedback('Host approval is required before downloading.');
             return DECRYPT_FETCH_ABORT;
           }
 
           if (res.status === 410 || res.status === 404) {
+            setPassphrase('');
             const errBody = await res.json().catch(() => ({}));
             const errorMessage = errBody.error || 'This share link is no longer active';
             setMeta(null);
@@ -804,14 +842,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         },
       });
     },
-    [buildDownloadUrl, decryptAndSave, meta, token]
+    [buildDownloadUrl, decryptAndSave, meta, setPassphrase, token]
   );
-
-  const pendingDecryptPassphraseRef = useRef('');
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!meta) return;
+    if (!meta || decryptStage !== 'idle' || isRequestingAccess) return;
     if (!webCryptoReady) {
       setDecryptError('Private decryption requires a secure HTTPS connection.');
       return;
@@ -829,7 +865,29 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       });
       return;
     }
-    await decryptAndSaveWithUrl(passphrase);
+    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(meta.name));
+    if (pickerResult.status === 'aborted') {
+      return;
+    }
+    await decryptAndSaveWithUrl(passphrase, undefined, pickerResult.handle);
+  };
+
+  const handleConfirmApprovedDecrypt = async () => {
+    if (!meta || !approvedDecrypt || decryptStage !== 'idle') return;
+    const activePass = pendingDecryptPassphraseRef.current || passphrase;
+    if (!activePass) {
+      setApprovedDecrypt(null);
+      setDecryptError('Enter the passphrase to unlock this file.');
+      return;
+    }
+    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(meta.name));
+    if (pickerResult.status === 'aborted') {
+      return;
+    }
+    const { approvalToken } = approvedDecrypt;
+    setApprovedDecrypt(null);
+    pendingDecryptPassphraseRef.current = '';
+    await decryptAndSaveWithUrl(activePass, approvalToken, pickerResult.handle);
   };
 
   const executeGuestUpload = useCallback(
@@ -938,7 +996,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (signal.aborted) return false;
 
       if (res.status === 410 || res.status === 404) {
+        pendingDecryptPassphraseRef.current = '';
         setPendingApproval(null);
+        setApprovedDecrypt(null);
+        setPassphrase('');
         if (data.status === 'revoked' || data.status === 'expired' || data.status === 'exhausted' || data.status === 'unavailable') {
           const errorMessage = data.error || 'This share link is no longer active';
           setMeta(null);
@@ -960,14 +1021,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         const action = pendingApproval.action;
         const itemIdx = pendingApproval.itemIndex;
+        const label = pendingApproval.label;
         setPendingApproval(null);
         setApprovalFeedback('');
         if (action === 'upload') {
           void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
         } else if (pendingDecryptPassphraseRef.current) {
-          const activePass = pendingDecryptPassphraseRef.current;
-          pendingDecryptPassphraseRef.current = '';
-          void decryptAndSaveWithUrl(activePass, data.approvalToken);
+          setApprovedDecrypt({
+            approvalToken: data.approvalToken,
+            label,
+          });
         } else {
           void triggerBrowserDownload(itemIdx, data.approvalToken);
         }
@@ -977,6 +1040,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'declined') {
         pendingDecryptPassphraseRef.current = '';
         setPendingApproval(null);
+        setApprovedDecrypt(null);
+        setPassphrase('');
         setApprovalFeedback('The host declined your request.');
         return true;
       }
@@ -984,13 +1049,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'expired') {
         pendingDecryptPassphraseRef.current = '';
         setPendingApproval(null);
+        setApprovedDecrypt(null);
+        setPassphrase('');
         setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
         return true;
       }
 
       return false;
     },
-    [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]
+    [pendingApproval, accessToken, token, executeGuestUpload, setPassphrase, triggerBrowserDownload]
   );
 
   useVisibilityAwarePoll({
@@ -1081,6 +1148,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       const data = await res.json().catch(() => ({}));
 
       if (res.status === 410 || res.status === 404) {
+        pendingDecryptPassphraseRef.current = '';
+        setApprovedDecrypt(null);
+        setPassphrase('');
         const errorMessage = data.error || 'This share link is no longer active';
         setPreviewTarget(null);
         setMeta(null);
@@ -1097,6 +1167,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       }
 
       if (!res.ok) {
+        pendingDecryptPassphraseRef.current = '';
         setApprovalFeedback(data.error || 'Could not request host approval');
         return;
       }
@@ -1105,9 +1176,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         if (opts.action === 'upload') {
           await executeGuestUpload(selectedFiles, data.approvalToken);
         } else if (pendingDecryptPassphraseRef.current) {
-          const activePass = pendingDecryptPassphraseRef.current;
-          pendingDecryptPassphraseRef.current = '';
-          await decryptAndSaveWithUrl(activePass, data.approvalToken);
+          setApprovedDecrypt({
+            approvalToken: data.approvalToken,
+            label: opts.label,
+          });
         } else {
           await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
         }
@@ -1121,6 +1193,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         });
       }
     } catch {
+      pendingDecryptPassphraseRef.current = '';
       setApprovalFeedback('Could not reach host for approval. Check your connection.');
     } finally {
       setIsRequestingAccess(false);
@@ -1679,6 +1752,38 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs mt-1"
                   >
                     {t('common.cancel')}
+                  </button>
+                </div>
+              ) : approvedDecrypt ? (
+                <div className="py-3 flex flex-col items-center text-center gap-3.5">
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="share-approved-decrypt-status"
+                    className="flex flex-col items-center text-center gap-2.5"
+                  >
+                    <CheckCircle2
+                      className="w-7 h-7"
+                      style={{ color: 'var(--status-success-text)' }}
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {t('shareDownload.approvalReadyTitle')}
+                      </p>
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {t('shareDownload.approvalReadyDesc', { target: approvedDecrypt.label })}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="share-approved-decrypt-btn"
+                    onClick={() => void handleConfirmApprovedDecrypt()}
+                    className="ab-btn ab-btn-success w-full h-11 text-sm"
+                  >
+                    <LockOpen className="w-4 h-4" aria-hidden="true" />
+                    <span>{t('shareDownload.saveDecryptedFile')}</span>
                   </button>
                 </div>
               ) : isReceiveMode ? (

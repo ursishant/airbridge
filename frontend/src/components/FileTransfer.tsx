@@ -72,8 +72,11 @@ import {
   buildGridThumbnailPath,
   getGridImageKey,
 } from '../utils/thumbnailGuard';
-import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
+import { isEncryptedPayloadFilename, stripEncryptedExtension } from '../utils/e2ee';
+import {
+  acquireSaveFileHandle,
+  useEncryptedFileDecrypt,
+} from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -228,6 +231,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     decryptStage,
     decryptProgress,
     decryptError,
+    setDecryptError,
     webCryptoReady,
     httpsSwitchUrl,
     reset: resetDecrypt,
@@ -548,13 +552,26 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!decryptTarget) return;
+    if (!decryptTarget || isDecrypting) return;
+    if (!webCryptoReady) {
+      setDecryptError('Private decryption requires a secure HTTPS connection.');
+      return;
+    }
+    if (!decryptPassphrase) {
+      setDecryptError('Enter the passphrase used to encrypt this file.');
+      return;
+    }
     const target = decryptTarget;
+    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(target.name));
+    if (pickerResult.status === 'aborted') {
+      return;
+    }
 
     await decryptAndSave({
       cacheKey: target.path,
       fallbackName: target.name,
       fallbackTotalBytes: target.size,
+      fileHandle: pickerResult.handle,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fallbackDecryptError: 'Decryption failed',
       fetchCiphertext: async () => {

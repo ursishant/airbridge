@@ -35,12 +35,18 @@ export interface DecryptAndSaveOptions {
   fallbackName: string;
   fallbackTotalBytes?: number;
   passphrase?: string;
+  fileHandle?: FileSystemFileHandle | null;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
   emptyPassphraseError?: string;
   fallbackDecryptError?: string;
 }
+
+export type AcquireSaveFileHandleResult =
+  | { status: 'acquired'; handle: FileSystemFileHandle }
+  | { status: 'aborted'; handle: null }
+  | { status: 'unavailable' | 'fallback'; handle: null };
 
 export type DecryptAndSaveResult =
   | {
@@ -154,6 +160,29 @@ function getShowSaveFilePicker():
   return null;
 }
 
+/**
+ * Invokes `window.showSaveFilePicker` synchronously within an active user gesture
+ * (before any async network fetch or PBKDF2 key derivation) so transient user
+ * activation does not expire on desktop Chromium.
+ */
+export async function acquireSaveFileHandle(
+  suggestedName: string
+): Promise<AcquireSaveFileHandleResult> {
+  const saveFilePicker = getShowSaveFilePicker();
+  if (!saveFilePicker) {
+    return { status: 'unavailable', handle: null };
+  }
+  try {
+    const handle = await saveFilePicker({ suggestedName });
+    return { status: 'acquired', handle };
+  } catch (pickerErr) {
+    if (isAbortError(pickerErr)) {
+      return { status: 'aborted', handle: null };
+    }
+    return { status: 'fallback', handle: null };
+  }
+}
+
 export async function executeEncryptedFileDecrypt(
   options: ExecuteEncryptedFileDecryptOptions,
   callbacks: ExecuteEncryptedFileDecryptCallbacks
@@ -163,6 +192,7 @@ export async function executeEncryptedFileDecrypt(
     fallbackName,
     fallbackTotalBytes,
     passphrase,
+    fileHandle: preAcquiredFileHandle,
     fetchCiphertext,
     revokeAfterMs,
     onSuccess,
@@ -226,20 +256,32 @@ export async function executeEncryptedFileDecrypt(
             }
           );
 
-          const saveFilePicker = getShowSaveFilePicker();
-          if (saveFilePicker) {
-            let fileHandle: FileSystemFileHandle;
-            try {
-              fileHandle = await saveFilePicker({ suggestedName: opened.name });
-            } catch (pickerErr) {
-              await opened.cancel().catch(() => {});
-              if (isAbortError(pickerErr)) {
-                return { status: 'aborted' };
+          let resolvedFileHandle: FileSystemFileHandle | null = preAcquiredFileHandle ?? null;
+          if (preAcquiredFileHandle === undefined) {
+            const saveFilePicker = getShowSaveFilePicker();
+            if (saveFilePicker) {
+              try {
+                resolvedFileHandle = await saveFilePicker({ suggestedName: opened.name });
+              } catch (pickerErr) {
+                if (isAbortError(pickerErr)) {
+                  await opened.cancel().catch(() => {});
+                  return { status: 'aborted' };
+                }
+                // Non-abort picker errors (e.g. SecurityError/NotAllowedError after activation
+                // expiry) fall through to Service Worker and Blob delivery as a safety net.
+                resolvedFileHandle = null;
               }
-              throw pickerErr;
             }
+          }
 
-            const writable = await fileHandle.createWritable();
+          if (resolvedFileHandle) {
+            let writable: FileSystemWritableFileStream;
+            try {
+              writable = await resolvedFileHandle.createWritable();
+            } catch (writableErr) {
+              await opened.cancel().catch(() => {});
+              throw writableErr;
+            }
             const plainReader = opened.plaintextStream.getReader();
             let writtenBytes = 0;
             try {
@@ -413,6 +455,42 @@ export async function executeEncryptedFileDecrypt(
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, fallbackName);
+
+    if (preAcquiredFileHandle) {
+      const writable = await preAcquiredFileHandle.createWritable();
+      try {
+        if (decrypted.bytes.byteLength > 0) {
+          await writable.write(decrypted.bytes);
+        }
+        await writable.close();
+      } catch (writeErr) {
+        try {
+          await writable.abort?.();
+        } catch {}
+        throw writeErr;
+      }
+
+      const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
+      const totalBytes = decrypted.bytes.byteLength;
+      callbacks.clearPassphrase();
+      onSuccess?.({
+        decrypted,
+        blobUrl: '',
+        durationMs,
+        totalBytes,
+        deliveryMode: 'direct_disk',
+      });
+
+      return {
+        status: 'success',
+        decrypted,
+        blobUrl: '',
+        durationMs,
+        totalBytes,
+        deliveryMode: 'direct_disk',
+      };
+    }
+
     const blobUrl = triggerBlobAnchorDownload(
       decrypted.bytes,
       decrypted.name,
