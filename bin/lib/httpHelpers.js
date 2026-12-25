@@ -8,6 +8,29 @@ function buildAuthHeaders(pin, extraHeaders = {}) {
   return headers;
 }
 
+function parseRetryAfterMs(response) {
+  if (
+    !response ||
+    !response.headers ||
+    typeof response.headers.get !== 'function'
+  ) {
+    return null;
+  }
+  const raw = response.headers.get('retry-after');
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1000);
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, parsedDate - Date.now());
+  }
+  return null;
+}
+
 async function parseErrorResponse(response, fallbackMessage) {
   let payload = null;
   try {
@@ -43,6 +66,10 @@ async function parseErrorResponse(response, fallbackMessage) {
     (payload && payload.error) || `${fallbackMessage} (HTTP ${status})`;
   const err = new Error(reason);
   err.statusCode = status;
+  const retryAfterMs = parseRetryAfterMs(response);
+  if (retryAfterMs !== null) {
+    err.retryAfterMs = retryAfterMs;
+  }
   return err;
 }
 

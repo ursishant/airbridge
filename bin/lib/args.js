@@ -191,7 +191,8 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--resume']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Resume partially downloaded files when possible',
+      description:
+        'Resume partially uploaded large files or partially downloaded files when possible',
     }),
     Object.freeze({
       flags: Object.freeze(['--concurrency']),
@@ -614,7 +615,7 @@ function getHelpText() {
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
-    '  --resume                    Resume partially downloaded files when possible',
+    '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
@@ -1618,6 +1619,17 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.rename && parsed.resume) {
     throw new Error('Cannot combine --rename with --resume.');
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.resume &&
+    Array.isArray(parsed.paths) &&
+    parsed.paths.includes('-')
+  ) {
+    throw new Error(
+      'Cannot use --resume with piped stdin uploads (stdin has no stable file identity or seekable byte offsets). Save stdin to a regular file first, or omit --resume.',
+    );
   }
 
   if (parsed.command === 'watch' && parsed.stdout) {
