@@ -1681,6 +1681,12 @@ async function runCli(argv, io = {}) {
         );
       }
 
+      if (isStdinMode && parsed.resume) {
+        throw new Error(
+          'Cannot use --resume with piped stdin uploads (stdin streams cannot be seeked or checkpointed).',
+        );
+      }
+
       if (
         !isStdinMode &&
         (!Array.isArray(parsed.paths) || parsed.paths.length === 0)
@@ -1748,6 +1754,7 @@ async function runCli(argv, io = {}) {
             const hostToken =
               !io.disableLocalStage &&
               !parsed.throttleBytesPerSec &&
+              !parsed.resume &&
               isLoopbackHost(target.host)
                 ? readHostRuntimeToken(target.port, env)
                 : null;
@@ -1804,6 +1811,23 @@ async function runCli(argv, io = {}) {
                 smallBatchMaxBytes: io.smallBatchMaxBytes,
                 maxInflightSmallBatches: io.maxInflightSmallBatches,
                 highWaterMark: io.highWaterMark,
+                resume: parsed.resume,
+                checkpointOptions: parsed.resume
+                  ? {
+                      ...profileOptions,
+                      checkpointDir: io.checkpointDir || undefined,
+                      maxAgeMs: io.checkpointMaxAgeMs,
+                    }
+                  : null,
+                ...(io.chunkMaxRetries !== undefined
+                  ? { chunkMaxRetries: io.chunkMaxRetries }
+                  : {}),
+                ...(io.chunkRetryBaseDelayMs !== undefined
+                  ? { chunkRetryBaseDelayMs: io.chunkRetryBaseDelayMs }
+                  : {}),
+                ...(io.chunkRetryMaxDelayMs !== undefined
+                  ? { chunkRetryMaxDelayMs: io.chunkRetryMaxDelayMs }
+                  : {}),
               });
               skippedHidden = Array.isArray(response && response.skippedHidden)
                 ? response.skippedHidden
@@ -1883,8 +1907,18 @@ async function runCli(argv, io = {}) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
         const verb = response && response.staged ? 'Staged' : 'Uploaded';
+        const resumedSkipped =
+          response &&
+          response.resumed &&
+          Number(response.resumed.skippedFiles) > 0
+            ? Number(response.resumed.skippedFiles)
+            : 0;
+        const skippedNote =
+          resumedSkipped > 0
+            ? ` (${resumedSkipped} already uploaded, skipped)`
+            : '';
         stdout.write(
-          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
+          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}${skippedNote}:\n`,
         );
         for (const file of uploaded) {
           stdout.write(
@@ -1935,6 +1969,11 @@ async function runCli(argv, io = {}) {
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
     stderr.write(`Error: ${message}\n`);
+    if (err && err.resumeCheckpointSaved) {
+      stderr.write(
+        'Upload checkpoint saved. Re-run with --resume to continue where you left off.\n',
+      );
+    }
     if (parsed && parsed.notify) {
       const { sendDesktopNotification } = require('./lib/notify');
       await sendDesktopNotification('AirBridge Error', message);

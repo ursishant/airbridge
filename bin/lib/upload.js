@@ -12,11 +12,19 @@ const {
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
+const {
+  computeFileFingerprint,
+  isFingerprintMatch,
+  createUploadCheckpointManager,
+} = require('./uploadCheckpoint');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
 const MAX_PARALLEL_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MiB
 const DEFAULT_PARALLEL_CONCURRENCY = 4;
+const DEFAULT_CHUNK_MAX_RETRIES = 3;
+const DEFAULT_CHUNK_RETRY_BASE_DELAY_MS = 250;
+const DEFAULT_CHUNK_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_FS_CONCURRENCY = 16;
 const DEFAULT_SMALL_BATCH_MAX_FILES = 64;
 const DEFAULT_SMALL_BATCH_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB
@@ -350,6 +358,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             relativePath: relPosix,
             filename,
             size: stat.size,
+            mtimeMs: stat.mtimeMs,
           });
         }
         notifyCapacity();
@@ -511,6 +520,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             relativePath: target.baseName,
             filename: target.baseName,
             size: target.stat.size,
+            mtimeMs: target.stat.mtimeMs,
           });
         }
       }
@@ -572,6 +582,138 @@ async function abortParallelUpload({
   }
 }
 
+async function pauseParallelUpload({
+  baseUrl,
+  fileId,
+  pin = null,
+  fetchImpl = fetch,
+}) {
+  if (!fileId) return;
+  const headers = buildAuthHeaders(pin, {
+    'Content-Type': 'application/json',
+  });
+  try {
+    await fetchImpl(
+      `${baseUrl}/api/upload-parallel/${encodeURIComponent(fileId)}/pause`,
+      {
+        method: 'POST',
+        headers,
+      },
+    );
+  } catch {
+    // Best-effort pause notification; server idle TTL remains safety net
+  }
+}
+
+async function fetchParallelUploadStatus({
+  baseUrl,
+  fileId,
+  pin = null,
+  fetchImpl = fetch,
+  signal = null,
+}) {
+  if (!fileId) return null;
+  if (signal && signal.aborted) {
+    throw createAbortError('Upload cancelled.');
+  }
+  const headers = buildAuthHeaders(pin);
+  try {
+    const response = await fetchImpl(
+      `${baseUrl}/api/upload-parallel/${encodeURIComponent(fileId)}/status`,
+      {
+        method: 'GET',
+        headers,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (!response || !response.ok) return null;
+    const data = await response.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+    return {
+      exists: Boolean(data.exists),
+      completed: Boolean(data.completed),
+      aborted: Boolean(data.aborted),
+      receivedChunks: Array.isArray(data.receivedChunks)
+        ? data.receivedChunks
+        : [],
+      totalChunks: Number(data.totalChunks) || 0,
+      chunkSize: Number(data.chunkSize) || 0,
+      fileSize:
+        typeof data.fileSize === 'number' && Number.isFinite(data.fileSize)
+          ? data.fileSize
+          : null,
+      paused: Boolean(data.paused),
+      pausedAt:
+        typeof data.pausedAt === 'number' && Number.isFinite(data.pausedAt)
+          ? data.pausedAt
+          : null,
+      file: data.file && typeof data.file === 'object' ? data.file : null,
+    };
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Upload cancelled.');
+    }
+    return null;
+  }
+}
+
+function isRetryableChunkError(err) {
+  if (!err || err.parallelUnsupported) return false;
+  if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return false;
+  const status = Number(err.statusCode);
+  if (Number.isFinite(status) && status > 0) {
+    return status === 408 || status === 429 || (status >= 500 && status <= 599);
+  }
+  // Network/transport error without HTTP status code
+  return true;
+}
+
+function parseRetryAfterMs(response) {
+  if (
+    !response ||
+    !response.headers ||
+    typeof response.headers.get !== 'function'
+  ) {
+    return 0;
+  }
+  const raw = response.headers.get('retry-after');
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.round(seconds * 1000);
+  }
+  return 0;
+}
+
+function sleepWithAbort(delayMs, signal) {
+  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
+  if (ms === 0) {
+    if (signal && signal.aborted) {
+      return Promise.reject(createAbortError('Upload cancelled.'));
+    }
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(createAbortError('Upload cancelled.'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(createAbortError('Upload cancelled.'));
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 async function uploadFileParallel(options) {
   const {
     baseUrl,
@@ -586,6 +728,13 @@ async function uploadFileParallel(options) {
     onChunkBytes = null,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    resume = false,
+    fileId: providedFileId = null,
+    skipChunks = null,
+    onFileIdAssigned = null,
+    chunkMaxRetries = DEFAULT_CHUNK_MAX_RETRIES,
+    chunkRetryBaseDelayMs = DEFAULT_CHUNK_RETRY_BASE_DELAY_MS,
+    chunkRetryMaxDelayMs = DEFAULT_CHUNK_RETRY_MAX_DELAY_MS,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -608,14 +757,54 @@ async function uploadFileParallel(options) {
   }
   const totalSize = Math.max(0, Number(item.size) || 0);
   const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
+  const skipSet = new Set();
+  if (skipChunks) {
+    for (const idx of skipChunks) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < totalChunks) {
+        skipSet.add(idx);
+      }
+    }
+  }
+  const missingChunks = [];
+  for (let idx = 0; idx < totalChunks; idx += 1) {
+    if (!skipSet.has(idx)) {
+      missingChunks.push(idx);
+    }
+  }
+  if (missingChunks.length === 0) {
+    // Fallback safeguard: ensure at least the last chunk is sent if server did not mark completed
+    missingChunks.push(totalChunks - 1);
+  }
+
   const workerCount = Math.min(
     Math.max(
       1,
       Math.floor(Number(concurrency) || DEFAULT_PARALLEL_CONCURRENCY),
     ),
-    totalChunks,
+    missingChunks.length,
   );
-  const fileId = `cli_${crypto.randomBytes(12).toString('hex')}`;
+  const fileId =
+    typeof providedFileId === 'string' && providedFileId.trim()
+      ? providedFileId.trim()
+      : `cli_${crypto.randomBytes(12).toString('hex')}`;
+  const maxRetries = Math.max(
+    0,
+    Number.isFinite(Number(chunkMaxRetries))
+      ? Math.floor(Number(chunkMaxRetries))
+      : DEFAULT_CHUNK_MAX_RETRIES,
+  );
+  const baseRetryDelayMs = Math.max(
+    0,
+    Number.isFinite(Number(chunkRetryBaseDelayMs))
+      ? Math.floor(Number(chunkRetryBaseDelayMs))
+      : DEFAULT_CHUNK_RETRY_BASE_DELAY_MS,
+  );
+  const maxRetryDelayMs = Math.max(
+    baseRetryDelayMs,
+    Number.isFinite(Number(chunkRetryMaxDelayMs))
+      ? Math.floor(Number(chunkRetryMaxDelayMs))
+      : DEFAULT_CHUNK_RETRY_MAX_DELAY_MS,
+  );
   const senderName = sender || os.hostname();
   const hasRecipients = Array.isArray(recipients) && recipients.length > 0;
   const recipientsJson = hasRecipients ? JSON.stringify(recipients) : null;
@@ -635,7 +824,7 @@ async function uploadFileParallel(options) {
   }
 
   let fh = null;
-  let nextChunk = 0;
+  let nextMissingPos = 0;
   let firstError = null;
   let completedFile = null;
   let anyChunkSent = false;
@@ -645,14 +834,19 @@ async function uploadFileParallel(options) {
       throw createAbortError('Upload cancelled.');
     }
 
+    if (typeof onFileIdAssigned === 'function') {
+      await onFileIdAssigned({ fileId, chunkSize, totalChunks });
+    }
+
     fh = await fs.promises.open(item.fullPath, 'r');
 
     async function runWorker() {
       while (true) {
         if (firstError || workerAbortController.signal.aborted) return;
-        const cIndex = nextChunk;
-        if (cIndex >= totalChunks) return;
-        nextChunk += 1;
+        const pos = nextMissingPos;
+        if (pos >= missingChunks.length) return;
+        nextMissingPos += 1;
+        const cIndex = missingChunks[pos];
 
         const offset = cIndex * chunkSize;
         const expectedLen = Math.max(
@@ -702,62 +896,100 @@ async function uploadFileParallel(options) {
           }
         }
 
-        // Metadata fields MUST precede the chunk stream for direct-write server handling
-        const form = new FormData();
-        form.append('fileId', fileId);
-        form.append('chunkIndex', String(cIndex));
-        form.append('totalChunks', String(totalChunks));
-        form.append('chunkSize', String(chunkSize));
-        form.append('filename', item.filename);
-        form.append('relativePath', item.relativePath);
-        form.append('fileSize', String(totalSize));
-        form.append('sender', senderName);
-        if (recipientsJson) {
-          form.append('recipients', recipientsJson);
-        }
-        form.append('chunk', new Blob([chunkBuf]), item.filename);
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          if (firstError || workerAbortController.signal.aborted) {
+            if (!firstError) firstError = createAbortError('Upload cancelled.');
+            return;
+          }
 
-        anyChunkSent = true;
-        try {
-          const response = await fetchImpl(`${baseUrl}/api/upload-parallel`, {
-            method: 'POST',
-            headers,
-            body: form,
-            signal: workerAbortController.signal,
-          });
+          // Metadata fields MUST precede the chunk stream for direct-write server handling
+          const form = new FormData();
+          form.append('fileId', fileId);
+          form.append('chunkIndex', String(cIndex));
+          form.append('totalChunks', String(totalChunks));
+          form.append('chunkSize', String(chunkSize));
+          form.append('filename', item.filename);
+          form.append('relativePath', item.relativePath);
+          form.append('fileSize', String(totalSize));
+          form.append('sender', senderName);
+          if (recipientsJson) {
+            form.append('recipients', recipientsJson);
+          }
+          form.append('chunk', new Blob([chunkBuf]), item.filename);
 
-          let payload;
+          anyChunkSent = true;
+          let retryAfterMs = 0;
           try {
-            payload = await parseJsonResponse(
-              response,
-              'Parallel chunk upload failed',
-            );
-          } catch (err) {
-            if (
-              err.statusCode === 404 ||
-              err.statusCode === 405 ||
-              err.statusCode === 501
-            ) {
-              err.parallelUnsupported = true;
+            const response = await fetchImpl(`${baseUrl}/api/upload-parallel`, {
+              method: 'POST',
+              headers,
+              body: form,
+              signal: workerAbortController.signal,
+            });
+            retryAfterMs = parseRetryAfterMs(response);
+
+            let payload;
+            try {
+              payload = await parseJsonResponse(
+                response,
+                'Parallel chunk upload failed',
+              );
+            } catch (err) {
+              if (
+                err.statusCode === 404 ||
+                err.statusCode === 405 ||
+                err.statusCode === 501
+              ) {
+                err.parallelUnsupported = true;
+              }
+              throw err;
             }
-            throw err;
-          }
 
-          if (typeof onChunkBytes === 'function') {
-            onChunkBytes(chunkBuf.length, item.relativePath);
-          }
+            if (typeof onChunkBytes === 'function') {
+              onChunkBytes(chunkBuf.length, item.relativePath);
+            }
 
-          if (payload && payload.completed && payload.file) {
-            completedFile = payload.file;
+            if (payload && payload.completed && payload.file) {
+              completedFile = payload.file;
+            }
+            break;
+          } catch (err) {
+            const aborted =
+              isAbortError(err, signal) ||
+              isAbortError(err, workerAbortController.signal);
+            if (
+              !aborted &&
+              attempt < maxRetries &&
+              isRetryableChunkError(err)
+            ) {
+              const expDelay =
+                baseRetryDelayMs > 0 ? baseRetryDelayMs * 2 ** attempt : 0;
+              const delayMs = Math.min(
+                maxRetryDelayMs,
+                Math.max(retryAfterMs, expDelay),
+              );
+              try {
+                await sleepWithAbort(delayMs, workerAbortController.signal);
+              } catch (sleepErr) {
+                if (!firstError) {
+                  firstError = isAbortError(sleepErr, signal)
+                    ? createAbortError('Upload cancelled.')
+                    : sleepErr;
+                }
+                workerAbortController.abort();
+                return;
+              }
+              continue;
+            }
+
+            if (!firstError) {
+              firstError = isAbortError(err, signal)
+                ? createAbortError('Upload cancelled.')
+                : err;
+            }
+            workerAbortController.abort();
+            return;
           }
-        } catch (err) {
-          if (!firstError) {
-            firstError = isAbortError(err, signal)
-              ? createAbortError('Upload cancelled.')
-              : err;
-          }
-          workerAbortController.abort();
-          return;
         }
       }
     }
@@ -784,8 +1016,15 @@ async function uploadFileParallel(options) {
       }
     );
   } catch (err) {
-    if (anyChunkSent && !(err && err.parallelUnsupported)) {
-      await abortParallelUpload({ baseUrl, fileId, pin, fetchImpl });
+    if (
+      (anyChunkSent || skipSet.size > 0) &&
+      !(err && err.parallelUnsupported)
+    ) {
+      if (resume) {
+        await pauseParallelUpload({ baseUrl, fileId, pin, fetchImpl });
+      } else {
+        await abortParallelUpload({ baseUrl, fileId, pin, fetchImpl });
+      }
     }
     throw err;
   } finally {
@@ -1320,7 +1559,24 @@ async function uploadPathsStreaming(options) {
     smallBatchMaxBytes = DEFAULT_SMALL_BATCH_MAX_BYTES,
     maxInflightSmallBatches = DEFAULT_MAX_INFLIGHT_SMALL_BATCHES,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
+    resume = false,
+    checkpointOptions = null,
+    chunkMaxRetries,
+    chunkRetryBaseDelayMs,
+    chunkRetryMaxDelayMs,
   } = options;
+
+  const checkpoint = resume
+    ? createUploadCheckpointManager({
+        ...(checkpointOptions && typeof checkpointOptions === 'object'
+          ? checkpointOptions
+          : {}),
+        baseUrl,
+        inputPaths,
+        cwd,
+        excludePatterns,
+      })
+    : null;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
 
@@ -1378,6 +1634,9 @@ async function uploadPathsStreaming(options) {
   let firstError = null;
   let yieldedCount = 0;
   let discoveryComplete = false;
+  let resumedSkippedFiles = 0;
+  let resumedSkippedBytes = 0;
+  let resumedChunks = 0;
 
   if (progress) {
     progress.start({
@@ -1422,8 +1681,32 @@ async function uploadPathsStreaming(options) {
           fsConcurrency: fsLimit,
         });
         lastPayload = batchRes;
-        if (Array.isArray(batchRes && batchRes.files)) {
-          uploadedFiles.push(...batchRes.files);
+        const batchFiles = Array.isArray(batchRes && batchRes.files)
+          ? batchRes.files
+          : [];
+        if (batchFiles.length > 0) {
+          uploadedFiles.push(...batchFiles);
+        }
+        if (checkpoint) {
+          const byRelPath = new Map();
+          for (const f of batchFiles) {
+            if (f && typeof f.relativePath === 'string') {
+              byRelPath.set(f.relativePath, f);
+            }
+          }
+          for (let i = 0; i < batch.length; i += 1) {
+            const batchItem = batch[i];
+            if (batchItem && batchItem._checkpointFingerprint) {
+              const matched =
+                byRelPath.get(batchItem.relativePath) || batchFiles[i] || null;
+              checkpoint.setCompleted(
+                batchItem.relativePath,
+                batchItem._checkpointFingerprint,
+                matched,
+              );
+            }
+          }
+          await checkpoint.flush();
         }
       } catch (err) {
         if (!firstError) {
@@ -1473,6 +1756,10 @@ async function uploadPathsStreaming(options) {
       throw createAbortError('Upload cancelled.');
     }
 
+    if (checkpoint) {
+      await checkpoint.load();
+    }
+
     const walker = walkUploadItems(inputPaths, cwd, {
       excludePatterns,
       signal: coordinatorAbort.signal,
@@ -1507,6 +1794,39 @@ async function uploadPathsStreaming(options) {
 
       yieldedCount += 1;
       const itemSize = Number(item.size) || 0;
+      let fingerprint = null;
+      let existingEntry = null;
+      let fingerprintMatched = false;
+
+      if (checkpoint && item.fullPath) {
+        fingerprint = await computeFileFingerprint(item.fullPath, item);
+        item._checkpointFingerprint = fingerprint;
+        existingEntry = checkpoint.getEntry(item.relativePath);
+        fingerprintMatched = isFingerprintMatch(existingEntry, fingerprint);
+
+        if (fingerprintMatched && existingEntry.state === 'completed') {
+          const completedRecord = existingEntry.uploadedFile
+            ? { ...existingEntry.uploadedFile, resumed: true }
+            : {
+                name: item.filename,
+                relativePath: item.relativePath,
+                size: itemSize,
+                resumed: true,
+              };
+          uploadedFiles.push(completedRecord);
+          resumedSkippedFiles += 1;
+          resumedSkippedBytes += itemSize;
+          if (progress) {
+            progress.addBytes(itemSize, item.relativePath);
+            progress.incrementFiles(item.relativePath);
+          }
+          continue;
+        }
+
+        if (!fingerprintMatched) {
+          checkpoint.setPending(item.relativePath, fingerprint);
+        }
+      }
 
       if (item.fullPath && itemSize >= threshold) {
         if (!parallelSupported) {
@@ -1514,8 +1834,113 @@ async function uploadPathsStreaming(options) {
           continue;
         }
 
+        if (checkpoint && pendingSmallBatch.length > 0) {
+          const toSend = pendingSmallBatch;
+          pendingSmallBatch = [];
+          pendingSmallBytes = 0;
+          await dispatchSmallBatch(toSend);
+          if (inflightBatches.size > 0) {
+            await Promise.all(Array.from(inflightBatches));
+          }
+          if (firstError) {
+            throw firstError;
+          }
+        }
+
         if (progress) {
           progress.update({ label: item.relativePath }, false);
+        }
+
+        let resumeFileId = null;
+        let resumeChunkSize = null;
+        let skipChunks = null;
+
+        if (
+          checkpoint &&
+          fingerprintMatched &&
+          existingEntry &&
+          existingEntry.state === 'in_progress' &&
+          existingEntry.fileId
+        ) {
+          const status = await fetchParallelUploadStatus({
+            baseUrl,
+            fileId: existingEntry.fileId,
+            pin,
+            fetchImpl,
+            signal: coordinatorAbort.signal,
+          });
+
+          if (status && status.exists && status.completed && !status.aborted) {
+            checkpoint.setCompleted(
+              item.relativePath,
+              fingerprint,
+              status.file || null,
+            );
+            await checkpoint.flush();
+            uploadedFiles.push(
+              status.file
+                ? { ...status.file, resumed: true }
+                : {
+                    name: item.filename,
+                    relativePath: item.relativePath,
+                    size: itemSize,
+                    resumed: true,
+                  },
+            );
+            resumedSkippedFiles += 1;
+            resumedSkippedBytes += itemSize;
+            if (progress) {
+              progress.addBytes(itemSize, item.relativePath);
+              progress.incrementFiles(item.relativePath);
+            }
+            continue;
+          }
+
+          if (
+            status &&
+            status.exists &&
+            !status.aborted &&
+            !status.completed &&
+            status.chunkSize > 0 &&
+            status.totalChunks > 0 &&
+            (status.fileSize === null || status.fileSize === itemSize)
+          ) {
+            const validSkip = new Set();
+            let skippedBytes = 0;
+            for (const cIdx of status.receivedChunks) {
+              if (
+                Number.isInteger(cIdx) &&
+                cIdx >= 0 &&
+                cIdx < status.totalChunks &&
+                !validSkip.has(cIdx)
+              ) {
+                validSkip.add(cIdx);
+                skippedBytes += Math.max(
+                  0,
+                  Math.min(
+                    status.chunkSize,
+                    itemSize - cIdx * status.chunkSize,
+                  ),
+                );
+              }
+            }
+            if (validSkip.size < status.totalChunks) {
+              resumeFileId = existingEntry.fileId;
+              resumeChunkSize = status.chunkSize;
+              skipChunks = validSkip;
+              resumedChunks += validSkip.size;
+              if (progress && skippedBytes > 0) {
+                progress.addBytes(skippedBytes, item.relativePath);
+              }
+            } else {
+              checkpoint.resetEntry(item.relativePath, fingerprint);
+              await checkpoint.flush();
+            }
+          } else {
+            // Server restarted, TTL expired, or aborted: reset entry and restart cleanly
+            checkpoint.resetEntry(item.relativePath, fingerprint);
+            await checkpoint.flush();
+          }
         }
 
         try {
@@ -1525,7 +1950,11 @@ async function uploadPathsStreaming(options) {
             recipients,
             sender,
             pin,
-            ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+            ...(resumeChunkSize !== null
+              ? { chunkSizeBytes: resumeChunkSize }
+              : options.chunkSizeBytes !== undefined
+                ? { chunkSizeBytes }
+                : {}),
             concurrency,
             bandwidthLimiter: limiter,
             fetchImpl,
@@ -1533,14 +1962,40 @@ async function uploadPathsStreaming(options) {
             onChunkBytes: progress
               ? (delta, label) => progress.addBytes(delta, label)
               : null,
+            resume: Boolean(checkpoint),
+            fileId: resumeFileId,
+            skipChunks,
+            onFileIdAssigned: checkpoint
+              ? async ({ fileId, chunkSize }) => {
+                  checkpoint.setInProgress(item.relativePath, fingerprint, {
+                    fileId,
+                    chunkSize,
+                  });
+                  await checkpoint.flush();
+                }
+              : null,
+            ...(chunkMaxRetries !== undefined ? { chunkMaxRetries } : {}),
+            ...(chunkRetryBaseDelayMs !== undefined
+              ? { chunkRetryBaseDelayMs }
+              : {}),
+            ...(chunkRetryMaxDelayMs !== undefined
+              ? { chunkRetryMaxDelayMs }
+              : {}),
           });
           uploadedFiles.push(fileInfo);
+          if (checkpoint) {
+            checkpoint.setCompleted(item.relativePath, fingerprint, fileInfo);
+            await checkpoint.flush();
+          }
           if (progress) {
             progress.incrementFiles(item.relativePath);
           }
         } catch (err) {
           if (err && err.parallelUnsupported) {
             parallelSupported = false;
+            if (checkpoint) {
+              checkpoint.resetEntry(item.relativePath, fingerprint);
+            }
             await enqueueSmallItem(item);
             continue;
           }
@@ -1598,25 +2053,49 @@ async function uploadPathsStreaming(options) {
       );
     }
 
+    if (checkpoint) {
+      await checkpoint.remove().catch(() => {});
+    }
+
     return {
       ...(lastPayload && typeof lastPayload === 'object' ? lastPayload : {}),
       success: true,
       files: uploadedFiles,
       skippedHidden: walkState.skippedHidden,
       excludedCount: walkState.excludedCount,
+      ...(checkpoint
+        ? {
+            resumed: {
+              skippedFiles: resumedSkippedFiles,
+              skippedBytes: resumedSkippedBytes,
+              resumedChunks,
+            },
+          }
+        : {}),
     };
   } catch (err) {
     coordinatorAbort.abort();
     if (inflightBatches.size > 0) {
       await Promise.allSettled(Array.from(inflightBatches));
     }
-    if (firstError) {
-      throw firstError;
+    let checkpointSaved = false;
+    if (checkpoint && checkpoint.hasState()) {
+      try {
+        checkpointSaved = await checkpoint.flush();
+      } catch {
+        // Best-effort checkpoint flush on interruption
+      }
     }
-    if (isAbortError(err, coordinatorAbort.signal)) {
-      throw createAbortError('Upload cancelled.');
+    const finalError = firstError
+      ? firstError
+      : isAbortError(err, coordinatorAbort.signal)
+        ? createAbortError('Upload cancelled.')
+        : err;
+    if (checkpointSaved && finalError && typeof finalError === 'object') {
+      finalError.resumeCheckpointSaved = true;
+      finalError.resumeCheckpointPath = checkpoint.getFilePath();
     }
-    throw err;
+    throw finalError;
   } finally {
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);
@@ -1631,6 +2110,9 @@ module.exports = {
   DEFAULT_PARALLEL_THRESHOLD_BYTES,
   DEFAULT_PARALLEL_CHUNK_BYTES,
   DEFAULT_PARALLEL_CONCURRENCY,
+  DEFAULT_CHUNK_MAX_RETRIES,
+  DEFAULT_CHUNK_RETRY_BASE_DELAY_MS,
+  DEFAULT_CHUNK_RETRY_MAX_DELAY_MS,
   DEFAULT_FS_CONCURRENCY,
   DEFAULT_SMALL_BATCH_MAX_FILES,
   DEFAULT_SMALL_BATCH_MAX_BYTES,
@@ -1639,6 +2121,8 @@ module.exports = {
   sanitizeStdinFilename,
   walkUploadItems,
   abortParallelUpload,
+  pauseParallelUpload,
+  fetchParallelUploadStatus,
   uploadFileParallel,
   uploadSmallBatch,
   uploadItems,
