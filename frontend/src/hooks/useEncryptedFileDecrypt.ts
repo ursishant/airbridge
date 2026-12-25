@@ -144,6 +144,14 @@ async function peekStreamMagicPrefix(
   return { prefix, eof };
 }
 
+function hasInactiveUserActivation(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const activation = (
+    navigator as Navigator & { userActivation?: { isActive?: boolean } }
+  ).userActivation;
+  return activation?.isActive === false;
+}
+
 function getShowSaveFilePicker():
   | ((options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>)
   | null {
@@ -258,7 +266,7 @@ export async function executeEncryptedFileDecrypt(
 
           let resolvedFileHandle: FileSystemFileHandle | null = preAcquiredFileHandle ?? null;
           if (preAcquiredFileHandle === undefined) {
-            const saveFilePicker = getShowSaveFilePicker();
+            const saveFilePicker = hasInactiveUserActivation() ? null : getShowSaveFilePicker();
             if (saveFilePicker) {
               try {
                 resolvedFileHandle = await saveFilePicker({ suggestedName: opened.name });
@@ -267,8 +275,10 @@ export async function executeEncryptedFileDecrypt(
                   await opened.cancel().catch(() => {});
                   return { status: 'aborted' };
                 }
-                // Non-abort picker errors (e.g. SecurityError/NotAllowedError after activation
-                // expiry) fall through to Service Worker and Blob delivery as a safety net.
+                console.warn(
+                  'Save file picker unavailable, falling back to streaming delivery:',
+                  pickerErr
+                );
                 resolvedFileHandle = null;
               }
             }
