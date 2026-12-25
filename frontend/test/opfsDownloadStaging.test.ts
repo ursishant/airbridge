@@ -818,4 +818,473 @@ describe('OPFS staging for resumable Service Worker downloads', () => {
     await waitFor(() => !opfs.files.has('airbridge-stage-cancelme.part'));
     assert.equal(checkpoint.opfsFileName, undefined);
   });
+
+  it('falls back to direct disk-backed OPFS object URL export when SW export fails and deletes OPFS file only after URL revocation', async () => {
+    const fileSize = 8 * 1024 * 1024; // 8 MiB mobile download for fast deterministic test
+    const payload = makePatternBytes(fileSize, 61);
+    const expectedSha = sha256Hex(payload);
+    const opfs = createMockOpfsEnv({ quota: 256 * 1024 * 1024, usage: 0 });
+    const locks = createMockLocksEnv();
+
+    let returnedOpfsBlob: Blob | null = null;
+    const origGetFileHandle = opfs.stagingDir.getFileHandle.bind(opfs.stagingDir);
+    opfs.stagingDir.getFileHandle = async (name: string, opts?: { create?: boolean }) => {
+      const handle = await origGetFileHandle(name, opts);
+      const origGetFile = handle.getFile as () => Promise<Blob>;
+      handle.getFile = async () => {
+        const blob = await origGetFile();
+        // Guard against copying the staged OPFS file into an in-memory ArrayBuffer during fallback export
+        const origArrayBuffer = blob.arrayBuffer.bind(blob);
+        (blob as Blob & { _arrayBufferCalls?: number })._arrayBufferCalls = 0;
+        blob.arrayBuffer = async () => {
+          (blob as Blob & { _arrayBufferCalls?: number })._arrayBufferCalls! += 1;
+          return origArrayBuffer();
+        };
+        returnedOpfsBlob = blob;
+        return blob;
+      };
+      return handle;
+    };
+
+    setupBrowserEnv({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      storage: opfs.storage,
+      locks: locks.locks,
+    });
+
+    // Break Service Worker export registration so streamBlobViaServiceWorker fails after staging
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          // Reset counter after SHA-256 verification so we strictly assert zero ArrayBuffer copies during fallback export
+          if (returnedOpfsBlob) {
+            (returnedOpfsBlob as Blob & { _arrayBufferCalls?: number })._arrayBufferCalls = 0;
+          }
+          throw new Error('SW controller disconnected');
+        },
+      },
+    };
+
+    const createdObjectUrls: Array<{ url: string; blob: Blob }> = [];
+    const revokedObjectUrls: string[] = [];
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+
+    (globalThis as any).window.URL = {
+      createObjectURL(blob: Blob) {
+        const url = `blob:opfs-direct/${createdObjectUrls.length + 1}`;
+        createdObjectUrls.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL(url: string) {
+        revokedObjectUrls.push(url);
+      },
+    };
+
+    (globalThis as any).document.createElement = (tag: string) => ({
+      tagName: tag.toUpperCase(),
+      src: '',
+      href: '',
+      download: '',
+      tabIndex: 0,
+      style: {},
+      setAttribute() {},
+      remove() {},
+      click() {
+        if (tag.toLowerCase() === 'a') {
+          clickedAnchors.push({ href: this.href, download: this.download });
+        }
+      },
+    });
+
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String(input?.url || '');
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = new Headers(init?.headers);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      return new Response(payload.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'X-Content-SHA256': expectedSha,
+        },
+      });
+    }) as typeof fetch;
+
+    const manager = managerMod.createTransferManager({
+      downloadFn: downloadMod.downloadFileSafely,
+      blobUrlTtlMs: 60_000,
+      revokeObjectUrl: (url: string) => {
+        revokedObjectUrls.push(url);
+      },
+    });
+
+    try {
+      const id = manager.enqueueDownload({
+        path: '/api/files/direct-fallback.mp4',
+        filename: 'direct-fallback.mp4',
+        fileSize,
+        mobileTurboParallel: true,
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+
+      const completedJob = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(completedJob.status, 'completed');
+      assert.equal(completedJob.blobUrl, 'blob:opfs-direct/1');
+      assert.equal(createdObjectUrls.length, 1);
+      assert.strictEqual(
+        createdObjectUrls[0].blob,
+        returnedOpfsBlob,
+        'Must pass the disk-backed OPFS File handle directly to URL.createObjectURL'
+      );
+      assert.equal(
+        (returnedOpfsBlob as unknown as { _arrayBufferCalls?: number })._arrayBufferCalls,
+        0,
+        'Fallback export must not copy the OPFS file into an in-memory ArrayBuffer'
+      );
+      assert.deepEqual(clickedAnchors, [{ href: 'blob:opfs-direct/1', download: 'direct-fallback.mp4' }]);
+
+      // OPFS file must remain on disk while object URL is active so the browser can finish flushing
+      assert.equal(opfs.files.size, 1, 'OPFS file must not be deleted before object URL revocation');
+      assert.equal(locks.heldLocks.size, 1, 'Tab Web Lock must remain held while object URL is active');
+
+      // Dismissing the completed job revokes the object URL and triggers OPFS file deletion
+      manager.dismissTransfer(id);
+      await waitFor(() => opfs.files.size === 0);
+      assert.deepEqual(revokedObjectUrls, ['blob:opfs-direct/1']);
+      assert.equal(locks.heldLocks.size, 0, 'Tab Web Lock must be released after OPFS file deletion');
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  it('skips redundant SHA-256 hashing on export retry when checkpoint already recorded verifiedSha256', async () => {
+    const fileSize = 2 * 1024 * 1024;
+    const payload = makePatternBytes(fileSize, 83);
+    const expectedSha = sha256Hex(payload);
+    const opfs = createMockOpfsEnv({ quota: 256 * 1024 * 1024, usage: 0 });
+    setupBrowserEnv({ storage: opfs.storage });
+
+    // First attempt: SW controller exists, user pauses during SW export after SHA-256 verification completes
+    const pauseController = new AbortController();
+    let pauseRequested = false;
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          // Simulate pause right as SW export starts (after SHA-256 verification)
+          pauseRequested = true;
+          pauseController.abort('pause');
+        },
+      },
+    };
+
+    const checkpoint = downloadMod.createDownloadCheckpoint(fileSize);
+    let sha256CallCount = 0;
+    const computeSha256Spy = async (file: Blob) => {
+      sha256CallCount += 1;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return sha256Hex(bytes);
+    };
+
+    const sem = new downloadMod.AsyncSemaphore(3);
+
+    await assert.rejects(
+      () =>
+        opfsMod.executeOpfsServiceWorkerDownload(
+          'verified.bin',
+          fileSize,
+          'application/octet-stream',
+          checkpoint,
+          pauseController.signal,
+          () => pauseRequested,
+          undefined,
+          sem,
+          async (onRange) => {
+            if (!checkpoint.completedRanges.has(0)) {
+              await onRange({ start: 0 }, [payload], payload.byteLength);
+              checkpoint.completedRanges.add(0);
+              checkpoint.loadedBytes = fileSize;
+              checkpoint.expectedSha256 = expectedSha;
+            }
+            return expectedSha;
+          },
+          (msg, exp, act) => new downloadMod.DownloadChecksumError(msg, exp, act),
+          () => false,
+          () => downloadMod.clearDownloadCheckpoint(checkpoint),
+          () => () => {},
+          computeSha256Spy,
+          () => ({ blobUrl: 'blob:direct/1' })
+        ),
+      (err: any) => err?.name === 'AbortError'
+    );
+
+    assert.equal(sha256CallCount, 1, 'Expected SHA-256 verification to run once on initial staging');
+    assert.equal(checkpoint.verifiedSha256, expectedSha, 'Expected checkpoint to record verifiedSha256');
+    assert.ok(checkpoint.opfsFileName, 'Expected OPFS file to remain staged after pause');
+    assert.equal(opfs.files.size, 1);
+
+    // Retry export when SW controller is unavailable: must skip computeSha256 and succeed via direct export
+    (globalThis.navigator as any).serviceWorker = { controller: null };
+    let directExportCalls = 0;
+    const retryResult = await opfsMod.executeOpfsServiceWorkerDownload(
+      'verified.bin',
+      fileSize,
+      'application/octet-stream',
+      checkpoint,
+      undefined,
+      undefined,
+      undefined,
+      sem,
+      async () => expectedSha,
+      (msg, exp, act) => new downloadMod.DownloadChecksumError(msg, exp, act),
+      () => false,
+      () => downloadMod.clearDownloadCheckpoint(checkpoint),
+      () => () => {},
+      computeSha256Spy,
+      (_file, _filename, opfsFileName) => {
+        directExportCalls += 1;
+        void opfsMod.deleteOpfsStagingFile(opfsFileName);
+        return { blobUrl: 'blob:direct/retry' };
+      }
+    );
+
+    assert.equal(retryResult.ok, true);
+    assert.equal(retryResult.blobUrl, 'blob:direct/retry');
+    assert.equal(directExportCalls, 1);
+    assert.equal(sha256CallCount, 1, 'Export retry on an already-verified OPFS file must not re-run computeSha256');
+    assert.equal(checkpoint.verifiedSha256, null, 'Checkpoint must be cleared after successful export');
+    await waitFor(() => opfs.files.size === 0);
+  });
+
+  it('clears OPFS file and checkpoint and falls through to native download when both SW and object URL exports fail', async () => {
+    const fileSize = 64 * 1024 * 1024;
+    const payload = makePatternBytes(fileSize, 91);
+    const expectedSha = sha256Hex(payload);
+    const opfs = createMockOpfsEnv({ quota: 512 * 1024 * 1024, usage: 0 });
+    const locks = createMockLocksEnv();
+    setupBrowserEnv({ storage: opfs.storage, locks: locks.locks });
+
+    // Break both Service Worker export and URL.createObjectURL
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          throw new Error('SW export unavailable');
+        },
+      },
+    };
+    (globalThis as any).window.URL = {
+      createObjectURL() {
+        throw new Error('Object URL blocked by browser policy');
+      },
+      revokeObjectURL() {},
+    };
+
+    const nativeClicks: Array<{ href: string; download: string }> = [];
+    (globalThis as any).document.createElement = (tag: string) => ({
+      tagName: tag.toUpperCase(),
+      src: '',
+      href: '',
+      download: '',
+      tabIndex: 0,
+      style: {},
+      setAttribute() {},
+      remove() {},
+      click() {
+        if (tag.toLowerCase() === 'a') {
+          nativeClicks.push({ href: this.href, download: this.download });
+        }
+      },
+    });
+
+    let rangeFetchCount = 0;
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String(input?.url || '');
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      rangeFetchCount += 1;
+      const headers = new Headers(init?.headers);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      return new Response(payload.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'X-Content-SHA256': expectedSha,
+        },
+      });
+    }) as typeof fetch;
+
+    const manager = managerMod.createTransferManager({
+      downloadFn: downloadMod.downloadFileSafely,
+    });
+
+    try {
+      const id = manager.enqueueDownload({
+        path: '/api/files/restricted.iso',
+        filename: 'restricted.iso',
+        fileSize,
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'started_native');
+
+      const job = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(job.status, 'started_native');
+      assert.equal(job.mode, 'native');
+      assert.equal(job.hasCheckpoint, false, 'Terminal OPFS export failure must not leave a resumable checkpoint');
+      assert.equal(job.canRetry, false, 'Native fallback must not show a broken Resume/Retry button');
+      assert.equal(opfs.files.size, 0, 'OPFS staging file must be deleted on terminal export failure');
+      assert.equal(locks.heldLocks.size, 0, 'Tab Web Lock must be released on terminal export failure');
+      assert.equal(rangeFetchCount, 8, 'Must fall straight to native download without re-fetching ranges in parallel Blob tier');
+      assert.equal(nativeClicks.length, 1);
+      assert.equal(nativeClicks[0].download, 'restricted.iso');
+      assert.match(nativeClicks[0].href, /\/api\/files\/restricted\.iso/);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  it('restores onCanPauseChange(true) and pause capability when direct SW fallback drops to checkpointed downloadFileParallel on desktop and mobile', async () => {
+    for (const scenario of [
+      {
+        label: 'desktop',
+        fileSize: 64 * 1024 * 1024,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:134.0) Gecko/20100101 Firefox/134.0',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+        mobileTurboParallel: false,
+      },
+      {
+        label: 'mobile',
+        fileSize: 8 * 1024 * 1024,
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+        mobileTurboParallel: true,
+      },
+    ]) {
+      const payload = makePatternBytes(scenario.fileSize, 53);
+      const expectedSha = sha256Hex(payload);
+      // Insufficient OPFS quota headroom forces skip of OPFS staging before first range
+      const lowQuotaOpfs = createMockOpfsEnv({ quota: 16 * 1024 * 1024, usage: 0 });
+      setupBrowserEnv({
+        userAgent: scenario.userAgent,
+        platform: scenario.platform,
+        maxTouchPoints: scenario.maxTouchPoints,
+        storage: lowQuotaOpfs.storage,
+      });
+
+      // Make direct SW streaming fail immediately so execution drops to checkpointed downloadFileParallel
+      (globalThis.navigator as any).serviceWorker = {
+        controller: {
+          postMessage() {
+            throw new Error('Direct SW stream unavailable');
+          },
+        },
+      };
+
+      (globalThis as any).window.URL = {
+        createObjectURL(blob: Blob) {
+          return `blob:${scenario.label}/${blob.size}`;
+        },
+        revokeObjectURL() {},
+      };
+
+      let releaseRemainingRanges!: () => void;
+      const holdRemainingRanges = new Promise<void>((resolve) => {
+        releaseRemainingRanges = resolve;
+      });
+      let pauseArmed = true;
+      let range0Done = false;
+
+      globalThis.fetch = (async (input: any, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : String(input?.url || '');
+        if (url.includes('/api/office/download-token')) {
+          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        }
+        const headers = new Headers(init?.headers);
+        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+        const start = Number(match[1]);
+        const end = Number(match[2]);
+        if (start > 0 && pauseArmed) {
+          await new Promise<void>((resolve, reject) => {
+            if (init?.signal?.aborted) {
+              reject(downloadMod.createAbortError('Paused'));
+              return;
+            }
+            const onAbort = () => reject(downloadMod.createAbortError('Paused'));
+            init?.signal?.addEventListener('abort', onAbort, { once: true });
+            void holdRemainingRanges.then(() => {
+              init?.signal?.removeEventListener('abort', onAbort);
+              resolve();
+            });
+          });
+        } else if (start === 0) {
+          range0Done = true;
+        }
+        return new Response(payload.subarray(start, end + 1), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${end}/${scenario.fileSize}`,
+            'X-Content-SHA256': expectedSha,
+          },
+        });
+      }) as typeof fetch;
+
+      const canPauseTransitions: boolean[] = [];
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 50,
+        downloadFn: (path, filename, size, onProgress, onComplete, opts) =>
+          downloadMod.downloadFileSafely(path, filename, size, onProgress, onComplete, {
+            ...opts,
+            onCanPauseChange: (canPause) => {
+              canPauseTransitions.push(canPause);
+              opts?.onCanPauseChange?.(canPause);
+            },
+          }),
+      });
+
+      try {
+        const id = manager.enqueueDownload({
+          path: `/api/files/${scenario.label}-fallback.bin`,
+          filename: `${scenario.label}-fallback.bin`,
+          fileSize: scenario.fileSize,
+          mobileTurboParallel: scenario.mobileTurboParallel,
+        });
+
+        await waitFor(() => range0Done && (manager.getSnapshot().jobs.find((j) => j.id === id)?.loadedBytes ?? 0) > 0);
+        // Let range 0 settle into the checkpoint
+        await delay(25);
+
+        const activeJob = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+        assert.deepEqual(
+          canPauseTransitions,
+          [false, true],
+          `Expected ${scenario.label} path to disable pause for direct SW and restore pause for checkpointed downloadFileParallel`
+        );
+        assert.equal(activeJob.canPause, true, `Expected Pause control to stay enabled on ${scenario.label}`);
+
+        // Verify Pause actually pauses with checkpoint preserved, and Resume finishes
+        manager.pauseTransfer(id);
+        await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'paused');
+        const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+        assert.equal(pausedJob.hasCheckpoint, true, `Expected restored checkpoint on ${scenario.label} pause`);
+        assert.ok((pausedJob.loadedBytes ?? 0) > 0);
+
+        pauseArmed = false;
+        releaseRemainingRanges();
+        manager.resumeTransfer(id);
+        await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+      } finally {
+        manager.destroy();
+      }
+    }
+  });
 });

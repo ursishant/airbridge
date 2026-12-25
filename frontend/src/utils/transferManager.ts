@@ -14,6 +14,7 @@ import {
 import { getEncryptedFileSize, type Abenc2EncryptionSession } from './e2ee';
 import {
   canDownloadPause,
+  cleanupDownloadBlobUrl,
   clearDownloadCheckpoint,
   createDownloadCheckpoint,
   downloadBatchZipSafely,
@@ -400,7 +401,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
   const encryptionSemaphore = deps.encryptionSemaphore ?? getSharedEncryptionSemaphore();
   const maxConcurrentJobs = deps.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS;
   const blobUrlTtlMs = deps.blobUrlTtlMs ?? DEFAULT_BLOB_URL_TTL_MS;
-  const revokeObjectUrl =
+  const rawRevokeObjectUrl =
     deps.revokeObjectUrl ??
     ((url: string) => {
       try {
@@ -409,6 +410,10 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         }
       } catch {}
     });
+  const revokeObjectUrl = (url: string) => {
+    rawRevokeObjectUrl(url);
+    cleanupDownloadBlobUrl(url);
+  };
   let callbacks: TransferManagerCallbacks = deps.callbacks ?? {};
 
   let jobs: TransferJob[] = [];
@@ -1413,6 +1418,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           }
           updateJob(id, { canPause: false, hasCheckpoint: false });
         } else {
+          if (!state.downloadCheckpoint && downloadOptions.checkpoint) {
+            state.downloadCheckpoint = downloadOptions.checkpoint;
+          }
           updateJob(id, { canPause: true });
         }
       },
@@ -2276,6 +2284,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
   }
 
   const destroy = () => {
+    for (const state of internals.values()) {
+      revokeStateBlobUrl(state);
+    }
     if (hasWindowEvents) {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);

@@ -689,11 +689,19 @@ export async function streamBlobViaServiceWorker(
   }
 }
 
+export class OpfsExportFailureError extends Error {
+  constructor(message = 'OPFS file export failed across Service Worker and object URL fallbacks') {
+    super(message);
+    this.name = 'OpfsExportFailureError';
+  }
+}
+
 export interface OpfsSwDownloadCheckpointLike {
   mode: 'disk' | 'parallel' | 'opfs' | null;
   opfsFileName?: string;
   completedRanges: Set<number>;
   expectedSha256?: string | null;
+  verifiedSha256?: string | null;
 }
 
 export async function executeOpfsServiceWorkerDownload(
@@ -713,11 +721,15 @@ export async function executeOpfsServiceWorkerDownload(
   isFatalNonResumableError: (err: unknown) => boolean,
   clearCheckpoint: () => void,
   triggerDownload: (url: string) => () => void,
-  computeSha256: (file: Blob, opts?: { signal?: AbortSignal }) => Promise<string>
-): Promise<{ ok: boolean; mimeType?: string }> {
+  computeSha256: (file: Blob, opts?: { signal?: AbortSignal }) => Promise<string>,
+  exportDirectFile?: (file: Blob, filename: string, opfsFileName: string) => { blobUrl: string }
+): Promise<{ ok: boolean; mimeType?: string; blobUrl?: string }> {
   if (signal?.aborted) throw createOpfsAbortError();
+  const wasResumed = Boolean(
+    checkpoint && checkpoint.completedRanges.size > 0 && checkpoint.opfsFileName
+  );
   const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
-  if (!controller || typeof MessageChannel === 'undefined') {
+  if (!wasResumed && (!controller || typeof MessageChannel === 'undefined')) {
     return { ok: false };
   }
 
@@ -728,9 +740,6 @@ export async function executeOpfsServiceWorkerDownload(
   signal?.addEventListener('abort', onExternalAbort, { once: true });
   const combinedSignal = internalAbort.signal;
 
-  const wasResumed = Boolean(
-    checkpoint && checkpoint.completedRanges.size > 0 && checkpoint.opfsFileName
-  );
   let writer: OpfsStagingWriter | null = null;
   let stagingFileName = wasResumed ? checkpoint?.opfsFileName : undefined;
 
@@ -813,7 +822,7 @@ export async function executeOpfsServiceWorkerDownload(
     if (combinedSignal.aborted) throw createOpfsAbortError();
 
     const expectedSha256 = resolvedExpectedSha256 ?? checkpoint?.expectedSha256 ?? null;
-    if (expectedSha256) {
+    if (expectedSha256 && checkpoint?.verifiedSha256 !== expectedSha256) {
       const actualSha256 = await computeSha256(stagedFile, { signal: combinedSignal });
       if (combinedSignal.aborted) throw createOpfsAbortError();
       if (actualSha256 !== expectedSha256) {
@@ -823,32 +832,75 @@ export async function executeOpfsServiceWorkerDownload(
           actualSha256
         );
       }
+      if (checkpoint) {
+        checkpoint.verifiedSha256 = expectedSha256;
+      }
     }
 
-    const swResult = await streamBlobViaServiceWorker(
-      stagedFile,
-      filename,
-      fileSize,
-      mimeType,
-      triggerDownload,
-      combinedSignal
-    );
-    if (!swResult.ok) {
-      throw new Error('Service worker export stream unavailable');
+    let swExportSucceeded = false;
+    try {
+      const swResult = await streamBlobViaServiceWorker(
+        stagedFile,
+        filename,
+        fileSize,
+        mimeType,
+        triggerDownload,
+        combinedSignal
+      );
+      swExportSucceeded = swResult.ok;
+    } catch (swErr) {
+      if (combinedSignal.aborted || isOpfsAbortError(swErr)) {
+        throw createOpfsAbortError();
+      }
+      swExportSucceeded = false;
     }
 
-    await writer.deleteFile();
+    if (swExportSucceeded) {
+      await writer.deleteFile();
+      writer = null;
+      stagingFileName = undefined;
+      clearCheckpoint();
+      if (onProgress) onProgress({ percent: 100, loadedBytes: fileSize });
+      return { ok: true, mimeType };
+    }
+
+    if (combinedSignal.aborted) throw createOpfsAbortError();
+
+    if (!exportDirectFile || !stagingFileName) {
+      throw new OpfsExportFailureError('Direct OPFS object URL export is unavailable');
+    }
+
+    let directExport: { blobUrl: string };
+    try {
+      directExport = exportDirectFile(stagedFile, filename, stagingFileName);
+    } catch (directErr) {
+      if (combinedSignal.aborted || isOpfsAbortError(directErr)) {
+        throw createOpfsAbortError();
+      }
+      const message =
+        directErr instanceof Error && directErr.message
+          ? `Direct OPFS object URL export failed: ${directErr.message}`
+          : 'Direct OPFS object URL export failed';
+      throw new OpfsExportFailureError(message);
+    }
+
+    // Ownership of the OPFS file is now coordinated with the object URL lifecycle.
+    // Detach opfsFileName before clearing the checkpoint so clearCheckpoint does not delete it early.
+    if (checkpoint) {
+      checkpoint.opfsFileName = undefined;
+    }
     writer = null;
     stagingFileName = undefined;
     clearCheckpoint();
     if (onProgress) onProgress({ percent: 100, loadedBytes: fileSize });
-    return { ok: true, mimeType };
+    return { ok: true, mimeType, blobUrl: directExport.blobUrl };
   } catch (err) {
     internalAbort.abort();
     const isExplicitCancel = Boolean(signal?.aborted && !isPauseAbort?.());
     const shouldKeepPartial = Boolean(
       checkpoint &&
         !isExplicitCancel &&
+        !(err instanceof OpfsExportFailureError) &&
         !isFatalNonResumableError(err) &&
         (isPauseAbort?.() || checkpoint.completedRanges.size > 0)
     );
