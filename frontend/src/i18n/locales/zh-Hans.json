@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "已连接！正在进入房间...",
   "joinRoom.invalidCode": "配对码无效或已过期。",
   "joinRoom.networkError": "无法连接主机，请检查 Wi-Fi 后重试。",
-  "joinRoom.openDirectly": "直接打开 AirBridge"
+  "joinRoom.openDirectly": "直接打开 AirBridge",
+  "chat.uploadQueuedSingle": "已排队 · 1 个文件等待上传",
+  "chat.uploadQueuedPlural": "已排队 · {count} 个文件等待上传",
+  "chat.uploadFailedBackground": "聊天附件上传失败",
+  "chat.uploadSendFailedBackground": "聊天附件已上传，但消息未能发送"
 }

@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "接続しました！ルームに入室中...",
   "joinRoom.invalidCode": "ペアリングコードが無効か期限切れです。",
   "joinRoom.networkError": "ホストに接続できませんでした。Wi-Fi を確認して再試行してください。",
-  "joinRoom.openDirectly": "AirBridge を直接開く"
+  "joinRoom.openDirectly": "AirBridge を直接開く",
+  "chat.uploadQueuedSingle": "待機中 · 1件のファイルがアップロード待ち",
+  "chat.uploadQueuedPlural": "待機中 · {count}件のファイルがアップロード待ち",
+  "chat.uploadFailedBackground": "チャット添付ファイルのアップロードに失敗しました",
+  "chat.uploadSendFailedBackground": "チャット添付ファイルはアップロードされましたが、メッセージを送信できませんでした"
 }

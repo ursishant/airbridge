@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "Connected! Entering room...",
   "joinRoom.invalidCode": "Invalid or expired pairing code.",
   "joinRoom.networkError": "Could not reach host. Check Wi-Fi and try again.",
-  "joinRoom.openDirectly": "Open AirBridge directly"
+  "joinRoom.openDirectly": "Open AirBridge directly",
+  "chat.uploadQueuedSingle": "Queued · 1 file waiting to upload",
+  "chat.uploadQueuedPlural": "Queued · {count} files waiting to upload",
+  "chat.uploadFailedBackground": "Chat attachment upload failed",
+  "chat.uploadSendFailedBackground": "Chat attachments uploaded, but the message could not be sent"
 }

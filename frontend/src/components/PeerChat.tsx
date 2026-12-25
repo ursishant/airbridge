@@ -56,13 +56,16 @@ import {
   MAX_CHAT_ATTACHMENTS,
   MAX_CHAT_COMPOSER_LINES,
   buildChatAttachmentPaths,
+  collectInFlightStagedFileIds,
   computeComposerTextareaHeight,
   hasChannelDraftContent,
   isImageChatAttachment,
   partitionStagedAttachmentLimit,
+  reconcileChannelDraftAfterUpload,
   type ChannelChatDraft,
   type ChatAttachmentUploadOptions,
   type ChatAttachmentUploadProgress,
+  type QueuedChatUploadBatch,
   type StagedChatFile,
 } from '../utils/chatAttachments';
 import {
@@ -148,6 +151,7 @@ interface PeerChatProps {
   activeChannelId?: string;
   onSelectChannel?: (channelId: string) => void;
   unreadByChannel?: Record<string, number>;
+  isActiveTab?: boolean;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = ({
@@ -183,6 +187,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   activeChannelId: controlledChannelId,
   onSelectChannel,
   unreadByChannel = {},
+  isActiveTab = true,
 }) => {
   const { t, locale } = useTranslation();
   const composerInputId = useId();
@@ -205,9 +210,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
   const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
   const [activeUpload, setActiveUpload] = useState<{
+    batchId: string;
     channelId: string;
+    rawText: string;
+    stagedFileIds: string[];
     progress: ChatAttachmentUploadProgress;
   } | null>(null);
+  const [uploadQueue, setUploadQueue] = useState<QueuedChatUploadBatch[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [rawFallbackKeys, setRawFallbackKeys] = useState<Set<string>>(() => new Set());
   const [unavailableKeys, setUnavailableKeys] = useState<Set<string>>(() => new Set());
@@ -218,13 +227,35 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const dragCounterRef = useRef(0);
   const draftsByChannelRef = useRef<Record<string, ChannelChatDraft>>(draftsByChannel);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
+  const uploadQueueRef = useRef<QueuedChatUploadBatch[]>([]);
+  const isProcessingQueueRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const isActiveTabRef = useRef(isActiveTab);
+  const onUploadChatAttachmentsRef = useRef(onUploadChatAttachments);
+  const onSendMessageRef = useRef(onSendMessage);
+  const showToastRef = useRef(showToast);
+  const tRef = useRef(t);
 
   useEffect(() => {
     draftsByChannelRef.current = draftsByChannel;
   }, [draftsByChannel]);
 
   useEffect(() => {
+    isActiveTabRef.current = isActiveTab;
+  }, [isActiveTab]);
+
+  useEffect(() => {
+    onUploadChatAttachmentsRef.current = onUploadChatAttachments;
+    onSendMessageRef.current = onSendMessage;
+    showToastRef.current = showToast;
+    tRef.current = t;
+  }, [onUploadChatAttachments, onSendMessage, showToast, t]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      uploadQueueRef.current = [];
       uploadAbortControllerRef.current?.abort();
       for (const draft of Object.values(draftsByChannelRef.current)) {
         for (const item of draft.stagedFiles) {
@@ -244,6 +275,29 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const stagedFiles = currentDraft.stagedFiles;
   const pendingUploadedAttachments = currentDraft.pendingUploadedAttachments;
   const isUploadingForActiveChannel = activeUpload?.channelId === activeTabId;
+  const queuedUploadsForActiveChannel = useMemo(
+    () => uploadQueue.filter((batch) => batch.channelId === activeTabId),
+    [uploadQueue, activeTabId]
+  );
+  const inFlightFileIdsForActiveChannel = useMemo(
+    () => collectInFlightStagedFileIds(activeTabId, activeUpload, uploadQueue),
+    [activeTabId, activeUpload, uploadQueue]
+  );
+  const availableStagedFiles = useMemo(
+    () => stagedFiles.filter((item) => !inFlightFileIdsForActiveChannel.has(item.id)),
+    [stagedFiles, inFlightFileIdsForActiveChannel]
+  );
+  const latestInFlightRawTextForActiveChannel = useMemo(() => {
+    if (queuedUploadsForActiveChannel.length > 0) {
+      return queuedUploadsForActiveChannel[queuedUploadsForActiveChannel.length - 1].rawText;
+    }
+    if (activeUpload?.channelId === activeTabId) {
+      return activeUpload.rawText;
+    }
+    return null;
+  }, [queuedUploadsForActiveChannel, activeUpload, activeTabId]);
+  const hasInFlightUploadForActiveChannel =
+    isUploadingForActiveChannel || queuedUploadsForActiveChannel.length > 0;
 
   const setChannelDraftText = useCallback((channelId: string, nextText: string) => {
     setDraftsByChannel((prev) => {
@@ -277,6 +331,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const removeStagedFile = useCallback(
     (id: string) => {
+      if (inFlightFileIdsForActiveChannel.has(id)) return;
       setDraftsByChannel((prev) => {
         const existing = prev[activeTabId];
         if (!existing) return prev;
@@ -295,21 +350,24 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         return { ...prev, [activeTabId]: updated };
       });
     },
-    [activeTabId]
+    [activeTabId, inFlightFileIdsForActiveChannel]
   );
 
   const handleDiscardPendingAttachments = useCallback(() => {
     setDraftsByChannel((prev) => {
       const existing = prev[activeTabId];
       if (!existing) return prev;
+      const retainedFiles: StagedChatFile[] = [];
       for (const item of existing.stagedFiles) {
-        if (item.previewUrl) {
+        if (inFlightFileIdsForActiveChannel.has(item.id)) {
+          retainedFiles.push(item);
+        } else if (item.previewUrl) {
           URL.revokeObjectURL(item.previewUrl);
         }
       }
       const updated: ChannelChatDraft = {
         ...existing,
-        stagedFiles: [],
+        stagedFiles: retainedFiles,
         pendingUploadedAttachments: [],
       };
       if (!hasChannelDraftContent(updated)) {
@@ -319,10 +377,116 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
       return { ...prev, [activeTabId]: updated };
     });
-  }, [activeTabId]);
+  }, [activeTabId, inFlightFileIdsForActiveChannel]);
 
   const handleCancelUpload = useCallback(() => {
     uploadAbortControllerRef.current?.abort();
+  }, []);
+
+  const handleCancelQueuedUpload = useCallback((batchId: string) => {
+    const nextQueue = uploadQueueRef.current.filter((item) => item.id !== batchId);
+    uploadQueueRef.current = nextQueue;
+    setUploadQueue(nextQueue);
+  }, []);
+
+  const drainUploadQueue = useCallback(async () => {
+    if (isProcessingQueueRef.current) return;
+    isProcessingQueueRef.current = true;
+    try {
+      while (uploadQueueRef.current.length > 0 && isMountedRef.current) {
+        const [batch, ...rest] = uploadQueueRef.current;
+        uploadQueueRef.current = rest;
+        setUploadQueue(rest);
+
+        const uploadFn = onUploadChatAttachmentsRef.current;
+        if (!uploadFn) continue;
+
+        const controller = new AbortController();
+        uploadAbortControllerRef.current = controller;
+        setActiveUpload({
+          batchId: batch.id,
+          channelId: batch.channelId,
+          rawText: batch.rawText,
+          stagedFileIds: batch.stagedFileIds,
+          progress: {
+            loadedBytes: 0,
+            totalBytes: batch.totalBytes,
+            percent: 0,
+            fileCount: batch.stagedFiles.length,
+            phase: 'preflight',
+          },
+        });
+
+        try {
+          const uploaded = await uploadFn(
+            batch.stagedFiles.map((item) => item.file),
+            batch.isBroadcast ? null : batch.channelId,
+            {
+              signal: controller.signal,
+              onProgress: (progress) => {
+                if (!isMountedRef.current) return;
+                setActiveUpload((prev) =>
+                  prev && prev.batchId === batch.id ? { ...prev, progress } : prev
+                );
+              },
+            }
+          );
+          if (!isMountedRef.current || controller.signal.aborted || !uploaded || uploaded.length === 0) {
+            continue;
+          }
+          const combinedAttachments = [...batch.pendingUploadedAttachments, ...uploaded];
+          const sent = batch.isBroadcast
+            ? onSendMessageRef.current(batch.trimmedText, undefined, undefined, combinedAttachments)
+            : onSendMessageRef.current(
+                batch.trimmedText,
+                batch.channelId,
+                batch.targetPeerName,
+                combinedAttachments
+              );
+          setDraftsByChannel((prev) => {
+            const reconciled = reconcileChannelDraftAfterUpload(prev, {
+              channelId: batch.channelId,
+              uploadedStagedFileIds: batch.stagedFileIds,
+              snapshotRawText: batch.rawText,
+              snapshotPendingAttachments: batch.pendingUploadedAttachments,
+              uploadedAttachments: uploaded,
+              sent,
+            });
+            for (const removed of reconciled.removedStagedFiles) {
+              if (removed.previewUrl) {
+                URL.revokeObjectURL(removed.previewUrl);
+              }
+            }
+            return reconciled.drafts;
+          });
+          if (!sent && !isActiveTabRef.current) {
+            showToastRef.current(tRef.current('chat.uploadSendFailedBackground'), 'error');
+          }
+        } catch (error) {
+          if (isMountedRef.current && !controller.signal.aborted) {
+            const message =
+              error instanceof Error && error.message
+                ? error.message
+                : tRef.current('chat.uploadFailedBackground');
+            showToastRef.current(
+              isActiveTabRef.current
+                ? message
+                : `${tRef.current('chat.uploadFailedBackground')}: ${message}`,
+              'error'
+            );
+          }
+        } finally {
+          if (uploadAbortControllerRef.current === controller) {
+            uploadAbortControllerRef.current = null;
+          }
+          if (isMountedRef.current) {
+            setActiveUpload((prev) => (prev?.batchId === batch.id ? null : prev));
+          }
+        }
+      }
+    } finally {
+      isProcessingQueueRef.current = false;
+    }
   }, []);
 
   const handleSelectChannel = useCallback(
@@ -491,6 +655,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
 
   useEffect(() => {
+    if (!isActiveTabRef.current) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [visibleMessages.length, visibleOutboxMessages.length, activeChannelId]);
 
@@ -502,6 +667,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const selectedPeerOs = selectedChannel?.os || selectedPeerName || (isHost ? 'Android' : hostLabel);
 
   useEffect(() => {
+    if (!isActiveTab) return;
     const el = composerInputRef.current;
     if (!el) return;
     el.style.height = 'auto';
@@ -516,7 +682,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     );
     el.style.height = `${height}px`;
     el.style.overflowY = shouldScroll ? 'auto' : 'hidden';
-  }, [inputText, activeChannelId]);
+  }, [inputText, activeChannelId, isActiveTab]);
 
   const stageChatFiles = useCallback(
     (rawFiles: File[]): boolean => {
@@ -602,7 +768,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         };
       });
 
-      composerInputRef.current?.focus();
+      if (isActiveTabRef.current) {
+        composerInputRef.current?.focus();
+      }
       return true;
     },
     [
@@ -622,11 +790,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   useEffect(() => {
     if (!onRegisterPasteHandler) return;
+    if (!isActiveTab) {
+      onRegisterPasteHandler(null);
+      return;
+    }
     onRegisterPasteHandler(stageChatFiles);
     return () => {
       onRegisterPasteHandler(null);
     };
-  }, [onRegisterPasteHandler, stageChatFiles]);
+  }, [onRegisterPasteHandler, stageChatFiles, isActiveTab]);
 
   const handleAttachmentInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
@@ -791,7 +963,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const startEditingOutbox = (item: PendingOutboxMessage) => {
     setEditingOutboxId(item.id);
     setEditingOutboxText(item.text);
-    composerInputRef.current?.focus();
+    if (isActiveTabRef.current) {
+      composerInputRef.current?.focus();
+    }
   };
 
   const cancelEditingOutbox = () => {
@@ -809,10 +983,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const handleSend = async (e?: React.SubmitEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
-    if (isUploadingForActiveChannel) return;
     const trimmed = inputText.trim();
-    const hasStaged = stagedFiles.length > 0;
-    const hasPendingUploaded = pendingUploadedAttachments.length > 0;
+    const hasAvailableStaged = availableStagedFiles.length > 0;
+    const canSendPendingUploaded =
+      !hasInFlightUploadForActiveChannel && pendingUploadedAttachments.length > 0;
+    const isDuplicateInFlightText =
+      hasInFlightUploadForActiveChannel &&
+      !hasAvailableStaged &&
+      latestInFlightRawTextForActiveChannel !== null &&
+      currentDraft.text === latestInFlightRawTextForActiveChannel;
 
     if (activeEditingOutbox && onUpdateOutboxMessage) {
       const editingHasAttachments = Boolean(
@@ -827,14 +1006,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       return;
     }
 
-    if (!trimmed && !hasStaged && !hasPendingUploaded) return;
+    if (isDuplicateInFlightText) return;
+    if (!trimmed && !hasAvailableStaged && !canSendPendingUploaded) return;
 
     const targetChannelId = activeTabId;
     const isTargetBroadcast = isBroadcastChannel;
     const targetPeerName = selectedPeerName;
 
     if (isOfflineDm) {
-      if (hasStaged || hasPendingUploaded) {
+      if (hasAvailableStaged || canSendPendingUploaded) {
         showToast(t('chat.offlineAttachmentsHint', { name: targetPeerName }), 'error');
         return;
       }
@@ -847,75 +1027,30 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       return;
     }
 
-    if (hasStaged) {
-      if (!onUploadChatAttachments || activeUpload) return;
-      const filesToUpload = stagedFiles;
-      const existingPending = pendingUploadedAttachments;
+    if (hasAvailableStaged) {
+      if (!onUploadChatAttachments) return;
+      const filesToUpload = availableStagedFiles;
       const totalBytes = filesToUpload.reduce((sum, item) => sum + (item.file.size || 0), 0);
-      const controller = new AbortController();
-      uploadAbortControllerRef.current = controller;
-      setActiveUpload({
+      const batch: QueuedChatUploadBatch = {
+        id: `upload_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         channelId: targetChannelId,
-        progress: {
-          loadedBytes: 0,
-          totalBytes,
-          percent: 0,
-          fileCount: filesToUpload.length,
-          phase: 'preflight',
-        },
-      });
-      try {
-        const uploaded = await onUploadChatAttachments(
-          filesToUpload.map((item) => item.file),
-          isTargetBroadcast ? null : targetChannelId,
-          {
-            signal: controller.signal,
-            onProgress: (progress) => {
-              setActiveUpload((prev) =>
-                prev && prev.channelId === targetChannelId
-                  ? { channelId: targetChannelId, progress }
-                  : prev
-              );
-            },
-          }
-        );
-        if (controller.signal.aborted || !uploaded || uploaded.length === 0) {
-          return;
-        }
-        const combinedAttachments = [...existingPending, ...uploaded];
-        const sent = isTargetBroadcast
-          ? onSendMessage(trimmed, undefined, undefined, combinedAttachments)
-          : onSendMessage(trimmed, targetChannelId, targetPeerName, combinedAttachments);
-        if (sent) {
-          clearChannelDraft(targetChannelId);
-        } else {
-          setDraftsByChannel((prev) => {
-            const existing = prev[targetChannelId] ?? EMPTY_CHANNEL_DRAFT;
-            for (const item of existing.stagedFiles) {
-              if (item.previewUrl) {
-                URL.revokeObjectURL(item.previewUrl);
-              }
-            }
-            return {
-              ...prev,
-              [targetChannelId]: {
-                ...existing,
-                stagedFiles: [],
-                pendingUploadedAttachments: combinedAttachments,
-              },
-            };
-          });
-        }
-      } finally {
-        if (uploadAbortControllerRef.current === controller) {
-          uploadAbortControllerRef.current = null;
-        }
-        setActiveUpload((prev) => (prev?.channelId === targetChannelId ? null : prev));
-      }
+        isBroadcast: isTargetBroadcast,
+        targetPeerName,
+        rawText: currentDraft.text,
+        trimmedText: trimmed,
+        stagedFiles: filesToUpload,
+        stagedFileIds: filesToUpload.map((item) => item.id),
+        pendingUploadedAttachments: hasInFlightUploadForActiveChannel ? [] : pendingUploadedAttachments,
+        totalBytes,
+      };
+      const nextQueue = [...uploadQueueRef.current, batch];
+      uploadQueueRef.current = nextQueue;
+      setUploadQueue(nextQueue);
+      void drainUploadQueue();
       return;
     }
 
-    if (hasPendingUploaded) {
+    if (canSendPendingUploaded) {
       const sent = isTargetBroadcast
         ? onSendMessage(trimmed, undefined, undefined, pendingUploadedAttachments)
         : onSendMessage(trimmed, targetChannelId, targetPeerName, pendingUploadedAttachments);
@@ -1854,7 +1989,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   <button
                     type="button"
                     onClick={() => removeStagedFile(item.id)}
-                    disabled={isUploadingForActiveChannel}
+                    disabled={inFlightFileIdsForActiveChannel.has(item.id)}
                     className={`min-w-6 min-h-6 w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 transition-colors hover:opacity-80 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                     style={{ color: 'var(--text-secondary)' }}
                     aria-label={t('chat.removeAttachmentAria', { name: item.file.name })}
@@ -1926,7 +2061,38 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             </div>
           )}
 
-          {!isUploadingForActiveChannel && pendingUploadedAttachments.length > 0 && (
+          {queuedUploadsForActiveChannel.map((batch) => (
+            <div
+              key={batch.id}
+              className="px-3 py-2 rounded-xl flex items-center justify-between gap-4"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+              }}
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                className="text-[11px] font-mono tabular-nums truncate inline-flex items-center gap-1.5"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                {batch.stagedFiles.length === 1
+                  ? t('chat.uploadQueuedSingle')
+                  : t('chat.uploadQueuedPlural', { count: batch.stagedFiles.length })}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCancelQueuedUpload(batch.id)}
+                className={`apple-press ab-target-min px-2 -my-1 rounded-md text-xs font-medium shrink-0 transition-colors hover:underline ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          ))}
+
+          {!hasInFlightUploadForActiveChannel && pendingUploadedAttachments.length > 0 && (
             <div
               className="px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2"
               style={{
@@ -1985,7 +2151,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               disabled={
                 isOfflineDm ||
                 Boolean(activeEditingOutbox) ||
-                isUploadingForActiveChannel ||
                 isChatDisabledForGuest
               }
               className="ab-btn ab-btn-ghost w-10 h-10 p-0 shrink-0"
@@ -2024,8 +2189,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   e.nativeEvent.stopPropagation();
                 }
               }}
-              placeholder={isUploadingForActiveChannel ? t('chat.uploadingAttachments') : composerPlaceholder}
-              disabled={isUploadingForActiveChannel}
+              placeholder={composerPlaceholder}
               className="ab-input flex-1 min-h-10 py-2.5 px-3.5 text-sm leading-5 resize-none"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -2037,45 +2201,46 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 }
               }}
             />
-            <button
-              type="submit"
-              disabled={
-                isUploadingForActiveChannel ||
-                (activeEditingOutbox
-                  ? !inputText.trim() && !(activeEditingOutbox.attachments && activeEditingOutbox.attachments.length > 0)
-                  : !inputText.trim() &&
-                    ((stagedFiles.length === 0 && pendingUploadedAttachments.length === 0) || isOfflineDm))
-              }
-              className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
-              title={
-                isUploadingForActiveChannel
-                  ? t('chat.uploadingAttachments')
-                  : activeEditingOutbox
-                    ? t('common.save')
-                    : isOfflineDm
-                      ? t('chat.queueMessageAria', { name: selectedPeerName })
-                      : t('chat.send')
-              }
-              aria-label={
-                isUploadingForActiveChannel
-                  ? t('chat.uploadingAttachments')
-                  : activeEditingOutbox
-                    ? t('common.save')
-                    : isOfflineDm
-                      ? t('chat.queueMessageAria', { name: selectedPeerName })
-                      : t('chat.send')
-              }
-            >
-              {isUploadingForActiveChannel ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : activeEditingOutbox ? (
-                <Check className="w-4 h-4" aria-hidden="true" />
-              ) : isOfflineDm ? (
-                <Clock className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <M3SendIcon className="w-4 h-4" />
-              )}
-            </button>
+            {(() => {
+              const isSendDisabled = activeEditingOutbox
+                ? !inputText.trim() &&
+                  !(activeEditingOutbox.attachments && activeEditingOutbox.attachments.length > 0)
+                : isOfflineDm
+                  ? !inputText.trim()
+                  : availableStagedFiles.length === 0 &&
+                    (hasInFlightUploadForActiveChannel
+                      ? !inputText.trim() ||
+                        (latestInFlightRawTextForActiveChannel !== null &&
+                          currentDraft.text === latestInFlightRawTextForActiveChannel)
+                      : !inputText.trim() && pendingUploadedAttachments.length === 0);
+              const showUploadingSpinner = isUploadingForActiveChannel && isSendDisabled;
+              const sendLabel = showUploadingSpinner
+                ? t('chat.uploadingAttachments')
+                : activeEditingOutbox
+                  ? t('common.save')
+                  : isOfflineDm
+                    ? t('chat.queueMessageAria', { name: selectedPeerName })
+                    : t('chat.send');
+              return (
+                <button
+                  type="submit"
+                  disabled={isSendDisabled}
+                  className="ab-btn ab-btn-primary w-10 h-10 p-0 shrink-0"
+                  title={sendLabel}
+                  aria-label={sendLabel}
+                >
+                  {showUploadingSpinner ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : activeEditingOutbox ? (
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                  ) : isOfflineDm ? (
+                    <Clock className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <M3SendIcon className="w-4 h-4" />
+                  )}
+                </button>
+              );
+            })()}
           </form>
         </div>
         </div>

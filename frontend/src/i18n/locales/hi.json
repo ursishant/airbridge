@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "जुड़ गया! रूम में प्रवेश कर रहे हैं...",
   "joinRoom.invalidCode": "अमान्य या समाप्त हो चुका पेयरिंग कोड।",
   "joinRoom.networkError": "होस्ट तक नहीं पहुंच सके। वाई-फ़ाई जांचें और पुनः प्रयास करें।",
-  "joinRoom.openDirectly": "AirBridge सीधे खोलें"
+  "joinRoom.openDirectly": "AirBridge सीधे खोलें",
+  "chat.uploadQueuedSingle": "कतार में · 1 फ़ाइल अपलोड की प्रतीक्षा में",
+  "chat.uploadQueuedPlural": "कतार में · {count} फ़ाइलें अपलोड की प्रतीक्षा में",
+  "chat.uploadFailedBackground": "चैट अटैचमेंट अपलोड विफल रहा",
+  "chat.uploadSendFailedBackground": "चैट अटैचमेंट अपलोड हो गए, लेकिन संदेश भेजा नहीं जा सका"
 }

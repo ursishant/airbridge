@@ -268,6 +268,7 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const [hasVisitedChat, setHasVisitedChat] = useState<boolean>(() => activeTab === 'chat');
   const activeTabRef = useRef<TabType>(activeTab);
   const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
@@ -681,6 +682,7 @@ const RoomDashboardContent: React.FC = () => {
     setActiveTab(tab);
     activeTabRef.current = tab;
     if (tab === 'chat') {
+      setHasVisitedChat(true);
       const ch = activeChatChannelIdRef.current;
       setUnreadByChannel((prev) => {
         if (!prev[ch]) return prev;
@@ -974,7 +976,12 @@ const RoomDashboardContent: React.FC = () => {
       return null;
     }
     if (result.status === 'failed') {
-      showToast(result.error, 'error');
+      showToast(
+        activeTabRef.current === 'chat'
+          ? result.error
+          : `${t('chat.uploadFailedBackground')}: ${result.error}`,
+        'error',
+      );
       return null;
     }
     void refreshInfo();
@@ -989,6 +996,7 @@ const RoomDashboardContent: React.FC = () => {
     locale,
     refreshInfo,
     showToast,
+    t,
   ]);
 
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
@@ -2038,12 +2046,14 @@ const RoomDashboardContent: React.FC = () => {
           </m.div>
         )}
 
-        {activeTab === 'chat' && (
+        {hasVisitedChat && (
           <m.div
             key="chat"
             initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
+            animate={activeTab === 'chat' ? { opacity: 1 } : undefined}
             transition={{ duration: 0.14, ease: 'easeOut' }}
+            hidden={activeTab !== 'chat'}
+            aria-hidden={activeTab !== 'chat' ? true : undefined}
           >
             <Suspense
               fallback={
@@ -2086,6 +2096,7 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                isActiveTab={activeTab === 'chat'}
               />
             </Suspense>
           </m.div>

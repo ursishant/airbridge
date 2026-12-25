@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "Connecté ! Accès à la salle...",
   "joinRoom.invalidCode": "Code d'appairage invalide ou expiré.",
   "joinRoom.networkError": "Impossible de joindre l'hôte. Vérifiez le Wi-Fi et réessayez.",
-  "joinRoom.openDirectly": "Ouvrir AirBridge directement"
+  "joinRoom.openDirectly": "Ouvrir AirBridge directement",
+  "chat.uploadQueuedSingle": "En file d'attente · 1 fichier en attente d'envoi",
+  "chat.uploadQueuedPlural": "En file d'attente · {count} fichiers en attente d'envoi",
+  "chat.uploadFailedBackground": "Échec de l'envoi des pièces jointes du chat",
+  "chat.uploadSendFailedBackground": "Pièces jointes envoyées, mais le message n'a pas pu être envoyé"
 }
