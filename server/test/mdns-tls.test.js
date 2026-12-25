@@ -27,6 +27,8 @@ const {
 const {
   buildCertSanList,
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
+  prewarmSelfSignedCert,
   getLocalCertInfo,
   getTlsStatus,
 } = require('../security/tlsCert');
@@ -803,6 +805,218 @@ describe('TLS certificate .local SANs', () => {
         process.env.AIRBRIDGE_SSL_DIR = prevSslDir;
       }
     }
+  });
+
+  it('generates certificates in a worker thread, syncs status/metadata, coalesces concurrent calls, and hits disk cache fast', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-worker-async-'),
+    );
+    const ips = ['192.168.1.77', '10.0.0.12'];
+    const hostname = 'Worker-Host.local';
+
+    // Concurrent calls for the same sslDir + SAN list must coalesce onto one worker
+    const [credsA, credsB] = await Promise.all([
+      ensureSelfSignedCertAsync(ips, { sslDir: tempSslDir, hostname }),
+      ensureSelfSignedCertAsync(ips, { sslDir: tempSslDir, hostname }),
+    ]);
+
+    assert.ok(
+      credsA && Buffer.isBuffer(credsA.key) && Buffer.isBuffer(credsA.cert),
+    );
+    assert.ok(
+      credsB && Buffer.isBuffer(credsB.key) && Buffer.isBuffer(credsB.cert),
+    );
+    assert.equal(credsA.fingerprint256, credsB.fingerprint256);
+
+    const status = getTlsStatus();
+    assert.equal(status.status, 'ready');
+    assert.equal(status.generator, 'openssl');
+    assert.equal(status.errorCode, null);
+
+    const certInfo = getLocalCertInfo({ sslDir: tempSslDir });
+    assert.ok(certInfo);
+    assert.equal(certInfo.fingerprint256, credsA.fingerprint256);
+    assert.equal(certInfo.certPem, credsA.cert.toString('utf8'));
+
+    // Disk cache hit fast path should reuse the warm certificate quickly without spawning a worker
+    const cacheStart = performance.now();
+    const cachedCreds = await ensureSelfSignedCertAsync(ips, {
+      sslDir: tempSslDir,
+      hostname,
+    });
+    const cacheElapsedMs = performance.now() - cacheStart;
+    assert.ok(
+      cachedCreds && cachedCreds.fingerprint256 === credsA.fingerprint256,
+    );
+    assert.ok(
+      cacheElapsedMs < 50,
+      `Expected fast disk cache hit, got ${cacheElapsedMs.toFixed(2)}ms`,
+    );
+
+    // Prewarm helper resolves cleanly and reuses the warm cache
+    const prewarmed = await prewarmSelfSignedCert(ips, {
+      sslDir: tempSslDir,
+      hostname,
+    });
+    assert.ok(prewarmed && prewarmed.fingerprint256 === credsA.fingerprint256);
+  });
+
+  it('coalesces concurrent worker executions so only one worker runs per sslDir and SAN list', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-worker-coalesce-'),
+    );
+    const counterFile = path.join(tempSslDir, 'spawn-count.txt');
+    const spyWorkerPath = path.join(tempSslDir, 'spy-worker.js');
+    const realWorkerPath = path.resolve(
+      __dirname,
+      '../security/tlsCertWorker.js',
+    );
+    fs.writeFileSync(
+      spyWorkerPath,
+      `'use strict';
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(counterFile)}, '1\\n');
+require(${JSON.stringify(realWorkerPath)});
+`,
+    );
+
+    const [c1, c2, c3] = await Promise.all([
+      ensureSelfSignedCertAsync(['192.168.2.10'], {
+        sslDir: tempSslDir,
+        hostname: 'Coalesce-Host.local',
+        workerPath: spyWorkerPath,
+      }),
+      ensureSelfSignedCertAsync(['192.168.2.10'], {
+        sslDir: tempSslDir,
+        hostname: 'Coalesce-Host.local',
+        workerPath: spyWorkerPath,
+      }),
+      ensureSelfSignedCertAsync(['192.168.2.10'], {
+        sslDir: tempSslDir,
+        hostname: 'Coalesce-Host.local',
+        workerPath: spyWorkerPath,
+      }),
+    ]);
+
+    assert.ok(c1 && c2 && c3);
+    assert.equal(c1.fingerprint256, c2.fingerprint256);
+    assert.equal(c2.fingerprint256, c3.fingerprint256);
+    const spawnLines = fs
+      .readFileSync(counterFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+    assert.equal(
+      spawnLines.length,
+      1,
+      `Expected exactly 1 worker spawn for concurrent identical requests, got ${spawnLines.length}`,
+    );
+  });
+
+  it('syncs unavailableOpensslKey from worker to main thread under empty PATH', () => {
+    const emptyPathSslDir1 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-worker-empty-path-1-'),
+    );
+    const emptyPathSslDir2 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-worker-empty-path-2-'),
+    );
+    const tlsCertModulePath = path.resolve(__dirname, '../security/tlsCert.js');
+    const out = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `
+        (async () => {
+          const { ensureSelfSignedCertAsync, getTlsStatus } = require(${JSON.stringify(tlsCertModulePath)});
+          const c1 = await ensureSelfSignedCertAsync(['192.168.20.2'], { sslDir: ${JSON.stringify(emptyPathSslDir1)}, hostname: 'worker-win-box' });
+          const s1 = getTlsStatus();
+          const c2 = await ensureSelfSignedCertAsync(['192.168.20.3'], { sslDir: ${JSON.stringify(emptyPathSslDir2)}, hostname: 'worker-win-box' });
+          const s2 = getTlsStatus();
+          console.log(JSON.stringify({
+            hasC1: Boolean(c1 && Buffer.isBuffer(c1.cert) && Buffer.isBuffer(c1.key)),
+            hasC2: Boolean(c2 && Buffer.isBuffer(c2.cert) && Buffer.isBuffer(c2.key)),
+            s1,
+            s2,
+          }));
+        })().catch((err) => {
+          console.error(err);
+          process.exit(1);
+        });
+        `,
+      ],
+      {
+        env: { ...process.env, PATH: '' },
+        encoding: 'utf8',
+        timeout: 20000,
+      },
+    );
+    const parsed = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(parsed.hasC1, true);
+    assert.equal(parsed.hasC2, true);
+    assert.equal(parsed.s1.status, 'ready');
+    assert.equal(parsed.s1.generator, 'in_process_fallback');
+    assert.ok(parsed.s1.fallbackReason.includes('ENOENT'));
+    assert.equal(parsed.s2.status, 'ready');
+    assert.equal(parsed.s2.generator, 'in_process_fallback');
+    assert.ok(
+      parsed.s2.fallbackReason.includes('cached'),
+      `Expected cached ENOENT fallback on second worker call, got: ${parsed.s2.fallbackReason}`,
+    );
+  });
+
+  it('propagates worker crash, unexpected exit, timeout, and symlink rejection into getTlsStatus()', async () => {
+    const fixturesDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-worker-errors-'),
+    );
+
+    // 1. Worker crash (uncaught throw)
+    const crashWorker = path.join(fixturesDir, 'crash-worker.js');
+    fs.writeFileSync(
+      crashWorker,
+      "throw new Error('simulated worker crash');\n",
+    );
+    const crashCreds = await ensureSelfSignedCertAsync(['192.168.3.1'], {
+      sslDir: path.join(fixturesDir, 'ssl-crash'),
+      workerPath: crashWorker,
+    });
+    assert.equal(crashCreds, null);
+    assert.equal(getTlsStatus().status, 'error');
+    assert.equal(getTlsStatus().errorCode, 'TLS_WORKER_ERROR');
+
+    // 2. Worker unexpected exit without posting message
+    const exitWorker = path.join(fixturesDir, 'exit-worker.js');
+    fs.writeFileSync(exitWorker, 'process.exit(1);\n');
+    const exitCreds = await ensureSelfSignedCertAsync(['192.168.3.2'], {
+      sslDir: path.join(fixturesDir, 'ssl-exit'),
+      workerPath: exitWorker,
+    });
+    assert.equal(exitCreds, null);
+    assert.equal(getTlsStatus().status, 'error');
+    assert.equal(getTlsStatus().errorCode, 'TLS_WORKER_EXIT');
+
+    // 3. Worker timeout with clean termination
+    const hangWorker = path.join(fixturesDir, 'hang-worker.js');
+    fs.writeFileSync(hangWorker, 'setInterval(() => {}, 1000);\n');
+    const timeoutCreds = await ensureSelfSignedCertAsync(['192.168.3.3'], {
+      sslDir: path.join(fixturesDir, 'ssl-timeout'),
+      workerPath: hangWorker,
+      workerTimeoutMs: 75,
+    });
+    assert.equal(timeoutCreds, null);
+    assert.equal(getTlsStatus().status, 'error');
+    assert.equal(getTlsStatus().errorCode, 'TLS_WORKER_TIMEOUT');
+
+    // 4. Symlink rejection
+    const symlinkTarget = path.join(fixturesDir, 'symlink-target');
+    const symlinkDir = path.join(fixturesDir, 'symlink-ssl');
+    fs.mkdirSync(symlinkTarget, { recursive: true });
+    fs.symlinkSync(symlinkTarget, symlinkDir);
+    const symlinkCreds = await ensureSelfSignedCertAsync(['192.168.3.4'], {
+      sslDir: symlinkDir,
+    });
+    assert.equal(symlinkCreds, null);
+    assert.equal(getTlsStatus().status, 'error');
+    assert.equal(getTlsStatus().errorCode, 'TLS_SYMLINK_REJECTED');
   });
 });
 

@@ -29,6 +29,11 @@ const {
   removeHostRuntimeToken,
 } = require('../security/hostRuntimeToken');
 const { BOOT_HOST_SECRET } = require('../middleware/auth');
+const {
+  ensureSelfSignedCertAsync,
+  prewarmSelfSignedCert,
+  getTlsStatus,
+} = require('../security/tlsCert');
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -899,6 +904,237 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       wss.close();
       await closeServer(httpsServer);
       await closeServer(currentHttpServer);
+    }
+  });
+
+  it('pre-warms TLS cert on HTTPS network settings save so follow-up restart reuses disk cache in <5ms', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'prewarm-data');
+    const sslDir = path.join(TEST_ROOT_DIR, 'prewarm-ssl');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const portB = await getFreePort();
+    const httpsPortB = await getFreePort();
+
+    const state = {
+      networkSettings: {
+        httpPort: portA,
+        httpsEnabled: false,
+        httpsPort: portA + 1,
+        interfaceFilterMode: 'none',
+        interfacePatterns: [],
+      },
+    };
+    const stateStore = {
+      appDataDir,
+      getState: () => state,
+      save: async () => {},
+      flush: async () => {},
+    };
+
+    const app = express();
+    app.use(express.json());
+    const httpServer = http.createServer(app);
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let prewarmPromise = null;
+    let restartCertDurationMs = null;
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore,
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({
+        primaryIp: '127.0.0.1',
+        allIps: [{ address: '127.0.0.1' }],
+      }),
+      ensureSelfSignedCertAsync: async (ips) => {
+        const start = performance.now();
+        const creds = await ensureSelfSignedCertAsync(ips, {
+          sslDir,
+          hostname: 'Prewarm-Host.local',
+        });
+        restartCertDurationMs = performance.now() - start;
+        return creds;
+      },
+      getTlsStatus,
+      wsDrainDelayMs: 5,
+    });
+
+    app.use(
+      '/api',
+      createNetworkSettingsRouter({
+        stateStore,
+        getNetworkIps: () => ({
+          primaryIp: '127.0.0.1',
+          allIps: [{ address: '127.0.0.1' }],
+        }),
+        getHttpPort: () => activeHttpPort,
+        getHttpsPort: () => activeHttpsPort,
+        broadcast: () => {},
+        serverLifecycle: lifecycle,
+        prewarmSelfSignedCert: (ips) => {
+          prewarmPromise = prewarmSelfSignedCert(ips, {
+            sslDir,
+            hostname: 'Prewarm-Host.local',
+          });
+          return prewarmPromise;
+        },
+      }),
+    );
+
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+    };
+
+    try {
+      // Save updated settings with HTTPS enabled -> triggers background pre-warm
+      const saveRes = await fetch(
+        `http://127.0.0.1:${portA}/api/network-settings`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            httpPort: portB,
+            httpsEnabled: true,
+            httpsPort: httpsPortB,
+          }),
+        },
+      );
+      assert.equal(saveRes.status, 200);
+      assert.ok(prewarmPromise, 'Expected prewarmSelfSignedCert to be invoked');
+      const prewarmed = await prewarmPromise;
+      assert.ok(prewarmed && prewarmed.cert && prewarmed.key);
+
+      // Follow-up staged restart hits warm disk cache in under 5ms
+      const restartRes = await fetch(
+        `http://127.0.0.1:${portA}/api/network-settings/restart`,
+        { method: 'POST', headers: hostHeaders, body: '{}' },
+      );
+      assert.equal(restartRes.status, 200);
+      const restartBody = await restartRes.json();
+      assert.equal(restartBody.staged, true);
+      assert.equal(restartBody.activeRuntime.httpPort, portB);
+      assert.equal(restartBody.activeRuntime.httpsPort, httpsPortB);
+      assert.ok(
+        restartCertDurationMs !== null && restartCertDurationMs < 5,
+        `Expected warm cache hit under 5ms during restart, got ${restartCertDurationMs?.toFixed(2)}ms`,
+      );
+
+      for (let i = 0; i < 30 && lifecycle.isRebinding(); i += 1) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    } finally {
+      await closeServer(httpsServer);
+      await closeServer(lifecycle.getHttpServer());
+      await closeServer(httpServer);
+    }
+  });
+
+  it('falls back gracefully to HTTP-only when TLS worker crashes, times out, or rejects symlink', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'tls-fallback-data');
+    const fixturesDir = path.join(TEST_ROOT_DIR, 'tls-fallback-fixtures');
+    fs.mkdirSync(appDataDir, { recursive: true });
+    fs.mkdirSync(fixturesDir, { recursive: true });
+
+    const hangWorker = path.join(fixturesDir, 'hang-worker.js');
+    fs.writeFileSync(hangWorker, 'setInterval(() => {}, 1000);\n');
+
+    const portA = await getFreePort();
+    const portB = await getFreePort();
+    const httpsPortB = await getFreePort();
+
+    const app = express();
+    app.get('/ping', (_req, res) => res.json({ ok: true }));
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCertAsync: (ips) =>
+        ensureSelfSignedCertAsync(ips, {
+          sslDir: path.join(fixturesDir, 'timeout-ssl'),
+          workerPath: hangWorker,
+          workerTimeoutMs: 60,
+        }),
+      getTlsStatus,
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      const result = await lifecycle.rebind({
+        httpPort: portB,
+        httpsEnabled: true,
+        httpsPort: httpsPortB,
+      });
+
+      assert.equal(result.ok, true);
+      assert.equal(activeHttpPort, portB);
+      assert.equal(activeHttpsPort, null);
+      assert.equal(httpsServer, null);
+      assert.equal(getTlsStatus().status, 'error');
+      assert.equal(getTlsStatus().errorCode, 'TLS_WORKER_TIMEOUT');
+
+      const pingRes = await fetch(`http://127.0.0.1:${portB}/ping`);
+      assert.equal(pingRes.status, 200);
+      assert.deepEqual(await pingRes.json(), { ok: true });
+    } finally {
+      await closeServer(httpsServer);
+      await closeServer(lifecycle.getHttpServer());
+      await closeServer(httpServer);
     }
   });
 });

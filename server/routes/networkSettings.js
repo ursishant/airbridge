@@ -10,6 +10,9 @@ const {
   isRestartRequired,
 } = require('../lib/networkSettings');
 const defaultAutostart = require('../../bin/lib/autostart');
+const {
+  prewarmSelfSignedCert: defaultPrewarmSelfSignedCert,
+} = require('../security/tlsCert');
 
 function createNetworkSettingsRouter(options) {
   const router = express.Router();
@@ -22,6 +25,7 @@ function createNetworkSettingsRouter(options) {
     serverLifecycle,
     bandwidthLimiter = null,
     autostart = defaultAutostart,
+    prewarmSelfSignedCert = defaultPrewarmSelfSignedCert,
   } = options;
 
   function getActiveRuntime(req) {
@@ -114,6 +118,17 @@ function createNetworkSettingsRouter(options) {
           ? `https://${net.primaryIp}:${activeRuntime.httpsPort}`
           : undefined,
       });
+    }
+
+    if (
+      validation.settings.httpsEnabled &&
+      typeof prewarmSelfSignedCert === 'function'
+    ) {
+      const allIpAddrs = [
+        net.primaryIp,
+        ...(net.allIps || []).map((a) => a.address),
+      ].filter(Boolean);
+      Promise.resolve(prewarmSelfSignedCert(allIpAddrs)).catch(() => {});
     }
 
     res.json({

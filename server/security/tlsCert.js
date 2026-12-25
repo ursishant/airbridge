@@ -3,10 +3,13 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { Worker } = require('worker_threads');
 const { sanitizeMdnsLabel, isValidDnsName } = require('../lib/mdnsResponder');
 
 const CERT_VALIDITY_DAYS = 825;
 const CERT_COMMON_NAME = 'AirBridge Local';
+const DEFAULT_WORKER_TIMEOUT_MS = 15000;
+const TLS_CERT_WORKER_PATH = path.join(__dirname, 'tlsCertWorker.js');
 const OID_SHA256_WITH_RSA = '1.2.840.113549.1.1.11';
 const OID_COMMON_NAME = '2.5.4.3';
 const OID_BASIC_CONSTRAINTS = '2.5.29.19';
@@ -27,8 +30,10 @@ function createDefaultTlsStatus() {
 
 let cachedCertInfo = null;
 let cachedCertDir = null;
+let cachedCertBundle = null;
 let lastTlsStatus = createDefaultTlsStatus();
 let unavailableOpensslKey = null;
+const inFlightCertWorkers = new Map();
 
 function resolveSslDir(options = {}) {
   if (options && typeof options.sslDir === 'string' && options.sslDir.trim()) {
@@ -46,6 +51,15 @@ function resolveSslDir(options = {}) {
 function isSymlinkSafe(targetPath) {
   try {
     const st = fs.lstatSync(targetPath);
+    return !st.isSymbolicLink();
+  } catch (err) {
+    return Boolean(err && err.code === 'ENOENT');
+  }
+}
+
+async function isSymlinkSafeAsync(targetPath) {
+  try {
+    const st = await fs.promises.lstat(targetPath);
     return !st.isSymbolicLink();
   } catch (err) {
     return Boolean(err && err.code === 'ENOENT');
@@ -326,6 +340,15 @@ function formatTlsError(err, fallbackReason) {
     case 'ENOENT':
       baseMessage = 'TLS certificate directory or file could not be accessed';
       break;
+    case 'TLS_WORKER_TIMEOUT':
+      baseMessage = 'TLS certificate generation timed out in background worker';
+      break;
+    case 'TLS_WORKER_ERROR':
+      baseMessage = 'TLS certificate background worker encountered an error';
+      break;
+    case 'TLS_WORKER_EXIT':
+      baseMessage = 'TLS certificate background worker exited unexpectedly';
+      break;
     default:
       baseMessage =
         err && typeof err.tlsSafeMessage === 'string' && err.tlsSafeMessage
@@ -427,6 +450,37 @@ function readCachedGenerator(certMetaPath) {
     }
   } catch {}
   return 'cached';
+}
+
+async function readCachedGeneratorAsync(certMetaPath) {
+  try {
+    const raw = await fs.promises.readFile(certMetaPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      (parsed.generator === 'openssl' ||
+        parsed.generator === 'in_process_fallback')
+    ) {
+      return parsed.generator;
+    }
+  } catch {}
+  return 'cached';
+}
+
+function toBuffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return Buffer.from(value);
+}
+
+function _getUnavailableOpensslKey() {
+  return unavailableOpensslKey;
+}
+
+function _setUnavailableOpensslKey(key) {
+  unavailableOpensslKey = typeof key === 'string' && key ? key : null;
 }
 
 /**
@@ -617,6 +671,446 @@ function ensureSelfSignedCert(ips, options = {}) {
   }
 }
 
+function getCertFileStats(sslDir) {
+  const keyPath = path.join(sslDir, 'key.pem');
+  const certPath = path.join(sslDir, 'cert.pem');
+  try {
+    const keyStat = fs.lstatSync(keyPath);
+    const certStat = fs.lstatSync(certPath);
+    if (keyStat.isSymbolicLink() || certStat.isSymbolicLink()) {
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
+    }
+    return {
+      keyMtimeMs: keyStat.mtimeMs,
+      keySize: keyStat.size,
+      certMtimeMs: certStat.mtimeMs,
+      certSize: certStat.size,
+    };
+  } catch (err) {
+    if (err && err.code === 'TLS_SYMLINK_REJECTED') throw err;
+    return null;
+  }
+}
+
+function tryLoadInMemoryCert(sslDir, sanStr) {
+  if (
+    !cachedCertBundle ||
+    cachedCertBundle.sslDir !== sslDir ||
+    cachedCertBundle.sanStr !== sanStr
+  ) {
+    return null;
+  }
+
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+  if (
+    Number.isFinite(cachedCertBundle.validToMs) &&
+    cachedCertBundle.validToMs - Date.now() < thirtyDaysMs
+  ) {
+    cachedCertBundle = null;
+    return null;
+  }
+
+  const metaPath = path.join(sslDir, 'ips.txt');
+  const certMetaPath = path.join(sslDir, 'cert-meta.json');
+  if (
+    !isSymlinkSafe(sslDir) ||
+    !isSymlinkSafe(metaPath) ||
+    !isSymlinkSafe(certMetaPath)
+  ) {
+    const symlinkErr = new Error('Symlink rejected');
+    symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+    throw symlinkErr;
+  }
+
+  const stats = getCertFileStats(sslDir);
+  if (
+    !stats ||
+    stats.keyMtimeMs !== cachedCertBundle.keyMtimeMs ||
+    stats.keySize !== cachedCertBundle.keySize ||
+    stats.certMtimeMs !== cachedCertBundle.certMtimeMs ||
+    stats.certSize !== cachedCertBundle.certSize
+  ) {
+    cachedCertBundle = null;
+    return null;
+  }
+
+  cachedCertDir = sslDir;
+  cachedCertInfo = cachedCertBundle.certInfo
+    ? { ...cachedCertBundle.certInfo }
+    : null;
+  lastTlsStatus = {
+    status: 'ready',
+    generator: cachedCertBundle.generator,
+    fallbackReason: cachedCertBundle.fallbackReason,
+    errorCode: null,
+    errorMessage: null,
+  };
+
+  return {
+    key: cachedCertBundle.key,
+    cert: cachedCertBundle.cert,
+    fingerprint256: cachedCertBundle.fingerprint256,
+  };
+}
+
+function updateInMemoryCertBundle(
+  sslDir,
+  sanStr,
+  keyBuf,
+  certBuf,
+  certInfo,
+  tlsStatus,
+) {
+  let stats = null;
+  try {
+    stats = getCertFileStats(sslDir);
+  } catch {
+    stats = null;
+  }
+  if (!stats) {
+    cachedCertBundle = null;
+    return;
+  }
+  const validToMs = certInfo?.validTo ? Date.parse(certInfo.validTo) : NaN;
+  cachedCertBundle = {
+    sslDir,
+    sanStr,
+    key: keyBuf,
+    cert: certBuf,
+    fingerprint256: certInfo?.fingerprint256 || null,
+    validToMs,
+    certInfo: certInfo ? { ...certInfo } : null,
+    generator: tlsStatus?.generator || 'cached',
+    fallbackReason: tlsStatus?.fallbackReason || null,
+    ...stats,
+  };
+}
+
+/**
+ * Attempts to load a valid, non-expiring certificate matching `sanStr` from disk without blocking.
+ * Returns null if the cache is missing, stale, or expiring soon.
+ */
+async function tryLoadCachedCertAsync(sslDir, sanStr) {
+  const inMemory = tryLoadInMemoryCert(sslDir, sanStr);
+  if (inMemory) {
+    return inMemory;
+  }
+
+  const keyPath = path.join(sslDir, 'key.pem');
+  const certPath = path.join(sslDir, 'cert.pem');
+  const metaPath = path.join(sslDir, 'ips.txt');
+  const certMetaPath = path.join(sslDir, 'cert-meta.json');
+
+  const safeChecks = await Promise.all([
+    isSymlinkSafeAsync(sslDir),
+    isSymlinkSafeAsync(keyPath),
+    isSymlinkSafeAsync(certPath),
+    isSymlinkSafeAsync(metaPath),
+    isSymlinkSafeAsync(certMetaPath),
+  ]);
+  if (safeChecks.some((safe) => !safe)) {
+    const symlinkErr = new Error('Symlink rejected');
+    symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+    throw symlinkErr;
+  }
+
+  let prevSan = '';
+  try {
+    prevSan = (await fs.promises.readFile(metaPath, 'utf8')).trim();
+  } catch {
+    return null;
+  }
+  if (prevSan !== sanStr) {
+    return null;
+  }
+
+  try {
+    if (process.platform !== 'win32') {
+      try {
+        await fs.promises.chmod(keyPath, 0o600);
+      } catch {}
+    }
+    const [keyBuf, certBuf] = await Promise.all([
+      fs.promises.readFile(keyPath),
+      fs.promises.readFile(certPath),
+    ]);
+    const certMeta = extractCertMetadata(certBuf);
+    if (!certMeta || certMeta.isExpiringSoon) {
+      return null;
+    }
+    const generator = await readCachedGeneratorAsync(certMetaPath);
+
+    cachedCertDir = sslDir;
+    cachedCertInfo = {
+      fingerprint256: certMeta.fingerprint256,
+      validTo: certMeta.validTo,
+      certPem: certMeta.certPem,
+    };
+    lastTlsStatus = {
+      status: 'ready',
+      generator,
+      fallbackReason: null,
+      errorCode: null,
+      errorMessage: null,
+    };
+    updateInMemoryCertBundle(
+      sslDir,
+      sanStr,
+      keyBuf,
+      certBuf,
+      cachedCertInfo,
+      lastTlsStatus,
+    );
+
+    return {
+      key: keyBuf,
+      cert: certBuf,
+      fingerprint256: cachedCertInfo.fingerprint256 || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function runCertWorker(
+  ips,
+  serializableOptions,
+  sslDir,
+  sanStr,
+  workerOptions = {},
+) {
+  const workerPath =
+    typeof workerOptions.workerPath === 'string' && workerOptions.workerPath
+      ? workerOptions.workerPath
+      : TLS_CERT_WORKER_PATH;
+  const workerTimeoutMs =
+    Number.isFinite(workerOptions.workerTimeoutMs) &&
+    workerOptions.workerTimeoutMs > 0
+      ? workerOptions.workerTimeoutMs
+      : DEFAULT_WORKER_TIMEOUT_MS;
+
+  return new Promise((resolve) => {
+    let worker;
+    try {
+      worker = new Worker(workerPath, {
+        workerData: {
+          ips: Array.isArray(ips) ? [...ips] : [],
+          options: serializableOptions,
+          unavailableOpensslKey,
+        },
+      });
+    } catch (spawnErr) {
+      const { errorCode, errorMessage } = formatTlsError(
+        Object.assign(new Error('Failed to start TLS worker'), {
+          code: 'TLS_WORKER_ERROR',
+          cause: spawnErr,
+        }),
+        null,
+      );
+      lastTlsStatus = {
+        status: 'error',
+        generator: null,
+        fallbackReason: null,
+        errorCode,
+        errorMessage,
+      };
+      resolve(null);
+      return;
+    }
+
+    let settled = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      worker.removeAllListeners('message');
+      worker.removeAllListeners('error');
+      worker.removeAllListeners('exit');
+    };
+
+    const failWorker = (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      worker.terminate().catch(() => {});
+      const { errorCode, errorMessage } = formatTlsError({ code }, null);
+      lastTlsStatus = {
+        status: 'error',
+        generator: null,
+        fallbackReason: null,
+        errorCode,
+        errorMessage,
+      };
+      resolve(null);
+    };
+
+    timer = setTimeout(() => {
+      failWorker('TLS_WORKER_TIMEOUT');
+    }, workerTimeoutMs);
+    timer.unref?.();
+
+    worker.once('message', (payload) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      worker.unref();
+
+      if (payload && typeof payload.unavailableOpensslKey === 'string') {
+        unavailableOpensslKey = payload.unavailableOpensslKey;
+      }
+
+      if (
+        payload &&
+        payload.tlsStatus &&
+        typeof payload.tlsStatus === 'object'
+      ) {
+        lastTlsStatus = { ...payload.tlsStatus };
+      }
+
+      if (payload && payload.creds && payload.creds.key && payload.creds.cert) {
+        const keyBuf = toBuffer(payload.creds.key);
+        const certBuf = toBuffer(payload.creds.cert);
+        cachedCertDir =
+          typeof payload.certDir === 'string' && payload.certDir
+            ? payload.certDir
+            : sslDir;
+        cachedCertInfo =
+          payload.certInfo && typeof payload.certInfo === 'object'
+            ? { ...payload.certInfo }
+            : extractCertMetadata(certBuf);
+        updateInMemoryCertBundle(
+          cachedCertDir,
+          sanStr,
+          keyBuf,
+          certBuf,
+          cachedCertInfo,
+          lastTlsStatus,
+        );
+        resolve({
+          key: keyBuf,
+          cert: certBuf,
+          fingerprint256:
+            payload.creds.fingerprint256 ||
+            cachedCertInfo?.fingerprint256 ||
+            null,
+        });
+        return;
+      }
+
+      resolve(null);
+    });
+
+    worker.once('error', () => {
+      failWorker('TLS_WORKER_ERROR');
+    });
+
+    worker.once('exit', () => {
+      failWorker('TLS_WORKER_EXIT');
+    });
+  });
+}
+
+/**
+ * Asynchronous, non-blocking counterpart to `ensureSelfSignedCert`.
+ * Checks the disk cache first and only dispatches to `tlsCertWorker.js` when certificate
+ * generation or refresh is needed, coalescing concurrent requests for the same directory
+ * and SAN list.
+ *
+ * Note: Worker dispatch applies to production paths and serializable options only.
+ * Unserializable test injection hooks (such as `options.execFileSync`) fall back to
+ * synchronous `ensureSelfSignedCert`.
+ */
+async function ensureSelfSignedCertAsync(ips, options = {}) {
+  if (options && typeof options.execFileSync === 'function') {
+    return ensureSelfSignedCert(ips, options);
+  }
+
+  const sslDir = resolveSslDir(options);
+  const hostname =
+    options && options.hostname !== undefined
+      ? options.hostname
+      : os.hostname();
+  const sanList = buildCertSanList(ips, hostname);
+  const sanStr = sanList.join(',');
+  const opensslBin =
+    options && typeof options.opensslBin === 'string' && options.opensslBin
+      ? options.opensslBin
+      : undefined;
+  const workerPath =
+    options && typeof options.workerPath === 'string' && options.workerPath
+      ? options.workerPath
+      : TLS_CERT_WORKER_PATH;
+
+  const inFlightKey = `${sslDir}\0${sanStr}\0${opensslBin || ''}\0${workerPath}`;
+  if (inFlightCertWorkers.has(inFlightKey)) {
+    return inFlightCertWorkers.get(inFlightKey);
+  }
+
+  try {
+    const cached = await tryLoadCachedCertAsync(sslDir, sanStr);
+    if (cached) {
+      return cached;
+    }
+  } catch (err) {
+    const { errorCode, errorMessage } = formatTlsError(err, null);
+    lastTlsStatus = {
+      status: 'error',
+      generator: null,
+      fallbackReason: null,
+      errorCode,
+      errorMessage,
+    };
+    return null;
+  }
+
+  if (inFlightCertWorkers.has(inFlightKey)) {
+    return inFlightCertWorkers.get(inFlightKey);
+  }
+
+  const serializableOptions = { sslDir, hostname };
+  if (opensslBin) {
+    serializableOptions.opensslBin = opensslBin;
+  }
+  if (
+    options &&
+    Number.isInteger(options.validityDays) &&
+    options.validityDays > 0
+  ) {
+    serializableOptions.validityDays = options.validityDays;
+  }
+
+  const workerPromise = runCertWorker(
+    ips,
+    serializableOptions,
+    sslDir,
+    sanStr,
+    {
+      workerPath,
+      workerTimeoutMs: options?.workerTimeoutMs,
+    },
+  ).finally(() => {
+    if (inFlightCertWorkers.get(inFlightKey) === workerPromise) {
+      inFlightCertWorkers.delete(inFlightKey);
+    }
+  });
+
+  inFlightCertWorkers.set(inFlightKey, workerPromise);
+  return workerPromise;
+}
+
+/**
+ * Triggers non-blocking background certificate generation/pre-warming for the given IPs.
+ * Safe to invoke fire-and-forget from route handlers without unhandled rejections.
+ */
+function prewarmSelfSignedCert(ips, options = {}) {
+  return ensureSelfSignedCertAsync(ips, options).catch(() => null);
+}
+
 /**
  * Returns structured TLS certificate bootstrap status without exposing private keys or host paths.
  */
@@ -649,7 +1143,11 @@ function getLocalCertInfo(options = {}) {
 module.exports = {
   buildCertSanList,
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
+  prewarmSelfSignedCert,
   generateSelfSignedCertInProcess,
   getLocalCertInfo,
   getTlsStatus,
+  _getUnavailableOpensslKey,
+  _setUnavailableOpensslKey,
 };
