@@ -123,6 +123,8 @@ function HarnessApp() {
     [ROOM_BROADCAST_CHANNEL]: 3,
     'peer-1': 2,
   });
+  const sendShouldFailRef = React.useRef(false);
+  const uploadModeRef = React.useRef('resolve');
 
   useEffect(() => {
     window.__disconnectPeer = (peerId) => {
@@ -131,9 +133,17 @@ function HarnessApp() {
     window.__resetDevices = () => {
       setDevices(INITIAL_DEVICES);
     };
+    window.__setSendShouldFail = (fail) => {
+      sendShouldFailRef.current = Boolean(fail);
+    };
+    window.__setUploadMode = (nextMode) => {
+      uploadModeRef.current = nextMode;
+    };
     return () => {
       delete window.__disconnectPeer;
       delete window.__resetDevices;
+      delete window.__setSendShouldFail;
+      delete window.__setUploadMode;
     };
   }, []);
 
@@ -230,7 +240,39 @@ function HarnessApp() {
       myDeviceId: 'dev-host',
       deviceName: 'MacBook Pro',
       chatMessages: INITIAL_MESSAGES,
-      onSendMessage: () => true,
+      onSendMessage: () => !sendShouldFailRef.current,
+      onUploadChatAttachments: async (files, _targetId, opts) => {
+        if (uploadModeRef.current === 'hang-until-abort') {
+          opts?.onProgress?.({
+            loadedBytes: 128,
+            totalBytes: 1024,
+            percent: 12,
+            fileCount: files.length,
+            phase: 'uploading',
+          });
+          return await new Promise((resolve) => {
+            if (opts?.signal?.aborted) {
+              resolve(null);
+              return;
+            }
+            opts?.signal?.addEventListener(
+              'abort',
+              () => {
+                setTimeout(() => resolve(null), 20);
+              },
+              { once: true }
+            );
+          });
+        }
+        return files.map((file, idx) => ({
+          id: \`att-\${idx}-\${file.name}\`,
+          name: file.name,
+          relativePath: file.name,
+          size: file.size,
+          mimetype: file.type || 'text/plain',
+          uploadedAt: Date.now(),
+        }));
+      },
       onRingDevice: () => {},
       isHost: true,
       showToast: () => {},
@@ -644,6 +686,99 @@ async function testStageTextModalLabel(browser, baseUrl) {
   }
 }
 
+async function testPeerChatAttachmentFocusHandoffs(browser, baseUrl) {
+  console.log('Testing PeerChat staged attachment removal, upload cancel, and discard draft focus handoffs...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=chat`);
+    await page.waitForSelector('[role="tabpanel"] textarea', { timeout: 5000 });
+
+    const fileInput = page.locator('[role="tabpanel"] input[type="file"]');
+
+    // 1. Stage 3 files and remove first -> focuses next chip; remove last -> focuses previous chip; remove sole -> focuses composer
+    await fileInput.setInputFiles([
+      { name: 'alpha.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') },
+      { name: 'beta.txt', mimeType: 'text/plain', buffer: Buffer.from('beta') },
+      { name: 'gamma.txt', mimeType: 'text/plain', buffer: Buffer.from('gamma') },
+    ]);
+
+    const removeAlpha = page.getByRole('button', { name: 'Remove alpha.txt' });
+    const removeBeta = page.getByRole('button', { name: 'Remove beta.txt' });
+    const removeGamma = page.getByRole('button', { name: 'Remove gamma.txt' });
+    await removeAlpha.waitFor({ state: 'visible', timeout: 3000 });
+
+    await removeAlpha.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Remove beta.txt',
+      null,
+      { timeout: 3000 }
+    );
+
+    await removeGamma.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Remove beta.txt',
+      null,
+      { timeout: 3000 }
+    );
+
+    await removeBeta.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.tagName === 'TEXTAREA',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 2. Cancel active upload -> focus returns to re-enabled composer textarea
+    await page.evaluate(() => window.__setUploadMode('hang-until-abort'));
+    await fileInput.setInputFiles([
+      { name: 'upload.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('123456') },
+    ]);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const cancelUploadBtn = page.getByRole('button', { name: 'Cancel', exact: true });
+    await cancelUploadBtn.waitFor({ state: 'visible', timeout: 3000 });
+    await cancelUploadBtn.focus();
+    await page.keyboard.press('Enter');
+    await cancelUploadBtn.waitFor({ state: 'detached', timeout: 3000 });
+    await page.waitForFunction(
+      () => {
+        const el = document.activeElement;
+        return Boolean(el && el.tagName === 'TEXTAREA' && !el.hasAttribute('disabled'));
+      },
+      null,
+      { timeout: 3000 }
+    );
+
+    // 3. Discard pending recovery attachments -> focus returns to composer textarea
+    await page.evaluate(() => {
+      window.__setUploadMode('resolve');
+      window.__setSendShouldFail(true);
+    });
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const discardBtn = page.getByRole('button', { name: 'Discard', exact: true });
+    await discardBtn.waitFor({ state: 'visible', timeout: 3000 });
+    await discardBtn.focus();
+    await page.keyboard.press('Enter');
+    await discardBtn.waitFor({ state: 'detached', timeout: 3000 });
+    await page.waitForFunction(
+      () => document.activeElement?.tagName === 'TEXTAREA',
+      null,
+      { timeout: 3000 }
+    );
+
+    console.log('  [PASS] PeerChat staged attachment removal, upload cancel, and discard draft focus handoffs');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -693,6 +828,7 @@ async function main() {
 
   try {
     await testPeerChatTabListAndUnreadLabels(browser, baseUrl);
+    await testPeerChatAttachmentFocusHandoffs(browser, baseUrl);
     await testHeaderPinnedBadge(browser, baseUrl);
     await testIncomingTransferQueuePill(browser, baseUrl);
     await testStageTextModalLabel(browser, baseUrl);

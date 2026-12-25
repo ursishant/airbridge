@@ -215,6 +215,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stagedRemoveRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const focusRafRef = useRef<number | null>(null);
+  const restoreFocusOnUploadCancelRef = useRef(false);
   const dragCounterRef = useRef(0);
   const draftsByChannelRef = useRef<Record<string, ChannelChatDraft>>(draftsByChannel);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
@@ -225,6 +228,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   useEffect(() => {
     return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
       uploadAbortControllerRef.current?.abort();
       for (const draft of Object.values(draftsByChannelRef.current)) {
         for (const item of draft.stagedFiles) {
@@ -275,8 +282,42 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     });
   }, []);
 
+  const scheduleAttachmentFocusRestore = useCallback((nextChipId: string | null) => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      const chipBtn = nextChipId ? stagedRemoveRefs.current[nextChipId] : null;
+      if (chipBtn && chipBtn.isConnected && !chipBtn.disabled) {
+        chipBtn.focus();
+        return;
+      }
+      const composer = composerInputRef.current;
+      if (composer && composer.isConnected && !composer.disabled) {
+        composer.focus();
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isUploadingForActiveChannel && restoreFocusOnUploadCancelRef.current) {
+      restoreFocusOnUploadCancelRef.current = false;
+      scheduleAttachmentFocusRestore(null);
+    }
+  }, [isUploadingForActiveChannel, scheduleAttachmentFocusRestore]);
+
   const removeStagedFile = useCallback(
     (id: string) => {
+      const currentStaged = draftsByChannelRef.current[activeTabId]?.stagedFiles ?? [];
+      const removedIndex = currentStaged.findIndex((item) => item.id === id);
+      const remaining =
+        removedIndex >= 0 ? currentStaged.filter((item) => item.id !== id) : currentStaged;
+      const nextChipId =
+        removedIndex >= 0
+          ? (remaining[removedIndex]?.id ?? remaining[removedIndex - 1]?.id ?? null)
+          : null;
+
       setDraftsByChannel((prev) => {
         const existing = prev[activeTabId];
         if (!existing) return prev;
@@ -294,8 +335,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         }
         return { ...prev, [activeTabId]: updated };
       });
+
+      if (removedIndex >= 0) {
+        scheduleAttachmentFocusRestore(nextChipId);
+      }
     },
-    [activeTabId]
+    [activeTabId, scheduleAttachmentFocusRestore]
   );
 
   const handleDiscardPendingAttachments = useCallback(() => {
@@ -319,9 +364,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
       return { ...prev, [activeTabId]: updated };
     });
-  }, [activeTabId]);
+    scheduleAttachmentFocusRestore(null);
+  }, [activeTabId, scheduleAttachmentFocusRestore]);
 
   const handleCancelUpload = useCallback(() => {
+    restoreFocusOnUploadCancelRef.current = true;
     uploadAbortControllerRef.current?.abort();
   }, []);
 
@@ -1852,6 +1899,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     {item.file.name} · {formatByteCount(item.file.size)}
                   </span>
                   <button
+                    ref={(el) => {
+                      if (el) {
+                        stagedRemoveRefs.current[item.id] = el;
+                      } else {
+                        delete stagedRemoveRefs.current[item.id];
+                      }
+                    }}
                     type="button"
                     onClick={() => removeStagedFile(item.id)}
                     disabled={isUploadingForActiveChannel}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { m } from 'framer-motion';
 import { X, RefreshCw, AlertCircle } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
@@ -92,6 +92,43 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
   onApplyAndRestart,
 }) => {
   const { t } = useTranslation();
+  const patternInputRef = useRef<HTMLInputElement | null>(null);
+  const chipRemoveRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const focusRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleRemovePattern = (pattern: string, index: number) => {
+    const remaining = netPatterns.filter((item) => item !== pattern);
+    const nextPattern = remaining[index] ?? remaining[index - 1] ?? null;
+    onRemovePattern(pattern);
+
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      const target = nextPattern
+        ? chipRemoveRefs.current[nextPattern]
+        : patternInputRef.current;
+      if (target && target.isConnected && !target.disabled) {
+        target.focus();
+      } else if (
+        patternInputRef.current &&
+        patternInputRef.current.isConnected &&
+        !patternInputRef.current.disabled
+      ) {
+        patternInputRef.current.focus();
+      }
+    });
+  };
 
   return (
     <m.div
@@ -291,6 +328,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
         {/* Pattern Input */}
         <div className="flex items-center gap-2">
           <input
+            ref={patternInputRef}
             type="text"
             aria-label={t('networkSettings.patternInputLabel')}
             value={netPatternInput}
@@ -318,16 +356,23 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
         {/* Removable Filter Chips */}
         {netPatterns.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            {netPatterns.map((pattern) => (
+            {netPatterns.map((pattern, index) => (
               <span
                 key={pattern}
                 className="inline-flex items-center gap-1 ps-2.5 pe-1 py-0.5 max-w-full rounded-full bg-black/[0.06] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/10 text-xs font-mono text-[#0F1115] dark:text-zinc-200"
               >
                 <span dir="ltr" className="truncate">{pattern}</span>
                 <button
+                  ref={(el) => {
+                    if (el) {
+                      chipRemoveRefs.current[pattern] = el;
+                    } else {
+                      delete chipRemoveRefs.current[pattern];
+                    }
+                  }}
                   type="button"
                   disabled={networkInputsDisabled}
-                  onClick={() => onRemovePattern(pattern)}
+                  onClick={() => handleRemovePattern(pattern, index)}
                   aria-label={t('networkSettings.removePattern', { pattern })}
                   className="ab-target-min -my-0.5 -me-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >

@@ -60,10 +60,24 @@ export const JoinRoomPage: React.FC = () => {
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const focusRafRef = useRef<number | null>(null);
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
+
+  const focusFirstDigitInput = useCallback(() => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      const firstInput = inputRefs.current[0];
+      if (firstInput && firstInput.isConnected && !firstInput.disabled) {
+        firstInput.focus();
+      }
+    });
+  }, []);
 
   const stopApprovalPoll = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -78,6 +92,10 @@ export const JoinRoomPage: React.FC = () => {
     return () => {
       document.title = previousTitle;
       stopApprovalPoll();
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
     };
   }, [stopApprovalPoll, t]);
 
@@ -231,16 +249,15 @@ export const JoinRoomPage: React.FC = () => {
         setStatusMessage((data && data.error) || t('joinRoom.invalidCode'));
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        requestAnimationFrame(() => {
-          inputRefs.current[0]?.focus();
-        });
+        focusFirstDigitInput();
       } catch {
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
         setStatusTone('error');
+        focusFirstDigitInput();
       }
     },
-    [pendingApproval, startApprovalPoll, submitting, t]
+    [focusFirstDigitInput, pendingApproval, startApprovalPoll, submitting, t]
   );
 
   const handleSubmit = useCallback(

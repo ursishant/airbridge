@@ -111,8 +111,21 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
 
+  const cardRef = useRef<HTMLElement | null>(null);
   const openMenuRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const pendingMenuFocusRef = useRef<'first' | 'last'>('first');
+  const focusRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
+  }, []);
 
   useStatusAnnouncement(aliasError, 'assertive');
   useStatusAnnouncement(
@@ -122,6 +135,20 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
   useEffect(() => {
     if (!openMenuDeviceId) return;
+
+    const rafId = requestAnimationFrame(() => {
+      const menuEl = openMenuRef.current;
+      if (!menuEl || !menuEl.isConnected) return;
+      const items = Array.from(
+        menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+      );
+      if (items.length === 0) return;
+      const target =
+        pendingMenuFocusRef.current === 'last' ? items[items.length - 1] : items[0];
+      if (target && target.isConnected && !target.disabled) {
+        target.focus();
+      }
+    });
 
     const handlePointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
@@ -140,13 +167,16 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         e.preventDefault();
         const triggerEl = menuTriggerRefs.current[openMenuDeviceId];
         setOpenMenuDeviceId(null);
-        triggerEl?.focus();
+        if (triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
+          triggerEl.focus();
+        }
       }
     };
 
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      cancelAnimationFrame(rafId);
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
@@ -219,15 +249,78 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     setActiveEditor({ deviceId: entry.deviceId, mode: 'local' });
   };
 
-  const cancelEditing = () => {
+  const orderedDeviceIds = [
+    ...pinnedInRoom,
+    ...myFavorites,
+    ...otherDevices,
+  ].map((entry) => entry.deviceId);
+
+  const scheduleFocusRestore = (deviceId: string, snapshotIds?: string[]) => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    const order = snapshotIds ?? orderedDeviceIds;
+    const removedIndex = order.indexOf(deviceId);
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+
+      const focusRowOrTrigger = (id: string): boolean => {
+        const trigger = menuTriggerRefs.current[id];
+        if (trigger && trigger.isConnected && !trigger.disabled) {
+          trigger.focus();
+          return true;
+        }
+        const row = rowRefs.current[id];
+        if (row && row.isConnected) {
+          const focusable = row.querySelector<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          );
+          if (focusable && focusable.isConnected) {
+            focusable.focus();
+            return true;
+          }
+        }
+        return false;
+      };
+
+      if (focusRowOrTrigger(deviceId)) return;
+
+      if (removedIndex >= 0) {
+        for (let i = removedIndex + 1; i < order.length; i += 1) {
+          if (focusRowOrTrigger(order[i])) return;
+        }
+        for (let i = removedIndex - 1; i >= 0; i -= 1) {
+          if (focusRowOrTrigger(order[i])) return;
+        }
+      }
+
+      const card = cardRef.current;
+      if (card && card.isConnected) {
+        const fallback = card.querySelector<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled)'
+        );
+        if (fallback && fallback.isConnected) {
+          fallback.focus();
+        }
+      }
+    });
+  };
+
+  const cancelEditing = (restoreFocus = true) => {
+    const sharedDeviceId =
+      restoreFocus && activeEditor?.mode === 'shared' ? activeEditor.deviceId : null;
     setActiveEditor(null);
     setAliasDraft('');
     setAliasError(null);
+    if (sharedDeviceId) {
+      scheduleFocusRestore(sharedDeviceId);
+    }
   };
 
   const submitAlias = async (entry: DirectoryRowEntry) => {
     if (!isConnected || !entry.isServerBacked || !onUpdateEntry || busyDeviceId) return;
     const nextAlias = resolveNextRoomAlias(aliasDraft, entry.lastKnownName);
+    const snapshotIds = [...orderedDeviceIds];
     setBusyDeviceId(entry.deviceId);
     setAliasError(null);
     try {
@@ -239,6 +332,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       setActiveEditor(null);
       setAliasDraft('');
       setAliasError(null);
+      scheduleFocusRestore(entry.deviceId, snapshotIds);
     } catch {
       setAliasError(t('roomDirectory.aliasSaveFailed'));
     } finally {
@@ -248,26 +342,38 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
   const handleTogglePin = async (entry: DirectoryRowEntry) => {
     if (!isConnected || !entry.isServerBacked || !onUpdateEntry || busyDeviceId) return;
+    const snapshotIds = [...orderedDeviceIds];
+    const triggerEl = menuTriggerRefs.current[entry.deviceId];
+    if (triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
+      triggerEl.focus();
+    }
     setOpenMenuDeviceId(null);
     setBusyDeviceId(entry.deviceId);
     try {
       await onUpdateEntry(entry.deviceId, { isPinned: !entry.isPinned });
     } finally {
       setBusyDeviceId(null);
+      scheduleFocusRestore(entry.deviceId, snapshotIds);
     }
   };
 
   const handleRemove = async (entry: DirectoryRowEntry) => {
     if (!isConnected || !entry.isServerBacked || !onRemoveEntry || busyDeviceId) return;
+    const snapshotIds = [...orderedDeviceIds];
+    const triggerEl = menuTriggerRefs.current[entry.deviceId];
+    if (triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
+      triggerEl.focus();
+    }
     setOpenMenuDeviceId(null);
     setBusyDeviceId(entry.deviceId);
     try {
       if (activeEditor?.deviceId === entry.deviceId) {
-        cancelEditing();
+        cancelEditing(false);
       }
       await onRemoveEntry(entry.deviceId);
     } finally {
       setBusyDeviceId(null);
+      scheduleFocusRestore(entry.deviceId, snapshotIds);
     }
   };
 
@@ -435,6 +541,13 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     return (
       <div
         key={entry.deviceId}
+        ref={(el) => {
+          if (el) {
+            rowRefs.current[entry.deviceId] = el;
+          } else {
+            delete rowRefs.current[entry.deviceId];
+          }
+        }}
         onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
         onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
         onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
@@ -531,9 +644,30 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 aria-controls={isMenuOpen ? menuId : undefined}
                 aria-label={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
                 title={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
-                onClick={() =>
-                  setOpenMenuDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId))
-                }
+                onClick={() => {
+                  pendingMenuFocusRef.current = 'first';
+                  setOpenMenuDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const targetPos = e.key === 'ArrowUp' ? 'last' : 'first';
+                    pendingMenuFocusRef.current = targetPos;
+                    if (isMenuOpen && openMenuRef.current) {
+                      const items = Array.from(
+                        openMenuRef.current.querySelectorAll<HTMLButtonElement>(
+                          '[role="menuitem"]:not(:disabled)'
+                        )
+                      );
+                      const target = targetPos === 'last' ? items[items.length - 1] : items[0];
+                      if (target && target.isConnected && !target.disabled) {
+                        target.focus();
+                      }
+                    } else {
+                      setOpenMenuDeviceId(entry.deviceId);
+                    }
+                  }
+                }}
                 className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
                 style={{
                   background: isMenuOpen ? 'var(--accent-soft)' : 'var(--surface)',
@@ -587,15 +721,24 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                     type="button"
                     role="menuitem"
                     onClick={() => {
+                      const snapshotIds = [...orderedDeviceIds];
+                      const triggerEl = menuTriggerRefs.current[entry.deviceId];
+                      if (triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
+                        triggerEl.focus();
+                      }
                       setOpenMenuDeviceId(null);
                       if (activeEditor?.deviceId === entry.deviceId) {
-                        cancelEditing();
+                        cancelEditing(false);
                       }
-                      void onToggleFavoritePeer({
-                        deviceId: entry.deviceId,
-                        name: entry.lastKnownName,
-                        os: entry.os,
-                        lastSeenAt: entry.lastSeenAt || Date.now(),
+                      void Promise.resolve(
+                        onToggleFavoritePeer({
+                          deviceId: entry.deviceId,
+                          name: entry.lastKnownName,
+                          os: entry.os,
+                          lastSeenAt: entry.lastSeenAt || Date.now(),
+                        })
+                      ).finally(() => {
+                        scheduleFocusRestore(entry.deviceId, snapshotIds);
                       });
                     }}
                     className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
@@ -678,7 +821,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             fallback={
               <ModalLoadingShell
                 title={t('peerPrefs.renamePeer')}
-                onClose={cancelEditing}
+                onClose={() => cancelEditing()}
               />
             }
           >
@@ -697,7 +840,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 );
                 setActiveEditor(null);
               }}
-              onCancel={cancelEditing}
+              onCancel={() => cancelEditing()}
             />
           </React.Suspense>
         )}
@@ -745,7 +888,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={cancelEditing}
+                onClick={() => cancelEditing()}
                 className="ab-btn ab-btn-ghost h-8 px-2 text-xs shrink-0"
                 aria-label={t('common.cancel')}
                 title={t('common.cancel')}
@@ -776,6 +919,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
   return (
     <section
+      ref={cardRef}
       aria-label={t('roomDirectory.title')}
       className={`ab-card p-4 sm:p-5 ${className}`}
     >

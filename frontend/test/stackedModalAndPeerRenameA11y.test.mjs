@@ -31,6 +31,9 @@ import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { Header } from '/src/components/Header.tsx';
+import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
+import { SystemAboutTabPanel } from '/src/components/SystemAboutTabPanel.tsx';
+import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
 
 const MOCK_SERVER_INFO = {
   primaryIp: '192.168.1.42',
@@ -330,6 +333,229 @@ function HeaderRenameHarness() {
   );
 }
 
+function RoomDirectoryActionsHarness() {
+  const [entries, setEntries] = useState([
+    {
+      deviceId: 'peer-1',
+      roomAlias: null,
+      isPinned: false,
+      lastKnownName: 'Pixel 8',
+      os: 'Android',
+      lastSeenAt: Date.now() - 1000,
+      isOnline: true,
+      battery: { level: 82, charging: false },
+    },
+    {
+      deviceId: 'peer-2',
+      roomAlias: 'Studio Tablet',
+      isPinned: false,
+      lastKnownName: 'iPad Air',
+      os: 'iOS',
+      lastSeenAt: Date.now() - 2000,
+      isOnline: false,
+      battery: null,
+    },
+  ]);
+  const [pendingRemovals, setPendingRemovals] = useState([]);
+  const [peerPreferences, setPeerPreferences] = useState({
+    'offline-fav-1': {
+      deviceId: 'offline-fav-1',
+      nickname: null,
+      isFavorite: true,
+      lastKnownName: 'Work Laptop',
+      lastKnownOs: 'Windows',
+      lastSeenAt: Date.now() - 60000,
+    },
+  });
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'text-base font-semibold mb-4' }, 'Room Directory Actions Harness'),
+    React.createElement(RoomDirectoryCard, {
+      entries,
+      isHost: true,
+      myDeviceId: 'dev-host',
+      isConnected: true,
+      peerPreferences,
+      pendingRemovals,
+      onUpdateEntry: async (deviceId, updates) => {
+        setEntries((prev) =>
+          prev.map((item) =>
+            item.deviceId === deviceId
+              ? {
+                  ...item,
+                  ...(updates.roomAlias !== undefined ? { roomAlias: updates.roomAlias } : {}),
+                  ...(updates.isPinned !== undefined ? { isPinned: updates.isPinned } : {}),
+                }
+              : item
+          )
+        );
+        return true;
+      },
+      onRemoveEntry: async (deviceId) => {
+        setEntries((prev) => {
+          const target = prev.find((item) => item.deviceId === deviceId);
+          if (target) {
+            setPendingRemovals((p) => [...p, target]);
+          }
+          return prev.filter((item) => item.deviceId !== deviceId);
+        });
+        return true;
+      },
+      onToggleFavoritePeer: async (peer) => {
+        setPeerPreferences((prev) => {
+          const existing = prev[peer.deviceId];
+          return {
+            ...prev,
+            [peer.deviceId]: {
+              deviceId: peer.deviceId,
+              nickname: existing?.nickname ?? null,
+              isFavorite: !(existing?.isFavorite ?? false),
+              lastKnownName: peer.name,
+              lastKnownOs: peer.os,
+              lastSeenAt: peer.lastSeenAt,
+            },
+          };
+        });
+        return true;
+      },
+      onSetPeerNickname: async () => null,
+    })
+  );
+}
+
+function OnTheGoFocusHarness() {
+  const [open, setOpen] = useState(true);
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'text-base font-semibold mb-4' }, 'OnTheGo Focus Harness'),
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-testid': 'open-onthego-btn',
+        onClick: () => setOpen(true),
+      },
+      'Open On The Go'
+    ),
+    React.createElement(OnTheGoModal, {
+      isOpen: open,
+      onClose: () => setOpen(false),
+      deferredPrompt: null,
+      onInstallPwa: () => {},
+    })
+  );
+}
+
+function SystemAboutFocusHarness() {
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'text-base font-semibold' }, 'System About Focus Harness'),
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-testid': 'external-focus-anchor',
+        autoFocus: true,
+      },
+      'External Focus Anchor'
+    ),
+    React.createElement(SystemAboutTabPanel, {
+      tabPanelProps: {
+        role: 'tabpanel',
+        id: 'panel-system',
+        'aria-labelledby': 'tab-system',
+        tabIndex: 0,
+      },
+      shouldReduceMotion: true,
+      autostartEnabled: false,
+      autostartSupported: true,
+      autostartLoading: false,
+      isTogglingAutostart: false,
+      netActiveRuntime: { httpPort: 5050, httpsPort: 5443, httpsEnabled: true },
+      confirmingStop,
+      isStoppingServer: false,
+      isRestartingServer: false,
+      systemError: '',
+      installedVersionTag: 'v1.1.0',
+      readyVersionTag: '',
+      releaseNotesUrl: 'https://example.com',
+      updateStatusBusy: false,
+      updateStatusSummary: 'Up to date',
+      lastCheckedLabel: 'Just now',
+      isUpdateReady: false,
+      updateCheckError: '',
+      onToggleAutostart: () => {},
+      onStartStopConfirm: () => setConfirmingStop(true),
+      onCancelStopConfirm: () => setConfirmingStop(false),
+      onConfirmStopServer: () => {},
+      onCheckForUpdates: () => {},
+    })
+  );
+}
+
+function NetworkTabFocusHarness() {
+  const [patterns, setPatterns] = useState(['docker*', 'veth*', 'utun*']);
+  const [patternInput, setPatternInput] = useState('');
+  const customSpeedInputRef = React.useRef(null);
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'text-base font-semibold' }, 'Network Tab Focus Harness'),
+    React.createElement(NetworkTabPanel, {
+      tabPanelProps: {
+        role: 'tabpanel',
+        id: 'panel-network',
+        'aria-labelledby': 'tab-network',
+        tabIndex: 0,
+      },
+      shouldReduceMotion: true,
+      netHttpPort: '5050',
+      netHttpsEnabled: true,
+      netHttpsPort: '5443',
+      netSpeedPreset: 'unlimited',
+      netCustomSpeedMBs: '',
+      customSpeedInputRef,
+      netFilterMode: 'blocklist',
+      netPatterns: patterns,
+      netPatternInput: patternInput,
+      netActiveRuntime: { httpPort: 5050, httpsPort: 5443, httpsEnabled: true },
+      adapterPreview: {
+        adapters: [{ interface: 'en0', address: '192.168.1.42', ignored: false, isPrimary: true }],
+        primaryIp: '192.168.1.42',
+        allIgnored: false,
+      },
+      showRestartBanner: false,
+      parsedPendingHttp: 5050,
+      parsedPendingHttps: 5443,
+      networkInputsDisabled: false,
+      loadingNetwork: false,
+      refreshingAdapters: false,
+      netLoadFailed: false,
+      netError: '',
+      isRestartingServer: false,
+      isSavingNetwork: false,
+      isStoppingServer: false,
+      onHttpPortChange: () => {},
+      onHttpsEnabledChange: () => {},
+      onHttpsPortChange: () => {},
+      onSelectSpeedPreset: () => {},
+      onCustomSpeedChange: () => {},
+      onFilterModeChange: () => {},
+      onPatternInputChange: setPatternInput,
+      onAddPattern: () => {},
+      onRemovePattern: (pattern) => setPatterns((prev) => prev.filter((p) => p !== pattern)),
+      onRefreshAdapters: () => {},
+      onRetryLoad: () => {},
+      onApplyAndRestart: () => {},
+    })
+  );
+}
+
 function App() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'share-link';
@@ -338,6 +564,14 @@ function App() {
     content = React.createElement(StackedFallbackHarness);
   } else if (mode === 'room-directory') {
     content = React.createElement(RoomDirectoryRenameHarness);
+  } else if (mode === 'room-directory-actions') {
+    content = React.createElement(RoomDirectoryActionsHarness);
+  } else if (mode === 'on-the-go') {
+    content = React.createElement(OnTheGoFocusHarness);
+  } else if (mode === 'system-about') {
+    content = React.createElement(SystemAboutFocusHarness);
+  } else if (mode === 'network-tab') {
+    content = React.createElement(NetworkTabFocusHarness);
   } else if (mode === 'header') {
     content = React.createElement(HeaderRenameHarness);
   } else {
@@ -717,6 +951,275 @@ async function testPeerRenameInHeaderDynamicIsland(browser, baseUrl) {
   }
 }
 
+async function testRoomDirectoryMenuAndActionFocusHandoffs(browser, baseUrl) {
+  console.log('Testing RoomDirectoryCard menu keyboard open and action focus handoffs...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/stacked-modal-peer-rename.html?mode=room-directory-actions`);
+
+    const pixelMore = page.getByRole('button', { name: 'More options for Pixel 8' });
+    await pixelMore.waitFor({ state: 'visible', timeout: 5000 });
+
+    // 1. ArrowDown on More opens menu and focuses first enabled menuitem
+    await pixelMore.focus();
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('role') === 'menuitem' &&
+        document.activeElement?.textContent?.includes('Edit personal nickname'),
+      null,
+      { timeout: 3000 }
+    );
+
+    // Escape closes menu and restores focus to trigger
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'More options for Pixel 8',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 2. ArrowUp on More opens menu and focuses last enabled menuitem (Edit shared alias)
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('role') === 'menuitem' &&
+        document.activeElement?.textContent?.includes('Edit shared alias'),
+      null,
+      { timeout: 3000 }
+    );
+
+    // 3. Open shared inline alias editor -> Cancel restores focus to More trigger
+    await page.keyboard.press('Enter');
+    const aliasInput = page.getByLabel('Shared alias for Pixel 8');
+    await aliasInput.waitFor({ state: 'visible', timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'More options for Pixel 8',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 4. Open shared inline alias editor -> Save restores focus to More trigger
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(
+      () => document.activeElement?.textContent?.includes('Edit shared alias'),
+      null,
+      { timeout: 3000 }
+    );
+    await page.keyboard.press('Enter');
+    await aliasInput.waitFor({ state: 'visible', timeout: 3000 });
+    await aliasInput.fill('Studio Pixel');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'More options for Studio Pixel',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 5. Pin in room -> restores focus to More trigger after row moves to Pinned section
+    const studioMore = page.getByRole('button', { name: 'More options for Studio Pixel' });
+    await studioMore.click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('role') === 'menuitem',
+      null,
+      { timeout: 3000 }
+    );
+    await page.getByRole('menuitem', { name: 'Pin in room' }).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'More options for Studio Pixel',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 6. Remove offline-only favorite from favorites -> row unmounts, focus moves to surviving row trigger
+    const favMore = page.getByRole('button', { name: 'More options for Work Laptop' });
+    await favMore.focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(
+      () => document.activeElement?.textContent?.includes('Remove from favorites'),
+      null,
+      { timeout: 3000 }
+    );
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement !== document.body &&
+        document.activeElement?.getAttribute('aria-label') === 'More options for Studio Tablet',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 7. Remove Studio Tablet from room -> row unmounts, focus moves to surviving Studio Pixel trigger
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(
+      () => document.activeElement?.textContent?.includes('Remove from room'),
+      null,
+      { timeout: 3000 }
+    );
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement !== document.body &&
+        document.activeElement?.getAttribute('aria-label') === 'More options for Studio Pixel',
+      null,
+      { timeout: 3000 }
+    );
+
+    console.log('  [PASS] RoomDirectoryCard menu keyboard open and action focus handoffs');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testOnTheGoModalFocusHandoffs(browser, baseUrl) {
+  console.log('Testing OnTheGoModal wizard step transitions and Reset Progress focus handoffs...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'no-preference',
+    locale: 'en-US',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/stacked-modal-peer-rename.html?mode=on-the-go`);
+    await page.waitForSelector('[role="dialog"]', { timeout: 5000 });
+
+    // Initial open must not steal focus to Step 1 heading
+    const initialTag = await page.evaluate(() => document.activeElement?.tagName);
+    assert.notEqual(initialTag, 'H3', 'Initial modal mount must not steal focus to step heading');
+
+    // Step 1 -> Step 2 via Continue to Setup (with AnimatePresence mode="wait")
+    const continueBtn = page.getByRole('button', { name: 'Continue to Setup' });
+    await continueBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.tagName === 'H3' &&
+        document.activeElement?.textContent?.includes('Setup progress'),
+      null,
+      { timeout: 5000 }
+    );
+
+    // Toggle first checklist step, then activate Reset Progress -> focus moves to first checklist step before disabling
+    const firstStepBtn = page.locator('[role="dialog"] button[aria-pressed]').first();
+    await firstStepBtn.click();
+    const resetBtn = page.getByRole('button', { name: 'Reset progress' });
+    assert.equal(await resetBtn.isDisabled(), false, 'Reset Progress should be enabled after checking a step');
+    await resetBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () =>
+        document.activeElement !== document.body &&
+        document.activeElement?.tagName === 'BUTTON' &&
+        document.activeElement?.getAttribute('aria-pressed') === 'false',
+      null,
+      { timeout: 3000 }
+    );
+    assert.equal(await resetBtn.isDisabled(), true, 'Reset Progress should be disabled after reset');
+
+    // Step 2 -> Step 1 via Back to Devices
+    const backBtn = page.getByRole('button', { name: 'Back to Devices' });
+    await backBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.tagName === 'H3' &&
+        document.activeElement?.textContent?.includes('Computer'),
+      null,
+      { timeout: 5000 }
+    );
+
+    console.log('  [PASS] OnTheGoModal wizard step transitions and Reset Progress focus handoffs');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testSystemAboutAndNetworkTabFocusHandoffs(browser, baseUrl) {
+  console.log('Testing SystemAboutTabPanel and NetworkTabPanel focus handoffs...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+  try {
+    // 1. SystemAboutTabPanel
+    const sysPage = await context.newPage();
+    await sysPage.goto(`${baseUrl}/stacked-modal-peer-rename.html?mode=system-about`);
+    await sysPage.waitForSelector('[data-testid="external-focus-anchor"]', { timeout: 5000 });
+
+    // Initial mount must not steal focus from external anchor
+    await sysPage.waitForTimeout(100);
+    assert.equal(
+      await sysPage.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+      'external-focus-anchor',
+      'SystemAboutTabPanel must not steal focus on initial mount'
+    );
+
+    // Stop Server -> focuses Cancel
+    const stopBtn = sysPage.getByRole('button', { name: 'Stop Server' });
+    await stopBtn.focus();
+    await sysPage.keyboard.press('Enter');
+    await sysPage.waitForFunction(
+      () => document.activeElement?.textContent?.trim() === 'Cancel',
+      null,
+      { timeout: 3000 }
+    );
+
+    // Cancel -> returns focus to Stop Server
+    await sysPage.keyboard.press('Enter');
+    await sysPage.waitForFunction(
+      () => document.activeElement?.textContent?.includes('Stop Server'),
+      null,
+      { timeout: 3000 }
+    );
+    await sysPage.close();
+
+    // 2. NetworkTabPanel
+    const netPage = await context.newPage();
+    await netPage.goto(`${baseUrl}/stacked-modal-peer-rename.html?mode=network-tab`);
+    const removeDocker = netPage.getByRole('button', { name: /Remove docker\*/i });
+    const removeUtun = netPage.getByRole('button', { name: /Remove utun\*/i });
+    const removeVeth = netPage.getByRole('button', { name: /Remove veth\*/i });
+    await removeDocker.waitFor({ state: 'visible', timeout: 5000 });
+
+    // Remove first chip -> focuses next chip (veth*)
+    await removeDocker.focus();
+    await netPage.keyboard.press('Enter');
+    await netPage.waitForFunction(
+      () => /Remove veth\*/i.test(document.activeElement?.getAttribute('aria-label') || ''),
+      null,
+      { timeout: 3000 }
+    );
+
+    // Remove last chip (utun*) -> focuses previous chip (veth*)
+    await removeUtun.focus();
+    await netPage.keyboard.press('Enter');
+    await netPage.waitForFunction(
+      () => /Remove veth\*/i.test(document.activeElement?.getAttribute('aria-label') || ''),
+      null,
+      { timeout: 3000 }
+    );
+
+    // Remove sole remaining chip (veth*) -> focuses pattern input
+    await removeVeth.focus();
+    await netPage.keyboard.press('Enter');
+    await netPage.waitForFunction(
+      () =>
+        document.activeElement?.tagName === 'INPUT' &&
+        (document.activeElement?.getAttribute('aria-label') || '').toLowerCase().includes('pattern'),
+      null,
+      { timeout: 3000 }
+    );
+    await netPage.close();
+
+    console.log('  [PASS] SystemAboutTabPanel and NetworkTabPanel focus handoffs');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -769,6 +1272,9 @@ async function main() {
     await testStackedModalFallbackWhenTriggerUnavailable(browser, baseUrl);
     await testPeerRenameInRoomDirectory(browser, baseUrl);
     await testPeerRenameInHeaderDynamicIsland(browser, baseUrl);
+    await testRoomDirectoryMenuAndActionFocusHandoffs(browser, baseUrl);
+    await testOnTheGoModalFocusHandoffs(browser, baseUrl);
+    await testSystemAboutAndNetworkTabFocusHandoffs(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

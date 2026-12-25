@@ -381,6 +381,55 @@ async function testApprovalPollingAndRedirect(browser, baseUrl) {
   }
 }
 
+async function testNetworkErrorFocusRestoration(browser, baseUrl) {
+  const context = await createJoinContext(browser, 'light', { width: 390, height: 844 });
+  try {
+    const page = await context.newPage();
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      await route.abort('failed');
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+
+    const firstInput = page.locator('.digit-input').first();
+    await firstInput.focus();
+    await page.keyboard.type('456789');
+    await page.locator('#join-submit').click();
+
+    await page.waitForSelector(
+      '[data-testid="join-status"]:has-text("Could not reach host. Check Wi-Fi and try again.")',
+      { timeout: 5000 }
+    );
+    await page.waitForFunction(
+      () => {
+        const el = document.activeElement;
+        return Boolean(
+          el &&
+            el.classList.contains('digit-input') &&
+            el.getAttribute('data-index') === '0' &&
+            !el.hasAttribute('disabled')
+        );
+      },
+      null,
+      { timeout: 3000 }
+    );
+
+    const valuesAfterError = await page
+      .locator('.digit-input')
+      .evaluateAll((els) => els.map((el) => el.value));
+    assert.deepEqual(
+      valuesAfterError,
+      ['4', '5', '6', '7', '8', '9'],
+      'Network error should preserve typed digits while restoring focus to first digit input'
+    );
+    console.log('  [PASS] /join network error re-enables inputs and restores focus to first digit input');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -411,6 +460,7 @@ async function main() {
     await auditJoinTheme(browser, baseUrl, 'light', screenshotDir);
     await auditJoinTheme(browser, baseUrl, 'dark', screenshotDir);
     await testApprovalPollingAndRedirect(browser, baseUrl);
+    await testNetworkErrorFocusRestoration(browser, baseUrl);
     console.log('\nAll /join reflow, contrast, target-size, explicit-submit, and pairing flow tests passed.');
   } finally {
     await browser.close();

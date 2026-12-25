@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { m } from 'framer-motion';
 import { RefreshCw, Power, Info } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
@@ -61,6 +61,23 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
   onCheckForUpdates,
 }) => {
   const { t } = useTranslation();
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const stopButtonRef = useRef<HTMLButtonElement | null>(null);
+  const prevConfirmingStopRef = useRef(confirmingStop);
+
+  useEffect(() => {
+    const prev = prevConfirmingStopRef.current;
+    prevConfirmingStopRef.current = confirmingStop;
+    if (prev === confirmingStop) return;
+
+    const rafId = requestAnimationFrame(() => {
+      const target = confirmingStop ? cancelButtonRef.current : stopButtonRef.current;
+      if (target && target.isConnected && !target.disabled) {
+        target.focus();
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [confirmingStop]);
 
   return (
     <m.div
@@ -119,6 +136,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
           {confirmingStop ? (
             <div className="flex items-center gap-1.5 shrink-0">
               <button
+                ref={cancelButtonRef}
                 type="button"
                 onClick={onCancelStopConfirm}
                 disabled={isStoppingServer}
@@ -139,6 +157,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             </div>
           ) : (
             <button
+              ref={stopButtonRef}
               type="button"
               onClick={onStartStopConfirm}
               disabled={isStoppingServer || isRestartingServer}
