@@ -3170,8 +3170,17 @@ async function testDecryptionProgressBar(browser, baseUrl) {
   try {
     const page = await context.newPage();
 
-    // Intercept streamed encrypted download in-page so we can pause mid-stream at 50%
+    // Intercept streamed encrypted download in-page so we can pause mid-stream at 50%.
+    // Also stub window.showSaveFilePicker because headless Chromium auto-rejects the
+    // native save dialog with AbortError, which would intentionally cancel submit.
     await page.addInitScript(() => {
+      window.showSaveFilePicker = async () => ({
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+          abort: async () => {},
+        }),
+      });
       const originalFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
