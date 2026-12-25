@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useCallback, useEffect, useId, useRef } from 'react';
 import { m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   X,
@@ -15,6 +15,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useTranslation } from '../i18n';
 import {
   useOnTheGoSetup,
@@ -59,6 +60,18 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   const titleId = useId();
   const progressLabelId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
+  const step1HeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const step2HeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const firstChecklistStepRef = useRef<HTMLButtonElement | null>(null);
+  const pendingStepFocusRef = useRef<1 | 2 | null>(null);
+  const { scheduleFocus, cancel: cancelFocusTransition } = useFocusTransition();
+
+  useEffect(() => {
+    if (!isOpen) {
+      pendingStepFocusRef.current = null;
+      cancelFocusTransition();
+    }
+  }, [cancelFocusTransition, isOpen]);
 
   const {
     state,
@@ -90,6 +103,43 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
     MOBILE_OS_OPTIONS.find((opt) => opt.id === state.mobileOs)?.shortLabel ?? 'Phone';
 
   const stepDirection = state.step === 2 ? 1 : -1;
+
+  const handleContinueToSetup = useCallback(() => {
+    pendingStepFocusRef.current = 2;
+    confirmDevicesAndContinue();
+  }, [confirmDevicesAndContinue]);
+
+  const handleGoToDeviceSelection = useCallback(() => {
+    pendingStepFocusRef.current = 1;
+    goToDeviceSelection();
+  }, [goToDeviceSelection]);
+
+  const handleResetProgress = useCallback(() => {
+    resetCurrentProgress();
+    scheduleFocus(() => firstChecklistStepRef.current);
+  }, [resetCurrentProgress, scheduleFocus]);
+
+  const handleStep1HeadingRef = useCallback(
+    (el: HTMLHeadingElement | null) => {
+      step1HeadingRef.current = el;
+      if (el && pendingStepFocusRef.current === 1) {
+        pendingStepFocusRef.current = null;
+        scheduleFocus(() => step1HeadingRef.current);
+      }
+    },
+    [scheduleFocus]
+  );
+
+  const handleStep2HeadingRef = useCallback(
+    (el: HTMLHeadingElement | null) => {
+      step2HeadingRef.current = el;
+      if (el && pendingStepFocusRef.current === 2) {
+        pendingStepFocusRef.current = null;
+        scheduleFocus(() => step2HeadingRef.current);
+      }
+    },
+    [scheduleFocus]
+  );
 
   return (
     <AccessibleModal
@@ -129,57 +179,63 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
         )}
 
         {/* 2-Step Horizontal Wizard Progress Header */}
-        <div className="mt-4 flex items-center justify-center gap-3">
-          {state.step === 2 ? (
-            <button
-              type="button"
-              onClick={goToDeviceSelection}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
-            >
-              <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-ab-statusSuccess flex items-center justify-center">
-                <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
-              </span>
-              <span>{t('onTheGo.stepDevices')}</span>
-            </button>
-          ) : (
-            <div className="inline-flex items-center gap-1.5 px-2 py-1">
-              <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
-                1
-              </span>
-              <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                {t('onTheGo.stepDevices')}
-              </span>
-            </div>
-          )}
+        <nav aria-label={t('onTheGo.setupProgress')} className="mt-4">
+          <ol className="flex items-center justify-center gap-3">
+            <li>
+              {state.step === 2 ? (
+                <button
+                  type="button"
+                  onClick={handleGoToDeviceSelection}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
+                >
+                  <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-ab-statusSuccess flex items-center justify-center">
+                    <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
+                  </span>
+                  <span>{t('onTheGo.stepDevices')}</span>
+                </button>
+              ) : (
+                <div aria-current="step" className="inline-flex items-center gap-1.5 px-2 py-1">
+                  <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
+                    1
+                  </span>
+                  <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                    {t('onTheGo.stepDevices')}
+                  </span>
+                </div>
+              )}
+            </li>
 
-          <div className="w-12 h-[1.5px] bg-[#D1D5DB] dark:bg-white/[0.16]" aria-hidden="true" />
+            <li className="w-12 h-[1.5px] bg-[#D1D5DB] dark:bg-white/[0.16]" aria-hidden="true" />
 
-          {state.step === 2 ? (
-            <div className="inline-flex items-center gap-1.5 px-2 py-1">
-              <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
-                2
-              </span>
-              <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                {t('onTheGo.stepSetup')}
-              </span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={confirmDevicesAndContinue}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
-            >
-              <span className="w-5 h-5 rounded-full border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
-                2
-              </span>
-              <span>{t('onTheGo.stepSetup')}</span>
-            </button>
-          )}
-        </div>
+            <li>
+              {state.step === 2 ? (
+                <div aria-current="step" className="inline-flex items-center gap-1.5 px-2 py-1">
+                  <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
+                    2
+                  </span>
+                  <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                    {t('onTheGo.stepSetup')}
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleContinueToSetup}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
+                >
+                  <span className="w-5 h-5 rounded-full border border-ab-inputBorder text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
+                    2
+                  </span>
+                  <span>{t('onTheGo.stepSetup')}</span>
+                </button>
+              )}
+            </li>
+          </ol>
+        </nav>
       </div>
 
       {/* Wizard Step Content */}
-      <div className="relative overflow-hidden">
+      <div className="relative overflow-hidden -m-1.5 p-1.5">
         <AnimatePresence mode="wait" initial={false} custom={{ dir: stepDirection, reduced: shouldReduceMotion }}>
           {state.step === 1 ? (
             <m.div
@@ -195,7 +251,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               {/* Computer (Host) Selection */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
+                  <h3
+                    ref={handleStep1HeadingRef}
+                    tabIndex={-1}
+                    className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
+                  >
                     <Laptop className="w-3.5 h-3.5" aria-hidden="true" />
                     {t('onTheGo.computerHost')}
                   </h3>
@@ -217,10 +277,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setDesktopOs(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
-                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <span className="block text-sm">{option.label}</span>
@@ -255,10 +315,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setMobileOs(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
-                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <span className="block text-sm">{option.label}</span>
@@ -281,22 +341,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {MODE_OPTIONS.map((option) => {
                     const isSelected = state.mode === option.id;
-                    const modeTitle =
-                      option.id === 'install'
-                        ? t('onTheGo.installTab')
-                        : option.id === 'hotspot'
-                          ? t('onTheGo.hotspotTab')
-                          : t('onTheGo.usbTab');
+                    const modeTitle = t(option.labelKey);
                     return (
                       <button
                         key={option.id}
                         type="button"
                         onClick={() => setMode(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA]'
-                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 text-sm font-semibold">
@@ -312,7 +367,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           <span>{modeTitle}</span>
                         </div>
                         <p className="text-xs text-ab-textSecondary mt-1 leading-snug">
-                          {option.description}
+                          {t(option.descriptionKey)}
                         </p>
                       </button>
                     );
@@ -331,7 +386,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={confirmDevicesAndContinue}
+                  onClick={handleContinueToSetup}
                   className="ab-btn ab-btn-primary !h-10 px-5 text-xs sm:text-sm"
                 >
                   <span>{t('onTheGo.continueToSetup')}</span>
@@ -354,11 +409,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               <div className="bg-[#F3F4F6] dark:bg-[#1E2028] rounded-full px-4 py-2 flex items-center justify-between gap-3 border border-black/[0.05] dark:border-white/[0.07]">
                 <span className="text-xs sm:text-sm font-medium text-[#111827] dark:text-[#FAFAFA] truncate">
                   {desktopShortLabel} &harr; {mobileShortLabel} &middot;{' '}
-                  <span className="text-ab-textSecondary font-normal">{checklist.modeLabel}</span>
+                  <span className="text-ab-textSecondary font-normal">{t(checklist.modeLabelKey)}</span>
                 </span>
                 <button
                   type="button"
-                  onClick={goToDeviceSelection}
+                  onClick={handleGoToDeviceSelection}
                   className="text-xs sm:text-sm font-medium text-ab-accent hover:underline whitespace-nowrap py-1 px-2 -me-1 rounded-md min-h-[28px] transition-colors"
                 >
                   {t('onTheGo.changeDevices')}
@@ -371,8 +426,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3
+                      ref={handleStep2HeadingRef}
                       id={progressLabelId}
-                      className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]"
+                      tabIndex={-1}
+                      className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
                     >
                       {t('onTheGo.setupProgress')}
                     </h3>
@@ -443,10 +500,11 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     return (
                       <button
                         key={step.id}
+                        ref={index === 0 ? firstChecklistStepRef : undefined}
                         type="button"
                         onClick={() => toggleStep(step.id)}
                         aria-pressed={isChecked}
-                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg"
+                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] rounded-lg"
                       >
                         <span
                           className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold transition-colors ${
@@ -454,7 +512,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                               ? SUCCESS_STEP_ACCENT_CLASS
                               : isNextActive
                                 ? 'border-2 border-[#1D4ED8] dark:border-[#60A5FA] text-ab-accent'
-                                : 'border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary'
+                                : 'border border-ab-inputBorder text-ab-textSecondary'
                           }`}
                           aria-hidden="true"
                         >
@@ -473,7 +531,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                                 : 'text-[#111827] dark:text-[#FAFAFA] group-hover:text-ab-accent'
                           }`}
                         >
-                          {step.text}
+                          {t(step.textKey, step.textParams)}
                         </span>
                       </button>
                     );
@@ -489,13 +547,13 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     className="ab-btn ab-btn-accent !h-9 !px-4 text-xs sm:text-sm"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>{checklist.binary.buttonLabel}</span>
+                    <span>{t(checklist.binary.buttonLabelKey, checklist.binary.buttonLabelParams)}</span>
                     <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                   </a>
 
                   <button
                     type="button"
-                    onClick={resetCurrentProgress}
+                    onClick={handleResetProgress}
                     disabled={completedCount === 0}
                     className="text-xs sm:text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] disabled:opacity-45 disabled:pointer-events-none px-2 py-1.5 rounded-lg transition-colors min-h-[32px]"
                   >
@@ -508,7 +566,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               <div className="pt-1 flex items-center justify-between gap-3">
                 <button
                   type="button"
-                  onClick={goToDeviceSelection}
+                  onClick={handleGoToDeviceSelection}
                   className="ab-btn ab-btn-ghost !h-10 px-4 text-xs sm:text-sm"
                 >
                   {t('onTheGo.backToDevices')}
