@@ -150,6 +150,8 @@
   "officeLock.deviceId": "ID de dispositivo:",
   "officeLock.backToPin": "Introducir otro PIN",
   "officeLock.approvalHint": "Pide al anfitrión que apruebe tu dispositivo en el panel de AirBridge.",
+  "officeLock.requestDenied": "Acceso denegado por el anfitrión. Ingresa el PIN de nuevo para solicitar acceso.",
+  "officeLock.requestExpired": "La solicitud de aprobación expiró. Ingresa el PIN de nuevo para solicitar acceso.",
   "officeSecurity.title": "Seguridad Wi-Fi de oficina",
   "officeSecurity.subtitle": "Protege tus archivos y portapapeles en redes Wi-Fi compartidas.",
   "officeSecurity.enableProtection": "Activar protección con PIN",
@@ -1015,5 +1017,8 @@
   "joinRoom.connected": "¡Conectado! Entrando en la sala...",
   "joinRoom.invalidCode": "Código de emparejamiento no válido o caducado.",
   "joinRoom.networkError": "No se pudo conectar con el anfitrión. Comprueba el Wi-Fi e inténtalo de nuevo.",
-  "joinRoom.openDirectly": "Abrir AirBridge directamente"
+  "joinRoom.openDirectly": "Abrir AirBridge directamente",
+  "joinRoom.cancelWaiting": "Cancelar solicitud",
+  "joinRoom.accessDenied": "Acceso denegado por el anfitrión. Pide al anfitrión un nuevo código de 6 dígitos.",
+  "joinRoom.requestExpired": "La solicitud de aprobación expiró. Pide al anfitrión un nuevo código de 6 dígitos."
 }

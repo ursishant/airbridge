@@ -150,6 +150,8 @@
   "officeLock.deviceId": "Device ID:",
   "officeLock.backToPin": "Enter a different PIN",
   "officeLock.approvalHint": "Ask the host to approve your device in the AirBridge dashboard.",
+  "officeLock.requestDenied": "Access denied by host. Enter the PIN again to request access.",
+  "officeLock.requestExpired": "Approval request expired. Enter the PIN again to request access.",
   "officeSecurity.title": "Office Wi-Fi Security",
   "officeSecurity.subtitle": "Protect shared files and clipboard on shared office or co-working networks.",
   "officeSecurity.enableProtection": "Enable Room PIN Protection",
@@ -1015,5 +1017,8 @@
   "joinRoom.connected": "Connected! Entering room...",
   "joinRoom.invalidCode": "Invalid or expired pairing code.",
   "joinRoom.networkError": "Could not reach host. Check Wi-Fi and try again.",
-  "joinRoom.openDirectly": "Open AirBridge directly"
+  "joinRoom.openDirectly": "Open AirBridge directly",
+  "joinRoom.cancelWaiting": "Cancel request",
+  "joinRoom.accessDenied": "Access denied by host. Ask the host for a new 6-digit code.",
+  "joinRoom.requestExpired": "Approval request expired. Ask the host for a new 6-digit code."
 }
