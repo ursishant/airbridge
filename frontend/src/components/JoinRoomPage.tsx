@@ -1,8 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, Loader2, ShieldAlert } from 'lucide-react';
 import { useApprovalStatusWatch } from '../hooks/useApprovalStatusWatch';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useTheme } from '../hooks/useTheme';
-import { useTranslation } from '../i18n';
+import {
+  getFallbackLang,
+  translateOfficeError,
+  translateOfficeStatus,
+  useTranslation,
+} from '../i18n';
 import {
   getDeviceName,
   setDeviceAuthToken,
@@ -26,8 +32,14 @@ interface RedeemCodeResponse {
   token?: string;
   deviceToken?: string;
   pendingApproval?: boolean;
+  statusCode?: string;
   message?: string;
+  errorCode?: string;
   error?: string;
+  waitSeconds?: number;
+  currentCount?: number;
+  maxParticipants?: number;
+  maxLength?: number;
 }
 
 function getStoredDeviceId(): string {
@@ -40,17 +52,19 @@ function getStoredDeviceId(): string {
 
 export const JoinRoomPage: React.FC = () => {
   useTheme();
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
 
   const [digits, setDigits] = useState<string[]>(() => Array<string>(DIGIT_COUNT).fill(''));
   const [submitting, setSubmitting] = useState(false);
   const [view, setView] = useState<JoinView>('entry');
   const [deviceName, setDeviceName] = useState<string>(() => getDeviceName());
   const [statusMessage, setStatusMessage] = useState('');
+  const [statusIsFallback, setStatusIsFallback] = useState(false);
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const retryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
 
   const code = digits.join('');
   const inputsDisabled = submitting || view !== 'entry';
@@ -74,29 +88,31 @@ export const JoinRoomPage: React.FC = () => {
     setSubmitting(false);
     setView('entry');
     setStatusMessage('');
+    setStatusIsFallback(false);
     setStatusTone('neutral');
     setDigits(Array<string>(DIGIT_COUNT).fill(''));
-    requestAnimationFrame(() => {
-      inputRefs.current[0]?.focus();
-    });
-  }, []);
+    scheduleFocus(() => inputRefs.current[0]);
+  }, [scheduleFocus]);
 
   useApprovalStatusWatch({
     enabled: view === 'waiting',
     onApproved: () => {
       setStatusMessage(t('joinRoom.connected'));
+      setStatusIsFallback(false);
       setStatusTone('success');
       window.location.replace('/');
     },
     onDenied: () => {
       setSubmitting(false);
       setStatusMessage(t('joinRoom.deniedTitle'));
+      setStatusIsFallback(false);
       setStatusTone('error');
       setView('denied');
     },
     onExpired: () => {
       setSubmitting(false);
       setStatusMessage(t('joinRoom.expiredTitle'));
+      setStatusIsFallback(false);
       setStatusTone('error');
       setView('expired');
     },
@@ -178,6 +194,7 @@ export const JoinRoomPage: React.FC = () => {
       if (submitting || view !== 'entry' || pairingCode.length !== DIGIT_COUNT) return;
       setSubmitting(true);
       setStatusMessage(t('joinRoom.verifying'));
+      setStatusIsFallback(false);
       setStatusTone('neutral');
 
       const currentDeviceName = getDeviceName();
@@ -220,32 +237,53 @@ export const JoinRoomPage: React.FC = () => {
 
           if (data.pendingApproval) {
             setSubmitting(false);
-            setStatusMessage(data.message || t('joinRoom.pendingApproval'));
+            const resolved = translateOfficeStatus(
+              locale,
+              data.statusCode,
+              data.message,
+              'joinRoom.pendingApproval'
+            );
+            setStatusMessage(resolved.text);
+            setStatusIsFallback(resolved.isFallback);
             setStatusTone('success');
             setView('waiting');
             return;
           }
 
           setStatusMessage(t('joinRoom.connected'));
+          setStatusIsFallback(false);
           setStatusTone('success');
           window.location.replace('/');
           return;
         }
 
         setSubmitting(false);
-        setStatusMessage((data && data.error) || t('joinRoom.invalidCode'));
+        const resolvedError = translateOfficeError(
+          locale,
+          data?.errorCode,
+          {
+            waitSeconds: data?.waitSeconds ?? '',
+            currentCount: data?.currentCount ?? '',
+            maxParticipants: data?.maxParticipants ?? '',
+            maxLength: data?.maxLength ?? '',
+          },
+          data?.error,
+          'joinRoom.invalidCode'
+        );
+        setStatusMessage(resolvedError.text);
+        setStatusIsFallback(resolvedError.isFallback);
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        requestAnimationFrame(() => {
-          inputRefs.current[0]?.focus();
-        });
+        scheduleFocus(() => inputRefs.current[0]);
       } catch {
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
+        setStatusIsFallback(false);
         setStatusTone('error');
+        scheduleFocus(() => inputRefs.current[0]);
       }
     },
-    [submitting, t, view]
+    [locale, scheduleFocus, submitting, t, view]
   );
 
   const handleSubmit = useCallback(
@@ -353,6 +391,7 @@ export const JoinRoomPage: React.FC = () => {
                   data-testid="join-status"
                   politeness={statusTone === 'error' ? 'assertive' : 'polite'}
                   active={Boolean(statusMessage)}
+                  lang={getFallbackLang(locale, statusIsFallback)}
                   className="text-[13px] leading-snug font-medium"
                   style={{ color: statusColor }}
                 >
@@ -409,6 +448,7 @@ export const JoinRoomPage: React.FC = () => {
                 data-testid="join-status"
                 politeness="polite"
                 active={Boolean(statusMessage)}
+                lang={getFallbackLang(locale, statusIsFallback)}
                 className="text-[13px] leading-snug font-medium"
                 style={{ color: 'var(--status-success-text)' }}
               >
@@ -494,6 +534,7 @@ export const JoinRoomPage: React.FC = () => {
               data-testid="join-status"
               politeness="assertive"
               active={Boolean(statusMessage)}
+              lang={getFallbackLang(locale, statusIsFallback)}
               className="sr-only"
             >
               {statusMessage}
