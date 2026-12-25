@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { createAbortError, unlinkQuietly } = require('./transferHelpers');
 
 const pbkdf2Async = promisify(crypto.pbkdf2);
 
@@ -443,10 +444,7 @@ async function writeAll(handle, chunk, contextLabel = null) {
 }
 
 function createEncryptionAbortError() {
-  const abortErr = new Error('Encryption cancelled.');
-  abortErr.name = 'AbortError';
-  abortErr.code = 'ABORT_ERR';
-  return abortErr;
+  return createAbortError('Encryption cancelled.');
 }
 
 /**
@@ -755,15 +753,6 @@ async function encryptStreamAesGcm(options) {
   }
 }
 
-async function unlinkQuietly(filePath) {
-  if (!filePath) return;
-  try {
-    await fs.promises.unlink(filePath);
-  } catch {
-    // Ignore ENOENT and cleanup failures
-  }
-}
-
 /**
  * Streams decryption of an ABENC1 file on disk into tempOutputPath.
  * Guarantees tempOutputPath is deleted if GCM authentication or framing fails.
@@ -842,10 +831,7 @@ async function decryptFileAesGcm(options) {
       const key = await deriveAesGcmKey(passphrase, salt);
 
       if (signal && signal.aborted) {
-        const abortErr = new Error('Decryption cancelled.');
-        abortErr.name = 'AbortError';
-        abortErr.code = 'ABORT_ERR';
-        throw abortErr;
+        throw createAbortError('Decryption cancelled.');
       }
 
       const metaPlain = decryptAbenc2Frame(
@@ -867,10 +853,7 @@ async function decryptFileAesGcm(options) {
 
       while (offset < st.size) {
         if (signal && signal.aborted) {
-          const abortErr = new Error('Decryption cancelled.');
-          abortErr.name = 'AbortError';
-          abortErr.code = 'ABORT_ERR';
-          throw abortErr;
+          throw createAbortError('Decryption cancelled.');
         }
         const frameLen = Math.min(encryptedFrameSize, st.size - offset);
         const frameBuf = await readExact(inputHandle, frameLen, offset);
@@ -922,10 +905,7 @@ async function decryptFileAesGcm(options) {
     const key = await deriveAesGcmKey(passphrase, salt);
 
     if (signal && signal.aborted) {
-      const abortErr = new Error('Decryption cancelled.');
-      abortErr.name = 'AbortError';
-      abortErr.code = 'ABORT_ERR';
-      throw abortErr;
+      throw createAbortError('Decryption cancelled.');
     }
 
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
@@ -990,10 +970,7 @@ async function decryptFileAesGcm(options) {
 
     while (offset < ciphertextEnd) {
       if (signal && signal.aborted) {
-        const abortErr = new Error('Decryption cancelled.');
-        abortErr.name = 'AbortError';
-        abortErr.code = 'ABORT_ERR';
-        throw abortErr;
+        throw createAbortError('Decryption cancelled.');
       }
       const toRead = Math.min(STREAM_CHUNK_BYTES, ciphertextEnd - offset);
       const { bytesRead } = await inputHandle.read(readBuf, 0, toRead, offset);
@@ -1117,10 +1094,7 @@ function promptHiddenInput(options = {}) {
     };
 
     const onAbort = () => {
-      const err = new Error('Input cancelled.');
-      err.name = 'AbortError';
-      err.code = 'ABORT_ERR';
-      finish(err);
+      finish(createAbortError('Input cancelled.'));
     };
 
     const onEnd = () => {
@@ -1141,10 +1115,7 @@ function promptHiddenInput(options = {}) {
           return;
         }
         if (ch === '\u0003') {
-          const err = new Error('Input cancelled.');
-          err.name = 'AbortError';
-          err.code = 'ABORT_ERR';
-          finish(err);
+          finish(createAbortError('Input cancelled.'));
           return;
         }
         if (ch === '\u0004') {
