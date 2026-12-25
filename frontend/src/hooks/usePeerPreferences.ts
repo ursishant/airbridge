@@ -5,18 +5,19 @@ import {
   getAllPeerPreferences,
   putPeerPreference,
   putPeerPreferences,
-} from '../utils/historyStore';
+} from '../utils/historyStore.ts';
 import {
   indexPeerPreferences,
   normalizePeerNickname,
   type PeerPreference,
-} from '../utils/peerPreferences';
+} from '../utils/peerPreferences.ts';
 import {
   PEER_PREFERENCES_SYNC_DEBOUNCE_MS,
   createPeerPreferenceSyncController,
   type PeerPreferenceSyncController,
-} from '../utils/peerPreferencesSync';
-import { ROOM_DIRECTORY_UNDO_WINDOW_MS } from '../utils/roomDirectory';
+  type PendingPeerMetadataPatch,
+} from '../utils/peerPreferencesSync.ts';
+import { ROOM_DIRECTORY_UNDO_WINDOW_MS } from '../utils/roomDirectory.ts';
 
 export interface PeerIdentityInput {
   deviceId: string;
@@ -44,6 +45,41 @@ export interface UsePeerPreferencesOptions {
   hydratedPeerPreferences?: PeerPreference[] | null;
   debounceMs?: number;
   undoWindowMs?: number;
+}
+
+export interface BuildPeerPreferenceOptions {
+  deviceId: string;
+  peer: PeerIdentityInput;
+  isFavorite: boolean;
+  nickname: string | null;
+  existing?: PeerPreference;
+  bufferedPatch?: PendingPeerMetadataPatch;
+  now?: number;
+}
+
+export function buildPeerPreferenceRecord({
+  deviceId,
+  peer,
+  isFavorite,
+  nickname,
+  existing,
+  bufferedPatch,
+  now = Date.now(),
+}: BuildPeerPreferenceOptions): PeerPreference | null {
+  if (!isFavorite && !nickname) {
+    return null;
+  }
+
+  return {
+    deviceId,
+    isFavorite,
+    nickname,
+    lastKnownName:
+      peer.name?.trim() || bufferedPatch?.lastKnownName || existing?.lastKnownName || 'Device',
+    lastKnownOs: peer.os || bufferedPatch?.lastKnownOs || existing?.lastKnownOs || 'Browser',
+    pinnedAt: isFavorite ? existing?.pinnedAt ?? now : null,
+    lastSeenAt: peer.lastSeenAt ?? bufferedPatch?.lastSeenAt ?? existing?.lastSeenAt ?? now,
+  };
 }
 
 export function usePeerPreferences(
@@ -219,51 +255,67 @@ export function usePeerPreferences(
     );
   }, []);
 
-  const commitDeferredFavoriteRemoval = useCallback(async (snapshot: PeerPreference) => {
-    const deviceId = snapshot.deviceId;
-    const controller = controllerRef.current;
-    const bufferedPatch = controller?.consumePendingPatch(deviceId);
+  const commitPeerPreference = useCallback(
+    async (
+      deviceId: string,
+      nextPreference: PeerPreference | null,
+      controller: PeerPreferenceSyncController | null
+    ): Promise<void> => {
+      if (nextPreference === null) {
+        const nextSnapshot = { ...prefsRef.current };
+        delete nextSnapshot[deviceId];
+        prefsRef.current = nextSnapshot;
 
-    if (!snapshot.nickname) {
-      const nextSnapshot = { ...prefsRef.current };
-      delete nextSnapshot[deviceId];
-      prefsRef.current = nextSnapshot;
+        setOverrides((prev) => ({
+          ...prev,
+          [deviceId]: null,
+        }));
+        if (controller) {
+          await controller.persistImmediateDelete(deviceId);
+        } else {
+          await deletePeerPreference(deviceId);
+        }
+        return;
+      }
 
+      prefsRef.current = {
+        ...prefsRef.current,
+        [deviceId]: nextPreference,
+      };
       setOverrides((prev) => ({
         ...prev,
-        [deviceId]: null,
+        [deviceId]: nextPreference,
       }));
       if (controller) {
-        await controller.persistImmediateDelete(deviceId);
+        await controller.persistImmediatePut(nextPreference);
       } else {
-        await deletePeerPreference(deviceId);
+        await putPeerPreference(nextPreference);
       }
-      return;
-    }
+    },
+    []
+  );
 
-    const updated: PeerPreference = {
-      ...snapshot,
-      lastKnownName: bufferedPatch?.lastKnownName || snapshot.lastKnownName,
-      lastKnownOs: bufferedPatch?.lastKnownOs || snapshot.lastKnownOs,
-      lastSeenAt: bufferedPatch?.lastSeenAt ?? snapshot.lastSeenAt,
-      isFavorite: false,
-      pinnedAt: null,
-    };
+  const commitDeferredFavoriteRemoval = useCallback(
+    async (snapshot: PeerPreference) => {
+      const deviceId = snapshot.deviceId;
+      const controller = controllerRef.current;
+      const bufferedPatch = controller?.consumePendingPatch(deviceId);
 
-    prefsRef.current = {
-      ...prefsRef.current,
-      [deviceId]: updated,
-    };
-    setOverrides((prev) => ({
-      ...prev,
-      [deviceId]: updated,
-    }));
-    if (controller) {
-      await controller.persistImmediatePut(updated);
-    } else {
-      await putPeerPreference(updated);
-    }
-  }, []);
+      const nextPreference: PeerPreference | null = snapshot.nickname
+        ? {
+            ...snapshot,
+            lastKnownName: bufferedPatch?.lastKnownName || snapshot.lastKnownName,
+            lastKnownOs: bufferedPatch?.lastKnownOs || snapshot.lastKnownOs,
+            lastSeenAt: bufferedPatch?.lastSeenAt ?? snapshot.lastSeenAt,
+            isFavorite: false,
+            pinnedAt: null,
+          }
+        : null;
+
+      await commitPeerPreference(deviceId, nextPreference, controller);
+    },
+    [commitPeerPreference]
+  );
 
   const undoFavoriteRemoval = useCallback(
     (rawDeviceId: string): boolean => {
@@ -335,54 +387,20 @@ export function usePeerPreferences(
       }
 
       const nextIsFavorite = !existing?.isFavorite;
-      const now = Date.now();
       const nickname = existing?.nickname ?? null;
-
-      if (!nextIsFavorite && !nickname) {
-        const nextSnapshot = { ...prefsRef.current };
-        delete nextSnapshot[deviceId];
-        prefsRef.current = nextSnapshot;
-
-        setOverrides((prev) => ({
-          ...prev,
-          [deviceId]: null,
-        }));
-        if (controller) {
-          await controller.persistImmediateDelete(deviceId);
-        } else {
-          await deletePeerPreference(deviceId);
-        }
-        return false;
-      }
-
-      const updated: PeerPreference = {
+      const nextPreference = buildPeerPreferenceRecord({
         deviceId,
+        peer,
         isFavorite: nextIsFavorite,
         nickname,
-        lastKnownName:
-          peer.name?.trim() || bufferedPatch?.lastKnownName || existing?.lastKnownName || 'Device',
-        lastKnownOs: peer.os || bufferedPatch?.lastKnownOs || existing?.lastKnownOs || 'Browser',
-        pinnedAt: nextIsFavorite ? existing?.pinnedAt ?? now : null,
-        lastSeenAt: peer.lastSeenAt ?? bufferedPatch?.lastSeenAt ?? existing?.lastSeenAt ?? now,
-      };
+        existing,
+        bufferedPatch,
+      });
 
-      prefsRef.current = {
-        ...prefsRef.current,
-        [deviceId]: updated,
-      };
-      setOverrides((prev) => ({
-        ...prev,
-        [deviceId]: updated,
-      }));
-
-      if (controller) {
-        await controller.persistImmediatePut(updated);
-      } else {
-        await putPeerPreference(updated);
-      }
+      await commitPeerPreference(deviceId, nextPreference, controller);
       return nextIsFavorite;
     },
-    [commitDeferredFavoriteRemoval, syncPendingRemovalsState, undoWindowMs]
+    [commitDeferredFavoriteRemoval, commitPeerPreference, syncPendingRemovalsState, undoWindowMs]
   );
 
   const setPeerNickname = useCallback(
@@ -395,53 +413,19 @@ export function usePeerPreferences(
       const existing = prefsRef.current[deviceId];
       const normalized = normalizePeerNickname(rawNickname);
       const isFavorite = Boolean(existing?.isFavorite);
-      const now = Date.now();
-
-      if (!normalized && !isFavorite) {
-        const nextSnapshot = { ...prefsRef.current };
-        delete nextSnapshot[deviceId];
-        prefsRef.current = nextSnapshot;
-
-        setOverrides((prev) => ({
-          ...prev,
-          [deviceId]: null,
-        }));
-        if (controller) {
-          await controller.persistImmediateDelete(deviceId);
-        } else {
-          await deletePeerPreference(deviceId);
-        }
-        return null;
-      }
-
-      const updated: PeerPreference = {
+      const nextPreference = buildPeerPreferenceRecord({
         deviceId,
+        peer,
         isFavorite,
         nickname: normalized,
-        lastKnownName:
-          peer.name?.trim() || bufferedPatch?.lastKnownName || existing?.lastKnownName || 'Device',
-        lastKnownOs: peer.os || bufferedPatch?.lastKnownOs || existing?.lastKnownOs || 'Browser',
-        pinnedAt: isFavorite ? existing?.pinnedAt ?? now : null,
-        lastSeenAt: peer.lastSeenAt ?? bufferedPatch?.lastSeenAt ?? existing?.lastSeenAt ?? now,
-      };
+        existing,
+        bufferedPatch,
+      });
 
-      prefsRef.current = {
-        ...prefsRef.current,
-        [deviceId]: updated,
-      };
-      setOverrides((prev) => ({
-        ...prev,
-        [deviceId]: updated,
-      }));
-
-      if (controller) {
-        await controller.persistImmediatePut(updated);
-      } else {
-        await putPeerPreference(updated);
-      }
+      await commitPeerPreference(deviceId, nextPreference, controller);
       return normalized;
     },
-    []
+    [commitPeerPreference]
   );
 
   const clearFavoritePeer = useCallback(
@@ -461,46 +445,21 @@ export function usePeerPreferences(
       const existing = pendingRecord?.pref ?? prefsRef.current[deviceId];
       if (!existing || !existing.isFavorite) return;
 
-    if (!existing.nickname) {
-      const nextSnapshot = { ...prefsRef.current };
-      delete nextSnapshot[deviceId];
-      prefsRef.current = nextSnapshot;
+      const nextPreference: PeerPreference | null = existing.nickname
+        ? {
+            ...existing,
+            lastKnownName: bufferedPatch?.lastKnownName || existing.lastKnownName,
+            lastKnownOs: bufferedPatch?.lastKnownOs || existing.lastKnownOs,
+            lastSeenAt: bufferedPatch?.lastSeenAt ?? existing.lastSeenAt,
+            isFavorite: false,
+            pinnedAt: null,
+          }
+        : null;
 
-      setOverrides((prev) => ({
-        ...prev,
-        [deviceId]: null,
-      }));
-      if (controller) {
-        await controller.persistImmediateDelete(deviceId);
-      } else {
-        await deletePeerPreference(deviceId);
-      }
-      return;
-    }
-
-    const updated: PeerPreference = {
-      ...existing,
-      lastKnownName: bufferedPatch?.lastKnownName || existing.lastKnownName,
-      lastKnownOs: bufferedPatch?.lastKnownOs || existing.lastKnownOs,
-      lastSeenAt: bufferedPatch?.lastSeenAt ?? existing.lastSeenAt,
-      isFavorite: false,
-      pinnedAt: null,
-    };
-
-    prefsRef.current = {
-      ...prefsRef.current,
-      [deviceId]: updated,
-    };
-    setOverrides((prev) => ({
-      ...prev,
-      [deviceId]: updated,
-    }));
-    if (controller) {
-      await controller.persistImmediatePut(updated);
-    } else {
-      await putPeerPreference(updated);
-    }
-  }, [syncPendingRemovalsState]);
+      await commitPeerPreference(deviceId, nextPreference, controller);
+    },
+    [commitPeerPreference, syncPendingRemovalsState]
+  );
 
   return {
     peerPreferences,
