@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -17,6 +17,12 @@ import {
   Folder,
   ChevronDown,
   FilePlus2,
+  Film,
+  Image as ImageIcon,
+  Music,
+  Play,
+  SlidersHorizontal,
+  Check,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -29,7 +35,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
-import { isPreviewableFile } from '../utils/filePreview';
+import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
   filterIndexedVaultFiles,
@@ -124,6 +130,7 @@ interface FileTransferProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  defaultFileView?: 'table' | 'grid';
 }
 
 type FilterCategory = VaultFilterCategory;
@@ -321,6 +328,12 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
               <M3FolderIcon className="w-4 h-4 text-amber-500" />
             ) : isEncrypted ? (
               <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+            ) : getPreviewKind(file.name) === 'video' ? (
+              <Film className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            ) : getPreviewKind(file.name) === 'image' ? (
+              <ImageIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            ) : getPreviewKind(file.name) === 'audio' ? (
+              <Music className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             ) : (
               <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             )}
@@ -519,12 +532,21 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
 
   const activeDownload = useActiveDownloadForKey(downloadKey);
   const isThisDownloading = Boolean(activeDownload);
+  const previewKind = getPreviewKind(file.name);
+  const isVideoFile = !isDirectory && !isEncrypted && previewKind === 'video';
+  const isAudioFile = !isDirectory && !isEncrypted && previewKind === 'audio';
   const isImg = canRequestThumbnail && !isBrokenImage;
+  const [videoThumbError, setVideoThumbError] = useState(false);
   const thumbnailSrc = useRawFallback
     ? appendAuthQueryParams(serverUrl(file.path))
     : appendAuthQueryParams(
         serverUrl(buildGridThumbnailPath(file.name, file.modifiedAt, file.size, GRID_THUMBNAIL_WIDTH))
       );
+  const videoThumbSrc = useMemo(() => {
+    if (!isVideoFile) return '';
+    const rawPath = file.path.replace(/\/api\/files(?:-ranged)?\//, '/api/files-raw/');
+    return `${appendAuthQueryParams(serverUrl(rawPath))}#t=0.5`;
+  }, [file.path, isVideoFile]);
 
   const handleToggleSelect = useCallback(() => {
     onToggleSelect(file.name);
@@ -581,13 +603,13 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
 
   return (
     <div
-      className="rounded-xl p-3.5 flex flex-col justify-between transition-colors"
+      className="group rounded-2xl p-3 flex flex-col justify-between transition-colors"
       style={{
-        background: isSelected ? 'var(--accent-soft)' : 'var(--surface-alt)',
+        background: isSelected ? 'var(--accent-soft)' : 'var(--surface)',
         border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border)'}`,
       }}
     >
-      {/* Uniform Visual Top Preview Area (Thumbnail or Folder/File Emblem) */}
+      {/* Uniform Visual Top Preview Area (Image/Video Thumbnail or Clean Emblem) */}
       {isImg ? (
         <InteractiveSurface
           {...buildVaultItemInteractiveSurfaceProps({
@@ -597,19 +619,67 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
             onPreview: handlePreview,
             previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
           })}
-          className="relative block w-full h-28 mb-3 rounded-lg overflow-hidden bg-black/5 dark:bg-black/20"
+          className="relative block w-full h-36 mb-3 rounded-xl overflow-hidden bg-black/5 dark:bg-black/25"
           style={{ border: '1px solid var(--border)' }}
         >
           <img
             src={thumbnailSrc}
             alt={file.name}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             loading="lazy"
             decoding="async"
             width={GRID_THUMBNAIL_WIDTH}
             height={GRID_THUMBNAIL_HEIGHT}
             onError={handleImageError}
           />
+          <span
+            className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
+            aria-hidden="true"
+          >
+            {classification.label}
+          </span>
+        </InteractiveSurface>
+      ) : isVideoFile ? (
+        <InteractiveSurface
+          {...buildVaultItemInteractiveSurfaceProps({
+            name: file.name,
+            isDirectory: false,
+            canPreview,
+            onPreview: handlePreview,
+            previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
+          })}
+          className="relative block w-full h-36 mb-3 rounded-xl overflow-hidden bg-[#121215]"
+          style={{ border: '1px solid var(--border)' }}
+        >
+          {!videoThumbError && videoThumbSrc ? (
+            <video
+              src={videoThumbSrc}
+              muted
+              playsInline
+              preload="metadata"
+              onError={() => setVideoThumbError(true)}
+              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              aria-hidden="true"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center">
+              <Film className="w-7 h-7 text-zinc-400" aria-hidden="true" />
+            </div>
+          )}
+          <span
+            className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 transition-colors group-hover:bg-black/25"
+            aria-hidden="true"
+          >
+            <span className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/20 flex items-center justify-center text-white shadow-lg transition-transform duration-200 group-hover:scale-105">
+              <Play className="w-4 h-4 fill-white translate-x-[1px]" />
+            </span>
+          </span>
+          <span
+            className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
+            aria-hidden="true"
+          >
+            {classification.label}
+          </span>
         </InteractiveSurface>
       ) : (
         <InteractiveSurface
@@ -622,21 +692,31 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
             openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
             previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
           })}
-          className="relative w-full h-28 mb-3 rounded-lg flex flex-col items-center justify-center gap-1.5"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+          className="relative w-full h-36 mb-3 rounded-xl flex flex-col items-center justify-center gap-2"
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
-          {isDirectory ? (
-            <M3FolderIcon className="w-7 h-7 text-amber-500" />
-          ) : isEncrypted ? (
-            <Lock className="w-7 h-7" style={{ color: 'var(--success)' }} />
-          ) : (
-            <M3DocumentIcon className="w-7 h-7" style={{ color: 'var(--accent)' }} />
-          )}
           <span
-            className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full"
-            style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
+            className="w-11 h-11 rounded-2xl flex items-center justify-center"
+            style={{
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+            }}
           >
-            {formatByteCount(file.size)}
+            {isDirectory ? (
+              <M3FolderIcon className="w-6 h-6 text-amber-500" />
+            ) : isEncrypted ? (
+              <Lock className="w-5 h-5" style={{ color: 'var(--success)' }} />
+            ) : isAudioFile ? (
+              <Music className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+            ) : (
+              <M3DocumentIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+            )}
+          </span>
+          <span
+            className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
+            style={{ background: 'var(--surface)', color: 'var(--text-tertiary)', border: '1px solid var(--border)' }}
+          >
+            {classification.label}
           </span>
         </InteractiveSurface>
       )}
@@ -736,6 +816,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  defaultFileView = 'table',
 }) => {
   const { t } = useTranslation();
   const { enqueueDownload, recordCompletedDownload } = useTransferActions();
@@ -768,7 +849,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     () => ({ ...transferTimings, ...localDownloadTimings }),
     [transferTimings, localDownloadTimings]
   );
-  const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>(defaultFileView);
+  const [prevDefaultFileView, setPrevDefaultFileView] = useState<'table' | 'grid'>(defaultFileView);
+  if (prevDefaultFileView !== defaultFileView) {
+    setPrevDefaultFileView(defaultFileView);
+    setViewMode(defaultFileView);
+  }
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
@@ -797,7 +883,29 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   );
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
   const [showSnippetModal, setShowSnippetModal] = useState(false);
+  const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
+  const vaultMenuRef = useRef<HTMLDivElement | null>(null);
   const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
+
+  useEffect(() => {
+    if (!isVaultMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (vaultMenuRef.current && !vaultMenuRef.current.contains(e.target as Node)) {
+        setIsVaultMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsVaultMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isVaultMenuOpen]);
 
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -1353,10 +1461,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     .replace(/^[a-zA-Z]:\\Users\\[^\\]+/i, '~');
 
   return (
-    <div className="w-full space-y-4">
-      {/* Header Row: shows item count + total size + save folder pill + host controls */}
-      <div className="flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 min-w-0">
+    <div className="w-full space-y-3.5">
+      {/* Row 1: Calm unified header (left identity, right primary actions + options popover) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
           <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             {t('fileTransfer.sharedVault')}
           </h2>
@@ -1369,40 +1477,31 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               type="button"
               onClick={openFolderModal}
               data-testid="vault-folder-pill"
-              className="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg text-xs font-mono transition-colors max-w-full cursor-pointer"
+              className="apple-press inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-[11px] font-mono transition-colors max-w-full cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
               style={{
-                background: 'var(--surface-alt)',
+                color: 'var(--text-tertiary)',
                 border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
               }}
               title={t('fileTransfer.hostSaveFolderTitle', { folder: serverInfo.downloadsDir || vaultPathLabel })}
             >
-              <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-              <span dir="ltr" className="truncate max-w-[180px] sm:max-w-[260px]" style={{ color: 'var(--text-primary)' }}>
+              <Folder className="w-3 h-3 shrink-0" />
+              <span dir="ltr" className="truncate max-w-[160px] sm:max-w-[210px]" style={{ color: 'var(--text-secondary)' }}>
                 {vaultPathLabel}
               </span>
-              <span
-                className="px-1.5 py-0.5 rounded text-[11px] font-sans font-medium shrink-0"
-                style={{
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
+              <span className="font-sans font-medium shrink-0">
                 {t('header.changeFolder')}
               </span>
             </button>
           ) : (
             <span
-              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-mono truncate max-w-[260px]"
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-[11px] font-mono truncate max-w-[240px]"
               style={{
-                background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
                 color: 'var(--text-tertiary)',
               }}
               title={serverInfo?.downloadsDir || vaultPathLabel}
             >
-              <Folder className="w-3.5 h-3.5 shrink-0" />
+              <Folder className="w-3 h-3 shrink-0" />
               <span dir="ltr" className="truncate">{vaultPathLabel}</span>
             </span>
           )}
@@ -1419,7 +1518,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onClick={() => setIsActiveLinksOpen((prev) => !prev)}
             {...createPrefetchHandlers(LazyActiveLinksDrawer.preload)}
             aria-expanded={isActiveLinksOpen}
-            className="apple-press inline-flex items-center gap-2 h-8 px-3 rounded-full text-xs font-semibold transition-colors"
+            className="apple-press inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors"
             style={
               activeShareLinks.length > 0 || isActiveLinksOpen
                 ? {
@@ -1428,7 +1527,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     border: '1px solid var(--accent)',
                   }
                 : {
-                    background: 'var(--surface-alt)',
+                    background: 'transparent',
                     color: 'var(--text-secondary)',
                     border: '1px solid var(--border)',
                   }
@@ -1436,7 +1535,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             title={t('shareLink.activeLinks')}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
+              className={`w-1.5 h-1.5 rounded-full ${
                 activeShareLinks.length > 0 ? 'bg-emerald-500' : 'bg-zinc-400'
               }`}
               aria-hidden="true"
@@ -1456,52 +1555,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             )}
           </button>
 
-          {serverInfo?.isHost && onUpdateRoomSettings && (
-            <label
-              data-testid="collision-policy-control"
-              className="relative inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs cursor-pointer transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-[var(--focus-ring)] focus-within:outline-offset-2"
-              style={{
-                background: 'var(--surface-alt)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-              }}
-              title={t('fileTransfer.collisionPolicyTitle')}
-            >
-              <span className="shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                {t('fileTransfer.collisionsLabel')}
-              </span>
-              <select
-                aria-label={t('fileTransfer.collisionPolicyAria')}
-                data-testid="collision-policy-select"
-                value={collisionPolicy}
-                disabled={isUpdatingPolicy}
-                onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                className="appearance-none bg-transparent pe-4 font-medium outline-none cursor-pointer"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
-                <option value="overwrite">{t('fileTransfer.collisionOverwrite')}</option>
-                <option value="skip">{t('fileTransfer.collisionSkip')}</option>
-              </select>
-              <ChevronDown
-                className="pointer-events-none w-3.5 h-3.5 absolute end-2"
-                style={{ color: 'var(--text-tertiary)' }}
-              />
-            </label>
-          )}
-
-          {canRevealInFileManager && (
-            <button
-              type="button"
-              onClick={() => handleOpenInFinder()}
-              className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-              title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
-            >
-              <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-              <span>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</span>
-            </button>
-          )}
-
           {allFiles.length > 0 && (
             <VaultArchiveDownloadButton
               totalVaultSize={totalVaultSize}
@@ -1509,17 +1562,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               onDownload={handleSafeDownload}
             />
           )}
-
-          <button
-            type="button"
-            onClick={() => setShareModalConfig({ mode: 'receive' })}
-            {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-            title={t('shareLink.receiveTitle')}
-          >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('fileTransfer.receiveLink')}</span>
-          </button>
 
           <button
             type="button"
@@ -1532,153 +1574,275 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               ]).then(() => undefined)
             )}
             data-testid="new-text-snippet-btn"
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-            style={
-              canCreateSnippet
-                ? {
-                    background: 'var(--accent-soft)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--accent)',
-                  }
-                : undefined
-            }
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             title={
               canCreateSnippet
                 ? t('textSnippet.toolbarTitle')
                 : t('textSnippet.uploadsDisabledTitle')
             }
           >
-            <FilePlus2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>{t('fileTransfer.newTextSnippet')}</span>
+            <FilePlus2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+            <span className="hidden sm:inline">{t('fileTransfer.newTextSnippet')}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleAutoReceiveDrops}
-            aria-pressed={autoReceiveDrops}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-            style={autoReceiveDrops ? { borderColor: 'var(--success)', color: 'var(--success)' } : undefined}
-            title={t('fileTransfer.autoSaveTitle')}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-            <span>{autoReceiveDrops ? t('fileTransfer.autoSaveOn') : t('fileTransfer.autoSaveOff')}</span>
-          </button>
-
-          {isMobile && !isIos && (() => {
-            const canSwStream = supportsServiceWorkerStream();
-            const modeTooltip = canSwStream
-              ? 'Switch between fast parallel downloads (streamed via Service Worker) and your browser download manager'
-              : 'Switch between fast parallel downloads (up to 128 MB) and your browser download manager';
-            return (
-              <button
-                type="button"
-                onClick={onToggleMobileTurboParallel}
-                aria-pressed={mobileTurboParallel}
-                className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
-                style={
-                  mobileTurboParallel
-                    ? {
-                        background: 'var(--accent-soft)',
-                        borderColor: 'var(--accent)',
-                        color: 'var(--accent)',
-                      }
-                    : undefined
-                }
-                title={modeTooltip}
-              >
-                <Zap className="w-3.5 h-3.5 shrink-0" />
-                <span>{mobileTurboParallel ? 'Fast downloads' : 'Browser download'}</span>
-              </button>
-            );
-          })()}
-
-          {!activeOpenedFolder && allFiles.length > 0 && (
-            <div
-              className="relative flex items-center p-0.5 rounded-lg ms-auto sm:ms-0"
-              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          {/* Compact Options Popover for secondary controls (Finder, Receive Link, Auto-Save, Collisions) */}
+          <div ref={vaultMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setIsVaultMenuOpen((prev) => !prev)}
+              aria-expanded={isVaultMenuOpen}
+              aria-label={t('fileTransfer.moreOptions')}
+              title={t('fileTransfer.moreOptions')}
+              className="ab-btn ab-btn-ghost h-8 w-8 p-0 text-xs relative"
+              style={
+                isVaultMenuOpen
+                  ? {
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border-hover)',
+                      color: 'var(--text-primary)',
+                    }
+                  : undefined
+              }
             >
-              <SlidingIndicator
-                activeKey={viewMode}
-                className="rounded-md"
-                style={{ background: 'var(--surface)' }}
-                stiffness={520}
-                damping={36}
-              />
-              <button
-                onClick={() => setViewMode('table')}
-                data-sliding-active={viewMode === 'table' ? 'true' : undefined}
-                className="relative z-10 w-7 h-7 rounded-md flex items-center justify-center transition-colors"
-                style={{
-                  color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                }}
-                title={t('fileTransfer.listView')}
-              >
-                <List className="w-3.5 h-3.5 relative z-10" />
-              </button>
-              <button
-                onClick={() => setViewMode('grid')}
-                data-sliding-active={viewMode === 'grid' ? 'true' : undefined}
-                className="relative z-10 w-7 h-7 rounded-md flex items-center justify-center transition-colors"
-                style={{
-                  color: viewMode === 'grid' ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                }}
-                title={t('fileTransfer.gridView')}
-              >
-                <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
-              </button>
-            </div>
-          )}
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {autoReceiveDrops && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 absolute top-1.5 end-1.5"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            <AnimatePresence>
+              {isVaultMenuOpen && (
+                <m.div
+                  initial={{ opacity: 0, y: 4, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 2, scale: 0.98 }}
+                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute end-0 mt-1.5 w-64 rounded-xl border shadow-xl z-30 overflow-hidden"
+                  style={{
+                    background: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <div className="p-1 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsVaultMenuOpen(false);
+                        setShareModalConfig({ mode: 'receive' });
+                      }}
+                      {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+                      className="apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      style={{ color: 'var(--text-primary)' }}
+                      title={t('shareLink.receiveTitle')}
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                      <span>{t('fileTransfer.receiveLink')}</span>
+                    </button>
+
+                    {canRevealInFileManager && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsVaultMenuOpen(false);
+                          handleOpenInFinder();
+                        }}
+                        className="apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                        style={{ color: 'var(--text-primary)' }}
+                        title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                        <span>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="border-t p-1 space-y-0.5" style={{ borderColor: 'var(--border)' }}>
+                    <button
+                      type="button"
+                      onClick={onToggleAutoReceiveDrops}
+                      aria-pressed={autoReceiveDrops}
+                      className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      style={{ color: 'var(--text-primary)' }}
+                      title={t('fileTransfer.autoSaveTitle')}
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'
+                          }`}
+                        />
+                        <span className="truncate">
+                          {autoReceiveDrops ? t('fileTransfer.autoSaveOn') : t('fileTransfer.autoSaveOff')}
+                        </span>
+                      </span>
+                      {autoReceiveDrops && (
+                        <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {serverInfo?.isHost && onUpdateRoomSettings && (
+                      <label
+                        data-testid="collision-policy-control"
+                        className="relative flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title={t('fileTransfer.collisionPolicyTitle')}
+                      >
+                        <span className="shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                          {t('fileTransfer.collisionsLabel')}
+                        </span>
+                        <span className="relative inline-flex items-center">
+                          <select
+                            aria-label={t('fileTransfer.collisionPolicyAria')}
+                            data-testid="collision-policy-select"
+                            value={collisionPolicy}
+                            disabled={isUpdatingPolicy}
+                            onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
+                            className="appearance-none bg-transparent pe-4 font-semibold outline-none cursor-pointer text-end"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
+                            <option value="overwrite">{t('fileTransfer.collisionOverwrite')}</option>
+                            <option value="skip">{t('fileTransfer.collisionSkip')}</option>
+                          </select>
+                          <ChevronDown
+                            className="pointer-events-none w-3.5 h-3.5 absolute end-0"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          />
+                        </span>
+                      </label>
+                    )}
+
+                    {isMobile && !isIos && (() => {
+                      const canSwStream = supportsServiceWorkerStream();
+                      const modeTooltip = canSwStream
+                        ? 'Switch between fast parallel downloads (streamed via Service Worker) and your browser download manager'
+                        : 'Switch between fast parallel downloads (up to 128 MB) and your browser download manager';
+                      return (
+                        <button
+                          type="button"
+                          onClick={onToggleMobileTurboParallel}
+                          aria-pressed={mobileTurboParallel}
+                          className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                          style={{ color: mobileTurboParallel ? 'var(--accent)' : 'var(--text-primary)' }}
+                          title={modeTooltip}
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            <Zap className="w-3.5 h-3.5 shrink-0" />
+                            <span>{mobileTurboParallel ? 'Fast downloads' : 'Browser download'}</span>
+                          </span>
+                          {mobileTurboParallel && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                        </button>
+                      );
+                    })()}
+                  </div>
+                </m.div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
       </div>
 
-      {/* Filter Tabs + Search (only shown in root vault when files exist) */}
-      {hasFilterTabs && (
+      {/* Filter Tabs + Search + View Switcher (keeps List/Grid aligned instead of wrapping) */}
+      {(hasFilterTabs || (!activeOpenedFolder && allFiles.length > 0)) && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div
-            {...getFilterTabListProps()}
-            className="relative flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            <SlidingIndicator
-              activeKey={activeFilterTabId}
-              measureKey={filterTabs.map((tab) => `${tab.id}:${tab.label}`).join('|')}
-              variant="underline"
-              className="rounded-full"
-              style={{ background: 'var(--text-primary)' }}
-              stiffness={520}
-              damping={36}
-            />
-            {filterTabs.map((tab) => {
-              const active = activeFilterTabId === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  {...getFilterTabProps(tab.id)}
-                  data-sliding-active={active ? 'true' : undefined}
-                  className="relative z-10 pb-2 text-xs transition-colors shrink-0"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+          {hasFilterTabs ? (
+            <div
+              {...getFilterTabListProps()}
+              className="relative flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <SlidingIndicator
+                activeKey={activeFilterTabId}
+                measureKey={filterTabs.map((tab) => `${tab.id}:${tab.label}`).join('|')}
+                variant="underline"
+                className="rounded-full"
+                style={{ background: 'var(--accent)' }}
+                stiffness={520}
+                damping={36}
+              />
+              {filterTabs.map((tab) => {
+                const active = activeFilterTabId === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    {...getFilterTabProps(tab.id)}
+                    data-sliding-active={active ? 'true' : undefined}
+                    className="apple-press relative z-10 pb-2 text-xs transition-colors shrink-0"
+                    style={{
+                      color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div />
+          )}
 
-          <div className="relative w-full sm:w-60 shrink-0">
-            <Search
-              className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
-              style={{ color: 'var(--text-tertiary)' }}
-            />
-            <input
-              type="text"
-              placeholder={t('fileTransfer.searchPlaceholder')}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="ab-input ps-9 pe-3 h-9 text-xs"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            {hasFilterTabs && (
+              <div className="relative flex-1 sm:w-60 sm:flex-none">
+                <Search
+                  className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+                  style={{ color: 'var(--text-tertiary)' }}
+                />
+                <input
+                  type="text"
+                  placeholder={t('fileTransfer.searchPlaceholder')}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="ab-input ps-9 pe-3 h-9 text-xs"
+                />
+              </div>
+            )}
+
+            {!activeOpenedFolder && allFiles.length > 0 && (
+              <div
+                className="relative flex items-center p-0.5 rounded-lg shrink-0"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                <SlidingIndicator
+                  activeKey={viewMode}
+                  className="rounded-md bg-[var(--accent)]"
+                  stiffness={520}
+                  damping={36}
+                />
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  data-sliding-active={viewMode === 'table' ? 'true' : undefined}
+                  aria-label={t('fileTransfer.listView')}
+                  aria-pressed={viewMode === 'table'}
+                  className="apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+                  style={{
+                    color: viewMode === 'table' ? 'var(--accent-on)' : 'var(--text-tertiary)',
+                  }}
+                  title={t('fileTransfer.listView')}
+                >
+                  <List className="w-3.5 h-3.5 relative z-10" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  data-sliding-active={viewMode === 'grid' ? 'true' : undefined}
+                  aria-label={t('fileTransfer.gridView')}
+                  aria-pressed={viewMode === 'grid'}
+                  className="apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+                  style={{
+                    color: viewMode === 'grid' ? 'var(--accent-on)' : 'var(--text-tertiary)',
+                  }}
+                  title={t('fileTransfer.gridView')}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1715,7 +1879,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               type="button"
               onClick={openBulkShareModal}
               {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
+              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] shadow-sm transition-colors"
             >
               <Link2 className="w-3.5 h-3.5" />
               <span>{t('common.share')} ({selectedFiles.size})</span>
