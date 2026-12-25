@@ -21,48 +21,17 @@ for arg in "$@"; do
 done
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
-mkdir -p ~/Library/LaunchAgents
-LOG_DIR="$HOME/Library/Logs/AirBridge"
-mkdir -p "$LOG_DIR"
-chmod 700 "$LOG_DIR"
-
 NODE_BIN=$(command -v node || echo "/opt/homebrew/bin/node")
 
-cat <<EOF > ~/Library/LaunchAgents/com.airbridge.server.plist
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.airbridge.server</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$NODE_BIN</string>
-        <string>server/index.js</string>
-    </array>
-    <key>WorkingDirectory</key>
-    <string>$DIR</string>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>AUTO_OPEN</key>
-        <string>false</string>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    </dict>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>$LOG_DIR/airbridge.log</string>
-    <key>StandardErrorPath</key>
-    <string>$LOG_DIR/airbridge.log</string>
-</dict>
-</plist>
-EOF
+if [ ! -x "$NODE_BIN" ]; then
+    echo "[ERROR] Node.js is required to install the AirBridge background service." >&2
+    exit 1
+fi
 
-launchctl unload ~/Library/LaunchAgents/com.airbridge.server.plist 2>/dev/null || true
-launchctl load ~/Library/LaunchAgents/com.airbridge.server.plist
+if ! "$NODE_BIN" "$DIR/bin/airbridge.js" autostart on >/dev/null; then
+    echo "[ERROR] Failed to register AirBridge LaunchAgent service." >&2
+    exit 1
+fi
 
 CONTEXT_MENU_STATUS="Skipped (--no-context-menu)"
 if [ "$INSTALL_CONTEXT_MENU" -eq 1 ] && [ -f "$DIR/bin/airbridge.js" ]; then
@@ -78,20 +47,7 @@ sleep 1.2
 
 ACTIVE_PORT="${PORT:-}"
 if [ -z "$ACTIVE_PORT" ] && [ -x "$NODE_BIN" ]; then
-    ACTIVE_PORT=$("$NODE_BIN" -e '
-        const fs = require("fs");
-        const path = require("path");
-        const root = process.argv[1];
-        const { getAppDataDir } = require(path.join(root, "server/lib/stateStore"));
-        const { resolveStartupNetworkConfig } = require(path.join(root, "server/lib/networkSettings"));
-        const dir = getAppDataDir(process.env);
-        let persisted;
-        try {
-            const raw = JSON.parse(fs.readFileSync(path.join(dir, ".airbridge_state.json"), "utf8"));
-            persisted = raw && raw.networkSettings;
-        } catch {}
-        console.log(resolveStartupNetworkConfig(process.env, persisted).httpPort);
-    ' "$DIR" 2>/dev/null || echo "5050")
+    ACTIVE_PORT=$("$NODE_BIN" "$DIR/bin/lib/printPort.js" 2>/dev/null || echo "5050")
 fi
 ACTIVE_PORT=${ACTIVE_PORT:-5050}
 

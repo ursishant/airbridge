@@ -288,7 +288,7 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
     }
   });
 
-  it('configures macOS service scripts to log inside private $HOME/Library/Logs/AirBridge', () => {
+  it('configures macOS service scripts and autostart to log inside private $HOME/Library/Logs/AirBridge', () => {
     const installScript = fs.readFileSync(
       path.join(REPO_ROOT, 'install-service.sh'),
       'utf8',
@@ -297,26 +297,54 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
       path.join(REPO_ROOT, 'AirBridge.app', 'Contents', 'MacOS', 'AirBridge'),
       'utf8',
     );
+    const autostartModule = fs.readFileSync(
+      path.join(REPO_ROOT, 'bin', 'lib', 'autostart.js'),
+      'utf8',
+    );
 
     for (const [name, content] of [
       ['install-service.sh', installScript],
       ['AirBridge.app/Contents/MacOS/AirBridge', appLauncher],
+      ['bin/lib/autostart.js', autostartModule],
     ]) {
       assert.equal(
         content.includes('/tmp/airbridge.log'),
         false,
         `${name} must not log to /tmp/airbridge.log`,
       );
-      assert.equal(
-        content.includes('$HOME/Library/Logs/AirBridge'),
-        true,
-        `${name} must use $HOME/Library/Logs/AirBridge`,
-      );
-      assert.equal(
-        content.includes('chmod 700'),
-        true,
-        `${name} must enforce chmod 700 on log dir`,
-      );
     }
+
+    assert.equal(
+      appLauncher.includes('$HOME/Library/Logs/AirBridge'),
+      true,
+      'AirBridge.app/Contents/MacOS/AirBridge must use $HOME/Library/Logs/AirBridge',
+    );
+    assert.equal(
+      appLauncher.includes('chmod 700'),
+      true,
+      'AirBridge.app/Contents/MacOS/AirBridge must enforce chmod 700 on log dir',
+    );
+
+    assert.match(
+      autostartModule,
+      /path\.join\(homeDir,\s*'Library',\s*'Logs',\s*'AirBridge'\)/,
+      'bin/lib/autostart.js must use Library/Logs/AirBridge on macOS',
+    );
+    assert.match(
+      autostartModule,
+      /mkdir\(target\.logDir,\s*\{\s*recursive:\s*true,\s*mode:\s*0o700\s*\}\)/,
+      'bin/lib/autostart.js must create logDir with mode 0o700',
+    );
+    assert.match(
+      autostartModule,
+      /chmod\(target\.logDir,\s*0o700\)/,
+      'bin/lib/autostart.js must enforce chmod 0o700 on logDir',
+    );
+
+    assert.match(
+      installScript,
+      /bin\/airbridge\.js"\s+autostart\s+on/,
+      'install-service.sh must delegate LaunchAgent setup to bin/airbridge.js autostart on',
+    );
   });
 });

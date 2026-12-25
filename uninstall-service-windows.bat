@@ -11,7 +11,27 @@ set "STARTUP_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
 set "VBS_FILE=%STARTUP_DIR%\AirBridge.vbs"
 set "SENDTO_VBS=%APPDATA%\Microsoft\Windows\SendTo\Send with AirBridge.vbs"
 
-if exist "%VBS_FILE%" (
+set "HAS_NODE=0"
+where node >nul 2>nul
+if %ERRORLEVEL% equ 0 set "HAS_NODE=1"
+
+REM Remove startup launcher via CLI (fallback to direct deletion if Node.js is absent)
+if "%HAS_NODE%"=="1" (
+    if exist "%SCRIPT_DIR%bin\airbridge.js" (
+        if exist "%VBS_FILE%" (
+            node "%SCRIPT_DIR%bin\airbridge.js" autostart off >nul 2>nul
+            echo [OK] Removed startup shortcut: %VBS_FILE%
+        ) else (
+            node "%SCRIPT_DIR%bin\airbridge.js" autostart off >nul 2>nul
+            echo [*] Startup shortcut was not found.
+        )
+    ) else if exist "%VBS_FILE%" (
+        del /f /q "%VBS_FILE%"
+        echo [OK] Removed startup shortcut: %VBS_FILE%
+    ) else (
+        echo [*] Startup shortcut was not found.
+    )
+) else if exist "%VBS_FILE%" (
     del /f /q "%VBS_FILE%"
     echo [OK] Removed startup shortcut: %VBS_FILE%
 ) else (
@@ -19,8 +39,7 @@ if exist "%VBS_FILE%" (
 )
 
 REM Remove per-user HKCU Windows Explorer context-menu verbs and SendTo launcher
-where node >nul 2>nul
-if %ERRORLEVEL% equ 0 (
+if "%HAS_NODE%"=="1" (
     if exist "%SCRIPT_DIR%bin\airbridge.js" (
         node "%SCRIPT_DIR%bin\airbridge.js" uninstall-context-menu >nul 2>nul
     )
@@ -35,14 +54,15 @@ echo [OK] Cleaned up HKCU Explorer context-menu entries.
 
 REM Stop any running AirBridge server using persisted port / runtime PID metadata
 set "TARGET_PORT=%PORT%"
-where node >nul 2>nul
-if %ERRORLEVEL% equ 0 (
+if "%HAS_NODE%"=="1" (
     if exist "%SCRIPT_DIR%bin\airbridge.js" (
         node "%SCRIPT_DIR%bin\airbridge.js" stop >nul 2>nul
     )
     if "%TARGET_PORT%"=="" (
-        for /f "usebackq delims=" %%p in (`node -e "const fs=require('fs'),path=require('path'),root=process.argv[1];const {getAppDataDir}=require(path.join(root,'server/lib/stateStore'));const {resolveStartupNetworkConfig}=require(path.join(root,'server/lib/networkSettings'));let s;try{s=JSON.parse(fs.readFileSync(path.join(getAppDataDir(process.env),'.airbridge_state.json'),'utf8')).networkSettings;}catch{}console.log(resolveStartupNetworkConfig(process.env,s).httpPort);" "%SCRIPT_DIR%" 2^>nul`) do (
-            set "TARGET_PORT=%%p"
+        if exist "%SCRIPT_DIR%bin\lib\printPort.js" (
+            for /f "usebackq delims=" %%p in (`node "%SCRIPT_DIR%bin\lib\printPort.js" 2^>nul`) do (
+                set "TARGET_PORT=%%p"
+            )
         )
     )
 )

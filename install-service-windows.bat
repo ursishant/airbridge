@@ -43,11 +43,13 @@ if not exist "%SCRIPT_DIR%server\public\index.html" (
     cd /d "%SCRIPT_DIR%"
 )
 
-REM Create silent background launcher in Startup folder
-echo Set WshShell = CreateObject("WScript.Shell") > "%VBS_FILE%"
-echo WshShell.CurrentDirectory = "%SCRIPT_DIR%" >> "%VBS_FILE%"
-echo WshShell.Environment("Process")("AUTO_OPEN") = "false" >> "%VBS_FILE%"
-echo WshShell.Run "node server\index.js", 0, False >> "%VBS_FILE%"
+REM Register silent background launcher in Startup folder
+node "%SCRIPT_DIR%bin\airbridge.js" autostart on >nul
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Failed to register AirBridge in Windows Startup folder.
+    pause
+    exit /b 1
+)
 
 echo [SUCCESS] AirBridge background service registered in Windows Startup folder:
 echo   %VBS_FILE%
@@ -69,7 +71,7 @@ echo Starting service now in background...
 cscript //nologo "%VBS_FILE%"
 set "ACTIVE_PORT=%PORT%"
 if "%ACTIVE_PORT%"=="" (
-    for /f "usebackq delims=" %%p in (`node -e "const fs=require('fs'),path=require('path'),root=process.argv[1];const {getAppDataDir}=require(path.join(root,'server/lib/stateStore'));const {resolveStartupNetworkConfig}=require(path.join(root,'server/lib/networkSettings'));let s;try{s=JSON.parse(fs.readFileSync(path.join(getAppDataDir(process.env),'.airbridge_state.json'),'utf8')).networkSettings;}catch{}console.log(resolveStartupNetworkConfig(process.env,s).httpPort);" "%SCRIPT_DIR%" 2^>nul`) do (
+    for /f "usebackq delims=" %%p in (`node "%SCRIPT_DIR%bin\lib\printPort.js" 2^>nul`) do (
         set "ACTIVE_PORT=%%p"
     )
 )
