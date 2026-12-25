@@ -1,4 +1,4 @@
-import React, { useState, useRef, Suspense } from 'react';
+import React, { useState, useRef, useEffect, Suspense } from 'react';
 import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
@@ -80,6 +80,7 @@ interface AirDropRadarProps {
   onClearStagedItems?: () => void;
   onSendStaged?: () => void;
   isSendingStaged?: boolean;
+  isGlobalDragging?: boolean;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -123,10 +124,24 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onClearStagedItems,
   onSendStaged,
   isSendingStaged = false,
+  isGlobalDragging = false,
 }) => {
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const clearDragHighlights = () => {
+      setIsDraggingStage(false);
+      setHoveredTargetPeerId(null);
+    };
+    window.addEventListener('dragend', clearDragHighlights);
+    window.addEventListener('blur', clearDragHighlights);
+    return () => {
+      window.removeEventListener('dragend', clearDragHighlights);
+      window.removeEventListener('blur', clearDragHighlights);
+    };
+  }, []);
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -454,6 +469,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           excludeDeviceId={myDeviceId}
           selectedTargetIds={selectedTargetIds}
           hoveredTargetPeerId={hoveredTargetPeerId}
+          isGlobalDragging={isGlobalDragging}
           onToggleTargetDevice={onToggleTargetDevice}
           onClearTargetDevices={onClearTargetDevices}
           onMessagePeer={onMessagePeer}
@@ -466,7 +482,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           }}
           onPeerDragLeave={(e, deviceId) => {
             e.stopPropagation();
-            setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
+            }
           }}
           onPeerDrop={handlePeerDrop}
           onUpdateEntry={onUpdateRoomDirectoryEntry}

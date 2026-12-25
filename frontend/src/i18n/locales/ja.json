@@ -290,7 +290,6 @@
   "fileTransfer.selectedCount": "{count} 件選択中",
   "fileTransfer.uploadDisabled": "ファイルアップロードはホストによって無効にされています。",
   "fileTransfer.dragOverlayTitle": "ドロップして AirBridge へ送信",
-  "fileTransfer.dragOverlaySubtitle": "ファイルやフォルダーを LAN 経由で直接アップロード",
   "folderBrowser.backToVault": "ボールトに戻る",
   "folderBrowser.downloadFolder": "フォルダーをダウンロード (ZIP)",
   "folderBrowser.emptyFolder": "このフォルダーは空です",

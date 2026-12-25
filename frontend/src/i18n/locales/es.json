@@ -290,7 +290,6 @@
   "fileTransfer.selectedCount": "{count} seleccionados",
   "fileTransfer.uploadDisabled": "Las subidas de archivos están desactivadas por el anfitrión.",
   "fileTransfer.dragOverlayTitle": "Suelta para enviar a AirBridge",
-  "fileTransfer.dragOverlaySubtitle": "Los archivos y carpetas se envían directamente por LAN",
   "folderBrowser.backToVault": "Volver a la bóveda",
   "folderBrowser.downloadFolder": "Descargar carpeta (ZIP)",
   "folderBrowser.emptyFolder": "Esta carpeta está vacía",

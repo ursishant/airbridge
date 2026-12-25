@@ -290,7 +290,6 @@
   "fileTransfer.selectedCount": "تم تحديد {count}",
   "fileTransfer.uploadDisabled": "رفع الملفات معطّل حاليًا من قِبل المضيف.",
   "fileTransfer.dragOverlayTitle": "أفلت للإرسال إلى AirBridge",
-  "fileTransfer.dragOverlaySubtitle": "تُرفع الملفات والمجلدات مباشرة عبر الشبكة المحلية",
   "folderBrowser.backToVault": "العودة إلى الخزنة",
   "folderBrowser.downloadFolder": "تنزيل المجلد (ZIP)",
   "folderBrowser.emptyFolder": "هذا المجلد فارغ",

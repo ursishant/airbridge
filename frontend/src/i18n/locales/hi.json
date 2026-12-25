@@ -290,7 +290,6 @@
   "fileTransfer.selectedCount": "{count} चयनित",
   "fileTransfer.uploadDisabled": "होस्ट द्वारा फ़ाइल अपलोड अक्षम है।",
   "fileTransfer.dragOverlayTitle": "AirBridge पर भेजने के लिए छोड़ें",
-  "fileTransfer.dragOverlaySubtitle": "फ़ाइलें और फ़ोल्डर सीधे LAN पर अपलोड होते हैं",
   "folderBrowser.backToVault": "वॉल्ट पर वापस जाएं",
   "folderBrowser.downloadFolder": "फ़ोल्डर डाउनलोड करें (ZIP)",
   "folderBrowser.emptyFolder": "यह फ़ोल्डर खाली है",
