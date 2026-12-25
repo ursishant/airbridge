@@ -1015,5 +1015,16 @@
   "joinRoom.connected": "जुड़ गया! रूम में प्रवेश कर रहे हैं...",
   "joinRoom.invalidCode": "अमान्य या समाप्त हो चुका पेयरिंग कोड।",
   "joinRoom.networkError": "होस्ट तक नहीं पहुंच सके। वाई-फ़ाई जांचें और पुनः प्रयास करें।",
-  "joinRoom.openDirectly": "AirBridge सीधे खोलें"
+  "joinRoom.openDirectly": "AirBridge सीधे खोलें",
+  "shareLink.encryptedBundleNoticeHttps": "एन्क्रिप्टेड फ़ाइलें शामिल हैं · पासफ़्रेज़ अलग से साझा करें ताकि प्राप्तकर्ता HTTPS पर ब्राउज़र में प्रत्येक एन्क्रिप्टेड फ़ाइल को अलग-अलग अनलॉक कर सकें।",
+  "shareLink.encryptedBundleNoticeHttp": "एन्क्रिप्टेड फ़ाइलें शामिल हैं · पासफ़्रेज़ अलग से साझा करें। इस होस्ट पर HTTPS सक्षम करें ताकि प्राप्तकर्ता ब्राउज़र में इन्हें अलग-अलग अनलॉक कर सकें।",
+  "shareLink.encryptedBundleLimitWarning": "प्रत्येक फ़ाइल अनलॉक या डाउनलोड इस सीमा से 1 डाउनलोड का उपयोग करता है। इस सीमा के साथ प्राप्तकर्ता सभी फ़ाइलें डाउनलोड करने से पहले लिंक समाप्त हो जाएगा।",
+  "shareDownload.encryptedBadge": "एन्क्रिप्टेड",
+  "shareDownload.unlock": "अनलॉक करें",
+  "shareDownload.unlockAndSave": "अनलॉक करें और सहेजें",
+  "shareDownload.unlockItemAria": "{name} अनलॉक करें",
+  "shareDownload.bundlePassphrasePlaceholder": "अनलॉक करने के लिए पासफ़्रेज़ दर्ज करें",
+  "shareDownload.encryptedBundleBanner": "उपयोगी प्लेनटेक्स्ट फ़ाइलें प्राप्त करने के लिए एन्क्रिप्टेड फ़ाइलों को आपके ब्राउज़र में अलग-अलग अनलॉक किया जाना चाहिए।",
+  "shareDownload.downloadRawEncryptedArchive": "रॉ एन्क्रिप्टेड आर्काइव डाउनलोड करें (.abenc)",
+  "shareDownload.bundleEncryptedSummary": "{count} एन्क्रिप्टेड"
 }

@@ -628,4 +628,37 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       (globalThis as any).document = originalDoc;
     }
   });
+
+  it('builds item-indexed share decrypt cache keys and preserves passphrase when clearPassphraseOnSuccess is false', async () => {
+    assert.equal(hookMod.buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
+    assert.equal(hookMod.buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
+    assert.equal(hookMod.buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
+
+    const payload = new TextEncoder().encode('Bundle item 1 plaintext');
+    const originalFile = new File([payload], 'Q4_Financials.pdf', { type: 'application/pdf' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'bundle-pass', 4096);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const harness = createHarness();
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: hookMod.buildShareDecryptCacheKey('tok-bundle', 0),
+        fallbackName: 'Q4_Financials.pdf.abenc',
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'bundle-pass',
+        clearPassphraseOnSuccess: false,
+        fetchCiphertext: async () =>
+          new Response(encryptedBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(res.status, 'success');
+    assert.equal(harness.passphraseCleared, 0, 'Bundle item decrypt must keep session passphrase for subsequent items');
+    assert.equal(createdAnchors.length, 1);
+    assert.equal(createdAnchors[0].download, 'Q4_Financials.pdf');
+  });
 });

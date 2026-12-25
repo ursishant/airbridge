@@ -1015,5 +1015,16 @@
   "joinRoom.connected": "Verbunden! Raum wird geöffnet...",
   "joinRoom.invalidCode": "Ungültiger oder abgelaufener Kopplungscode.",
   "joinRoom.networkError": "Host nicht erreichbar. Prüfe das WLAN und versuche es erneut.",
-  "joinRoom.openDirectly": "AirBridge direkt öffnen"
+  "joinRoom.openDirectly": "AirBridge direkt öffnen",
+  "shareLink.encryptedBundleNoticeHttps": "Enthält verschlüsselte Dateien · Teilen Sie die Passphrase separat, damit Empfänger verschlüsselte Dateien einzeln über HTTPS entsperren können.",
+  "shareLink.encryptedBundleNoticeHttp": "Enthält verschlüsselte Dateien · Teilen Sie die Passphrase separat. Aktivieren Sie HTTPS auf diesem Host, damit Empfänger sie einzeln im Browser entsperren können.",
+  "shareLink.encryptedBundleLimitWarning": "Jeder einzelne Entsperr- oder Download-Vorgang verbraucht 1 Download dieses Limits. Empfänger können nicht alle Dateien dieses Pakets entsperren, bevor der Link abläuft.",
+  "shareDownload.encryptedBadge": "Verschlüsselt",
+  "shareDownload.unlock": "Entsperren",
+  "shareDownload.unlockAndSave": "Entsperren & speichern",
+  "shareDownload.unlockItemAria": "Entsperren {name}",
+  "shareDownload.bundlePassphrasePlaceholder": "Passphrase zum Entsperren eingeben",
+  "shareDownload.encryptedBundleBanner": "Verschlüsselte Dateien müssen einzeln in Ihrem Browser entsperrt werden, damit Sie nutzbare Klartextdateien erhalten.",
+  "shareDownload.downloadRawEncryptedArchive": "Verschlüsseltes Roharchiv herunterladen (.abenc)",
+  "shareDownload.bundleEncryptedSummary": "{count} verschlüsselt"
 }

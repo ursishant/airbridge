@@ -1015,5 +1015,16 @@
   "joinRoom.connected": "Connecté ! Accès à la salle...",
   "joinRoom.invalidCode": "Code d'appairage invalide ou expiré.",
   "joinRoom.networkError": "Impossible de joindre l'hôte. Vérifiez le Wi-Fi et réessayez.",
-  "joinRoom.openDirectly": "Ouvrir AirBridge directement"
+  "joinRoom.openDirectly": "Ouvrir AirBridge directement",
+  "shareLink.encryptedBundleNoticeHttps": "Contient des fichiers chiffrés · Partagez la phrase secrète séparément afin que les destinataires déverrouillent chaque fichier chiffré en HTTPS.",
+  "shareLink.encryptedBundleNoticeHttp": "Contient des fichiers chiffrés · Partagez la phrase secrète séparément. Activez HTTPS sur cet hôte pour que les destinataires les déverrouillent individuellement dans leur navigateur.",
+  "shareLink.encryptedBundleLimitWarning": "Chaque déverrouillage ou téléchargement individuel consomme 1 téléchargement de cette limite. Les destinataires ne pourront pas tout déverrouiller avant l’expiration du lien.",
+  "shareDownload.encryptedBadge": "Chiffré",
+  "shareDownload.unlock": "Déverrouiller",
+  "shareDownload.unlockAndSave": "Déverrouiller et enregistrer",
+  "shareDownload.unlockItemAria": "Déverrouiller {name}",
+  "shareDownload.bundlePassphrasePlaceholder": "Saisissez la phrase secrète pour déverrouiller",
+  "shareDownload.encryptedBundleBanner": "Les fichiers chiffrés doivent être déverrouillés individuellement dans votre navigateur afin de recevoir des fichiers lisibles.",
+  "shareDownload.downloadRawEncryptedArchive": "Télécharger l’archive chiffrée brute (.abenc)",
+  "shareDownload.bundleEncryptedSummary": "{count} chiffrés"
 }

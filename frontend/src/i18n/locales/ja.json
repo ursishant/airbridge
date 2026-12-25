@@ -1015,5 +1015,16 @@
   "joinRoom.connected": "接続しました！ルームに入室中...",
   "joinRoom.invalidCode": "ペアリングコードが無効か期限切れです。",
   "joinRoom.networkError": "ホストに接続できませんでした。Wi-Fi を確認して再試行してください。",
-  "joinRoom.openDirectly": "AirBridge を直接開く"
+  "joinRoom.openDirectly": "AirBridge を直接開く",
+  "shareLink.encryptedBundleNoticeHttps": "暗号化ファイルを含みます · 受信者が HTTPS 経由でブラウザ上で個別にロック解除できるよう、パスフレーズは別途共有してください。",
+  "shareLink.encryptedBundleNoticeHttp": "暗号化ファイルを含みます · パスフレーズは別途共有してください。ブラウザで個別にロック解除できるよう、このホストで HTTPS を有効にしてください。",
+  "shareLink.encryptedBundleLimitWarning": "ファイルごとのロック解除やダウンロードごとに制限回数を 1 回消費します。この上限ではすべてのファイルをダウンロードする前にリンクが終了します。",
+  "shareDownload.encryptedBadge": "暗号化済み",
+  "shareDownload.unlock": "ロック解除",
+  "shareDownload.unlockAndSave": "ロック解除して保存",
+  "shareDownload.unlockItemAria": "{name} をロック解除",
+  "shareDownload.bundlePassphrasePlaceholder": "ロック解除用パスフレーズを入力",
+  "shareDownload.encryptedBundleBanner": "暗号化ファイルは利用可能な平文ファイルとして保存するため、ブラウザで個別にロック解除する必要があります。",
+  "shareDownload.downloadRawEncryptedArchive": "生の暗号化アーカイブをダウンロード (.abenc)",
+  "shareDownload.bundleEncryptedSummary": "{count} 件暗号化"
 }

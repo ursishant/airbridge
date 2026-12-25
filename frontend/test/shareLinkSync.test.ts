@@ -9,6 +9,7 @@ import {
   areShareLinkRecordsEqual,
   buildShareQrUrl,
   canPreviewSharedItem,
+  countEncryptedShareTargets,
   createShareLinkSyncController,
   extractAndStripSharePinFromUrl,
   mergeShareLinkRecord,
@@ -16,6 +17,7 @@ import {
   resolveShareErrorMode,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
+  shouldWarnEncryptedBundleDownloadLimit,
 } from '../src/utils/shareLinkSync.ts';
 
 function makeShareLink(overrides: Partial<ShareLinkRecord> = {}): ShareLinkRecord {
@@ -526,6 +528,53 @@ describe('shareLinkSync', () => {
       assert.equal(
         resolveShareErrorMode(undefined, null, 'This share link has reached its download limit'),
         undefined
+      );
+    });
+  });
+
+  describe('countEncryptedShareTargets & shouldWarnEncryptedBundleDownloadLimit', () => {
+    it('counts only non-directory .abenc files in a share selection', () => {
+      assert.equal(countEncryptedShareTargets([]), 0);
+      assert.equal(countEncryptedShareTargets(null), 0);
+      assert.equal(
+        countEncryptedShareTargets([
+          { name: 'Q4_Financials.pdf.abenc', isDirectory: false },
+          { name: 'Design_Specs.pdf.ABENC' },
+          { name: 'Release_Notes.md', isDirectory: false },
+          { name: 'folder.abenc', isDirectory: true },
+        ]),
+        2
+      );
+    });
+
+    it('warns when a multi-file encrypted bundle has single-use limit 1 or a cap below encrypted count', () => {
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 2, maxDownloads: 1 }),
+        true
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 2, encryptedCount: 1, maxDownloads: 1 }),
+        true
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 4, encryptedCount: 4, maxDownloads: 3 }),
+        true
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 2, maxDownloads: 2 }),
+        false
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 2, maxDownloads: null }),
+        false
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 1, encryptedCount: 1, maxDownloads: 1 }),
+        false
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 0, maxDownloads: 1 }),
+        false
       );
     });
   });

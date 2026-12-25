@@ -35,11 +35,16 @@ export interface DecryptAndSaveOptions {
   fallbackName: string;
   fallbackTotalBytes?: number;
   passphrase?: string;
+  clearPassphraseOnSuccess?: boolean;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
   emptyPassphraseError?: string;
   fallbackDecryptError?: string;
+}
+
+export function buildShareDecryptCacheKey(token: string, itemIndex: number | null): string {
+  return itemIndex === null ? token : `${token}:item:${itemIndex}`;
 }
 
 export type DecryptAndSaveResult =
@@ -163,6 +168,7 @@ export async function executeEncryptedFileDecrypt(
     fallbackName,
     fallbackTotalBytes,
     passphrase,
+    clearPassphraseOnSuccess = true,
     fetchCiphertext,
     revokeAfterMs,
     onSuccess,
@@ -267,7 +273,9 @@ export async function executeEncryptedFileDecrypt(
               bytes: new Uint8Array(0),
             };
             const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
+            if (clearPassphraseOnSuccess) {
+              callbacks.clearPassphrase();
+            }
             onSuccess?.({
               decrypted,
               blobUrl: '',
@@ -299,7 +307,9 @@ export async function executeEncryptedFileDecrypt(
               bytes: new Uint8Array(0),
             };
             const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
+            if (clearPassphraseOnSuccess) {
+              callbacks.clearPassphrase();
+            }
             onSuccess?.({
               decrypted,
               blobUrl: '',
@@ -361,7 +371,9 @@ export async function executeEncryptedFileDecrypt(
             revokeAfterMs
           );
           const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-          callbacks.clearPassphrase();
+          if (clearPassphraseOnSuccess) {
+            callbacks.clearPassphrase();
+          }
           onSuccess?.({
             decrypted,
             blobUrl,
@@ -422,7 +434,9 @@ export async function executeEncryptedFileDecrypt(
 
     const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
     const totalBytes = decrypted.bytes.byteLength;
-    callbacks.clearPassphrase();
+    if (clearPassphraseOnSuccess) {
+      callbacks.clearPassphrase();
+    }
     onSuccess?.({
       decrypted,
       blobUrl,

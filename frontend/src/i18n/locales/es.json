@@ -1015,5 +1015,16 @@
   "joinRoom.connected": "¡Conectado! Entrando en la sala...",
   "joinRoom.invalidCode": "Código de emparejamiento no válido o caducado.",
   "joinRoom.networkError": "No se pudo conectar con el anfitrión. Comprueba el Wi-Fi e inténtalo de nuevo.",
-  "joinRoom.openDirectly": "Abrir AirBridge directamente"
+  "joinRoom.openDirectly": "Abrir AirBridge directamente",
+  "shareLink.encryptedBundleNoticeHttps": "Incluye archivos cifrados · Comparte la frase de contraseña por separado para que los destinatarios desbloqueen cada archivo cifrado por HTTPS.",
+  "shareLink.encryptedBundleNoticeHttp": "Incluye archivos cifrados · Comparte la frase de contraseña por separado. Activa HTTPS en este host para que los destinatarios los desbloqueen individualmente en su navegador.",
+  "shareLink.encryptedBundleLimitWarning": "Cada desbloqueo o descarga individual consume 1 descarga de este límite. Los destinatarios no podrán desbloquear y descargar todos los archivos del paquete antes de que expire el enlace.",
+  "shareDownload.encryptedBadge": "Cifrado",
+  "shareDownload.unlock": "Desbloquear",
+  "shareDownload.unlockAndSave": "Desbloquear y guardar",
+  "shareDownload.unlockItemAria": "Desbloquear {name}",
+  "shareDownload.bundlePassphrasePlaceholder": "Introduce la contraseña para desbloquear",
+  "shareDownload.encryptedBundleBanner": "Los archivos cifrados deben desbloquearse individualmente en tu navegador para recibir archivos legibles.",
+  "shareDownload.downloadRawEncryptedArchive": "Descargar archivo cifrado sin descifrar (.abenc)",
+  "shareDownload.bundleEncryptedSummary": "{count} cifrados"
 }

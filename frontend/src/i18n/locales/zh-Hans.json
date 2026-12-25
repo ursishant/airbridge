@@ -1015,5 +1015,16 @@
   "joinRoom.connected": "已连接！正在进入房间...",
   "joinRoom.invalidCode": "配对码无效或已过期。",
   "joinRoom.networkError": "无法连接主机，请检查 Wi-Fi 后重试。",
-  "joinRoom.openDirectly": "直接打开 AirBridge"
+  "joinRoom.openDirectly": "直接打开 AirBridge",
+  "shareLink.encryptedBundleNoticeHttps": "包含加密文件 · 请单独分享密码短语，以便接收方通过 HTTPS 在浏览器中逐个解锁加密文件。",
+  "shareLink.encryptedBundleNoticeHttp": "包含加密文件 · 请单独分享密码短语。请在此主机上启用 HTTPS，以便接收方在浏览器中逐个解锁加密文件。",
+  "shareLink.encryptedBundleLimitWarning": "每次单文件解锁或下载都会消耗 1 次下载额度。此限制会导致接收方在解锁并下载完所有文件前链接就已失效。",
+  "shareDownload.encryptedBadge": "已加密",
+  "shareDownload.unlock": "解锁",
+  "shareDownload.unlockAndSave": "解锁并保存",
+  "shareDownload.unlockItemAria": "解锁 {name}",
+  "shareDownload.bundlePassphrasePlaceholder": "输入密码短语以解锁",
+  "shareDownload.encryptedBundleBanner": "加密文件必须在浏览器中逐个解锁，以确保您获得可用的明文文件。",
+  "shareDownload.downloadRawEncryptedArchive": "下载原始加密压缩包 (.abenc)",
+  "shareDownload.bundleEncryptedSummary": "{count} 个已加密"
 }
