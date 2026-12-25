@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawn } = require('child_process');
 const http = require('http');
 const https = require('https');
 const net = require('net');
@@ -123,6 +124,12 @@ function createServerLifecycleManager(deps) {
     handleUpgradeRequest,
     onRebind,
     onStop,
+    onBeforeRelaunch,
+    onRelaunchExit,
+    spawnImpl = spawn,
+    execPath = process.execPath,
+    argv = process.argv.slice(2),
+    env = process.env,
     httpModule = http,
     httpsModule = https,
     wsDrainDelayMs = 40,
@@ -130,6 +137,7 @@ function createServerLifecycleManager(deps) {
 
   let rebinding = false;
   let stopping = false;
+  let relaunching = false;
   let internalHttpServer = server;
 
   function getActiveHttpServer() {
@@ -377,7 +385,7 @@ function createServerLifecycleManager(deps) {
   }
 
   async function rebind(rawSettings, options = {}) {
-    if (rebinding || stopping) {
+    if (rebinding || stopping || relaunching) {
       return {
         ok: false,
         statusCode: 409,
@@ -700,11 +708,70 @@ function createServerLifecycleManager(deps) {
     }
   }
 
+  async function teardownForExit({
+    broadcastPayload,
+    wsCloseCode,
+    wsCloseReason,
+    onCleanup,
+  }) {
+    if (typeof broadcast === 'function' && broadcastPayload) {
+      try {
+        broadcast(broadcastPayload);
+      } catch {}
+    }
+
+    if (wsDrainDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, wsDrainDelayMs));
+    }
+
+    await closeAllWebSockets(wsCloseCode, wsCloseReason);
+
+    if (mdnsResponder && typeof mdnsResponder.stop === 'function') {
+      await Promise.resolve(mdnsResponder.stop()).catch(() => {});
+    }
+
+    const currentHttps =
+      typeof getHttpsServer === 'function' ? getHttpsServer() : null;
+    if (currentHttps) {
+      await closeHttpServer(currentHttps);
+      setHttpsServer(null);
+    }
+    setActiveHttpsPort(null);
+
+    const tokenPort =
+      typeof getWrittenRuntimeTokenPort === 'function'
+        ? getWrittenRuntimeTokenPort()
+        : getActiveHttpPort();
+
+    await closeHttpServer(getActiveHttpServer());
+
+    if (tokenPort && typeof removeHostRuntimeToken === 'function') {
+      try {
+        removeHostRuntimeToken({
+          appDataDir: stateStore.appDataDir,
+          port: tokenPort,
+          pid: process.pid,
+        });
+        if (typeof setWrittenRuntimeTokenPort === 'function') {
+          setWrittenRuntimeTokenPort(null);
+        }
+      } catch {}
+    }
+
+    if (stateStore && typeof stateStore.flush === 'function') {
+      await Promise.resolve(stateStore.flush()).catch(() => {});
+    }
+
+    if (typeof onCleanup === 'function') {
+      await Promise.resolve(onCleanup());
+    }
+  }
+
   async function stop() {
     if (stopping) {
       return { ok: true, alreadyStopping: true };
     }
-    if (rebinding) {
+    if (rebinding || relaunching) {
       return {
         ok: false,
         statusCode: 409,
@@ -716,60 +783,15 @@ function createServerLifecycleManager(deps) {
     stopping = true;
 
     try {
-      if (typeof broadcast === 'function') {
-        try {
-          broadcast({
-            type: 'server_stopping',
-            reason: 'host_request',
-          });
-        } catch {}
-      }
-
-      if (wsDrainDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, wsDrainDelayMs));
-      }
-
-      await closeAllWebSockets(WS_CLOSE_SERVER_STOPPING, 'Server stopping');
-
-      if (mdnsResponder && typeof mdnsResponder.stop === 'function') {
-        await Promise.resolve(mdnsResponder.stop()).catch(() => {});
-      }
-
-      const currentHttps =
-        typeof getHttpsServer === 'function' ? getHttpsServer() : null;
-      if (currentHttps) {
-        await closeHttpServer(currentHttps);
-        setHttpsServer(null);
-      }
-      setActiveHttpsPort(null);
-
-      const tokenPort =
-        typeof getWrittenRuntimeTokenPort === 'function'
-          ? getWrittenRuntimeTokenPort()
-          : getActiveHttpPort();
-
-      await closeHttpServer(getActiveHttpServer());
-
-      if (tokenPort && typeof removeHostRuntimeToken === 'function') {
-        try {
-          removeHostRuntimeToken({
-            appDataDir: stateStore.appDataDir,
-            port: tokenPort,
-            pid: process.pid,
-          });
-          if (typeof setWrittenRuntimeTokenPort === 'function') {
-            setWrittenRuntimeTokenPort(null);
-          }
-        } catch {}
-      }
-
-      if (stateStore && typeof stateStore.flush === 'function') {
-        await Promise.resolve(stateStore.flush()).catch(() => {});
-      }
-
-      if (typeof onStop === 'function') {
-        await Promise.resolve(onStop());
-      }
+      await teardownForExit({
+        broadcastPayload: {
+          type: 'server_stopping',
+          reason: 'host_request',
+        },
+        wsCloseCode: WS_CLOSE_SERVER_STOPPING,
+        wsCloseReason: 'Server stopping',
+        onCleanup: onStop,
+      });
 
       return { ok: true, stopped: true };
     } finally {
@@ -777,15 +799,88 @@ function createServerLifecycleManager(deps) {
     }
   }
 
+  async function relaunch() {
+    if (rebinding || stopping || relaunching) {
+      return {
+        ok: false,
+        statusCode: 409,
+        code: 'BUSY',
+        error: stopping
+          ? 'Server is currently stopping.'
+          : 'Server is currently restarting.',
+        activeRuntime: getActiveRuntime(),
+      };
+    }
+
+    const activeRuntime = getActiveRuntime();
+    relaunching = true;
+
+    try {
+      await teardownForExit({
+        broadcastPayload: {
+          type: 'server_restarting',
+          reason: 'update_relaunch',
+          httpPort: activeRuntime.httpPort,
+          httpsPort: activeRuntime.httpsPort,
+          httpsEnabled: activeRuntime.httpsEnabled,
+        },
+        wsCloseCode: WS_CLOSE_SERVER_RESTARTING,
+        wsCloseReason: 'Server restarting',
+        onCleanup: onBeforeRelaunch,
+      });
+
+      let child;
+      try {
+        child = spawnImpl(execPath, Array.isArray(argv) ? argv : [], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: {
+            ...(env && typeof env === 'object' ? env : process.env),
+            AIRBRIDGE_NO_AUTO_OPEN: '1',
+          },
+        });
+        if (child && typeof child.unref === 'function') {
+          child.unref();
+        }
+      } catch (spawnErr) {
+        return {
+          ok: false,
+          statusCode: 500,
+          code: spawnErr?.code || 'SPAWN_FAILED',
+          error:
+            spawnErr && spawnErr.message
+              ? spawnErr.message
+              : 'Failed to spawn updated AirBridge binary.',
+          activeRuntime: getActiveRuntime(),
+        };
+      }
+
+      if (typeof onRelaunchExit === 'function') {
+        await Promise.resolve(onRelaunchExit(0));
+      }
+
+      return {
+        ok: true,
+        relaunched: true,
+        pid: child && typeof child.pid === 'number' ? child.pid : null,
+      };
+    } finally {
+      relaunching = false;
+    }
+  }
+
   return {
     isRebinding: () => rebinding,
     isStopping: () => stopping,
+    isRelaunching: () => relaunching,
     getHttpServer: getActiveHttpServer,
     getActiveRuntime,
     canStageRebind,
     checkPortsAvailable,
     rebind,
     stop,
+    relaunch,
   };
 }
 

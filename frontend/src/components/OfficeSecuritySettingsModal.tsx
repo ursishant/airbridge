@@ -154,6 +154,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [refreshingAdapters, setRefreshingAdapters] = useState<boolean>(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusInfo | null>(null);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState<boolean>(false);
+  const [isRestartingForUpdate, setIsRestartingForUpdate] = useState<boolean>(false);
   const [updateCheckError, setUpdateCheckError] = useState<string>('');
   const networkAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
@@ -624,6 +625,48 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setIsCheckingUpdates(false);
     }
   }, [isHost, isCheckingUpdates]);
+
+  const handleRestartToUpdate = useCallback(async () => {
+    if (!isHost || isRestartingForUpdate || isRestartingServer || isStoppingServer) return;
+    setIsRestartingForUpdate(true);
+    setUpdateCheckError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/update/restart'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const serverError =
+          data && typeof data === 'object' && typeof data.error === 'string'
+            ? data.error
+            : '';
+        setUpdateCheckError(serverError || tRef.current('aboutUpdates.restartFailed'));
+        return;
+      }
+
+      if (typeof window !== 'undefined') {
+        const reachable = await probeTargetOriginReachable(window.location.origin, {
+          timeoutMs: 12000,
+          intervalMs: 250,
+          initialDelayMs: 400,
+        });
+        if (!reachable) {
+          setUpdateCheckError(tRef.current('aboutUpdates.restartUnreachable'));
+          return;
+        }
+        window.location.reload();
+      }
+    } catch {
+      setUpdateCheckError(tRef.current('aboutUpdates.restartFailed'));
+    } finally {
+      setIsRestartingForUpdate(false);
+    }
+  }, [isHost, isRestartingForUpdate, isRestartingServer, isStoppingServer]);
 
   const installedVersionTag = formatVersionTag(updateStatus?.currentVersion);
   const readyVersionTag = formatVersionTag(
@@ -1350,12 +1393,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               updateStatusSummary={updateStatusSummary}
               lastCheckedLabel={lastCheckedLabel}
               isUpdateReady={isUpdateReady}
+              isRestartingForUpdate={isRestartingForUpdate}
               updateCheckError={updateCheckError}
               onToggleAutostart={(nextEnabled) => void handleToggleAutostart(nextEnabled)}
               onStartStopConfirm={() => setConfirmingStop(true)}
               onCancelStopConfirm={() => setConfirmingStop(false)}
               onConfirmStopServer={() => void handleConfirmStopServer()}
               onCheckForUpdates={() => void handleCheckForUpdates()}
+              onRestartToUpdate={() => void handleRestartToUpdate()}
             />
           ) : (
             <SecurityTabPanel

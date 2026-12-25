@@ -282,6 +282,8 @@ function createInfoRouter(options) {
     getHostBattery,
     getUpdateStatus,
     checkForUpdates,
+    serverLifecycle,
+    getServerLifecycle,
     updateCheckCooldownMs = 60000,
     now = () => Date.now(),
     getDiskSpaceInfo,
@@ -290,6 +292,33 @@ function createInfoRouter(options) {
 
   let updateCheckInFlight = null;
   let lastUpdateCheckAt = 0;
+  let updateRestartScheduled = false;
+
+  function resolveServerLifecycle() {
+    if (typeof getServerLifecycle === 'function') {
+      return getServerLifecycle();
+    }
+    return serverLifecycle || null;
+  }
+
+  function getActiveRuntimeSnapshot(lifecycle) {
+    if (lifecycle && typeof lifecycle.getActiveRuntime === 'function') {
+      return lifecycle.getActiveRuntime();
+    }
+    const httpPort = normalizePort(
+      typeof getHttpPort === 'function' ? getHttpPort() : PORT,
+      5050,
+    );
+    const httpsPort = normalizePort(
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null,
+      null,
+    );
+    return {
+      httpPort,
+      httpsPort,
+      httpsEnabled: Boolean(httpsPort),
+    };
+  }
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
@@ -573,6 +602,79 @@ function createInfoRouter(options) {
     } catch {
       return res.status(500).json({ error: 'Failed to check for updates' });
     }
+  });
+
+  router.post('/update/restart', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({
+        error: 'Only the host machine can restart to apply updates',
+      });
+    }
+
+    const updateStatus =
+      typeof getUpdateStatus === 'function'
+        ? getUpdateStatus()
+        : { status: 'disabled', enabled: false, isStandalone: false };
+
+    if (
+      !updateStatus ||
+      updateStatus.status !== 'ready' ||
+      updateStatus.isStandalone !== true
+    ) {
+      return res.status(409).json({
+        error: 'No standalone update is ready to apply',
+        status: updateStatus?.status || 'disabled',
+        isStandalone: Boolean(updateStatus?.isStandalone),
+      });
+    }
+
+    const lifecycle = resolveServerLifecycle();
+    if (!lifecycle || typeof lifecycle.relaunch !== 'function') {
+      return res.status(503).json({
+        error: 'Server lifecycle manager is unavailable',
+      });
+    }
+
+    const activeRuntime = getActiveRuntimeSnapshot(lifecycle);
+    if (
+      updateRestartScheduled ||
+      (typeof lifecycle.isRebinding === 'function' &&
+        lifecycle.isRebinding()) ||
+      (typeof lifecycle.isStopping === 'function' && lifecycle.isStopping()) ||
+      (typeof lifecycle.isRelaunching === 'function' &&
+        lifecycle.isRelaunching())
+    ) {
+      return res.status(409).json({
+        error: 'Server is already restarting or stopping',
+        activeRuntime,
+      });
+    }
+
+    updateRestartScheduled = true;
+    const targetVersion =
+      updateStatus.downloadedVersion || updateStatus.latestVersion || null;
+
+    res.once('finish', () => {
+      const timer = setTimeout(() => {
+        Promise.resolve(lifecycle.relaunch())
+          .then((result) => {
+            if (!result || result.ok === false) {
+              updateRestartScheduled = false;
+            }
+          })
+          .catch(() => {
+            updateRestartScheduled = false;
+          });
+      }, 25);
+      timer.unref?.();
+    });
+
+    return res.json({
+      success: true,
+      restarting: true,
+      targetVersion,
+      activeRuntime,
+    });
   });
 
   return router;

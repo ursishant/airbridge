@@ -2598,6 +2598,7 @@ app.use(
     getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
     getUpdateStatus: () => autoUpdater.getStatus(),
     checkForUpdates: () => autoUpdater.checkForUpdates(),
+    getServerLifecycle: () => serverLifecycle,
   }),
 );
 
@@ -2609,6 +2610,35 @@ const trayController = createTrayController({
   env: process.env,
   argv: process.argv.slice(2),
 });
+
+async function cleanupRuntimeServices() {
+  try {
+    trayController.stop();
+  } catch {}
+  if (autoUpdateTimer) {
+    clearTimeout(autoUpdateTimer);
+    autoUpdateTimer = null;
+  }
+  try {
+    autoUpdater.stop();
+  } catch {}
+  if (osClipboardPoller) {
+    try {
+      osClipboardPoller.stop();
+    } catch {}
+  }
+  try {
+    if (typeof filesRouter?.flushDigestCache === 'function') {
+      await filesRouter.flushDigestCache();
+    }
+  } catch {}
+}
+
+function exitRuntimeProcess(code = 0) {
+  if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
+    setImmediate(() => process.exit(code));
+  }
+}
 
 const serverLifecycle = createServerLifecycleManager({
   app,
@@ -2651,30 +2681,11 @@ const serverLifecycle = createServerLifecycleManager({
     } catch {}
   },
   onStop: async () => {
-    try {
-      trayController.stop();
-    } catch {}
-    if (autoUpdateTimer) {
-      clearTimeout(autoUpdateTimer);
-      autoUpdateTimer = null;
-    }
-    try {
-      autoUpdater.stop();
-    } catch {}
-    if (osClipboardPoller) {
-      try {
-        osClipboardPoller.stop();
-      } catch {}
-    }
-    try {
-      if (typeof filesRouter?.flushDigestCache === 'function') {
-        await filesRouter.flushDigestCache();
-      }
-    } catch {}
-    if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
-      setImmediate(() => process.exit(0));
-    }
+    await cleanupRuntimeServices();
+    exitRuntimeProcess(0);
   },
+  onBeforeRelaunch: cleanupRuntimeServices,
+  onRelaunchExit: exitRuntimeProcess,
 });
 
 app.use(

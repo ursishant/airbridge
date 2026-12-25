@@ -26,12 +26,14 @@ export interface SystemAboutTabPanelProps {
   updateStatusSummary: string;
   lastCheckedLabel: string;
   isUpdateReady: boolean;
+  isRestartingForUpdate: boolean;
   updateCheckError: string;
   onToggleAutostart: (nextEnabled: boolean) => void;
   onStartStopConfirm: () => void;
   onCancelStopConfirm: () => void;
   onConfirmStopServer: () => void;
   onCheckForUpdates: () => void;
+  onRestartToUpdate: () => void;
 }
 
 export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
@@ -53,12 +55,14 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
   updateStatusSummary,
   lastCheckedLabel,
   isUpdateReady,
+  isRestartingForUpdate,
   updateCheckError,
   onToggleAutostart,
   onStartStopConfirm,
   onCancelStopConfirm,
   onConfirmStopServer,
   onCheckForUpdates,
+  onRestartToUpdate,
 }) => {
   const { t } = useTranslation();
 
@@ -141,7 +145,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             <button
               type="button"
               onClick={onStartStopConfirm}
-              disabled={isStoppingServer || isRestartingServer}
+              disabled={isStoppingServer || isRestartingServer || isRestartingForUpdate}
               className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-red-600/30 bg-red-50 hover:bg-red-100 text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:hover:bg-red-500/15 dark:text-red-300 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Power className="w-3.5 h-3.5" aria-hidden="true" />
@@ -202,7 +206,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             type="button"
             data-testid="about-updates-check-btn"
             onClick={onCheckForUpdates}
-            disabled={updateStatusBusy}
+            disabled={updateStatusBusy || isRestartingForUpdate}
             className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full border border-black/[0.12] dark:border-white/[0.14] bg-black/[0.03] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <RefreshCw
@@ -235,28 +239,40 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
           data-testid="about-updates-ready-callout"
         >
           {isUpdateReady && (
-            <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/40 dark:border-amber-500/30 p-3 flex items-start gap-2.5">
-              <Info
-                className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
-                <p className="font-semibold text-[#78350F] dark:text-amber-300">
-                  {readyVersionTag
-                    ? t('aboutUpdates.readyCalloutTitle', { version: readyVersionTag })
-                    : t('aboutUpdates.readyCalloutTitleGeneric')}
-                </p>
-                <p className="mt-0.5">
-                  {t('aboutUpdates.readyCalloutBodyBefore')}{' '}
-                  <code
-                    dir="ltr"
-                    className="font-mono text-[11px] bg-amber-100/90 dark:bg-amber-900/50 px-1.5 py-0.5 rounded text-[#78350F] dark:text-amber-100"
-                  >
-                    airbridge restart
-                  </code>{' '}
-                  {t('aboutUpdates.readyCalloutBodyAfter')}
-                </p>
+            <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-[#F59E0B]/40 dark:border-amber-500/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Info
+                  className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
+                  <p className="font-semibold text-[#78350F] dark:text-amber-300">
+                    {readyVersionTag
+                      ? t('aboutUpdates.readyCalloutTitle', { version: readyVersionTag })
+                      : t('aboutUpdates.readyCalloutTitleGeneric')}
+                  </p>
+                  <p className="mt-0.5">
+                    {t('aboutUpdates.readyCalloutBody')}
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                data-testid="about-updates-restart-btn"
+                onClick={onRestartToUpdate}
+                disabled={isRestartingForUpdate || isStoppingServer || isRestartingServer}
+                className="apple-press shrink-0 self-start sm:self-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRestartingForUpdate ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {isRestartingForUpdate
+                    ? t('aboutUpdates.restartingToUpdate')
+                    : t('aboutUpdates.restartToUpdate')}
+                </span>
+              </button>
             </div>
           )}
         </LiveStatusRegion>

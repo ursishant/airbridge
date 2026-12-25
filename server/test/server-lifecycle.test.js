@@ -901,4 +901,196 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       await closeServer(currentHttpServer);
     }
   });
+
+  it('relaunch() tears down resources in order before spawning detached binary with AIRBRIDGE_NO_AUTO_OPEN=1', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'relaunch-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const port = await getFreePort();
+    const app = express();
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) => httpServer.listen(port, '0.0.0.0', resolve));
+
+    writeHostRuntimeToken({
+      appDataDir,
+      port,
+      token: BOOT_HOST_SECRET,
+      pid: process.pid,
+    });
+    assert.equal(fs.existsSync(getHostTokenFilePath(appDataDir, port)), true);
+
+    const events = [];
+    let activeHttpPort = port;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let writtenTokenPort = port;
+    let spawnCall = null;
+    let unrefCalled = false;
+    let exitCode = null;
+
+    const fakeWsClient = {
+      close: (code, reason) => {
+        events.push(`ws:close:${code}:${reason}`);
+      },
+      terminate: () => {},
+    };
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      getWrittenRuntimeTokenPort: () => writtenTokenPort,
+      setWrittenRuntimeTokenPort: (next) => {
+        writtenTokenPort = next;
+      },
+      wss: { clients: new Set([fakeWsClient]) },
+      broadcast: (msg) => {
+        events.push(`broadcast:${msg.type}:${msg.reason}`);
+      },
+      mdnsResponder: {
+        refresh: () => {},
+        stop: async () => {
+          events.push('mdns:stop');
+        },
+      },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken: (opts) => {
+        events.push('token:remove');
+        return removeHostRuntimeToken(opts);
+      },
+      stateStore: {
+        appDataDir,
+        flush: async () => {
+          events.push('state:flush');
+        },
+      },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => null,
+      onBeforeRelaunch: async () => {
+        events.push('cleanup:before-relaunch');
+        assert.equal(httpServer.listening, false);
+      },
+      onRelaunchExit: (code) => {
+        events.push(`exit:${code}`);
+        exitCode = code;
+      },
+      execPath: '/opt/airbridge/AirBridge',
+      argv: ['--hidden'],
+      env: { PATH: '/usr/bin', CUSTOM_FLAG: 'yes' },
+      spawnImpl: (cmd, args, opts) => {
+        events.push('spawn');
+        spawnCall = { cmd, args, opts };
+        return {
+          pid: 9876,
+          unref: () => {
+            unrefCalled = true;
+            events.push('child:unref');
+          },
+        };
+      },
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      const result = await lifecycle.relaunch();
+      assert.equal(result.ok, true);
+      assert.equal(result.relaunched, true);
+      assert.equal(result.pid, 9876);
+      assert.equal(unrefCalled, true);
+      assert.equal(exitCode, 0);
+      assert.equal(httpServer.listening, false);
+      assert.equal(
+        fs.existsSync(getHostTokenFilePath(appDataDir, port)),
+        false,
+      );
+
+      assert.deepEqual(spawnCall.cmd, '/opt/airbridge/AirBridge');
+      assert.deepEqual(spawnCall.args, ['--hidden']);
+      assert.equal(spawnCall.opts.detached, true);
+      assert.equal(spawnCall.opts.stdio, 'ignore');
+      assert.equal(spawnCall.opts.windowsHide, true);
+      assert.equal(spawnCall.opts.env.AIRBRIDGE_NO_AUTO_OPEN, '1');
+      assert.equal(spawnCall.opts.env.CUSTOM_FLAG, 'yes');
+
+      assert.deepEqual(events, [
+        'broadcast:server_restarting:update_relaunch',
+        `ws:close:${WS_CLOSE_SERVER_RESTARTING}:Server restarting`,
+        'mdns:stop',
+        'token:remove',
+        'state:flush',
+        'cleanup:before-relaunch',
+        'spawn',
+        'child:unref',
+        'exit:0',
+      ]);
+    } finally {
+      await closeServer(httpServer);
+    }
+  });
+
+  it('relaunch() returns 500 SPAWN_FAILED and skips exit when spawning throws', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'relaunch-fail-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const port = await getFreePort();
+    const app = express();
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) => httpServer.listen(port, '0.0.0.0', resolve));
+
+    let exitCalled = false;
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => null,
+      setHttpsServer: () => {},
+      getActiveHttpPort: () => port,
+      setActiveHttpPort: () => {},
+      getActiveHttpsPort: () => null,
+      setActiveHttpsPort: () => {},
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => null,
+      onRelaunchExit: () => {
+        exitCalled = true;
+      },
+      spawnImpl: () => {
+        const err = new Error('ENOENT: binary missing');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      wsDrainDelayMs: 0,
+    });
+
+    try {
+      const result = await lifecycle.relaunch();
+      assert.equal(result.ok, false);
+      assert.equal(result.statusCode, 500);
+      assert.equal(result.code, 'ENOENT');
+      assert.match(result.error, /binary missing/);
+      assert.equal(exitCalled, false);
+      assert.equal(lifecycle.isRelaunching(), false);
+    } finally {
+      await closeServer(httpServer);
+    }
+  });
 });

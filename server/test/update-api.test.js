@@ -389,4 +389,157 @@ describe('Update status and manual check API', () => {
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('enforces host auth, ready standalone state, lifecycle busy guard, and schedules relaunch on POST /api/update/restart', async () => {
+    let currentStatus = {
+      currentVersion: '1.4.2',
+      latestVersion: '1.5.0',
+      downloadedVersion: null,
+      status: 'available',
+      enabled: true,
+      isStandalone: true,
+      releaseUrl: 'https://github.com/ursishant/airbridge/releases/tag/v1.5.0',
+      checkedAt: '2026-12-23T10:00:00.000Z',
+    };
+    let isRebinding = false;
+    let isStopping = false;
+    let isRelaunching = false;
+    let relaunchCalls = 0;
+    let resolveRelaunchCalled;
+    const relaunchCalledPromise = new Promise((resolve) => {
+      resolveRelaunchCalled = resolve;
+    });
+
+    const router = createInfoRouter(
+      makeBaseRouterOptions({
+        getUpdateStatus: () => ({ ...currentStatus }),
+        serverLifecycle: {
+          isRebinding: () => isRebinding,
+          isStopping: () => isStopping,
+          isRelaunching: () => isRelaunching,
+          getActiveRuntime: () => ({
+            httpPort: 5050,
+            httpsPort: 5443,
+            httpsEnabled: true,
+          }),
+          relaunch: async () => {
+            relaunchCalls += 1;
+            resolveRelaunchCalled();
+            return { ok: true, relaunched: true, pid: 4242 };
+          },
+        },
+      }),
+    );
+
+    const srv = createTestServer(router);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+    };
+
+    try {
+      // Non-host peer rejected with 403
+      const peerRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: '{}',
+      });
+      assert.equal(peerRes.status, 403);
+      assert.equal(relaunchCalls, 0);
+
+      // Missing host token rejected with 403
+      const unauthRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(unauthRes.status, 403);
+      assert.equal(relaunchCalls, 0);
+
+      // Status not 'ready' rejected with 409
+      const notReadyRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(notReadyRes.status, 409);
+      assert.equal(relaunchCalls, 0);
+
+      // Non-standalone even when status === 'ready' rejected with 409
+      currentStatus = {
+        ...currentStatus,
+        status: 'ready',
+        downloadedVersion: '1.5.0',
+        isStandalone: false,
+      };
+      const nonStandaloneRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(nonStandaloneRes.status, 409);
+      assert.equal(relaunchCalls, 0);
+
+      // Ready standalone update while lifecycle is busy rejected with 409
+      currentStatus = { ...currentStatus, isStandalone: true };
+      isRebinding = true;
+      const busyRebindRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(busyRebindRes.status, 409);
+      isRebinding = false;
+
+      isStopping = true;
+      const busyStopRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(busyStopRes.status, 409);
+      isStopping = false;
+
+      // Ready standalone update succeeds with 200 and schedules relaunch after response
+      const okRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(okRes.status, 200);
+      const okData = await okRes.json();
+      assert.equal(okData.success, true);
+      assert.equal(okData.restarting, true);
+      assert.equal(okData.targetVersion, '1.5.0');
+      assert.deepEqual(okData.activeRuntime, {
+        httpPort: 5050,
+        httpsPort: 5443,
+        httpsEnabled: true,
+      });
+
+      // Second concurrent call immediately rejected with 409
+      const dupRes = await fetch(`${baseUrl}/api/update/restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(dupRes.status, 409);
+
+      await Promise.race([
+        relaunchCalledPromise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('relaunch was not called')), 1000),
+        ),
+      ]);
+      assert.equal(relaunchCalls, 1);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });
