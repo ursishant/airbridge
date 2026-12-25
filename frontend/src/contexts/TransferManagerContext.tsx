@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type {
   TransferJob,
   TransferManagerCallbacks,
@@ -8,8 +8,11 @@ import {
   type LazyTransferManager,
 } from '../utils/lazyTransferManager';
 import {
+  getActiveDownloadFromSnapshot,
   TransferManagerContext,
+  TransferManagerStoreContext,
   type TransferManagerContextValue,
+  type TransferManagerStore,
 } from '../hooks/useTransferManager';
 
 interface TransferManagerProviderProps {
@@ -35,37 +38,50 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
 
   const snapshot = useSyncExternalStore(manager.subscribe, manager.getSnapshot, manager.getSnapshot);
 
-  const getActiveDownloadForKey = (trackingKey: string): TransferJob | undefined => {
-    return snapshot.jobs.find(
-      (job) =>
-        job.kind === 'download' &&
-        job.trackingKey === trackingKey &&
-        (job.status === 'active' || job.status === 'queued')
-    );
-  };
+  const store = useMemo<TransferManagerStore>(
+    () => ({
+      subscribe: manager.subscribe,
+      getSnapshot: manager.getSnapshot,
+      enqueueUpload: manager.enqueueUpload,
+      enqueueDownload: manager.enqueueDownload,
+      enqueueBatchZipDownload: manager.enqueueBatchZipDownload,
+      recordCompletedDownload: manager.recordCompletedDownload,
+      pauseTransfer: manager.pauseTransfer,
+      resumeTransfer: manager.resumeTransfer,
+      cancelTransfer: manager.cancelTransfer,
+      retryTransfer: manager.retryTransfer,
+      retryTransferFile: manager.retryTransferFile,
+      skipTransferFile: manager.skipTransferFile,
+      redownloadTransfer: manager.redownloadTransfer,
+      dismissTransfer: manager.dismissTransfer,
+      clearCompleted: manager.clearCompleted,
+      setCallbacks: manager.setCallbacks,
+      getActiveDownloadForKey: (trackingKey: string): TransferJob | undefined =>
+        getActiveDownloadFromSnapshot(manager.getSnapshot(), trackingKey),
+    }),
+    [manager]
+  );
 
-  const value: TransferManagerContextValue = {
-    ...snapshot,
-    enqueueUpload: manager.enqueueUpload,
-    enqueueDownload: manager.enqueueDownload,
-    enqueueBatchZipDownload: manager.enqueueBatchZipDownload,
-    recordCompletedDownload: manager.recordCompletedDownload,
-    pauseTransfer: manager.pauseTransfer,
-    resumeTransfer: manager.resumeTransfer,
-    cancelTransfer: manager.cancelTransfer,
-    retryTransfer: manager.retryTransfer,
-    retryTransferFile: manager.retryTransferFile,
-    skipTransferFile: manager.skipTransferFile,
-    redownloadTransfer: manager.redownloadTransfer,
-    dismissTransfer: manager.dismissTransfer,
-    clearCompleted: manager.clearCompleted,
-    setCallbacks: manager.setCallbacks,
-    getActiveDownloadForKey,
-  };
+  const getActiveDownloadForKey = useCallback(
+    (trackingKey: string): TransferJob | undefined =>
+      getActiveDownloadFromSnapshot(snapshot, trackingKey),
+    [snapshot]
+  );
+
+  const value = useMemo<TransferManagerContextValue>(
+    () => ({
+      ...store,
+      ...snapshot,
+      getActiveDownloadForKey,
+    }),
+    [store, snapshot, getActiveDownloadForKey]
+  );
 
   return (
-    <TransferManagerContext value={value}>
-      {children}
-    </TransferManagerContext>
+    <TransferManagerStoreContext value={store}>
+      <TransferManagerContext value={value}>
+        {children}
+      </TransferManagerContext>
+    </TransferManagerStoreContext>
   );
 };

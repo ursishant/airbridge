@@ -50,7 +50,7 @@ export interface VaultItemActionBarProps {
   onDelete?: () => void;
 }
 
-export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
+const VaultItemActionBarBase: React.FC<VaultItemActionBarProps> = ({
   layout,
   itemName,
   shareRelPath,
@@ -300,3 +300,6 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
     </div>
   );
 };
+
+export const VaultItemActionBar = React.memo(VaultItemActionBarBase);
+VaultItemActionBar.displayName = 'VaultItemActionBar';

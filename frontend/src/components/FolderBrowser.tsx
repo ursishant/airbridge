@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -15,15 +15,15 @@ import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
+import { buildVaultItemInteractiveSurfaceProps } from '../utils/vaultItemActions';
 import {
-  buildVaultItemInteractiveSurfaceProps,
-  normalizeVaultShareRelPath,
-} from '../utils/vaultItemActions';
-import { isPreviewableFile } from '../utils/filePreview';
-import { classifyVaultFile } from '../utils/fileClassification';
+  buildFolderEntryMetadata,
+  type FolderRowMetadata,
+} from '../utils/vaultListMetadata';
 import { getAuthHeaders } from '../utils/device';
-import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
+import { useActiveDownloadForKey } from '../hooks/useTransferManager';
+import { useWindowVirtualizer } from '../hooks/useWindowVirtualizer';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { useTranslation } from '../i18n';
@@ -60,6 +60,323 @@ interface FolderBrowserProps {
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
 const SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
+const FOLDER_ROW_ESTIMATE_PX = 56;
+const FOLDER_ROW_OVERSCAN = 6;
+
+interface FolderZipDownloadButtonProps {
+  folderName: string;
+  archivePath: string;
+  totalBytes: number;
+  disabled: boolean;
+  getActiveDownload: (trackingKey: string) => TransferJob | undefined;
+  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
+  label: string;
+}
+
+const FolderZipDownloadButton: React.FC<FolderZipDownloadButtonProps> = React.memo(
+  ({ folderName, archivePath, totalBytes, disabled, getActiveDownload, onDownload, label }) => {
+    const activeZipDownload = useActiveDownloadForKey(`${folderName}.zip`, getActiveDownload);
+    const isZipDownloading = Boolean(activeZipDownload);
+
+    return (
+      <button
+        type="button"
+        onClick={() => onDownload(archivePath, `${folderName}.zip`, totalBytes)}
+        disabled={isZipDownloading || disabled}
+        className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0 disabled:opacity-50"
+      >
+        {isZipDownloading ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <Download className="w-3.5 h-3.5" />
+        )}
+        <span>{label}</span>
+      </button>
+    );
+  }
+);
+FolderZipDownloadButton.displayName = 'FolderZipDownloadButton';
+
+interface FolderBrowserRowProps {
+  meta: FolderRowMetadata;
+  isFirst: boolean;
+  isLast: boolean;
+  isEditing: boolean;
+  timing?: TransferTimingRecord;
+  activeLinkPaths?: Set<string>;
+  getActiveDownload: (trackingKey: string) => TransferJob | undefined;
+  onStartRename: (entryName: string) => void;
+  onCancelRename: () => void;
+  onEntryRenamed: (entryRelName: string, updatedLeaf: string) => void;
+  onRenameError: (msg: string) => void;
+  onPreviewFile: (file: VaultFileItem) => void;
+  onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
+  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
+  onShareFile?: (target: ShareLinkTarget) => void;
+  measureRef: (node: HTMLDivElement | null) => void;
+}
+
+const FolderBrowserRow: React.FC<FolderBrowserRowProps> = React.memo(
+  ({
+    meta,
+    isFirst,
+    isLast,
+    isEditing,
+    timing,
+    activeLinkPaths,
+    getActiveDownload,
+    onStartRename,
+    onCancelRename,
+    onEntryRenamed,
+    onRenameError,
+    onPreviewFile,
+    onDecryptFile,
+    onDownload,
+    onShareFile,
+    measureRef,
+  }) => {
+    const { t } = useTranslation();
+    const activeEntryDownload = useActiveDownloadForKey(meta.trackingKey, getActiveDownload);
+    const isEntryDownloading = Boolean(activeEntryDownload);
+    const { entry, leafName, parentPrefix, isEncrypted, canPreview, typeLabel, trackingKey, shareRelPath, renameTargetPath } = meta;
+
+    const handleRename = useCallback(() => onStartRename(entry.name), [onStartRename, entry.name]);
+    const handleRenamed = useCallback(
+      (updatedLeaf: string) => onEntryRenamed(entry.name, updatedLeaf),
+      [onEntryRenamed, entry.name]
+    );
+    const handlePreview = useCallback(
+      () => onPreviewFile({ ...entry, name: leafName }),
+      [onPreviewFile, entry, leafName]
+    );
+    const handleDecrypt = useCallback(
+      () => onDecryptFile({ path: entry.path, name: leafName, size: entry.size }),
+      [onDecryptFile, entry.path, leafName, entry.size]
+    );
+    const handleDownload = useCallback(
+      () => onDownload(entry.path, leafName, entry.size, trackingKey),
+      [onDownload, entry.path, leafName, entry.size, trackingKey]
+    );
+    const handleShare = useCallback(() => {
+      onShareFile?.({
+        relPath: shareRelPath,
+        name: leafName,
+        size: entry.size,
+        isDirectory: false,
+      });
+    }, [onShareFile, shareRelPath, leafName, entry.size]);
+
+    const cornerClasses = `${isFirst ? 'rounded-t-2xl' : ''} ${isLast ? 'rounded-b-2xl' : ''}`.trim();
+
+    return (
+      <div
+        ref={measureRef}
+        data-vault-item={entry.name}
+        className={`px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors ${cornerClasses}`}
+        style={{
+          background: 'var(--surface)',
+          borderTop: isFirst ? undefined : '1px solid var(--border)',
+        }}
+      >
+        {isEditing ? (
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div
+              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+              style={{
+                background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+              }}
+            >
+              {isEncrypted ? (
+                <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+              ) : (
+                <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <VaultInlineRenameForm
+                targetPath={renameTargetPath}
+                initialName={leafName}
+                isDirectory={false}
+                parentPrefix={parentPrefix || undefined}
+                variant="list"
+                testIdPrefix="folder-inline-rename"
+                fallbackError="Failed to rename file"
+                onRenamed={handleRenamed}
+                onError={onRenameError}
+                onCancel={onCancelRename}
+              />
+              <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
+                <span>·</span>
+                <span>{formatByteCount(entry.size)}</span>
+              </span>
+            </div>
+          </div>
+        ) : (
+          <InteractiveSurface
+            {...buildVaultItemInteractiveSurfaceProps({
+              name: leafName,
+              isDirectory: false,
+              canPreview,
+              onPreview: handlePreview,
+              previewLabel: t('fileTransfer.previewItemAria', { name: leafName }),
+            })}
+            className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
+          >
+            <div
+              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+              style={{
+                background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
+                border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
+              }}
+            >
+              {isEncrypted ? (
+                <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+              ) : (
+                <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                {entry.name}
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+                {isEncrypted ? (
+                  <>
+                    <span>{formatByteCount(entry.size)}</span>
+                    <span>·</span>
+                    <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{typeLabel}</span>
+                    <span>·</span>
+                    <span>{formatByteCount(entry.size)}</span>
+                  </>
+                )}
+                {timing && (
+                  <>
+                    <span>·</span>
+                    <span style={{ color: 'var(--success)' }}>
+                      Down {formatDurationMs(timing.durationMs)}
+                      {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                    </span>
+                  </>
+                )}
+              </span>
+            </div>
+          </InteractiveSurface>
+        )}
+
+        <VaultItemActionBar
+          layout="folder"
+          itemName={leafName}
+          shareRelPath={shareRelPath}
+          isDirectory={false}
+          isEncrypted={isEncrypted}
+          canPreview={canPreview}
+          isEditing={isEditing}
+          isDownloading={isEntryDownloading}
+          activeDownload={activeEntryDownload}
+          activeLinkPaths={activeLinkPaths}
+          onRename={handleRename}
+          onPreview={handlePreview}
+          onDecrypt={handleDecrypt}
+          onDownload={handleDownload}
+          onDownloadEncrypted={handleDownload}
+          onShare={onShareFile ? handleShare : undefined}
+        />
+      </div>
+    );
+  }
+);
+FolderBrowserRow.displayName = 'FolderBrowserRow';
+
+interface VirtualizedFolderListProps {
+  entries: readonly FolderRowMetadata[];
+  renamingEntry: string | null;
+  localDownloadTimings: Record<string, TransferTimingRecord>;
+  activeLinkPaths?: Set<string>;
+  getActiveDownload: (trackingKey: string) => TransferJob | undefined;
+  onStartRename: (entryName: string) => void;
+  onCancelRename: () => void;
+  onEntryRenamed: (entryRelName: string, updatedLeaf: string) => void;
+  onRenameError: (msg: string) => void;
+  onPreviewFile: (file: VaultFileItem) => void;
+  onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
+  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
+  onShareFile?: (target: ShareLinkTarget) => void;
+}
+
+const VirtualizedFolderList: React.FC<VirtualizedFolderListProps> = ({
+  entries,
+  renamingEntry,
+  localDownloadTimings,
+  activeLinkPaths,
+  getActiveDownload,
+  onStartRename,
+  onCancelRename,
+  onEntryRenamed,
+  onRenameError,
+  onPreviewFile,
+  onDecryptFile,
+  onDownload,
+  onShareFile,
+}) => {
+  const getItemKey = useCallback(
+    (index: number) => entries[index]?.entry.name ?? index,
+    [entries]
+  );
+
+  const { containerRef, virtualItems, paddingTop, paddingBottom, measureElement } =
+    useWindowVirtualizer({
+      count: entries.length,
+      estimateSize: FOLDER_ROW_ESTIMATE_PX,
+      overscan: FOLDER_ROW_OVERSCAN,
+      getItemKey,
+    });
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="folder-virtual-list"
+      className="rounded-2xl"
+      style={{
+        border: '1px solid var(--border)',
+        background: 'var(--surface)',
+        paddingTop,
+        paddingBottom,
+      }}
+    >
+      {virtualItems.map((virtualItem) => {
+        const meta = entries[virtualItem.index];
+        if (!meta) return null;
+        return (
+          <FolderBrowserRow
+            key={meta.entry.name}
+            meta={meta}
+            isFirst={virtualItem.index === 0}
+            isLast={virtualItem.index === entries.length - 1}
+            isEditing={renamingEntry === meta.entry.name}
+            timing={localDownloadTimings[meta.trackingKey]}
+            activeLinkPaths={activeLinkPaths}
+            getActiveDownload={getActiveDownload}
+            onStartRename={onStartRename}
+            onCancelRename={onCancelRename}
+            onEntryRenamed={onEntryRenamed}
+            onRenameError={onRenameError}
+            onPreviewFile={onPreviewFile}
+            onDecryptFile={onDecryptFile}
+            onDownload={onDownload}
+            onShareFile={onShareFile}
+            measureRef={measureElement(virtualItem.key)}
+          />
+        );
+      })}
+    </div>
+  );
+};
 
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
@@ -200,12 +517,17 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     };
   }, [folder.name]);
 
+  const allRowMetadata = useMemo(
+    () => buildFolderEntryMetadata(folder.name, folder.files),
+    [folder.name, folder.files]
+  );
+
   const trimmedQuery = folderSearchQuery.trim();
   const filteredEntries = useMemo(() => {
-    if (!trimmedQuery) return folder.files;
+    if (!trimmedQuery) return allRowMetadata;
     const needle = trimmedQuery.toLowerCase();
-    return folder.files.filter((f) => f.name.toLowerCase().includes(needle));
-  }, [folder.files, trimmedQuery]);
+    return allRowMetadata.filter((item) => item.nameLower.includes(needle));
+  }, [allRowMetadata, trimmedQuery]);
 
   useEffect(() => {
     if (!trimmedQuery) {
@@ -233,33 +555,49 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     return () => window.clearTimeout(timer);
   }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name]);
 
-  const isZipDownloading = Boolean(getActiveDownload(`${folder.name}.zip`));
+  const handleEntryRenamed = useCallback(
+    (entryRelName: string, updatedLeaf: string) => {
+      const parentPrefix = entryRelName.includes('/')
+        ? entryRelName.slice(0, entryRelName.lastIndexOf('/') + 1)
+        : '';
+      const updatedEntryRelName = `${parentPrefix}${updatedLeaf}`;
+      const updatedUrlPath = `/api/download/${`${folder.name}/${updatedEntryRelName}`
+        .split('/')
+        .filter(Boolean)
+        .map((seg) => encodeURIComponent(seg))
+        .join('/')}`;
+      setRenamingEntry(null);
+      onUpdateFolder((prev) => {
+        if (!prev || prev.name !== folder.name) return prev;
+        return {
+          ...prev,
+          files: prev.files.map((item) =>
+            item.name === entryRelName
+              ? { ...item, name: updatedEntryRelName, path: updatedUrlPath }
+              : item
+          ),
+        };
+      });
+      showToast?.(`Renamed to ${updatedLeaf}`);
+      onRefreshVault?.();
+    },
+    [folder.name, onUpdateFolder, showToast, onRefreshVault]
+  );
 
-  const handleEntryRenamed = (entryRelName: string, updatedLeaf: string) => {
-    const parentPrefix = entryRelName.includes('/')
-      ? entryRelName.slice(0, entryRelName.lastIndexOf('/') + 1)
-      : '';
-    const updatedEntryRelName = `${parentPrefix}${updatedLeaf}`;
-    const updatedUrlPath = `/api/download/${`${folder.name}/${updatedEntryRelName}`
-      .split('/')
-      .filter(Boolean)
-      .map((seg) => encodeURIComponent(seg))
-      .join('/')}`;
+  const handleStartRename = useCallback((entryName: string) => {
+    setRenamingEntry(entryName);
+  }, []);
+
+  const handleCancelRename = useCallback(() => {
     setRenamingEntry(null);
-    onUpdateFolder((prev) => {
-      if (!prev || prev.name !== folder.name) return prev;
-      return {
-        ...prev,
-        files: prev.files.map((item) =>
-          item.name === entryRelName
-            ? { ...item, name: updatedEntryRelName, path: updatedUrlPath }
-            : item
-        ),
-      };
-    });
-    showToast?.(`Renamed to ${updatedLeaf}`);
-    onRefreshVault?.();
-  };
+  }, []);
+
+  const handleRenameError = useCallback(
+    (msg: string) => {
+      showToast?.(msg);
+    },
+    [showToast]
+  );
 
   return (
     <div className="space-y-3" data-testid="folder-browser">
@@ -288,19 +626,15 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onDownload(folder.archivePath, `${folder.name}.zip`, folder.totalBytes)}
-          disabled={isZipDownloading || folder.files.length === 0}
-          className="ab-btn ab-btn-primary h-8 px-3 text-xs shrink-0 disabled:opacity-50"
-        >
-          {isZipDownloading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Download className="w-3.5 h-3.5" />
-          )}
-          <span>{t('folderBrowser.downloadFolder')}</span>
-        </button>
+        <FolderZipDownloadButton
+          folderName={folder.name}
+          archivePath={folder.archivePath}
+          totalBytes={folder.totalBytes}
+          disabled={folder.files.length === 0}
+          getActiveDownload={getActiveDownload}
+          onDownload={onDownload}
+          label={t('folderBrowser.downloadFolder')}
+        />
       </div>
 
       {folder.files.length > 0 && (
@@ -393,153 +727,21 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </button>
         </div>
       ) : (
-        <div
-          className="rounded-2xl divide-y"
-          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
-        >
-          {filteredEntries.map((entry) => {
-            const leafName = entry.name.split('/').pop() || entry.name;
-            const isEncrypted = isEncryptedPayloadFilename(leafName);
-            const trackingKey = `${folder.name}/${entry.name}`;
-            const canPreview = isPreviewableFile(leafName, false);
-            const typeLabel = classifyVaultFile(leafName).label;
-            const activeEntryDownload = getActiveDownload(trackingKey);
-            const isEntryDownloading = Boolean(activeEntryDownload);
-            const isEditingThis = renamingEntry === entry.name;
-            const parentPrefix = entry.name.includes('/')
-              ? entry.name.slice(0, entry.name.lastIndexOf('/') + 1)
-              : '';
-            const timing = localDownloadTimings[trackingKey];
-
-            return (
-              <div
-                key={entry.name}
-                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
-                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
-              >
-                {isEditingThis ? (
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <div
-                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                      style={{
-                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
-                      }}
-                    >
-                      {isEncrypted ? (
-                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
-                      ) : (
-                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <VaultInlineRenameForm
-                        targetPath={`${folder.name}/${entry.name}`.replace(/\/+/g, '/')}
-                        initialName={leafName}
-                        isDirectory={false}
-                        parentPrefix={parentPrefix || undefined}
-                        variant="list"
-                        testIdPrefix="folder-inline-rename"
-                        fallbackError="Failed to rename file"
-                        onRenamed={(updatedLeaf) => handleEntryRenamed(entry.name, updatedLeaf)}
-                        onError={(msg) => showToast?.(msg)}
-                        onCancel={() => setRenamingEntry(null)}
-                      />
-                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
-                        <span>·</span>
-                        <span>{formatByteCount(entry.size)}</span>
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <InteractiveSurface
-                    {...buildVaultItemInteractiveSurfaceProps({
-                      name: leafName,
-                      isDirectory: false,
-                      canPreview,
-                      onPreview: () => onPreviewFile({ ...entry, name: leafName }),
-                      previewLabel: t('fileTransfer.previewItemAria', { name: leafName }),
-                    })}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
-                  >
-                    <div
-                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                      style={{
-                        background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                        border: `1px solid ${isEncrypted ? 'rgba(16, 185, 129, 0.25)' : 'var(--border)'}`,
-                      }}
-                    >
-                      {isEncrypted ? (
-                        <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
-                      ) : (
-                        <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                        {entry.name}
-                      </span>
-                      <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        {isEncrypted ? (
-                          <>
-                            <span>{formatByteCount(entry.size)}</span>
-                            <span>·</span>
-                            <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
-                          </>
-                        ) : (
-                          <>
-                            <span>{typeLabel}</span>
-                            <span>·</span>
-                            <span>{formatByteCount(entry.size)}</span>
-                          </>
-                        )}
-                        {timing && (
-                          <>
-                            <span>·</span>
-                            <span style={{ color: 'var(--success)' }}>
-                              Down {formatDurationMs(timing.durationMs)}
-                              {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
-                            </span>
-                          </>
-                        )}
-                      </span>
-                    </div>
-                  </InteractiveSurface>
-                )}
-
-                <VaultItemActionBar
-                  layout="folder"
-                  itemName={leafName}
-                  shareRelPath={normalizeVaultShareRelPath(`${folder.name}/${entry.name}`)}
-                  isDirectory={false}
-                  isEncrypted={isEncrypted}
-                  canPreview={canPreview}
-                  isEditing={isEditingThis}
-                  isDownloading={isEntryDownloading}
-                  activeDownload={activeEntryDownload}
-                  activeLinkPaths={activeLinkPaths}
-                  onRename={() => setRenamingEntry(entry.name)}
-                  onPreview={() => onPreviewFile({ ...entry, name: leafName })}
-                  onDecrypt={() => onDecryptFile({ path: entry.path, name: leafName, size: entry.size })}
-                  onDownload={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                  onDownloadEncrypted={() => onDownload(entry.path, leafName, entry.size, trackingKey)}
-                  onShare={
-                    onShareFile
-                      ? () =>
-                          onShareFile({
-                            relPath: normalizeVaultShareRelPath(`${folder.name}/${entry.name}`),
-                            name: leafName,
-                            size: entry.size,
-                            isDirectory: false,
-                          })
-                      : undefined
-                  }
-                />
-              </div>
-            );
-          })}
-        </div>
+        <VirtualizedFolderList
+          entries={filteredEntries}
+          renamingEntry={renamingEntry}
+          localDownloadTimings={localDownloadTimings}
+          activeLinkPaths={activeLinkPaths}
+          getActiveDownload={getActiveDownload}
+          onStartRename={handleStartRename}
+          onCancelRename={handleCancelRename}
+          onEntryRenamed={handleEntryRenamed}
+          onRenameError={handleRenameError}
+          onPreviewFile={onPreviewFile}
+          onDecryptFile={onDecryptFile}
+          onDownload={onDownload}
+          onShareFile={onShareFile}
+        />
       )}
     </div>
   );
