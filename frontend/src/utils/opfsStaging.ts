@@ -15,6 +15,21 @@ export const OPFS_STAGE_FILE_PREFIX = 'airbridge-stage-';
 export const OPFS_QUOTA_MIN_HEADROOM_BYTES = 32 * 1024 * 1024; // 32 MiB safety floor
 export const OPFS_QUOTA_HEADROOM_RATIO = 0.15; // 15% safety margin
 
+export class OpfsExportError extends Error {
+  readonly cause?: unknown;
+  constructor(message = 'Service worker export stream unavailable', cause?: unknown) {
+    super(message);
+    this.name = 'OpfsExportError';
+    if (cause !== undefined) {
+      this.cause = cause;
+    }
+  }
+}
+
+export function isOpfsExportError(err: unknown): err is OpfsExportError {
+  return err instanceof OpfsExportError || (err instanceof Error && err.name === 'OpfsExportError');
+}
+
 interface OpfsWritableLike {
   write: (data: { type: 'write'; position: number; data: Uint8Array } | Uint8Array | ArrayBuffer) => Promise<void>;
   close: () => Promise<void>;
@@ -649,6 +664,9 @@ export async function streamBlobViaServiceWorker(
     try {
       await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
     } catch {
+      if (combinedSignal.aborted || signal?.aborted) {
+        throw createOpfsAbortError();
+      }
       return { ok: false };
     }
 
@@ -825,16 +843,31 @@ export async function executeOpfsServiceWorkerDownload(
       }
     }
 
-    const swResult = await streamBlobViaServiceWorker(
-      stagedFile,
-      filename,
-      fileSize,
-      mimeType,
-      triggerDownload,
-      combinedSignal
-    );
+    let swResult: { ok: boolean; mimeType?: string };
+    try {
+      swResult = await streamBlobViaServiceWorker(
+        stagedFile,
+        filename,
+        fileSize,
+        mimeType,
+        triggerDownload,
+        combinedSignal
+      );
+    } catch (exportErr) {
+      if (combinedSignal.aborted || isOpfsAbortError(exportErr)) {
+        throw exportErr;
+      }
+      if (isOpfsExportError(exportErr)) {
+        throw exportErr;
+      }
+      throw new OpfsExportError(
+        exportErr instanceof Error ? exportErr.message : 'Service worker export stream failed',
+        exportErr
+      );
+    }
+    if (combinedSignal.aborted) throw createOpfsAbortError();
     if (!swResult.ok) {
-      throw new Error('Service worker export stream unavailable');
+      throw new OpfsExportError('Service worker export stream unavailable');
     }
 
     await writer.deleteFile();
@@ -849,6 +882,7 @@ export async function executeOpfsServiceWorkerDownload(
     const shouldKeepPartial = Boolean(
       checkpoint &&
         !isExplicitCancel &&
+        !isOpfsExportError(err) &&
         !isFatalNonResumableError(err) &&
         (isPauseAbort?.() || checkpoint.completedRanges.size > 0)
     );
