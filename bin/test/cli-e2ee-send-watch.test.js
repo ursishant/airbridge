@@ -51,8 +51,13 @@ beforeEach(() => {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 });
 
-function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
+function assertBuffersEqual(actual, expected) {
+  const actualBuf = Buffer.isBuffer(actual) ? actual : Buffer.from(actual);
+  const expectedBuf = Buffer.isBuffer(expected)
+    ? expected
+    : Buffer.from(expected);
+  assert.equal(actualBuf.length, expectedBuf.length);
+  assert.ok(actualBuf.equals(expectedBuf));
 }
 
 function createCaptureStream() {
@@ -172,7 +177,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
       );
       assert.equal(cliDecrypted.name, sample.name);
       assert.equal(cliDecrypted.mimeType, sample.mimeType);
-      assert.equal(sha256Hex(cliDecrypted.bytes), sha256Hex(sample.bytes));
+      assertBuffersEqual(cliDecrypted.bytes, sample.bytes);
 
       // Decrypt with CLI streaming file helper
       const tmpDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'abenc2-rt-'));
@@ -187,10 +192,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
       });
       assert.equal(fileDecrypted.name, sample.name);
       assert.equal(fileDecrypted.bytesWritten, sample.bytes.length);
-      assert.equal(
-        sha256Hex(fs.readFileSync(decPath)),
-        sha256Hex(sample.bytes),
-      );
+      assertBuffersEqual(fs.readFileSync(decPath), sample.bytes);
 
       // Bidirectional compatibility with frontend/src/utils/e2ee.ts on Node 22+
       if (frontendE2ee) {
@@ -201,10 +203,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
         );
         assert.equal(browserDec.name, sample.name);
         assert.equal(browserDec.mimeType, sample.mimeType);
-        assert.equal(
-          sha256Hex(Buffer.from(browserDec.bytes)),
-          sha256Hex(sample.bytes),
-        );
+        assertBuffersEqual(browserDec.bytes, sample.bytes);
       }
     }
   });
@@ -250,7 +249,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
         session.encryptedName,
       );
       assert.equal(decrypted.name, 'range-sample.bin');
-      assert.equal(sha256Hex(decrypted.bytes), sha256Hex(plainBytes));
+      assertBuffersEqual(decrypted.bytes, plainBytes);
     } finally {
       await fh.close();
     }
@@ -284,7 +283,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
         enc.encryptedName,
       );
       assert.equal(dec.name, `stream-${totalLen}.bin`);
-      assert.equal(sha256Hex(dec.bytes), sha256Hex(plain));
+      assertBuffersEqual(dec.bytes, plain);
 
       if (frontendE2ee) {
         const browserDec = await frontendE2ee.decryptBufferAesGcm(
@@ -293,10 +292,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
           enc.encryptedName,
         );
         assert.equal(browserDec.name, `stream-${totalLen}.bin`);
-        assert.equal(
-          sha256Hex(Buffer.from(browserDec.bytes)),
-          sha256Hex(plain),
-        );
+        assertBuffersEqual(browserDec.bytes, plain);
       }
     }
   });
@@ -472,10 +468,7 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
           'archive.bin.abenc',
         );
         assert.equal(decLargeBrowser.name, 'archive.bin');
-        assert.equal(
-          sha256Hex(Buffer.from(decLargeBrowser.bytes)),
-          sha256Hex(largeContent),
-        );
+        assertBuffersEqual(decLargeBrowser.bytes, largeContent);
       }
 
       // Decrypt via `airbridge get`
@@ -503,19 +496,17 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
         },
       );
       assert.equal(getCode, 0, `get stderr: ${getErr.getText()}`);
-      assert.equal(
-        sha256Hex(fs.readFileSync(path.join(outDir, 'report.txt'))),
-        sha256Hex(singleContent),
+      assertBuffersEqual(
+        fs.readFileSync(path.join(outDir, 'report.txt')),
+        singleContent,
       );
-      assert.equal(
-        sha256Hex(fs.readFileSync(path.join(outDir, 'archive.bin'))),
-        sha256Hex(largeContent),
+      assertBuffersEqual(
+        fs.readFileSync(path.join(outDir, 'archive.bin')),
+        largeContent,
       );
-      assert.equal(
-        sha256Hex(
-          fs.readFileSync(path.join(outDir, 'docs', 'nested', 'plan.md')),
-        ),
-        sha256Hex(nestedContent),
+      assertBuffersEqual(
+        fs.readFileSync(path.join(outDir, 'docs', 'nested', 'plan.md')),
+        nestedContent,
       );
 
       // 3. Piped stdin: small (in-memory) AND large (> threshold, spilled ciphertext)
@@ -595,7 +586,7 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
         'small-backup.tar.gz.abenc',
       );
       assert.equal(decSmallStdin.name, 'small-backup.tar.gz');
-      assert.equal(sha256Hex(decSmallStdin.bytes), sha256Hex(smallStdinData));
+      assertBuffersEqual(decSmallStdin.bytes, smallStdinData);
 
       const largeStored = fs.readFileSync(
         path.join(UPLOADS_DIR, 'large-backup.tar.gz.abenc'),
@@ -606,7 +597,7 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
         'large-backup.tar.gz.abenc',
       );
       assert.equal(decLargeStdin.name, 'large-backup.tar.gz');
-      assert.equal(sha256Hex(decLargeStdin.bytes), sha256Hex(largeStdinData));
+      assertBuffersEqual(decLargeStdin.bytes, largeStdinData);
     });
   });
 
@@ -804,9 +795,9 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
         assert.equal(secretEvt.decrypted, true);
 
         // Decrypted plaintext exists, raw .abenc was removed in inboxDir
-        assert.equal(
-          sha256Hex(fs.readFileSync(path.join(inboxDir, 'secret-note.txt'))),
-          sha256Hex(secretBytes),
+        assertBuffersEqual(
+          fs.readFileSync(path.join(inboxDir, 'secret-note.txt')),
+          secretBytes,
         );
         assert.equal(
           fs.existsSync(path.join(inboxDir, 'secret-note.txt.abenc')),
@@ -816,9 +807,9 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
           fs.existsSync(path.join(inboxDir, 'other-key.txt')),
           false,
         );
-        assert.equal(
-          sha256Hex(fs.readFileSync(path.join(inboxDir, 'hello.txt'))),
-          sha256Hex(plainBytes),
+        assertBuffersEqual(
+          fs.readFileSync(path.join(inboxDir, 'hello.txt')),
+          plainBytes,
         );
 
         // In keepDir (--keep-encrypted), raw .abenc file is preserved intact
