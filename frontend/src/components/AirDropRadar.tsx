@@ -169,19 +169,20 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     pendingRoomDirectoryRemovals.length > 0 ||
     hasLocalFavoritePeers;
 
-  const handlePeerDrop = async (e: React.DragEvent, targetDeviceId: string) => {
+  const handleDrop = async (e: React.DragEvent, targetDeviceId?: string) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingStage(false);
-    setHoveredTargetPeerId(null);
+    if (targetDeviceId) setHoveredTargetPeerId(null);
+    const targetIds = targetDeviceId ? [targetDeviceId] : undefined;
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
-        onDropFiles(scanned, false, [targetDeviceId]);
+        onDropFiles(scanned, false, targetIds);
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
+        onDropFiles(extractFilesFromList(e.dataTransfer.files), false, targetIds);
       }
     } catch (error) {
       showToast(
@@ -193,28 +194,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     }
   };
 
-  const handleStageDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDraggingStage(false);
-    try {
-      const scanned = await scanDataTransferItems(e.dataTransfer.items);
-      if (scanned.length > 0) {
-        onDropFiles(scanned, false);
-        return;
-      }
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
-      }
-    } catch (error) {
-      showToast(
-        error instanceof Error
-          ? error.message
-          : 'Could not read the dropped files. Select them again using Files or Folder.',
-        'error'
-      );
-    }
-  };
+  const handlePeerDrop = (e: React.DragEvent, targetDeviceId: string) => handleDrop(e, targetDeviceId);
+  const handleStageDrop = (e: React.DragEvent) => handleDrop(e);
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {

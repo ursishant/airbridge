@@ -26,6 +26,9 @@ export interface ConfirmModalProps {
   onClose: () => void;
 }
 
+const BUTTON_FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#14171F]';
+
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   isOpen,
   title,
@@ -105,6 +108,16 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     }
   };
 
+  const ActionIcon = isDestructive ? Trash2 : AlertTriangle;
+  const ItemIcon =
+    itemType === 'folder'
+      ? Folder
+      : itemType === 'file'
+        ? FileText
+        : itemType === 'clipboard'
+          ? ClipboardList
+          : MessageSquare;
+
   return (
     <AccessibleModal
       isOpen={isOpen}
@@ -130,11 +143,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               : 'bg-amber-500/10 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400'
           }`}
         >
-          {isDestructive ? (
-            <Trash2 className="w-4 h-4 stroke-[2]" aria-hidden="true" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 stroke-[2]" aria-hidden="true" />
-          )}
+          <ActionIcon className="w-4 h-4 stroke-[2]" aria-hidden="true" />
         </div>
         <h3
           id={titleId}
@@ -156,15 +165,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       {itemName && (
         <div className="mt-3.5 px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2">
           <span className="text-[#64748B] dark:text-[#94A3B8] shrink-0">
-            {itemType === 'folder' ? (
-              <Folder className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : itemType === 'file' ? (
-              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : itemType === 'clipboard' ? (
-              <ClipboardList className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
+            <ItemIcon className="w-3.5 h-3.5" aria-hidden="true" />
           </span>
           <span className="text-xs font-mono font-medium text-[#0F1115] dark:text-[#E2E8F0] truncate flex-1">
             {itemName}
@@ -190,7 +191,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           type="button"
           disabled={isPending}
           onClick={handleClose}
-          className="apple-press min-h-9 px-4 py-2 rounded-xl text-xs font-medium bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#0F1115] dark:text-[#F3F4F6] transition-colors disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/60 focus-visible:ring-offset-1 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#14171F]"
+          className={`apple-press min-h-9 px-4 py-2 rounded-xl text-xs font-medium bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#0F1115] dark:text-[#F3F4F6] transition-colors disabled:opacity-50 disabled:pointer-events-none ${BUTTON_FOCUS_RING} focus-visible:ring-[#0071E3]/60`}
         >
           {resolvedCancelLabel}
         </button>
@@ -200,7 +201,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           disabled={isPending}
           aria-busy={isPending}
           onClick={() => void handleConfirm()}
-          className={`apple-press min-h-9 px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-75 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#14171F] ${
+          className={`apple-press min-h-9 px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-75 disabled:pointer-events-none ${BUTTON_FOCUS_RING} ${
             isDestructive
               ? 'bg-red-600 hover:bg-red-700 active:bg-red-800 text-white focus-visible:ring-red-500/70'
               : 'ab-btn ab-btn-primary focus-visible:ring-[#0071E3]/60'
