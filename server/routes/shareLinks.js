@@ -1301,23 +1301,36 @@ function createShareLinksPublicRouter({
     },
   });
 
-  async function validateLiveTarget(link, req) {
+  function getDeclaredShareItems(link) {
+    if (Array.isArray(link.items) && link.items.length > 0) {
+      return link.items;
+    }
+    return [
+      {
+        relPath: link.relPath,
+        name: link.name,
+        isDirectory: link.isDirectory,
+        size: link.size,
+        fileCount: link.fileCount,
+      },
+    ];
+  }
+
+  async function validateLiveTarget(link, req, { itemIndex = null } = {}) {
     if (link.mode === 'receive') {
-      return { ok: true, items: [], verifiedDirs: new Set() };
+      return {
+        ok: true,
+        items: [],
+        selectedItem: null,
+        verifiedDirs: new Set(),
+      };
     }
 
-    const itemsToCheck =
-      Array.isArray(link.items) && link.items.length > 0
-        ? link.items
-        : [
-            {
-              relPath: link.relPath,
-              name: link.name,
-              isDirectory: link.isDirectory,
-              size: link.size,
-              fileCount: link.fileCount,
-            },
-          ];
+    const declaredItems = getDeclaredShareItems(link);
+    const hasScopedItemIndex = itemIndex !== null && itemIndex !== undefined;
+    const itemsToCheck = hasScopedItemIndex
+      ? [declaredItems[itemIndex]]
+      : declaredItems;
 
     const uploadsRoot = path.resolve(resolveUploadsDir());
     const realRoot = await resolveVaultRealRootAsync(uploadsRoot);
@@ -1327,6 +1340,9 @@ function createShareLinksPublicRouter({
       itemsToCheck,
       SHARE_BUNDLE_FS_CONCURRENCY,
       async (item) => {
+        if (!item) {
+          return { ok: false, symlinkBlocked: false, relPath: '' };
+        }
         const resolved = await resolveVaultTarget(uploadsRoot, item.relPath, {
           realRoot,
           verifiedDirs,
@@ -1374,7 +1390,7 @@ function createShareLinksPublicRouter({
         if (outcome.symlinkBlocked) {
           recordSecurityEvent('symlink_blocked', {
             ip: getNormalizedRemoteAddress(req),
-            detail: `Scoped share blocked symlink: ${outcome.relPath.slice(0, 80)}`,
+            detail: `Scoped share blocked symlink: ${String(outcome.relPath || '').slice(0, 80)}`,
           });
         }
         revokeShareLink(link.id, { isHost: true, reason: 'target_removed' });
@@ -1388,7 +1404,12 @@ function createShareLinksPublicRouter({
       validatedItems.push(outcome.entry);
     }
 
-    return { ok: true, items: validatedItems, verifiedDirs };
+    return {
+      ok: true,
+      items: validatedItems,
+      selectedItem: hasScopedItemIndex ? validatedItems[0] : null,
+      verifiedDirs,
+    };
   }
 
   function resolveShareLinkOrRespond(
@@ -1416,8 +1437,13 @@ function createShareLinksPublicRouter({
     return resolvedToken.link;
   }
 
-  async function validateLiveTargetOrRespond(req, res, link, { onError } = {}) {
-    const live = await validateLiveTarget(link, req);
+  async function validateLiveTargetOrRespond(
+    req,
+    res,
+    link,
+    { onError, itemIndex = null } = {},
+  ) {
+    const live = await validateLiveTarget(link, req, { itemIndex });
     if (!live.ok) {
       const errorPayload = {
         httpStatus: live.httpStatus,
@@ -1499,7 +1525,12 @@ function createShareLinksPublicRouter({
   async function guardScopedSendShareRequest(
     req,
     res,
-    { resolveOptions, onError } = {},
+    {
+      resolveOptions,
+      onError,
+      beforeItemValidation = null,
+      requireItemForBundle = false,
+    } = {},
   ) {
     const link = resolveShareLinkOrRespond(req, res, {
       resolveOptions,
@@ -1515,11 +1546,6 @@ function createShareLinksPublicRouter({
       return null;
     }
 
-    const live = await validateLiveTargetOrRespond(req, res, link, {
-      onError,
-    });
-    if (!live) return null;
-
     const clientIp = getNormalizedRemoteAddress(req);
     if (
       !verifySharePinOrRespond(req, res, link, clientIp, {
@@ -1529,7 +1555,51 @@ function createShareLinksPublicRouter({
       return null;
     }
 
-    return { link, live, clientIp };
+    if (
+      typeof beforeItemValidation === 'function' &&
+      beforeItemValidation(link, clientIp) === false
+    ) {
+      return null;
+    }
+
+    const declaredItems = getDeclaredShareItems(link);
+    const itemIndexResult = resolveRequestedItemIndex(
+      req,
+      res,
+      declaredItems.length,
+      { onError },
+    );
+    if (!itemIndexResult.ok) return null;
+    const requestedItemIndex = itemIndexResult.index;
+
+    if (
+      requireItemForBundle &&
+      requestedItemIndex === null &&
+      link.isBundle &&
+      declaredItems.length > 1
+    ) {
+      setNoStoreHeaders(res);
+      res.status(400).json({
+        status: 'bad_request',
+        error: 'Specify an item index to preview a file in a bundle',
+      });
+      return null;
+    }
+
+    const validationItemIndex =
+      requestedItemIndex !== null
+        ? requestedItemIndex
+        : declaredItems.length === 1
+          ? 0
+          : null;
+
+    const live = await validateLiveTargetOrRespond(req, res, link, {
+      onError,
+      itemIndex: validationItemIndex,
+    });
+    if (!live) return null;
+
+    return { link, live, clientIp, requestedItemIndex };
   }
 
   function resolveRequestedItemIndex(req, res, itemCount, { onError } = {}) {
@@ -1941,16 +2011,7 @@ function createShareLinksPublicRouter({
       onError: onDownloadGuardError,
     });
     if (!guarded) return;
-    const { link, live, clientIp } = guarded;
-
-    const itemIndexResult = resolveRequestedItemIndex(
-      req,
-      res,
-      live.items.length,
-      { onError: onDownloadGuardError },
-    );
-    if (!itemIndexResult.ok) return;
-    const requestedItemIndex = itemIndexResult.index;
+    const { link, live, clientIp, requestedItemIndex } = guarded;
 
     if (!link.autoAccept) {
       const approvalToken = extractShareApproval(req);
@@ -2023,7 +2084,7 @@ function createShareLinksPublicRouter({
     };
 
     if (requestedItemIndex !== null) {
-      const selected = live.items[requestedItemIndex];
+      const selected = live.selectedItem || live.items[requestedItemIndex];
       if (selected.item.isDirectory) {
         return streamScopedFolderZip(
           req,
@@ -2035,6 +2096,11 @@ function createShareLinksPublicRouter({
       }
       return serveScopedFile(req, res, selected.item.relPath, {
         onConsumeDownload,
+        resolvedEntry: {
+          fullPath: selected.resolved.fullPath,
+          relFromUploads: selected.resolved.relPath,
+          stat: selected.stat,
+        },
       });
     }
 
@@ -2126,7 +2192,7 @@ function createShareLinksPublicRouter({
       });
     }
 
-    const single = live.items[0];
+    const single = live.selectedItem || live.items[0];
     if (single.item.isDirectory) {
       return streamScopedFolderZip(
         req,
@@ -2139,6 +2205,11 @@ function createShareLinksPublicRouter({
 
     return serveScopedFile(req, res, single.item.relPath, {
       onConsumeDownload,
+      resolvedEntry: {
+        fullPath: single.resolved.fullPath,
+        relFromUploads: single.resolved.relPath,
+        stat: single.stat,
+      },
     });
   };
 
@@ -2153,56 +2224,43 @@ function createShareLinksPublicRouter({
     };
     const guarded = await guardScopedSendShareRequest(req, res, {
       onError: onPreviewGuardError,
+      requireItemForBundle: true,
+      beforeItemValidation: (link) => {
+        const effectiveMaxDownloads =
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null;
+
+        if (effectiveMaxDownloads !== null) {
+          setNoStoreHeaders(res);
+          res.status(403).json({
+            status: 'preview_disabled',
+            error:
+              effectiveMaxDownloads === 1
+                ? 'Inline preview is disabled for single-use share links'
+                : 'Inline preview is disabled for download-limited share links',
+          });
+          return false;
+        }
+
+        if (!link.autoAccept) {
+          setNoStoreHeaders(res);
+          res.status(403).json({
+            status: 'approval_required',
+            error: 'Host approval is required before previewing',
+          });
+          return false;
+        }
+
+        return true;
+      },
     });
     if (!guarded) return;
-    const { link, live } = guarded;
+    const { live } = guarded;
 
-    const effectiveMaxDownloads =
-      typeof link.maxDownloads === 'number'
-        ? link.maxDownloads
-        : link.singleUse
-          ? 1
-          : null;
-
-    if (effectiveMaxDownloads !== null) {
-      setNoStoreHeaders(res);
-      return res.status(403).json({
-        status: 'preview_disabled',
-        error:
-          effectiveMaxDownloads === 1
-            ? 'Inline preview is disabled for single-use share links'
-            : 'Inline preview is disabled for download-limited share links',
-      });
-    }
-
-    if (!link.autoAccept) {
-      setNoStoreHeaders(res);
-      return res.status(403).json({
-        status: 'approval_required',
-        error: 'Host approval is required before previewing',
-      });
-    }
-
-    const itemIndexResult = resolveRequestedItemIndex(
-      req,
-      res,
-      live.items.length,
-      { onError: onPreviewGuardError },
-    );
-    if (!itemIndexResult.ok) return;
-
-    let selected = null;
-    if (itemIndexResult.index !== null) {
-      selected = live.items[itemIndexResult.index];
-    } else if (link.isBundle && live.items.length > 1) {
-      setNoStoreHeaders(res);
-      return res.status(400).json({
-        status: 'bad_request',
-        error: 'Specify an item index to preview a file in a bundle',
-      });
-    } else {
-      selected = live.items[0];
-    }
+    const selected = live.selectedItem || live.items[0];
 
     if (!selected || selected.item.isDirectory) {
       setNoStoreHeaders(res);
@@ -2227,6 +2285,11 @@ function createShareLinksPublicRouter({
 
     return serveScopedFile(req, res, selected.item.relPath, {
       inlineSafe: true,
+      resolvedEntry: {
+        fullPath: selected.resolved.fullPath,
+        relFromUploads: selected.resolved.relPath,
+        stat: selected.stat,
+      },
     });
   };
 

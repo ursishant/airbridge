@@ -6159,4 +6159,321 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       shareLinksModule.clearShareLinks();
     }
   });
+
+  it('scopes single-item bundle validation to O(1) syscalls, reuses resolved file stat, and preserves security parity', async () => {
+    await withServer(async (url) => {
+      const hostJsonHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const peerHeaders = { 'x-airbridge-simulated-peer': 'true' };
+
+      const smallDir = path.join(UPLOADS_DIR, 'scoped-o1-small');
+      const largeDir = path.join(UPLOADS_DIR, 'scoped-o1-large');
+      fs.mkdirSync(smallDir, { recursive: true });
+      fs.mkdirSync(largeDir, { recursive: true });
+
+      const smallPaths = [];
+      for (let i = 0; i < 2; i++) {
+        const name = `s_${String(i).padStart(2, '0')}.txt`;
+        fs.writeFileSync(
+          path.join(smallDir, name),
+          `small-payload-${i}-ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
+        );
+        smallPaths.push(`scoped-o1-small/${name}`);
+      }
+
+      const largePaths = [];
+      for (let i = 0; i < 40; i++) {
+        const name = `l_${String(i).padStart(2, '0')}.txt`;
+        fs.writeFileSync(
+          path.join(largeDir, name),
+          `large-payload-${i}-ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
+        );
+        largePaths.push(`scoped-o1-large/${name}`);
+      }
+
+      const createBundle = async (paths, extra = {}) => {
+        const res = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostJsonHeaders,
+          body: JSON.stringify({
+            paths,
+            expiresIn: '1h',
+            requirePin: false,
+            singleUse: false,
+            autoAccept: true,
+            ...extra,
+          }),
+        });
+        assert.equal(res.status, 201);
+        return res.json();
+      };
+
+      const smallLink = await createBundle(smallPaths);
+      const largeLink = await createBundle(largePaths);
+
+      const origLstat = fs.promises.lstat;
+      const origRealpath = fs.promises.realpath;
+      const origRealpathNative = fs.realpath.native;
+      let lstatCount = 0;
+      let realpathCount = 0;
+
+      fs.promises.lstat = async (...args) => {
+        lstatCount += 1;
+        return origLstat.apply(fs.promises, args);
+      };
+      fs.promises.realpath = async (...args) => {
+        realpathCount += 1;
+        return origRealpath.apply(fs.promises, args);
+      };
+      fs.realpath.native = (...args) => {
+        realpathCount += 1;
+        return origRealpathNative.apply(fs.realpath, args);
+      };
+
+      const measure = async (fn) => {
+        lstatCount = 0;
+        realpathCount = 0;
+        const result = await fn();
+        return { result, lstatCount, realpathCount };
+      };
+
+      try {
+        // 1. Single-item GET download: constant O(1) syscalls regardless of bundle size (2 vs 40)
+        // Expected for 1-level subdir file without redundant resolveSafeVaultEntry: 2 lstat (dir + file), 2 realpath (root + file)
+        const smallDl = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(smallLink.token)}/download?item=1`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          return r.text();
+        });
+        assert.equal(
+          smallDl.result,
+          'small-payload-1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        );
+
+        const largeDl = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/download?item=27`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          return r.text();
+        });
+        assert.equal(
+          largeDl.result,
+          'large-payload-27-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        );
+        assert.equal(smallDl.lstatCount, 2);
+        assert.equal(smallDl.realpathCount, 2);
+        assert.equal(largeDl.lstatCount, smallDl.lstatCount);
+        assert.equal(largeDl.realpathCount, smallDl.realpathCount);
+
+        // 2. Single-item HEAD download & HTTP Range 206 request: same constant O(1) syscalls
+        const headDl = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/download?item=12`,
+            { method: 'HEAD', headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          return r.headers.get('content-length');
+        });
+        assert.equal(
+          Number(headDl.result),
+          Buffer.byteLength('large-payload-12-ABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+        );
+        assert.equal(headDl.lstatCount, 2);
+        assert.equal(headDl.realpathCount, 2);
+
+        const rangeDl = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/download?item=12`,
+            { headers: { ...peerHeaders, Range: 'bytes=0-15' } },
+          );
+          assert.equal(r.status, 206);
+          return r.text();
+        });
+        assert.equal(rangeDl.result, 'large-payload-12');
+        assert.equal(rangeDl.lstatCount, 2);
+        assert.equal(rangeDl.realpathCount, 2);
+
+        // 3. Single-item inline preview (GET and HEAD): constant O(1) syscalls
+        const previewGet = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/preview?item=35`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          assert.match(
+            r.headers.get('content-security-policy') || '',
+            /^sandbox;\s+default-src 'none';/,
+          );
+          return r.text();
+        });
+        assert.equal(
+          previewGet.result,
+          'large-payload-35-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        );
+        assert.equal(previewGet.lstatCount, 2);
+        assert.equal(previewGet.realpathCount, 2);
+
+        const previewHead = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/preview?item=35`,
+            { method: 'HEAD', headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          return r.status;
+        });
+        assert.equal(previewHead.lstatCount, 2);
+        assert.equal(previewHead.realpathCount, 2);
+
+        // 4. Omitting ?item= on bundle preview or passing invalid ?item= rejects with 400 and 0 FS calls
+        const missingItemPreview = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/preview`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 400);
+          return r.json();
+        });
+        assert.equal(missingItemPreview.result.status, 'bad_request');
+        assert.equal(missingItemPreview.lstatCount, 0);
+        assert.equal(missingItemPreview.realpathCount, 0);
+
+        const invalidItemDownload = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/download?item=999`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 400);
+          return r.json();
+        });
+        assert.equal(invalidItemDownload.result.error, 'Invalid item index');
+        assert.equal(invalidItemDownload.lstatCount, 0);
+        assert.equal(invalidItemDownload.realpathCount, 0);
+
+        // 5. PIN-protected bundle: 401 with 0 FS calls before verify; 200 with O(1) FS calls after verify
+        const pinLink = await createBundle(largePaths, { requirePin: true });
+        const unauthDl = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(pinLink.token)}/download?item=5`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 401);
+          return r.json();
+        });
+        assert.equal(unauthDl.result.requirePin, true);
+        assert.equal(unauthDl.result.error, 'PIN verification required');
+        assert.equal(unauthDl.lstatCount, 0);
+        assert.equal(unauthDl.realpathCount, 0);
+
+        const verifyRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(pinLink.token)}/verify`,
+          {
+            method: 'POST',
+            headers: { ...peerHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: pinLink.pin }),
+          },
+        );
+        assert.equal(verifyRes.status, 200);
+        const { accessToken } = await verifyRes.json();
+
+        const authDl = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(pinLink.token)}/download?item=5&access=${encodeURIComponent(accessToken)}`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          return r.text();
+        });
+        assert.equal(
+          authDl.result,
+          'large-payload-5-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        );
+        assert.equal(authDl.lstatCount, 2);
+        assert.equal(authDl.realpathCount, 2);
+
+        // 6. Full-bundle ZIP download (no ?item=) still validates all bundle items
+        const fullZip = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(largeLink.token)}/download`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 200);
+          assert.match(r.headers.get('content-type') || '', /zip/i);
+          return Buffer.from(await r.arrayBuffer());
+        });
+        assert.ok(fullZip.result.length > 0);
+        assert.ok(
+          fullZip.lstatCount >= 40,
+          `Expected full-bundle ZIP to validate all 40 items, got lstatCount=${fullZip.lstatCount}`,
+        );
+
+        // 7. Deleting a requested item revokes the link and returns 410
+        const deleteLink = await createBundle(smallPaths);
+        fs.unlinkSync(path.join(smallDir, 's_01.txt'));
+        const deletedRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(deleteLink.token)}/download?item=1`,
+          { headers: peerHeaders },
+        );
+        assert.equal(deletedRes.status, 410);
+        assert.equal(getShareLinkById(deleteLink.id).revoked, true);
+
+        // Subsequent request on revoked link returns 410 with 0 FS calls
+        const revokedRetry = await measure(async () => {
+          const r = await fetch(
+            `${url}/api/share/${encodeURIComponent(deleteLink.token)}/download?item=0`,
+            { headers: peerHeaders },
+          );
+          assert.equal(r.status, 410);
+          return r.status;
+        });
+        assert.equal(revokedRetry.lstatCount, 0);
+        assert.equal(revokedRetry.realpathCount, 0);
+
+        // Restore s_01.txt and test symlink replacement -> 410 + revocation
+        fs.writeFileSync(
+          path.join(smallDir, 's_01.txt'),
+          'small-payload-1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        );
+        const symLinkBundle = await createBundle(smallPaths);
+        const outsideDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'airbridge-o1-sym-'),
+        );
+        const outsideFile = path.join(outsideDir, 'secret.txt');
+        fs.writeFileSync(outsideFile, 'outside-secret');
+        try {
+          fs.unlinkSync(path.join(smallDir, 's_01.txt'));
+          let symlinkCreated = true;
+          try {
+            fs.symlinkSync(outsideFile, path.join(smallDir, 's_01.txt'));
+          } catch (err) {
+            if (err.code === 'EPERM' || err.code === 'EACCES') {
+              symlinkCreated = false;
+            } else {
+              throw err;
+            }
+          }
+          if (symlinkCreated) {
+            const symRes = await fetch(
+              `${url}/api/share/${encodeURIComponent(symLinkBundle.token)}/preview?item=1`,
+              { headers: peerHeaders },
+            );
+            assert.equal(symRes.status, 410);
+            assert.equal(getShareLinkById(symLinkBundle.id).revoked, true);
+          }
+        } finally {
+          fs.rmSync(outsideDir, { recursive: true, force: true });
+        }
+      } finally {
+        fs.promises.lstat = origLstat;
+        fs.promises.realpath = origRealpath;
+        fs.realpath.native = origRealpathNative;
+      }
+    });
+  });
 });

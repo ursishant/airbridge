@@ -4061,6 +4061,7 @@ function createFilesRouter(options) {
     {
       inlineSafe = false,
       targetRelPath = null,
+      resolvedEntry = null,
       skipTargetedCheck = false,
       excludeAllTargeted = false,
       cacheControl = null,
@@ -4069,18 +4070,36 @@ function createFilesRouter(options) {
     } = {},
   ) {
     try {
-      const resolved = await resolveSafeVaultEntry(
-        req,
-        typeof targetRelPath === 'string' ? targetRelPath : req.params[0],
-        {
-          alreadyDecoded: typeof targetRelPath === 'string',
-          invalidPathMessage: 'Forbidden',
-          notFoundMessage: 'File not found',
-          symlinkDetailPrefix: 'Download path blocked',
-        },
-      );
-      if (!resolved.ok) {
-        return res.status(resolved.status).json({ error: resolved.error });
+      let resolved;
+      if (
+        resolvedEntry &&
+        typeof resolvedEntry.fullPath === 'string' &&
+        resolvedEntry.fullPath &&
+        typeof resolvedEntry.relFromUploads === 'string' &&
+        resolvedEntry.relFromUploads &&
+        resolvedEntry.stat &&
+        typeof resolvedEntry.stat.isFile === 'function'
+      ) {
+        resolved = {
+          ok: true,
+          fullPath: resolvedEntry.fullPath,
+          relFromUploads: resolvedEntry.relFromUploads,
+          stat: resolvedEntry.stat,
+        };
+      } else {
+        resolved = await resolveSafeVaultEntry(
+          req,
+          typeof targetRelPath === 'string' ? targetRelPath : req.params[0],
+          {
+            alreadyDecoded: typeof targetRelPath === 'string',
+            invalidPathMessage: 'Forbidden',
+            notFoundMessage: 'File not found',
+            symlinkDetailPrefix: 'Download path blocked',
+          },
+        );
+        if (!resolved.ok) {
+          return res.status(resolved.status).json({ error: resolved.error });
+        }
       }
 
       const { fullPath: filePath, relFromUploads, stat } = resolved;
@@ -6191,6 +6210,7 @@ function createFilesRouter(options) {
     handleServeFile(req, res, {
       ...options,
       targetRelPath,
+      resolvedEntry: options.resolvedEntry || null,
       excludeAllTargeted: true,
       allowOnDemandSha256: false,
       cacheControl: 'no-store, no-cache, must-revalidate, private',
