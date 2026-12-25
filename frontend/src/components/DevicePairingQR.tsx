@@ -32,6 +32,7 @@ import {
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
 
@@ -271,16 +272,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               />
             </PairingQrFrame>
 
-            {ticketRotatedNotice && (
-              <p
-                role="status"
-                aria-live="polite"
-                data-testid="pairing-modal-ticket-rotated-notice"
-                className="mt-2 text-[11px] font-medium text-ab-statusSuccess text-center"
-              >
-                {t('pairing.ticketRotatedAfterUse')}
-              </p>
-            )}
+            <LiveStatusRegion
+              politeness="polite"
+              active={Boolean(ticketRotatedNotice)}
+              data-testid="pairing-modal-ticket-rotated-notice"
+              className="mt-2 text-[11px] font-medium text-ab-statusSuccess text-center"
+            >
+              {t('pairing.ticketRotatedAfterUse')}
+            </LiveStatusRegion>
 
             {/* Active 6-Digit Pairing Code (Host-only) */}
             {isHost && (
@@ -292,11 +291,15 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   <span className="ab-kicker block">
                     {t('pairing.tabSixDigitCode')}
                   </span>
-                  {codeError ? (
-                    <span className="text-xs text-ab-statusDanger font-medium block mt-0.5">
-                      {t('pairing.codeError')}
-                    </span>
-                  ) : !hasValidCode ? (
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(codeError)}
+                    data-testid="pairing-modal-code-error"
+                    className="text-xs text-ab-statusDanger font-medium block mt-0.5"
+                  >
+                    {t('pairing.codeError')}
+                  </LiveStatusRegion>
+                  {!codeError && (!hasValidCode ? (
                     <span className="text-xs text-ab-textSecondary block mt-0.5">
                       {t('pairing.codeLoading')}
                     </span>
@@ -312,18 +315,16 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       <span className="text-[11px] text-ab-textSecondary truncate block mt-0.5">
                         {t('pairing.codeCompactHint', { url: joinUrl || '/join' })}
                       </span>
-                      {codeRotatedNotice && (
-                        <span
-                          role="status"
-                          aria-live="polite"
-                          data-testid="pairing-modal-code-rotated-notice"
-                          className="text-[11px] font-medium text-ab-statusSuccess block mt-0.5"
-                        >
-                          {t('pairing.codeRotatedAfterUse')}
-                        </span>
-                      )}
                     </>
-                  )}
+                  ))}
+                  <LiveStatusRegion
+                    politeness="polite"
+                    active={Boolean(!codeError && hasValidCode && codeRotatedNotice)}
+                    data-testid="pairing-modal-code-rotated-notice"
+                    className="text-[11px] font-medium text-ab-statusSuccess block mt-0.5"
+                  >
+                    {t('pairing.codeRotatedAfterUse')}
+                  </LiveStatusRegion>
                 </div>
 
                 <button
