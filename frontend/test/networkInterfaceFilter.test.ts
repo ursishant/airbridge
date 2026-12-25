@@ -14,6 +14,7 @@ import {
   isValidNetworkPort,
   isValidTransferRateLimitBytes,
   matchWildcard,
+  normalizeSavedNetworkSettingsResponse,
   parseCustomTransferSpeedMBs,
   resolveTransferSpeedPreset,
   validateNetworkSettingsDraft,
@@ -258,5 +259,82 @@ describe('networkInterfaceFilter', () => {
       transferRateLimitBytesPerSec: -1,
     });
     assert.equal(invalidResult.ok, false);
+  });
+
+  it('normalizes saved network settings response and clears dirty state before restart', () => {
+    const fallbackSettings = {
+      httpPort: 5055,
+      httpsEnabled: true,
+      httpsPort: 5444,
+      interfaceFilterMode: 'blocklist' as const,
+      interfacePatterns: ['docker0'],
+      transferRateLimitBytesPerSec: 10 * BYTES_PER_MB,
+    };
+
+    const synced = normalizeSavedNetworkSettingsResponse(
+      {
+        networkSettings: {
+          httpPort: 5055,
+          httpsEnabled: true,
+          httpsPort: 5444,
+          interfaceFilterMode: 'blocklist',
+          interfacePatterns: ['docker0'],
+          transferRateLimitBytesPerSec: 10 * BYTES_PER_MB,
+        },
+        activeRuntime: {
+          httpPort: 5050,
+          httpsPort: 5443,
+          httpsEnabled: true,
+        },
+        restartRequired: true,
+        preview: {
+          allIps: ADAPTERS,
+        },
+      },
+      fallbackSettings
+    );
+
+    assert.equal(synced.httpPort, '5055');
+    assert.equal(synced.httpsEnabled, true);
+    assert.equal(synced.httpsPort, '5444');
+    assert.equal(synced.speedPreset, '10');
+    assert.equal(synced.customSpeedMBs, '10');
+    assert.equal(synced.restartRequired, true);
+    assert.deepEqual(synced.activeRuntime, {
+      httpPort: 5050,
+      httpsPort: 5443,
+      httpsEnabled: true,
+    });
+    assert.equal(synced.adapters?.length, ADAPTERS.length);
+
+    // After save succeeds (even if a subsequent /restart fails), draft matches synced snapshot -> not dirty
+    assert.equal(
+      isNetworkDraftDirty(
+        {
+          httpPort: synced.httpPort,
+          httpsEnabled: synced.httpsEnabled,
+          httpsPort: synced.httpsPort,
+          interfaceFilterMode: synced.interfaceFilterMode,
+          interfacePatterns: synced.interfacePatterns,
+          transferRateLimitBytesPerSec: synced.transferRateLimitBytesPerSec,
+          pendingPatternInput: '',
+        },
+        synced.snapshot
+      ),
+      false
+    );
+
+    // Subsequent user edits without saving become dirty again
+    assert.equal(
+      isNetworkDraftDirty(
+        {
+          ...synced.snapshot,
+          httpPort: '5060',
+          pendingPatternInput: '',
+        },
+        synced.snapshot
+      ),
+      true
+    );
   });
 });

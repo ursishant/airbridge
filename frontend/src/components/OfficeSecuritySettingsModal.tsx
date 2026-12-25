@@ -23,6 +23,7 @@ import {
   isNetworkDraftDirty,
   isPortRestartRequired,
   isValidInterfacePattern,
+  normalizeSavedNetworkSettingsResponse,
   parseCustomTransferSpeedMBs,
   resolveTransferSpeedPreset,
   validateNetworkSettingsDraft,
@@ -30,11 +31,16 @@ import {
   type NetworkAdapterEntry,
   type NetworkDraftSnapshot,
   type NetworkRuntimeInfo,
+  type NetworkSettings,
+  type NetworkSettingsSaveResponse,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
 import {
+  getRestartRedirectToastSpec,
   probeTargetOriginReachable,
   resolveRestartTarget,
+  type RestartMigrationResult,
+  type ServerRestartPayload,
 } from '../utils/serverLifecycleTransition';
 import {
   createInitialSecurityAuditState,
@@ -71,6 +77,10 @@ interface OfficeSecuritySettingsModalProps {
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   onServerStopped?: () => void;
+  onServerRestarting?: (
+    targetRuntime: ServerRestartPayload,
+    options?: { bound?: boolean }
+  ) => Promise<RestartMigrationResult | null>;
   showToast: (msg: string) => void;
 }
 
@@ -87,6 +97,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   onConfigureSecurity,
   onApproveDevice,
   onServerStopped,
+  onServerRestarting,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -742,6 +753,33 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (netError) setNetError('');
   };
 
+  const syncSavedNetworkSettings = useCallback(
+    (data: NetworkSettingsSaveResponse | null | undefined, fallbackSettings: NetworkSettings) => {
+      const synced = normalizeSavedNetworkSettingsResponse(data, fallbackSettings);
+      setNetHttpPort(synced.httpPort);
+      setNetHttpsEnabled(synced.httpsEnabled);
+      setNetHttpsPort(synced.httpsPort);
+      setNetFilterMode(synced.interfaceFilterMode);
+      setNetPatterns(synced.interfacePatterns);
+      setNetPatternInput('');
+      setNetSpeedPreset(synced.speedPreset);
+      setNetCustomSpeedMBs(synced.customSpeedMBs);
+      setNetSavedSnapshot(synced.snapshot);
+
+      if (synced.activeRuntime) {
+        setNetActiveRuntime(synced.activeRuntime);
+      }
+      if (typeof synced.restartRequired === 'boolean') {
+        setNetSavedRestartRequired(synced.restartRequired);
+      }
+      if (synced.adapters) {
+        setNetAdapters(synced.adapters);
+      }
+      return synced;
+    },
+    []
+  );
+
   const handleSaveNetworkSettings = async () => {
     if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
     const flushed = flushPendingPatternInput();
@@ -782,45 +820,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetError(data?.error || t('networkSettings.saveError'));
         return;
       }
-      const savedSettings = data?.networkSettings ?? validation.settings;
-      const savedHttpPort = String(savedSettings.httpPort);
-      const savedHttpsEnabled = Boolean(savedSettings.httpsEnabled);
-      const savedHttpsPort = String(savedSettings.httpsPort);
-      const savedFilterMode: InterfaceFilterMode = savedSettings.interfaceFilterMode;
-      const savedPatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
-        ? savedSettings.interfacePatterns
-        : [];
-      const savedRateLimit =
-        typeof savedSettings.transferRateLimitBytesPerSec === 'number'
-          ? savedSettings.transferRateLimitBytesPerSec
-          : validation.settings.transferRateLimitBytesPerSec;
-
-      setNetHttpPort(savedHttpPort);
-      setNetHttpsEnabled(savedHttpsEnabled);
-      setNetHttpsPort(savedHttpsPort);
-      setNetFilterMode(savedFilterMode);
-      setNetPatterns(savedPatterns);
-      setNetPatternInput('');
-      setNetSpeedPreset(resolveTransferSpeedPreset(savedRateLimit));
-      setNetCustomSpeedMBs(formatTransferSpeedMBs(savedRateLimit));
-      setNetSavedSnapshot({
-        httpPort: savedHttpPort,
-        httpsEnabled: savedHttpsEnabled,
-        httpsPort: savedHttpsPort,
-        interfaceFilterMode: savedFilterMode,
-        interfacePatterns: [...savedPatterns],
-        transferRateLimitBytesPerSec: savedRateLimit,
-      });
-
-      if (data?.activeRuntime) {
-        setNetActiveRuntime(data.activeRuntime);
-      }
-      if (typeof data?.restartRequired === 'boolean') {
-        setNetSavedRestartRequired(data.restartRequired);
-      }
-      if (Array.isArray(data?.preview?.allIps)) {
-        setNetAdapters(data.preview.allIps);
-      }
+      syncSavedNetworkSettings(data, validation.settings);
       showToast(
         data?.restartRequired
           ? t('networkSettings.savedRestartRequired')
@@ -878,6 +878,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
 
+      syncSavedNetworkSettings(saveData, validation.settings);
+
       const restartRes = await fetch(buildServerUrl('/api/network-settings/restart'), {
         method: 'POST',
         headers: {
@@ -904,35 +906,43 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           httpsEnabled: validation.settings.httpsEnabled,
         };
 
+      if (onServerRestarting) {
+        const result = await onServerRestarting(targetRuntime, {
+          bound: isBoundSynchronously,
+        });
+        if (result?.outcome === 'manual_fallback') {
+          onClose();
+          return;
+        }
+        if (result?.outcome === 'unreachable') {
+          setNetError(t('networkSettings.restartUnreachable', { url: result.resolved.targetOrigin }));
+          return;
+        }
+        return;
+      }
+
       if (typeof window !== 'undefined') {
         const resolved = resolveRestartTarget(window.location, targetRuntime);
+        const toastSpec = getRestartRedirectToastSpec(resolved);
 
-        if (isBoundSynchronously) {
-          showToast(
-            t('networkSettings.restartRedirecting', {
-              httpPort: resolved.httpPort,
-            })
-          );
+        if (isBoundSynchronously && !resolved.isHttpsTarget) {
+          showToast(t(toastSpec.key, toastSpec.params));
           window.location.assign(resolved.targetUrl);
           return;
         }
 
-        // Verified fallback probing for close-then-bind same-port transitions
-        const reachable = await probeTargetOriginReachable(resolved.targetOrigin, {
-          timeoutMs: 4500,
-          intervalMs: 180,
-          initialDelayMs: 180,
-        });
+        const reachable = await probeTargetOriginReachable(
+          resolved.targetOrigin,
+          isBoundSynchronously
+            ? { timeoutMs: 1800, intervalMs: 250, initialDelayMs: 0 }
+            : { timeoutMs: 4500, intervalMs: 180, initialDelayMs: 180 }
+        );
         if (!reachable) {
           setNetError(t('networkSettings.restartUnreachable', { url: resolved.targetOrigin }));
           return;
         }
 
-        showToast(
-          t('networkSettings.restartRedirecting', {
-            httpPort: resolved.httpPort,
-          })
-        );
+        showToast(t(toastSpec.key, toastSpec.params));
         window.location.assign(resolved.targetUrl);
       }
     } catch {

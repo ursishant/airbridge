@@ -219,6 +219,81 @@ export interface NetworkDraftSnapshot {
   transferRateLimitBytesPerSec: number;
 }
 
+export interface NetworkSettingsSaveResponse {
+  networkSettings?: Partial<NetworkSettings>;
+  activeRuntime?: NetworkRuntimeInfo;
+  restartRequired?: boolean;
+  preview?: {
+    allIps?: NetworkAdapterEntry[];
+  };
+}
+
+export interface SavedNetworkSettingsSyncState {
+  httpPort: string;
+  httpsEnabled: boolean;
+  httpsPort: string;
+  interfaceFilterMode: InterfaceFilterMode;
+  interfacePatterns: string[];
+  transferRateLimitBytesPerSec: number;
+  speedPreset: TransferSpeedPresetId;
+  customSpeedMBs: string;
+  snapshot: NetworkDraftSnapshot;
+  activeRuntime?: NetworkRuntimeInfo;
+  restartRequired?: boolean;
+  adapters?: NetworkAdapterEntry[];
+}
+
+export function normalizeSavedNetworkSettingsResponse(
+  data: NetworkSettingsSaveResponse | null | undefined,
+  fallbackSettings: NetworkSettings
+): SavedNetworkSettingsSyncState {
+  const savedSettings = data?.networkSettings ?? fallbackSettings;
+  const httpPort = String(savedSettings.httpPort ?? fallbackSettings.httpPort);
+  const httpsEnabled = Boolean(
+    typeof savedSettings.httpsEnabled === 'boolean'
+      ? savedSettings.httpsEnabled
+      : fallbackSettings.httpsEnabled
+  );
+  const httpsPort = String(savedSettings.httpsPort ?? fallbackSettings.httpsPort);
+  const interfaceFilterMode: InterfaceFilterMode =
+    savedSettings.interfaceFilterMode === 'none' ||
+    savedSettings.interfaceFilterMode === 'allowlist' ||
+    savedSettings.interfaceFilterMode === 'blocklist'
+      ? savedSettings.interfaceFilterMode
+      : fallbackSettings.interfaceFilterMode;
+  const interfacePatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
+    ? savedSettings.interfacePatterns.filter((p): p is string => typeof p === 'string')
+    : [...fallbackSettings.interfacePatterns];
+  const transferRateLimitBytesPerSec =
+    typeof savedSettings.transferRateLimitBytesPerSec === 'number'
+      ? savedSettings.transferRateLimitBytesPerSec
+      : fallbackSettings.transferRateLimitBytesPerSec;
+
+  return {
+    httpPort,
+    httpsEnabled,
+    httpsPort,
+    interfaceFilterMode,
+    interfacePatterns,
+    transferRateLimitBytesPerSec,
+    speedPreset: resolveTransferSpeedPreset(transferRateLimitBytesPerSec),
+    customSpeedMBs: formatTransferSpeedMBs(transferRateLimitBytesPerSec),
+    snapshot: {
+      httpPort,
+      httpsEnabled,
+      httpsPort,
+      interfaceFilterMode,
+      interfacePatterns: [...interfacePatterns],
+      transferRateLimitBytesPerSec,
+    },
+    ...(data?.activeRuntime ? { activeRuntime: data.activeRuntime } : {}),
+    ...(typeof data?.restartRequired === 'boolean'
+      ? { restartRequired: data.restartRequired }
+      : {}),
+    ...(Array.isArray(data?.preview?.allIps) ? { adapters: data.preview.allIps } : {}),
+  };
+}
+
 export function isNetworkDraftDirty(
   current: NetworkDraftSnapshot & { pendingPatternInput?: string },
   baseline: NetworkDraftSnapshot | null

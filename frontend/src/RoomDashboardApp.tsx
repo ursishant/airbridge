@@ -282,6 +282,7 @@ const RoomDashboardContent: React.FC = () => {
     kickedInfo,
     serverRestartInfo,
     markServerStopped,
+    startServerRestartMigration,
     reconnectAttempt,
     devices,
     roomDirectory,
@@ -1494,7 +1495,7 @@ const RoomDashboardContent: React.FC = () => {
             }
             actions={
               <>
-                {serverRestartInfo && !serverRestartInfo.isSameOrigin && (
+                {serverRestartInfo && (!serverRestartInfo.isSameOrigin || serverRestartInfo.manualFallback) && (
                   <a
                     href={serverRestartInfo.targetUrl}
                     className="ab-btn ab-btn-primary text-xs h-9 px-4 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5"
@@ -2274,6 +2275,7 @@ const RoomDashboardContent: React.FC = () => {
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
             onServerStopped={() => markServerStopped()}
+            onServerRestarting={startServerRestartMigration}
             showToast={showToast}
           />
         </Suspense>

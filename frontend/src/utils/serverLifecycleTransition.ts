@@ -122,3 +122,195 @@ export async function probeTargetOriginReachable(
 
   return false;
 }
+
+export interface ServerRestartState extends ResolvedRestartTarget {
+  manualFallback: boolean;
+  timestamp: number;
+}
+
+export type RestartMigrationSource = 'http' | 'ws' | 'ws_close';
+
+export type RestartMigrationOutcome =
+  | 'redirecting'
+  | 'manual_fallback'
+  | 'unreachable'
+  | 'same_origin_waiting';
+
+export interface RestartMigrationResult {
+  outcome: RestartMigrationOutcome;
+  resolved: ResolvedRestartTarget;
+  info: ServerRestartState;
+}
+
+export interface RestartRedirectToastSpec {
+  key: 'networkSettings.restartRedirecting' | 'networkSettings.restartRedirectingHttps';
+  params: { httpPort: number } | { httpsPort: number; httpPort: number };
+}
+
+export function getRestartRedirectToastSpec(
+  resolved: Pick<ResolvedRestartTarget, 'isHttpsTarget' | 'httpPort' | 'httpsPort'>
+): RestartRedirectToastSpec {
+  if (resolved.isHttpsTarget && resolved.httpsPort) {
+    return {
+      key: 'networkSettings.restartRedirectingHttps',
+      params: {
+        httpsPort: resolved.httpsPort,
+        httpPort: resolved.httpPort,
+      },
+    };
+  }
+  return {
+    key: 'networkSettings.restartRedirecting',
+    params: {
+      httpPort: resolved.httpPort,
+    },
+  };
+}
+
+export interface RestartMigrationOptions {
+  source?: RestartMigrationSource;
+  bound?: boolean;
+}
+
+export interface RestartMigrationCoordinatorDeps {
+  getLocation: () => RestartLocationLike | null;
+  navigate: (url: string) => void;
+  probeReachable?: typeof probeTargetOriginReachable;
+  onRestartStateChange: (info: ServerRestartState | null) => void;
+  onRedirectToast: (spec: RestartRedirectToastSpec, resolved: ResolvedRestartTarget) => void;
+  onWsRestartingToast?: (resolved: ResolvedRestartTarget) => void;
+  onEnterRestarting?: () => void;
+}
+
+export interface RestartMigrationCoordinator {
+  getPending: () => ServerRestartState | null;
+  reset: () => void;
+  migrate: (
+    payload: ServerRestartPayload,
+    options?: RestartMigrationOptions
+  ) => Promise<RestartMigrationResult | null>;
+}
+
+export function createRestartMigrationCoordinator(
+  deps: RestartMigrationCoordinatorDeps
+): RestartMigrationCoordinator {
+  let pending: ServerRestartState | null = null;
+  let inFlight: { targetOrigin: string; promise: Promise<RestartMigrationResult> } | null = null;
+  let redirectedOrigin: string | null = null;
+
+  const reset = () => {
+    pending = null;
+    inFlight = null;
+    redirectedOrigin = null;
+    deps.onRestartStateChange(null);
+  };
+
+  const migrate = async (
+    payload: ServerRestartPayload,
+    options: RestartMigrationOptions = {}
+  ): Promise<RestartMigrationResult | null> => {
+    const location = deps.getLocation();
+    if (!location) return null;
+
+    const source: RestartMigrationSource = options.source ?? 'http';
+    const bound = Boolean(options.bound);
+    const resolved = resolveRestartTarget(location, payload);
+
+    if (inFlight && inFlight.targetOrigin === resolved.targetOrigin) {
+      return inFlight.promise;
+    }
+
+    if (
+      redirectedOrigin === resolved.targetOrigin &&
+      pending &&
+      pending.targetOrigin === resolved.targetOrigin
+    ) {
+      return { outcome: 'redirecting', resolved, info: pending };
+    }
+
+    if (
+      pending &&
+      pending.targetOrigin === resolved.targetOrigin &&
+      pending.manualFallback
+    ) {
+      return { outcome: 'manual_fallback', resolved, info: pending };
+    }
+
+    const info: ServerRestartState = {
+      ...resolved,
+      manualFallback: false,
+      timestamp: Date.now(),
+    };
+    pending = info;
+    deps.onRestartStateChange(info);
+    deps.onEnterRestarting?.();
+
+    if (source === 'ws') {
+      deps.onWsRestartingToast?.(resolved);
+    }
+
+    if (resolved.isSameOrigin && source !== 'http') {
+      return { outcome: 'same_origin_waiting', resolved, info };
+    }
+
+    if (!resolved.isHttpsTarget && (bound || source === 'ws' || source === 'ws_close')) {
+      redirectedOrigin = resolved.targetOrigin;
+      if (source === 'http') {
+        deps.onRedirectToast(getRestartRedirectToastSpec(resolved), resolved);
+      }
+      deps.navigate(resolved.targetUrl);
+      return { outcome: 'redirecting', resolved, info };
+    }
+
+    const probeOptions: ProbeOriginOptions =
+      source === 'http' && !bound
+        ? { timeoutMs: 4500, intervalMs: 180, initialDelayMs: 180 }
+        : { timeoutMs: 1800, intervalMs: 250, initialDelayMs: 0 };
+
+    const probe = deps.probeReachable ?? probeTargetOriginReachable;
+    const promise = probe(resolved.targetOrigin, probeOptions).then(
+      (reachable): RestartMigrationResult => {
+        if (inFlight?.promise !== promise) {
+          return {
+            outcome: reachable
+              ? 'redirecting'
+              : resolved.isHttpsTarget
+                ? 'manual_fallback'
+                : 'unreachable',
+            resolved,
+            info,
+          };
+        }
+        inFlight = null;
+
+        if (reachable) {
+          redirectedOrigin = resolved.targetOrigin;
+          deps.onRedirectToast(getRestartRedirectToastSpec(resolved), resolved);
+          deps.navigate(resolved.targetUrl);
+          return { outcome: 'redirecting', resolved, info };
+        }
+
+        if (resolved.isHttpsTarget) {
+          const fallbackInfo: ServerRestartState = {
+            ...info,
+            manualFallback: true,
+          };
+          pending = fallbackInfo;
+          deps.onRestartStateChange(fallbackInfo);
+          return { outcome: 'manual_fallback', resolved, info: fallbackInfo };
+        }
+
+        return { outcome: 'unreachable', resolved, info };
+      }
+    );
+
+    inFlight = { targetOrigin: resolved.targetOrigin, promise };
+    return promise;
+  };
+
+  return {
+    getPending: () => pending,
+    reset,
+    migrate,
+  };
+}
