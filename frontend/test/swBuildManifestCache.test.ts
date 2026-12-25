@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { describe, it } from 'node:test';
@@ -9,6 +10,7 @@ import {
   SW_BUILD_HASH_PLACEHOLDER,
   createBuildManifest,
   injectSwBuildHash,
+  updateSwFileWithBuildHash,
 } from '../buildManifestPlugin.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -270,6 +272,38 @@ describe('build-manifest cache versioning and service worker caching', () => {
       () => injectSwBuildHash('const BUILD_HASH = "static";', manifest1.buildHash),
       /missing placeholder/
     );
+  });
+
+  it('updates sw.js in place via file descriptor without leaving trailing bytes and handles ENOENT cleanly', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-sw-update-'));
+    try {
+      const missingPath = path.join(tmpDir, 'missing-sw.js');
+      assert.equal(updateSwFileWithBuildHash(missingPath, '0123456789abcdef'), false);
+
+      const swPath = path.join(tmpDir, 'sw.js');
+      const initialContent = `const BUILD_HASH = '${SW_BUILD_HASH_PLACEHOLDER}';\nconsole.log(BUILD_HASH);\n`;
+      fs.writeFileSync(swPath, initialContent, 'utf8');
+
+      assert.equal(updateSwFileWithBuildHash(swPath, '0123456789abcdef'), true);
+      const updatedContent = fs.readFileSync(swPath, 'utf8');
+      assert.equal(
+        updatedContent,
+        `const BUILD_HASH = '0123456789abcdef';\nconsole.log(BUILD_HASH);\n`
+      );
+      assert.ok(!updatedContent.includes(SW_BUILD_HASH_PLACEHOLDER));
+
+      // Second call without placeholder throws and leaves existing file intact
+      assert.throws(
+        () => updateSwFileWithBuildHash(swPath, 'fedcba9876543210'),
+        /missing placeholder/
+      );
+      assert.equal(fs.readFileSync(swPath, 'utf8'), updatedContent);
+
+      // Non-ENOENT errors (e.g. EISDIR) are rethrown
+      assert.throws(() => updateSwFileWithBuildHash(tmpDir, '0123456789abcdef'));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('emits build-manifest.json and injects the build hash into server/public/sw.js during npm run build', () => {

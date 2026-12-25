@@ -63,6 +63,32 @@ export function injectSwBuildHash(swSource: string, buildHash: string): string {
   return swSource.replaceAll(SW_BUILD_HASH_PLACEHOLDER, buildHash);
 }
 
+export function updateSwFileWithBuildHash(swPath: string, buildHash: string): boolean {
+  let fd: number;
+  try {
+    fd = fs.openSync(swPath, 'r+');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false;
+    }
+    throw err;
+  }
+
+  try {
+    const swSource = fs.readFileSync(fd, 'utf8');
+    const updated = injectSwBuildHash(swSource, buildHash);
+    const buffer = Buffer.from(updated, 'utf8');
+    fs.ftruncateSync(fd, 0);
+    let offset = 0;
+    while (offset < buffer.length) {
+      offset += fs.writeSync(fd, buffer, offset, buffer.length - offset, offset);
+    }
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function buildManifestPlugin(): Plugin {
   let outDir = '';
   let latestManifest: BuildManifest | null = null;
@@ -88,13 +114,7 @@ export function buildManifestPlugin(): Plugin {
       if (!latestManifest || !outDir) {
         return;
       }
-      const swPath = path.join(outDir, 'sw.js');
-      if (!fs.existsSync(swPath)) {
-        return;
-      }
-      const swSource = fs.readFileSync(swPath, 'utf8');
-      const updated = injectSwBuildHash(swSource, latestManifest.buildHash);
-      fs.writeFileSync(swPath, updated, 'utf8');
+      updateSwFileWithBuildHash(path.join(outDir, 'sw.js'), latestManifest.buildHash);
     },
   };
 }
