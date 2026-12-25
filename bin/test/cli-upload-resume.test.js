@@ -200,19 +200,16 @@ describe('Upload checkpoint manifest storage, isolation, permissions, and prunin
 
     const filePath = path.join(dir, 'large.bin');
     const buf = crypto.randomBytes(300 * 1024);
+    const fixedMeta = { size: buf.length, mtimeMs: 1700000000000 };
     fs.writeFileSync(filePath, buf);
-    const stat1 = fs.statSync(filePath);
-    const fp1 = await computeFileFingerprint(filePath, stat1);
+    const fp1 = await computeFileFingerprint(filePath, fixedMeta);
     assert.equal(isFingerprintMatch(fp1, fp1), true);
 
     // Flip a single byte near the end while preserving file size and mtimeMs
     buf[buf.length - 10] ^= 0xff;
-    fs.writeFileSync(filePath, buf);
-    fs.utimesSync(filePath, stat1.atime, stat1.mtime);
-    const fp2 = await computeFileFingerprint(filePath, {
-      size: stat1.size,
-      mtimeMs: stat1.mtimeMs,
-    });
+    const editedPath = path.join(dir, 'large-edited.bin');
+    fs.writeFileSync(editedPath, buf);
+    const fp2 = await computeFileFingerprint(editedPath, fixedMeta);
     assert.equal(isFingerprintMatch(fp1, fp2), false);
   });
 
