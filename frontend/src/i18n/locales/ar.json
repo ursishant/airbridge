@@ -150,6 +150,8 @@
   "officeLock.deviceId": "معرّف الجهاز:",
   "officeLock.backToPin": "إدخال رمز PIN آخر",
   "officeLock.approvalHint": "اطلب من المضيف الموافقة على جهازك من لوحة AirBridge.",
+  "officeLock.approvalDeniedError": "رفض المضيف الوصول. اطلب من المضيف رمز PIN جديداً أو حاول مرة أخرى.",
+  "officeLock.approvalExpiredError": "انتهت صلاحية طلب الموافقة. أدخل رمز PIN للغرفة للمحاولة مرة أخرى.",
   "officeSecurity.title": "أمان شبكة Wi-Fi للمكتب",
   "officeSecurity.subtitle": "احمِ ملفاتك وحافظتك على شبكات المكتب المشتركة.",
   "officeSecurity.enableProtection": "تفعيل الحماية برمز PIN",
@@ -1015,5 +1017,14 @@
   "joinRoom.connected": "تم الاتصال! جاري الدخول إلى الغرفة...",
   "joinRoom.invalidCode": "رمز الإقران غير صالح أو منتهي الصلاحية.",
   "joinRoom.networkError": "تعذر الوصول إلى المضيف. تحقق من شبكة Wi-Fi وحاول مرة أخرى.",
-  "joinRoom.openDirectly": "فتح AirBridge مباشرة"
+  "joinRoom.openDirectly": "فتح AirBridge مباشرة",
+  "joinRoom.waitingTitle": "بانتظار موافقة المضيف",
+  "joinRoom.waitingSubtitle": "اطلب من المضيف الموافقة على طلب الانضمام من {deviceName}.",
+  "joinRoom.yourDevice": "جهازك",
+  "joinRoom.cancelWaiting": "إلغاء",
+  "joinRoom.deniedTitle": "رفض المضيف الوصول",
+  "joinRoom.deniedSubtitle": "رفض المضيف طلب الانضمام من {deviceName}. اطلب من المضيف رمزاً جديداً من 6 أرقام للمحاولة مرة أخرى.",
+  "joinRoom.expiredTitle": "انتهت صلاحية طلب الموافقة",
+  "joinRoom.expiredSubtitle": "انتهت صلاحية طلب الانضمام من {deviceName} قبل رد المضيف. اطلب من المضيف رمزاً جديداً من 6 أرقام للمحاولة مرة أخرى.",
+  "joinRoom.enterNewCode": "إدخال رمز جديد"
 }

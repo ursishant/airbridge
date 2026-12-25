@@ -150,6 +150,8 @@
   "officeLock.deviceId": "डिवाइस ID:",
   "officeLock.backToPin": "दूसरा PIN दर्ज करें",
   "officeLock.approvalHint": "होस्ट से AirBridge डैशबोर्ड में आपके डिवाइस को स्वीकृत करने के लिए कहें।",
+  "officeLock.approvalDeniedError": "होस्ट द्वारा एक्सेस अस्वीकार किया गया। होस्ट से नया PIN मांगें या पुनः प्रयास करें।",
+  "officeLock.approvalExpiredError": "अनुमति अनुरोध समाप्त हो गया। पुनः प्रयास करने के लिए रूम PIN दर्ज करें।",
   "officeSecurity.title": "ऑफ़िस Wi-Fi सुरक्षा",
   "officeSecurity.subtitle": "साझा नेटवर्क पर अपनी फ़ाइलों और क्लिपबोर्ड को सुरक्षित रखें।",
   "officeSecurity.enableProtection": "रूम PIN सुरक्षा सक्षम करें",
@@ -1015,5 +1017,14 @@
   "joinRoom.connected": "जुड़ गया! रूम में प्रवेश कर रहे हैं...",
   "joinRoom.invalidCode": "अमान्य या समाप्त हो चुका पेयरिंग कोड।",
   "joinRoom.networkError": "होस्ट तक नहीं पहुंच सके। वाई-फ़ाई जांचें और पुनः प्रयास करें।",
-  "joinRoom.openDirectly": "AirBridge सीधे खोलें"
+  "joinRoom.openDirectly": "AirBridge सीधे खोलें",
+  "joinRoom.waitingTitle": "होस्ट की अनुमति की प्रतीक्षा है",
+  "joinRoom.waitingSubtitle": "होस्ट से {deviceName} के जुड़ने के अनुरोध को स्वीकार करने के लिए कहें।",
+  "joinRoom.yourDevice": "आपका डिवाइस",
+  "joinRoom.cancelWaiting": "रद्द करें",
+  "joinRoom.deniedTitle": "होस्ट द्वारा एक्सेस अस्वीकार किया गया",
+  "joinRoom.deniedSubtitle": "होस्ट ने {deviceName} का जुड़ने का अनुरोध अस्वीकार कर दिया। पुनः प्रयास करने के लिए होस्ट से नया 6-अंकों का कोड मांगें।",
+  "joinRoom.expiredTitle": "अनुमति अनुरोध समाप्त हो गया",
+  "joinRoom.expiredSubtitle": "होस्ट के उत्तर देने से पहले {deviceName} का जुड़ने का अनुरोध समाप्त हो गया। पुनः प्रयास करने के लिए होस्ट से नया 6-अंकों का कोड मांगें।",
+  "joinRoom.enterNewCode": "नया कोड दर्ज करें"
 }

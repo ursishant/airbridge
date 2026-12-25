@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Clock, Loader2, ShieldAlert } from 'lucide-react';
+import { useApprovalStatusWatch } from '../hooks/useApprovalStatusWatch';
 import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
+import {
+  getDeviceName,
+  setDeviceAuthToken,
+  setDeviceId,
+  setSessionAuthToken,
+} from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -8,9 +16,9 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 const DIGIT_COUNT = 6;
 const FIRST_HALF_INDICES = [0, 1, 2] as const;
 const SECOND_HALF_INDICES = [3, 4, 5] as const;
-const APPROVAL_POLL_INTERVAL_MS = 2000;
 
 type StatusTone = 'neutral' | 'success' | 'error';
+type JoinView = 'entry' | 'waiting' | 'denied' | 'expired';
 
 interface RedeemCodeResponse {
   success?: boolean;
@@ -20,24 +28,6 @@ interface RedeemCodeResponse {
   pendingApproval?: boolean;
   message?: string;
   error?: string;
-}
-
-interface ApprovalStatusResponse {
-  approved?: boolean;
-}
-
-function inferDeviceName(): string {
-  try {
-    const saved = localStorage.getItem('airbridge_device_name');
-    if (saved) return saved;
-  } catch {}
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  if (/iPad|iPhone|iPod/.test(ua)) return 'iPhone';
-  if (/Android/.test(ua)) return 'Android Device';
-  if (/Macintosh/.test(ua)) return 'MacBook';
-  if (/Windows/.test(ua)) return 'Windows PC';
-  if (/Linux/.test(ua)) return 'Linux Device';
-  return 'Colleague Device';
 }
 
 function getStoredDeviceId(): string {
@@ -54,47 +44,63 @@ export const JoinRoomPage: React.FC = () => {
 
   const [digits, setDigits] = useState<string[]>(() => Array<string>(DIGIT_COUNT).fill(''));
   const [submitting, setSubmitting] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState(false);
+  const [view, setView] = useState<JoinView>('entry');
+  const [deviceName, setDeviceName] = useState<string>(() => getDeviceName());
   const [statusMessage, setStatusMessage] = useState('');
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const code = digits.join('');
-  const inputsDisabled = submitting || pendingApproval;
+  const inputsDisabled = submitting || view !== 'entry';
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
-
-  const stopApprovalPoll = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  }, []);
 
   useEffect(() => {
     const previousTitle = document.title;
     document.title = `AirBridge - ${t('joinRoom.submit')}`;
     return () => {
       document.title = previousTitle;
-      stopApprovalPoll();
     };
-  }, [stopApprovalPoll, t]);
+  }, [t]);
 
-  const startApprovalPoll = useCallback(() => {
-    stopApprovalPoll();
-    pollTimerRef.current = setInterval(() => {
-      void fetch(serverUrl('/api/office/approval-status'), { credentials: 'same-origin' })
-        .then((res) => (res.ok ? (res.json() as Promise<ApprovalStatusResponse>) : null))
-        .then((data) => {
-          if (data && data.approved) {
-            stopApprovalPoll();
-            window.location.replace('/');
-          }
-        })
-        .catch(() => {});
-    }, APPROVAL_POLL_INTERVAL_MS);
-  }, [stopApprovalPoll]);
+  useEffect(() => {
+    if (view === 'denied' || view === 'expired') {
+      retryButtonRef.current?.focus();
+    }
+  }, [view]);
+
+  const resetToCodeEntry = useCallback(() => {
+    setSubmitting(false);
+    setView('entry');
+    setStatusMessage('');
+    setStatusTone('neutral');
+    setDigits(Array<string>(DIGIT_COUNT).fill(''));
+    requestAnimationFrame(() => {
+      inputRefs.current[0]?.focus();
+    });
+  }, []);
+
+  useApprovalStatusWatch({
+    enabled: view === 'waiting',
+    onApproved: () => {
+      setStatusMessage(t('joinRoom.connected'));
+      setStatusTone('success');
+      window.location.replace('/');
+    },
+    onDenied: () => {
+      setSubmitting(false);
+      setStatusMessage(t('joinRoom.deniedTitle'));
+      setStatusTone('error');
+      setView('denied');
+    },
+    onExpired: () => {
+      setSubmitting(false);
+      setStatusMessage(t('joinRoom.expiredTitle'));
+      setStatusTone('error');
+      setView('expired');
+    },
+  });
 
   const fillFromString = useCallback((raw: string, startIndex: number) => {
     const cleaned = String(raw || '').replace(/[^0-9]/g, '');
@@ -169,11 +175,13 @@ export const JoinRoomPage: React.FC = () => {
 
   const redeemCode = useCallback(
     async (pairingCode: string) => {
-      if (submitting || pendingApproval || pairingCode.length !== DIGIT_COUNT) return;
+      if (submitting || view !== 'entry' || pairingCode.length !== DIGIT_COUNT) return;
       setSubmitting(true);
       setStatusMessage(t('joinRoom.verifying'));
       setStatusTone('neutral');
 
+      const currentDeviceName = getDeviceName();
+      setDeviceName(currentDeviceName);
       const deviceId = getStoredDeviceId();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (deviceId) {
@@ -188,7 +196,7 @@ export const JoinRoomPage: React.FC = () => {
           body: JSON.stringify({
             code: pairingCode,
             deviceId: deviceId || undefined,
-            deviceName: inferDeviceName(),
+            deviceName: currentDeviceName,
           }),
         });
 
@@ -200,24 +208,21 @@ export const JoinRoomPage: React.FC = () => {
         }
 
         if (res.ok && data && data.success) {
-          try {
-            if (data.deviceId) {
-              localStorage.setItem('airbridge_device_id', data.deviceId);
-            }
-            if (data.token) {
-              sessionStorage.setItem('airbridge_session_token', data.token);
-            }
-            if (data.deviceToken) {
-              sessionStorage.setItem('airbridge_device_token', data.deviceToken);
-            }
-          } catch {}
+          if (data.deviceId) {
+            setDeviceId(data.deviceId);
+          }
+          if (data.token) {
+            setSessionAuthToken(data.token);
+          }
+          if (data.deviceToken) {
+            setDeviceAuthToken(data.deviceToken);
+          }
 
           if (data.pendingApproval) {
             setSubmitting(false);
-            setPendingApproval(true);
             setStatusMessage(data.message || t('joinRoom.pendingApproval'));
             setStatusTone('success');
-            startApprovalPoll();
+            setView('waiting');
             return;
           }
 
@@ -240,7 +245,7 @@ export const JoinRoomPage: React.FC = () => {
         setStatusTone('error');
       }
     },
-    [pendingApproval, startApprovalPoll, submitting, t]
+    [submitting, t, view]
   );
 
   const handleSubmit = useCallback(
@@ -292,7 +297,7 @@ export const JoinRoomPage: React.FC = () => {
         className="w-full max-w-[420px] ab-card p-4 sm:p-7 text-center shadow-xl"
         style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
       >
-        <div className="inline-flex items-center gap-2 mb-4 font-bold text-[15px] tracking-tight">
+        <div className="inline-flex items-center gap-2 mb-5 font-bold text-[15px] tracking-tight">
           <span
             className="w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0"
             style={{ background: 'var(--text-primary)', color: 'var(--surface)' }}
@@ -303,58 +308,200 @@ export const JoinRoomPage: React.FC = () => {
           <span>AirBridge</span>
         </div>
 
-        <h1 className="font-display text-xl font-bold tracking-tight mb-2">
-          {t('joinRoom.title')}
-        </h1>
-        <p
-          className="text-[13px] leading-relaxed mb-5"
-          style={{ color: 'var(--text-secondary)' }}
-        >
-          {t('joinRoom.subtitle')}
-        </p>
-
-        <form id="join-form" onSubmit={handleSubmit} noValidate>
-          <div
-            className="grid grid-cols-[repeat(3,minmax(0,1fr))_auto_repeat(3,minmax(0,1fr))] items-center gap-1.5 sm:gap-2 mb-5"
-            role="group"
-            dir="ltr"
-            aria-label={t('joinRoom.codeGroupLabel')}
-          >
-            {FIRST_HALF_INDICES.map(renderDigitInput)}
-            <span
-              className="font-bold text-lg select-none px-0.5"
+        {view === 'entry' && (
+          <div data-testid="join-entry-view">
+            <h1 className="font-display text-xl font-bold tracking-tight mb-2">
+              {t('joinRoom.title')}
+            </h1>
+            <p
+              className="text-[13px] leading-relaxed mb-5"
               style={{ color: 'var(--text-secondary)' }}
-              aria-hidden="true"
             >
-              -
-            </span>
-            {SECOND_HALF_INDICES.map(renderDigitInput)}
+              {t('joinRoom.subtitle')}
+            </p>
+
+            <form id="join-form" onSubmit={handleSubmit} noValidate>
+              <div
+                className="grid grid-cols-[repeat(3,minmax(0,1fr))_auto_repeat(3,minmax(0,1fr))] items-center gap-1.5 sm:gap-2 mb-5"
+                role="group"
+                dir="ltr"
+                aria-label={t('joinRoom.codeGroupLabel')}
+              >
+                {FIRST_HALF_INDICES.map(renderDigitInput)}
+                <span
+                  className="font-bold text-lg select-none px-0.5"
+                  style={{ color: 'var(--text-secondary)' }}
+                  aria-hidden="true"
+                >
+                  -
+                </span>
+                {SECOND_HALF_INDICES.map(renderDigitInput)}
+              </div>
+
+              <button
+                id="join-submit"
+                type="submit"
+                disabled={submitDisabled}
+                className="ab-btn ab-btn-primary w-full h-11 rounded-xl text-sm font-semibold"
+              >
+                {t('joinRoom.submit')}
+              </button>
+
+              <div className="min-h-[20px] mt-3.5">
+                <LiveStatusRegion
+                  id="join-status"
+                  data-testid="join-status"
+                  politeness={statusTone === 'error' ? 'assertive' : 'polite'}
+                  active={Boolean(statusMessage)}
+                  className="text-[13px] leading-snug font-medium"
+                  style={{ color: statusColor }}
+                >
+                  {statusMessage}
+                </LiveStatusRegion>
+              </div>
+            </form>
           </div>
+        )}
 
-          <button
-            id="join-submit"
-            type="submit"
-            disabled={submitDisabled}
-            className="ab-btn ab-btn-primary w-full h-11 rounded-xl text-sm font-semibold"
+        {view === 'waiting' && (
+          <div className="w-full flex flex-col items-center" data-testid="join-waiting-view">
+            <div
+              aria-hidden="true"
+              className="w-11 h-11 rounded-xl flex items-center justify-center mb-4 border"
+              style={{
+                background: 'var(--accent-soft)',
+                borderColor: 'var(--border)',
+                color: 'var(--accent)',
+              }}
+            >
+              <Loader2 className="w-5 h-5 motion-safe:animate-spin" />
+            </div>
+
+            <h1 className="font-display text-xl font-bold tracking-tight mb-2">
+              {t('joinRoom.waitingTitle')}
+            </h1>
+            <p
+              className="text-[13.5px] leading-relaxed mb-5 max-w-[320px]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {t('joinRoom.waitingSubtitle', { deviceName })}
+            </p>
+
+            <div
+              className="w-full rounded-xl px-4 py-3 flex items-center justify-between gap-3 mb-4 border"
+              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+              data-testid="join-device-row"
+            >
+              <span className="text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                {t('joinRoom.yourDevice')}
+              </span>
+              <span
+                className="text-xs font-medium truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {deviceName}
+              </span>
+            </div>
+
+            <div className="min-h-[20px] mb-5">
+              <LiveStatusRegion
+                id="join-status"
+                data-testid="join-status"
+                politeness="polite"
+                active={Boolean(statusMessage)}
+                className="text-[13px] leading-snug font-medium"
+                style={{ color: 'var(--status-success-text)' }}
+              >
+                {statusMessage}
+              </LiveStatusRegion>
+            </div>
+
+            <button
+              type="button"
+              data-testid="join-cancel"
+              onClick={resetToCodeEntry}
+              className="ab-btn ab-btn-ghost w-full h-11 rounded-xl text-sm font-semibold"
+            >
+              {t('joinRoom.cancelWaiting')}
+            </button>
+          </div>
+        )}
+
+        {(view === 'denied' || view === 'expired') && (
+          <div
+            className="w-full flex flex-col items-center"
+            data-testid="join-recovery-view"
+            data-reason={view}
           >
-            {t('joinRoom.submit')}
-          </button>
+            <div
+              aria-hidden="true"
+              className={
+                view === 'denied'
+                  ? 'w-11 h-11 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center mb-4'
+                  : 'w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mb-4'
+              }
+              style={{
+                color: view === 'denied' ? 'var(--danger)' : 'var(--status-warning-text)',
+              }}
+            >
+              {view === 'denied' ? (
+                <ShieldAlert className="w-5 h-5" />
+              ) : (
+                <Clock className="w-5 h-5" />
+              )}
+            </div>
 
-          <div className="min-h-[20px] mt-3.5">
+            <h1 className="font-display text-xl font-bold tracking-tight mb-2">
+              {view === 'denied' ? t('joinRoom.deniedTitle') : t('joinRoom.expiredTitle')}
+            </h1>
+            <p
+              className="text-[13.5px] leading-relaxed mb-6 max-w-[320px]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {view === 'denied'
+                ? t('joinRoom.deniedSubtitle', { deviceName })
+                : t('joinRoom.expiredSubtitle', { deviceName })}
+            </p>
+
+            <div
+              className="w-full rounded-xl px-4 py-3 flex items-center justify-between gap-3 mb-6 border"
+              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+              data-testid="join-device-row"
+            >
+              <span className="text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                {t('joinRoom.yourDevice')}
+              </span>
+              <span
+                className="text-xs font-medium truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {deviceName}
+              </span>
+            </div>
+
+            <button
+              ref={retryButtonRef}
+              type="button"
+              data-testid="join-retry"
+              onClick={resetToCodeEntry}
+              className="ab-btn ab-btn-primary w-full h-11 rounded-xl text-sm font-semibold"
+            >
+              {t('joinRoom.enterNewCode')}
+            </button>
+
             <LiveStatusRegion
               id="join-status"
               data-testid="join-status"
-              politeness={statusTone === 'error' ? 'assertive' : 'polite'}
+              politeness="assertive"
               active={Boolean(statusMessage)}
-              className="text-[13px] leading-snug font-medium"
-              style={{ color: statusColor }}
+              className="sr-only"
             >
               {statusMessage}
             </LiveStatusRegion>
           </div>
-        </form>
+        )}
 
-        <div className="mt-2.5">
+        <div className="mt-5">
           <a
             href="/"
             className="ab-target-min px-3 py-1.5 rounded-lg text-[13px] font-medium underline underline-offset-4 transition-colors"

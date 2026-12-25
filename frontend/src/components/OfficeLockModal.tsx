@@ -1,11 +1,10 @@
-import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useCallback, useId, useRef } from 'react';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
-import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
+import { getDeviceId, getDeviceName } from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from '../hooks/useAnnouncer';
-import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
+import { useApprovalStatusWatch } from '../hooks/useApprovalStatusWatch';
 import { useTranslation } from '../i18n';
 
 interface OfficeLockModalProps {
@@ -37,10 +36,13 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   const { announceAssertive } = useAnnouncer();
   const pinErrorId = 'office-pin-error';
 
-  const reportError = (msg: string) => {
-    setErrorMsg(msg);
-    announceAssertive(msg);
-  };
+  const reportError = useCallback(
+    (msg: string) => {
+      setErrorMsg(msg);
+      announceAssertive(msg);
+    },
+    [announceAssertive]
+  );
 
   const [prevModalSync, setPrevModalSync] = useState({
     isOpen,
@@ -61,32 +63,29 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     }
   }
 
-  // Fallback polling for approval resolution only when WebSocket is disconnected
-  const pollApprovalStatus = useCallback(
-    async (signal: AbortSignal) => {
-      const headers = getAuthHeaders();
-      const res = await fetch(serverUrl('/api/office/approval-status'), {
-        headers,
-        signal,
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.approved && !signal.aborted) {
-          setIsWaitingApproval(false);
-          showToast(t('officeLock.hostApproved'));
-          window.location.reload();
-          return true;
-        }
-      }
-      return false;
-    },
-    [showToast, t]
-  );
-
-  useVisibilityAwarePoll({
+  // Fallback SSE + visibility-aware polling for approval resolution when WebSocket is disconnected
+  useApprovalStatusWatch({
     enabled: isOpen && isWaitingApproval && !isConnected,
     intervalMs: 2000,
-    poll: pollApprovalStatus,
+    onApproved: () => {
+      setIsWaitingApproval(false);
+      showToast(t('officeLock.hostApproved'));
+      window.location.reload();
+    },
+    onDenied: () => {
+      setIsWaitingApproval(false);
+      reportError(t('officeLock.approvalDeniedError'));
+      requestAnimationFrame(() => {
+        pinInputRef.current?.focus();
+      });
+    },
+    onExpired: () => {
+      setIsWaitingApproval(false);
+      reportError(t('officeLock.approvalExpiredError'));
+      requestAnimationFrame(() => {
+        pinInputRef.current?.focus();
+      });
+    },
   });
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {

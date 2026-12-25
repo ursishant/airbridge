@@ -150,6 +150,8 @@
   "officeLock.deviceId": "ID de dispositivo:",
   "officeLock.backToPin": "Introducir otro PIN",
   "officeLock.approvalHint": "Pide al anfitrión que apruebe tu dispositivo en el panel de AirBridge.",
+  "officeLock.approvalDeniedError": "Acceso denegado por el anfitrión. Pide un nuevo PIN al anfitrión o inténtalo de nuevo.",
+  "officeLock.approvalExpiredError": "La solicitud de aprobación ha caducado. Introduce el PIN de la sala para intentarlo de nuevo.",
   "officeSecurity.title": "Seguridad Wi-Fi de oficina",
   "officeSecurity.subtitle": "Protege tus archivos y portapapeles en redes Wi-Fi compartidas.",
   "officeSecurity.enableProtection": "Activar protección con PIN",
@@ -1015,5 +1017,14 @@
   "joinRoom.connected": "¡Conectado! Entrando en la sala...",
   "joinRoom.invalidCode": "Código de emparejamiento no válido o caducado.",
   "joinRoom.networkError": "No se pudo conectar con el anfitrión. Comprueba el Wi-Fi e inténtalo de nuevo.",
-  "joinRoom.openDirectly": "Abrir AirBridge directamente"
+  "joinRoom.openDirectly": "Abrir AirBridge directamente",
+  "joinRoom.waitingTitle": "Esperando aprobación del anfitrión",
+  "joinRoom.waitingSubtitle": "Pide al anfitrión que apruebe la solicitud de unión de {deviceName}.",
+  "joinRoom.yourDevice": "Tu dispositivo",
+  "joinRoom.cancelWaiting": "Cancelar",
+  "joinRoom.deniedTitle": "Acceso denegado por el anfitrión",
+  "joinRoom.deniedSubtitle": "El anfitrión rechazó la solicitud de unión de {deviceName}. Pide al anfitrión un nuevo código de 6 dígitos para intentarlo de nuevo.",
+  "joinRoom.expiredTitle": "Solicitud de aprobación caducada",
+  "joinRoom.expiredSubtitle": "La solicitud de unión de {deviceName} caducó antes de que respondiera el anfitrión. Pide al anfitrión un nuevo código de 6 dígitos para intentarlo de nuevo.",
+  "joinRoom.enterNewCode": "Introducir un nuevo código"
 }

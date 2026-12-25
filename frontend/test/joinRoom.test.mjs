@@ -381,10 +381,462 @@ async function testApprovalPollingAndRedirect(browser, baseUrl) {
   }
 }
 
+async function testSseDeniedAndRetryFlow(browser, baseUrl, screenshotDir) {
+  for (const theme of ['dark', 'light']) {
+    const context = await createJoinContext(browser, theme, { width: 320, height: 568 });
+    try {
+      const page = await context.newPage();
+
+      // Deterministic controllable EventSource mock to verify live SSE subscription and teardown
+      await page.addInitScript(() => {
+        localStorage.setItem('airbridge_device_name', 'MacBook');
+        const instances = [];
+        window.__sseInstances = instances;
+
+        class MockEventSource {
+          constructor(url) {
+            this.url = url;
+            this.closed = false;
+            this.onerror = null;
+            this._listeners = new Map();
+            instances.push(this);
+          }
+          addEventListener(type, fn) {
+            if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+            this._listeners.get(type).add(fn);
+          }
+          removeEventListener(type, fn) {
+            this._listeners.get(type)?.delete(fn);
+          }
+          close() {
+            this.closed = true;
+          }
+          emit(type, payload) {
+            const event = { data: JSON.stringify(payload) };
+            for (const fn of Array.from(this._listeners.get(type) || [])) {
+              fn(event);
+            }
+          }
+        }
+        window.EventSource = MockEventSource;
+      });
+
+      await page.route('**/api/office/redeem-code', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            pendingApproval: true,
+            deviceId: 'dev_sse_denied_1',
+            token: 'sess_secret_token_should_not_render',
+            deviceToken: 'dtok_secret_token_should_not_render',
+            message: 'Code verified. Waiting for host approval...',
+          }),
+        });
+      });
+
+      await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+      await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+      await page.locator('.digit-input').first().focus();
+      await page.keyboard.type('112233');
+      await page.locator('#join-submit').click();
+
+      // Verify transition to waiting view and SSE subscription
+      await page.waitForSelector('[data-testid="join-waiting-view"]', { timeout: 5000 });
+      const waitingState = await page.evaluate(() => {
+        const instances = window.__sseInstances || [];
+        const bodyText = document.body.innerText || '';
+        return {
+          sseCount: instances.length,
+          sseUrl: instances[0]?.url || '',
+          sseClosed: Boolean(instances[0]?.closed),
+          deviceRowText: document.querySelector('[data-testid="join-device-row"]')?.textContent || '',
+          leaksTokens:
+            bodyText.includes('sess_secret_token_should_not_render') ||
+            bodyText.includes('dtok_secret_token_should_not_render'),
+          scrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      assert.equal(waitingState.sseCount, 1, `${theme}: expected EventSource to open on waiting view`);
+      assert.ok(
+        waitingState.sseUrl.endsWith('/api/office/pairing-events'),
+        `${theme}: expected EventSource URL /api/office/pairing-events, got ${waitingState.sseUrl}`
+      );
+      assert.equal(waitingState.sseClosed, false);
+      assert.ok(waitingState.deviceRowText.includes('MacBook'));
+      assert.equal(waitingState.leaksTokens, false, `${theme}: waiting view must not render session/device tokens`);
+      assert.ok(waitingState.scrollWidth <= 320, `${theme}: waiting view overflows 320px (${waitingState.scrollWidth})`);
+
+      if (screenshotDir && theme === 'dark') {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(screenshotDir, 'join-320-dark-waiting.png'),
+          fullPage: true,
+        });
+      }
+
+      // Emit SSE approval_resolved with approved: false -> immediate denial recovery view
+      await page.evaluate(() => {
+        window.__sseInstances[0].emit('approval_resolved', { approved: false });
+      });
+
+      await page.waitForSelector('[data-testid="join-recovery-view"][data-reason="denied"]', {
+        timeout: 3000,
+      });
+
+      const deniedState = await page.evaluate(() => {
+        const heading = document.querySelector('h1')?.textContent || '';
+        const retryBtn = document.querySelector('[data-testid="join-retry"]');
+        const retryRect = retryBtn ? retryBtn.getBoundingClientRect() : null;
+        const bodyText = document.body.innerText || '';
+        return {
+          heading,
+          retryFocused: document.activeElement === retryBtn,
+          retryRect: retryRect ? { width: retryRect.width, height: retryRect.height } : null,
+          sseClosed: Boolean(window.__sseInstances[0]?.closed),
+          deviceRowText: document.querySelector('[data-testid="join-device-row"]')?.textContent || '',
+          leaksTokens:
+            bodyText.includes('sess_secret_token_should_not_render') ||
+            bodyText.includes('dtok_secret_token_should_not_render'),
+          scrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+
+      assert.equal(deniedState.heading, 'Access denied by host');
+      assert.equal(deniedState.retryFocused, true, `${theme}: expected retry button to receive focus on denial`);
+      assert.equal(deniedState.sseClosed, true, `${theme}: expected SSE stream to close on denial`);
+      assert.ok(deniedState.deviceRowText.includes('MacBook'));
+      assert.equal(deniedState.leaksTokens, false, `${theme}: denied view must not render session/device tokens`);
+      assert.ok(deniedState.scrollWidth <= 320, `${theme}: denied view overflows 320px (${deniedState.scrollWidth})`);
+      assert.ok(
+        deniedState.retryRect && deniedState.retryRect.width >= 24 && deniedState.retryRect.height >= 24,
+        `${theme}: retry button must be >= 24x24px`
+      );
+
+      const deniedAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+      assert.deepEqual(
+        deniedAxe.violations,
+        [],
+        `${theme}: axe color-contrast violations on denied recovery view: ${JSON.stringify(deniedAxe.violations)}`
+      );
+
+      if (screenshotDir) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(screenshotDir, `join-320-${theme}-denied.png`),
+          fullPage: true,
+        });
+      }
+
+      // Clicking "Enter a new code" resets to code entry, clears digits, and focuses digit 1
+      await page.locator('[data-testid="join-retry"]').click();
+      await page.waitForSelector('[data-testid="join-entry-view"]', { timeout: 3000 });
+      await page.waitForTimeout(50);
+
+      const resetState = await page.evaluate(() => {
+        const inputs = Array.from(document.querySelectorAll('.digit-input'));
+        return {
+          values: inputs.map((el) => el.value),
+          firstFocused: document.activeElement === inputs[0],
+        };
+      });
+      assert.deepEqual(resetState.values, ['', '', '', '', '', '']);
+      assert.equal(resetState.firstFocused, true, `${theme}: expected digit 1 to be focused after retry`);
+
+      console.log(`  [PASS] /join (${theme} @ 320x568) SSE approval_resolved denial recovery and retry flow`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function testSseErrorFallbackExpiredAndCancelFlow(browser, baseUrl, screenshotDir) {
+  const context = await createJoinContext(browser, 'dark', { width: 320, height: 568 });
+  try {
+    const page = await context.newPage();
+
+    await page.addInitScript(() => {
+      localStorage.setItem('airbridge_device_name', 'MacBook');
+      const instances = [];
+      window.__sseInstances = instances;
+
+      class MockEventSource {
+        constructor(url) {
+          this.url = url;
+          this.closed = false;
+          this.onerror = null;
+          this._listeners = new Map();
+          instances.push(this);
+        }
+        addEventListener(type, fn) {
+          if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+          this._listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) {
+          this._listeners.get(type)?.delete(fn);
+        }
+        close() {
+          this.closed = true;
+        }
+        triggerError() {
+          this.onerror?.(new Event('error'));
+        }
+      }
+      window.EventSource = MockEventSource;
+    });
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_expired_fallback_1',
+          token: 'sess_expired_1',
+          deviceToken: 'dtok_expired_1',
+        }),
+      });
+    });
+
+    const seenPollHeaders = [];
+    await page.route('**/api/office/approval-status', async (route) => {
+      seenPollHeaders.push(route.request().headers()['x-airbridge-device-id'] || '');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'expired',
+          approved: false,
+          pending: false,
+          denied: false,
+          expired: true,
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('445566');
+    await page.locator('#join-submit').click();
+    await page.waitForSelector('[data-testid="join-waiting-view"]', { timeout: 5000 });
+
+    // 1. Test Cancel button in waiting view stops SSE, clears digits, focuses digit 1
+    await page.locator('[data-testid="join-cancel"]').click();
+    await page.waitForSelector('[data-testid="join-entry-view"]', { timeout: 3000 });
+    await page.waitForTimeout(50);
+
+    const afterCancel = await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll('.digit-input'));
+      return {
+        sseClosed: Boolean(window.__sseInstances[0]?.closed),
+        values: inputs.map((el) => el.value),
+        firstFocused: document.activeElement === inputs[0],
+      };
+    });
+    assert.equal(afterCancel.sseClosed, true, 'Cancel button must close active EventSource');
+    assert.deepEqual(afterCancel.values, ['', '', '', '', '', '']);
+    assert.equal(afterCancel.firstFocused, true, 'Cancel button must move focus to digit 1');
+
+    // 2. Submit again, trigger SSE error -> fallback poll sends x-airbridge-device-id -> expired view
+    await page.keyboard.type('778899');
+    await page.locator('#join-submit').click();
+    await page.waitForSelector('[data-testid="join-waiting-view"]', { timeout: 5000 });
+
+    await page.evaluate(() => {
+      window.__sseInstances[1].triggerError();
+    });
+
+    await page.waitForSelector('[data-testid="join-recovery-view"][data-reason="expired"]', {
+      timeout: 5000,
+    });
+
+    assert.ok(seenPollHeaders.length >= 1, 'Expected fallback poll to /api/office/approval-status');
+    assert.equal(
+      seenPollHeaders[0],
+      'dev_expired_fallback_1',
+      'Fallback poll must send x-airbridge-device-id header'
+    );
+
+    const expiredState = await page.evaluate(() => {
+      const heading = document.querySelector('h1')?.textContent || '';
+      const retryBtn = document.querySelector('[data-testid="join-retry"]');
+      return {
+        heading,
+        retryFocused: document.activeElement === retryBtn,
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+    assert.equal(expiredState.heading, 'Approval request expired');
+    assert.equal(expiredState.retryFocused, true);
+    assert.ok(expiredState.scrollWidth <= 320);
+
+    const expiredAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+    assert.deepEqual(expiredAxe.violations, [], 'axe color-contrast violations on expired recovery view');
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({
+        path: path.join(screenshotDir, 'join-320-dark-expired.png'),
+        fullPage: true,
+      });
+    }
+
+    console.log('  [PASS] /join cancel waiting flow and SSE error -> fallback poll -> expired recovery view');
+  } finally {
+    await context.close();
+  }
+}
+
+const OFFICE_LOCK_HARNESS_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OfficeLockModal Harness</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/@office-lock-harness"></script>
+  </body>
+</html>`;
+
+const OFFICE_LOCK_HARNESS_ENTRY = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { LazyMotion, domAnimation } from 'framer-motion';
+import '/src/index.css';
+import { I18nProvider, loadLocaleCatalog } from '/src/i18n/index.ts';
+import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { OfficeLockModal } from '/src/components/OfficeLockModal.tsx';
+
+async function boot() {
+  await loadLocaleCatalog('en');
+  const rootEl = document.getElementById('root');
+  if (!rootEl) return;
+  createRoot(rootEl).render(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(
+        LazyMotion,
+        { features: domAnimation },
+        React.createElement(
+          LiveAnnouncerProvider,
+          null,
+          React.createElement(OfficeLockModal, {
+            isOpen: true,
+            isConnected: false,
+            onVerifyPin: async () => ({ success: false }),
+            showToast: () => {},
+            serverInfo: {
+              isHost: false,
+              officeSecurity: {
+                enabled: true,
+                requireApproval: true,
+                requiresAuth: true,
+                isPendingApproval: true,
+              },
+            },
+          })
+        )
+      )
+    )
+  );
+}
+void boot();
+`;
+
+function officeLockHarnessPlugin() {
+  return {
+    name: 'office-lock-harness-plugin',
+    configureServer(devServer) {
+      devServer.middlewares.use(async (req, res, next) => {
+        if (req.url && req.url.split('?')[0] === '/office-lock-harness.html') {
+          const transformed = await devServer.transformIndexHtml(req.url, OFFICE_LOCK_HARNESS_HTML);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.end(transformed);
+          return;
+        }
+        next();
+      });
+    },
+    resolveId(id) {
+      if (id === '/@office-lock-harness') return '\0office-lock-harness';
+      return null;
+    },
+    load(id) {
+      if (id === '\0office-lock-harness') return OFFICE_LOCK_HARNESS_ENTRY;
+      return null;
+    },
+  };
+}
+
+async function testOfficeLockModalDisconnectedRecovery(browser, baseUrl) {
+  for (const outcome of ['denied', 'expired']) {
+    const context = await createJoinContext(browser, 'dark', { width: 390, height: 844 });
+    try {
+      const page = await context.newPage();
+
+      await page.addInitScript(() => {
+        localStorage.setItem('airbridge_device_id', 'dev_modal_peer_1');
+        localStorage.setItem('airbridge_device_name', 'MacBook');
+        // Force EventSource unavailable to exercise visibility-aware fallback polling
+        window.EventSource = undefined;
+      });
+
+      const seenHeaders = [];
+      await page.route('**/api/office/approval-status', async (route) => {
+        seenHeaders.push(route.request().headers()['x-airbridge-device-id'] || '');
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: outcome,
+            approved: false,
+            pending: false,
+            denied: outcome === 'denied',
+            expired: outcome === 'expired',
+          }),
+        });
+      });
+
+      await page.goto(`${baseUrl}/office-lock-harness.html`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('h3:has-text("Waiting for Host Approval")', { timeout: 10000 });
+
+      const expectedError =
+        outcome === 'denied'
+          ? 'Access denied by host. Ask the host for a new PIN or try again.'
+          : 'Approval request expired. Enter the Room PIN to try again.';
+
+      await page.waitForSelector(`#office-pin-error:has-text("${expectedError}")`, { timeout: 6000 });
+
+      const assertiveText = await page.evaluate(() => {
+        const liveRegions = Array.from(document.querySelectorAll('[aria-live="assertive"]'));
+        return liveRegions.map((el) => el.textContent || '').join(' ');
+      });
+
+      assert.ok(seenHeaders.length >= 1, `OfficeLockModal (${outcome}): expected fallback poll`);
+      assert.equal(seenHeaders[0], 'dev_modal_peer_1');
+      assert.ok(
+        assertiveText.includes(expectedError),
+        `OfficeLockModal (${outcome}): expected assertive announcement "${expectedError}", got "${assertiveText}"`
+      );
+
+      console.log(`  [PASS] OfficeLockModal disconnected fallback handles ${outcome} with assertive error`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
     logLevel: 'error',
+    plugins: [officeLockHarnessPlugin()],
     server: {
       host: '127.0.0.1',
       port: 0,
@@ -411,6 +863,9 @@ async function main() {
     await auditJoinTheme(browser, baseUrl, 'light', screenshotDir);
     await auditJoinTheme(browser, baseUrl, 'dark', screenshotDir);
     await testApprovalPollingAndRedirect(browser, baseUrl);
+    await testSseDeniedAndRetryFlow(browser, baseUrl, screenshotDir);
+    await testSseErrorFallbackExpiredAndCancelFlow(browser, baseUrl, screenshotDir);
+    await testOfficeLockModalDisconnectedRecovery(browser, baseUrl);
     console.log('\nAll /join reflow, contrast, target-size, explicit-submit, and pairing flow tests passed.');
   } finally {
     await browser.close();

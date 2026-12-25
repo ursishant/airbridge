@@ -150,6 +150,8 @@
   "officeLock.deviceId": "デバイス ID:",
   "officeLock.backToPin": "別の PIN を入力",
   "officeLock.approvalHint": "AirBridge ダッシュボードでホストに承認を依頼してください。",
+  "officeLock.approvalDeniedError": "ホストによりアクセスが拒否されました。ホストに新しい PIN を確認するか、もう一度お試しください。",
+  "officeLock.approvalExpiredError": "承認リクエストの有効期限が切れました。ルーム PIN を入力して再試行してください。",
   "officeSecurity.title": "オフィス Wi-Fi セキュリティ",
   "officeSecurity.subtitle": "共有ネットワーク上でファイルとクリップボードを保護します。",
   "officeSecurity.enableProtection": "ルーム PIN 保護を有効にする",
@@ -1015,5 +1017,14 @@
   "joinRoom.connected": "接続しました！ルームに入室中...",
   "joinRoom.invalidCode": "ペアリングコードが無効か期限切れです。",
   "joinRoom.networkError": "ホストに接続できませんでした。Wi-Fi を確認して再試行してください。",
-  "joinRoom.openDirectly": "AirBridge を直接開く"
+  "joinRoom.openDirectly": "AirBridge を直接開く",
+  "joinRoom.waitingTitle": "ホストの承認を待っています",
+  "joinRoom.waitingSubtitle": "{deviceName} からの参加リクエストをホストに承認してもらってください。",
+  "joinRoom.yourDevice": "あなたの端末",
+  "joinRoom.cancelWaiting": "キャンセル",
+  "joinRoom.deniedTitle": "ホストによりアクセスが拒否されました",
+  "joinRoom.deniedSubtitle": "ホストが {deviceName} からの参加リクエストを拒否しました。ホストに新しい6桁のコードを確認して再試行してください。",
+  "joinRoom.expiredTitle": "承認リクエストの有効期限切れ",
+  "joinRoom.expiredSubtitle": "{deviceName} からの参加リクエストはホストの応答前に期限切れになりました。ホストに新しい6桁のコードを確認して再試行してください。",
+  "joinRoom.enterNewCode": "新しいコードを入力"
 }

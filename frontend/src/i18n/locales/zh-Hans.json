@@ -150,6 +150,8 @@
   "officeLock.deviceId": "设备 ID：",
   "officeLock.backToPin": "输入其他 PIN 码",
   "officeLock.approvalHint": "请主机在 AirBridge 面板中批准您的设备。",
+  "officeLock.approvalDeniedError": "主机已拒绝访问。请向主机索取新 PIN 码或重试。",
+  "officeLock.approvalExpiredError": "审批请求已过期。请输入房间 PIN 码重试。",
   "officeSecurity.title": "办公 Wi-Fi 安全",
   "officeSecurity.subtitle": "在共享办公网络中保护您的共享文件与剪贴板。",
   "officeSecurity.enableProtection": "启用房间 PIN 保护",
@@ -1015,5 +1017,14 @@
   "joinRoom.connected": "已连接！正在进入房间...",
   "joinRoom.invalidCode": "配对码无效或已过期。",
   "joinRoom.networkError": "无法连接主机，请检查 Wi-Fi 后重试。",
-  "joinRoom.openDirectly": "直接打开 AirBridge"
+  "joinRoom.openDirectly": "直接打开 AirBridge",
+  "joinRoom.waitingTitle": "等待主机审批",
+  "joinRoom.waitingSubtitle": "请让主机批准来自 {deviceName} 的加入请求。",
+  "joinRoom.yourDevice": "你的设备",
+  "joinRoom.cancelWaiting": "取消",
+  "joinRoom.deniedTitle": "主机已拒绝访问",
+  "joinRoom.deniedSubtitle": "主机拒绝了来自 {deviceName} 的加入请求。请向主机索取新的 6 位配对码后重试。",
+  "joinRoom.expiredTitle": "审批请求已过期",
+  "joinRoom.expiredSubtitle": "来自 {deviceName} 的加入请求在主机响应前已过期。请向主机索取新的 6 位配对码后重试。",
+  "joinRoom.enterNewCode": "输入新配对码"
 }

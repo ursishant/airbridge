@@ -150,6 +150,8 @@
   "officeLock.deviceId": "ID de l'appareil :",
   "officeLock.backToPin": "Saisir un autre PIN",
   "officeLock.approvalHint": "Demandez à l'hôte d'approuver votre appareil dans AirBridge.",
+  "officeLock.approvalDeniedError": "Accès refusé par l’hôte. Demandez un nouveau code PIN à l’hôte ou réessayez.",
+  "officeLock.approvalExpiredError": "La demande d’approbation a expiré. Saisissez le code PIN de la salle pour réessayer.",
   "officeSecurity.title": "Sécurité Wi-Fi de bureau",
   "officeSecurity.subtitle": "Protégez vos fichiers et votre presse-papiers sur les réseaux Wi-Fi partagés.",
   "officeSecurity.enableProtection": "Activer la protection par PIN",
@@ -1015,5 +1017,14 @@
   "joinRoom.connected": "Connecté ! Accès à la salle...",
   "joinRoom.invalidCode": "Code d'appairage invalide ou expiré.",
   "joinRoom.networkError": "Impossible de joindre l'hôte. Vérifiez le Wi-Fi et réessayez.",
-  "joinRoom.openDirectly": "Ouvrir AirBridge directement"
+  "joinRoom.openDirectly": "Ouvrir AirBridge directement",
+  "joinRoom.waitingTitle": "En attente d’approbation de l’hôte",
+  "joinRoom.waitingSubtitle": "Demandez à l’hôte d’approuver la demande de connexion de {deviceName}.",
+  "joinRoom.yourDevice": "Votre appareil",
+  "joinRoom.cancelWaiting": "Annuler",
+  "joinRoom.deniedTitle": "Accès refusé par l’hôte",
+  "joinRoom.deniedSubtitle": "L’hôte a refusé la demande de connexion de {deviceName}. Demandez un nouveau code à 6 chiffres à l’hôte pour réessayer.",
+  "joinRoom.expiredTitle": "Demande d’approbation expirée",
+  "joinRoom.expiredSubtitle": "La demande de connexion de {deviceName} a expiré avant la réponse de l’hôte. Demandez un nouveau code à 6 chiffres à l’hôte pour réessayer.",
+  "joinRoom.enterNewCode": "Saisir un nouveau code"
 }
