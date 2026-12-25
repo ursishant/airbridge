@@ -428,6 +428,217 @@ describe('createTrayController IPC and authenticated local API actions', () => {
     assert.equal(warnings2.length, 1);
     assert.equal(crashCtrl.isRunning(), false);
   });
+
+  it('emits notify commands, logs warnings, redacts secrets, and resets restarting on action failures', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const warnings = [];
+    const secretToken = 'super-secret-host-token-12345';
+    const roomPin = '918273';
+    let currentToken = null;
+    let clipboardOutcome = false;
+    let autostartStatus = 500;
+    let restartMode = 'http_error';
+    let nowMs = 10000;
+
+    const controller = createTrayController({
+      getPort: () => 5055,
+      appDataDir: path.join(TMP_ROOT, 'failures-data'),
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      notifyCooldownMs: 4000,
+      nowImpl: () => nowMs,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      readHostTokenImpl: () => (currentToken ? { token: currentToken } : null),
+      writeClipboardImpl: async () => clipboardOutcome,
+      requestLocalApi: async ({ pathname, method }) => {
+        if (pathname === '/api/info') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              port: 5055,
+              url: 'http://192.168.1.88:5055',
+              connectedCount: 1,
+              officeSecurity: { enabled: true, pin: roomPin },
+            },
+          };
+        }
+        if (
+          pathname === '/api/network-settings/autostart' &&
+          method === 'GET'
+        ) {
+          return { ok: true, status: 200, data: { enabled: false } };
+        }
+        if (
+          pathname === '/api/network-settings/autostart' &&
+          method === 'POST'
+        ) {
+          return {
+            ok: false,
+            status: autostartStatus,
+            data: { error: `Permission denied (${secretToken})` },
+          };
+        }
+        if (pathname === '/api/network-settings/restart') {
+          if (restartMode === 'throw') {
+            throw new Error(`Connection refused (${secretToken})`);
+          }
+          return {
+            ok: false,
+            status: 409,
+            data: { error: 'HTTP port 5055 is already in use' },
+          };
+        }
+        return { ok: false, status: 500, data: { error: 'Server error' } };
+      },
+      logger: { warn: (msg) => warnings.push(msg) },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      fakeProc.emitEvent({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        notify: true,
+      });
+      await controller.refresh();
+      assert.equal(controller.supportsNotifications(), true);
+
+      // 1. Missing host token triggers notify + warning
+      await controller.handleAction('toggle_autostart');
+      await controller.handleAction('restart_server');
+      assert.equal(controller.isRestarting(), false);
+
+      let notifies = fakeProc.receivedCommands.filter(
+        (c) => c.type === 'notify',
+      );
+      assert.equal(notifies.length, 2);
+      assert.equal(notifies[0].title, 'Launch at Startup Failed');
+      assert.equal(notifies[0].level, 'error');
+      assert.equal(notifies[1].title, 'Restart Server Failed');
+
+      // 2. Clipboard failures on copy_lan_url and copy_room_pin emit notify without leaking PIN
+      currentToken = secretToken;
+      clipboardOutcome = false;
+      await controller.handleAction('copy_lan_url');
+      await controller.handleAction('copy_room_pin');
+
+      notifies = fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifies.length, 4);
+      assert.equal(notifies[2].title, 'Copy LAN URL Failed');
+      assert.equal(notifies[3].title, 'Copy Room PIN Failed');
+
+      // 3. Autostart API error emits notify and redacts host token
+      await controller.handleAction('toggle_autostart');
+      notifies = fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifies.length, 5);
+      assert.equal(notifies[4].title, 'Launch at Startup Failed');
+      assert.equal(notifies[4].body.includes(secretToken), false);
+
+      // 4. Failed restart (HTTP 409) resets restarting to false and emits notify with guidance
+      await controller.handleAction('restart_server');
+      assert.equal(controller.isRestarting(), false);
+      notifies = fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifies.length, 6);
+      assert.equal(notifies[5].title, 'Restart Server Failed');
+      assert.match(notifies[5].body, /already in use/i);
+      assert.match(notifies[5].body, /dashboard/i);
+
+      const latestUpdate = fakeProc.receivedCommands
+        .filter((c) => c.type === 'update')
+        .pop();
+      const restartItem = latestUpdate.items.find(
+        (i) => i.id === 'restart_server',
+      );
+      assert.equal(restartItem.enabled, true);
+
+      // 5. Failed restart (thrown error) also resets restarting to false
+      restartMode = 'throw';
+      await controller.handleAction('restart_server');
+      assert.equal(controller.isRestarting(), false);
+      notifies = fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifies.length, 7);
+      assert.equal(notifies[6].body.includes(secretToken), false);
+
+      // 6. Rate-limiting suppresses repeated identical error notifications within cooldown
+      await controller.handleAction('restart_server');
+      notifies = fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifies.length, 7);
+
+      // After cooldown expires, notification is emitted again
+      nowMs += 5000;
+      await controller.handleAction('restart_server');
+      notifies = fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifies.length, 8);
+
+      // Verify neither PIN nor host token ever appeared in any command or warning log
+      const serializedCommands = JSON.stringify(fakeProc.receivedCommands);
+      assert.equal(serializedCommands.includes(roomPin), false);
+      assert.equal(serializedCommands.includes(secretToken), false);
+      for (const w of warnings) {
+        assert.equal(w.includes(roomPin), false);
+        assert.equal(w.includes(secretToken), false);
+      }
+      assert.ok(warnings.length >= 7);
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('falls back to tooltip status updates when tray helper does not advertise notify support', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const controller = createTrayController({
+      getPort: () => 5056,
+      appDataDir: path.join(TMP_ROOT, 'fallback-tooltip-data'),
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      argv: [],
+      pollIntervalMs: 0,
+      noticeTooltipMs: 50,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      readHostTokenImpl: () => null,
+      requestLocalApi: async () => ({
+        ok: true,
+        status: 200,
+        data: {
+          port: 5056,
+          url: 'http://192.168.1.90:5056',
+          connectedCount: 0,
+        },
+      }),
+      logger: { warn: () => {} },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      // Older helper ready payload without notify capability
+      fakeProc.emitEvent({ type: 'ready', backend: 'appindicator' });
+      await controller.refresh();
+      assert.equal(controller.supportsNotifications(), false);
+
+      await controller.handleAction('toggle_autostart');
+
+      const updates = fakeProc.receivedCommands.filter(
+        (c) => c.type === 'update',
+      );
+      const lastUpdate = updates[updates.length - 1];
+      assert.match(lastUpdate.tooltip, /Launch at Startup Failed/);
+
+      // Wait for notice tooltip to auto-restore
+      await new Promise((r) => setTimeout(r, 80));
+      const restoredUpdates = fakeProc.receivedCommands.filter(
+        (c) => c.type === 'update',
+      );
+      const restored = restoredUpdates[restoredUpdates.length - 1];
+      assert.match(restored.tooltip, /Running/);
+    } finally {
+      controller.stop();
+    }
+  });
 });
 
 describe('native Linux tray helper build and headless smoke test', () => {

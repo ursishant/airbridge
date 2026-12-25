@@ -16,6 +16,7 @@
 #define WM_TRAY_ICON (WM_APP + 1)
 #define WM_TRAY_UPDATE (WM_APP + 2)
 #define WM_TRAY_QUIT (WM_APP + 3)
+#define WM_TRAY_NOTIFY (WM_APP + 4)
 #define TRAY_ICON_UID 1001
 #define CMD_BASE_ID 2000
 #define MAX_MENU_ITEMS 64
@@ -37,11 +38,18 @@ typedef struct {
   TrayItem items[MAX_MENU_ITEMS];
 } TrayState;
 
+typedef struct {
+  char title[MAX_TEXT_LEN];
+  char body[MAX_TEXT_LEN];
+  char level[32];
+} TrayNotify;
+
 static HWND g_hwnd = NULL;
 static NOTIFYICONDATAW g_nid;
 static HICON g_icon = NULL;
 static CRITICAL_SECTION g_lock;
 static TrayState g_state;
+static TrayNotify g_pending_notify;
 static int g_icon_added = 0;
 
 static void emit_json_raw(const char *line) {
@@ -197,8 +205,9 @@ static const char *parse_item_object(const char *p, TrayItem *item) {
   return p;
 }
 
-static int parse_update_command(const char *line, TrayState *next, char *cmd_type, size_t cmd_type_size) {
+static int parse_update_command(const char *line, TrayState *next, TrayNotify *notify_out, char *cmd_type, size_t cmd_type_size) {
   memset(next, 0, sizeof(*next));
+  if (notify_out) memset(notify_out, 0, sizeof(*notify_out));
   cmd_type[0] = '\0';
   const char *p = skip_ws(line);
   if (*p != '{') return 0;
@@ -218,6 +227,12 @@ static int parse_update_command(const char *line, TrayState *next, char *cmd_typ
       p = parse_json_string(p, cmd_type, cmd_type_size);
     } else if (strcmp(key, "tooltip") == 0) {
       p = parse_json_string(p, next->tooltip, sizeof(next->tooltip));
+    } else if (strcmp(key, "title") == 0 && notify_out) {
+      p = parse_json_string(p, notify_out->title, sizeof(notify_out->title));
+    } else if (strcmp(key, "body") == 0 && notify_out) {
+      p = parse_json_string(p, notify_out->body, sizeof(notify_out->body));
+    } else if (strcmp(key, "level") == 0 && notify_out) {
+      p = parse_json_string(p, notify_out->level, sizeof(notify_out->level));
     } else if (strcmp(key, "items") == 0 && *p == '[') {
       p++;
       while (*p) {
@@ -298,9 +313,13 @@ static void show_context_menu(HWND hwnd) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
 
+  TrayState snapshot;
   EnterCriticalSection(&g_lock);
-  for (int i = 0; i < g_state.item_count; i++) {
-    TrayItem *item = &g_state.items[i];
+  snapshot = g_state;
+  LeaveCriticalSection(&g_lock);
+
+  for (int i = 0; i < snapshot.item_count; i++) {
+    TrayItem *item = &snapshot.items[i];
     if (item->is_separator) {
       AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
       continue;
@@ -312,7 +331,6 @@ static void show_context_menu(HWND hwnd) {
     if (item->is_checkbox && item->checked) flags |= MF_CHECKED;
     AppendMenuW(menu, flags, (UINT_PTR)(CMD_BASE_ID + i), wlabel);
   }
-  LeaveCriticalSection(&g_lock);
 
   POINT pt;
   GetCursorPos(&pt);
@@ -329,14 +347,11 @@ static void show_context_menu(HWND hwnd) {
 
   if (cmd >= CMD_BASE_ID) {
     int idx = (int)(cmd - CMD_BASE_ID);
-    char action_id[MAX_ID_LEN] = {0};
-    EnterCriticalSection(&g_lock);
-    if (idx >= 0 && idx < g_state.item_count && g_state.items[idx].enabled) {
-      strncpy(action_id, g_state.items[idx].id, sizeof(action_id) - 1);
-    }
-    LeaveCriticalSection(&g_lock);
-    if (action_id[0]) {
-      emit_action(action_id);
+    if (idx >= 0 && idx < snapshot.item_count &&
+        !snapshot.items[idx].is_separator &&
+        snapshot.items[idx].enabled &&
+        snapshot.items[idx].id[0]) {
+      emit_action(snapshot.items[idx].id);
     }
   }
 }
@@ -358,6 +373,28 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       if (g_icon_added) {
         g_nid.uFlags = NIF_TIP;
         Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+      }
+      return 0;
+    }
+
+    case WM_TRAY_NOTIFY: {
+      TrayNotify notice;
+      EnterCriticalSection(&g_lock);
+      notice = g_pending_notify;
+      LeaveCriticalSection(&g_lock);
+      if (g_icon_added) {
+        NOTIFYICONDATAW nid = g_nid;
+        nid.uFlags = NIF_INFO;
+        utf8_to_wide(notice.title[0] ? notice.title : "AirBridge", nid.szInfoTitle, 64);
+        utf8_to_wide(notice.body, nid.szInfo, 256);
+        if (strcmp(notice.level, "error") == 0) {
+          nid.dwInfoFlags = NIIF_ERROR;
+        } else if (strcmp(notice.level, "warning") == 0 || strcmp(notice.level, "warn") == 0) {
+          nid.dwInfoFlags = NIIF_WARNING;
+        } else {
+          nid.dwInfoFlags = NIIF_INFO;
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
       }
       return 0;
     }
@@ -384,8 +421,9 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
   char line[16384];
   while (fgets(line, sizeof(line), stdin) != NULL) {
     TrayState next;
+    TrayNotify notice;
     char cmd_type[32];
-    if (!parse_update_command(line, &next, cmd_type, sizeof(cmd_type))) {
+    if (!parse_update_command(line, &next, &notice, cmd_type, sizeof(cmd_type))) {
       continue;
     }
     if (strcmp(cmd_type, "quit") == 0) {
@@ -397,6 +435,11 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
       g_state = next;
       LeaveCriticalSection(&g_lock);
       if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_UPDATE, 0, 0);
+    } else if (strcmp(cmd_type, "notify") == 0) {
+      EnterCriticalSection(&g_lock);
+      g_pending_notify = notice;
+      LeaveCriticalSection(&g_lock);
+      if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_NOTIFY, 0, 0);
     }
   }
   if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_QUIT, 0, 0);
@@ -445,7 +488,7 @@ int main(void) {
   }
   g_icon_added = 1;
 
-  emit_json_raw("{\"type\":\"ready\",\"backend\":\"shell_notify_icon\"}");
+  emit_json_raw("{\"type\":\"ready\",\"backend\":\"shell_notify_icon\",\"notify\":true}");
 
   HANDLE thread = CreateThread(NULL, 0, stdin_reader_thread, NULL, 0, NULL);
   MSG msg;

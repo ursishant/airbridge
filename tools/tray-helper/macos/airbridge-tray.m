@@ -88,8 +88,40 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   self.menu.autoenablesItems = NO;
   self.statusItem.menu = self.menu;
 
-  emitJsonLine(@{@"type" : @"ready", @"backend" : @"nsstatusbar"});
+  emitJsonLine(@{@"type" : @"ready", @"backend" : @"nsstatusbar", @"notify" : @YES});
   [self startStdinReader];
+}
+
+- (void)showNotificationWithTitle:(NSString *)title
+                             body:(NSString *)body
+                            level:(NSString *)level {
+  (void)level;
+  NSString *safeTitle =
+      ([title isKindOfClass:[NSString class]] && title.length > 0) ? title : @"AirBridge";
+  NSString *safeBody =
+      [body isKindOfClass:[NSString class]] ? body : @"";
+
+  dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    @try {
+      NSTask *task = [[NSTask alloc] init];
+      task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+      task.arguments = @[
+        @"-e",
+        @"on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run",
+        @"--",
+        safeBody,
+        safeTitle,
+      ];
+      NSFileHandle *nullHandle = [NSFileHandle fileHandleWithNullDevice];
+      task.standardInput = nullHandle;
+      task.standardOutput = nullHandle;
+      task.standardError = nullHandle;
+      NSError *launchErr = nil;
+      [task launchAndReturnError:&launchErr];
+    } @catch (NSException *ex) {
+      (void)ex;
+    }
+  });
 }
 
 - (void)handleMenuItemClick:(NSMenuItem *)sender {
@@ -190,6 +222,11 @@ static NSImage *createAirBridgeTemplateIcon(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
           [self applyUpdate:cmd];
         });
+      } else if ([type isEqualToString:@"notify"]) {
+        NSString *title = cmd[@"title"];
+        NSString *body = cmd[@"body"];
+        NSString *level = cmd[@"level"];
+        [self showNotificationWithTitle:title body:body level:level];
       }
     }
 

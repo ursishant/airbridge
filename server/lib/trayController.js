@@ -13,6 +13,28 @@ const { writeOsClipboard } = require('./osClipboard');
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 3000;
+const DEFAULT_NOTIFY_COOLDOWN_MS = 4000;
+const DEFAULT_NOTICE_TOOLTIP_MS = 5000;
+const VALID_NOTIFY_LEVELS = new Set(['info', 'warning', 'error']);
+
+function sanitizeTrayMessage(value, secrets = [], maxLen = 200) {
+  let text = typeof value === 'string' ? value : String(value || '');
+  text = text
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (Array.isArray(secrets)) {
+    for (const secret of secrets) {
+      if (typeof secret === 'string' && secret.length > 0) {
+        text = text.split(secret).join('[redacted]');
+      }
+    }
+  }
+  if (text.length > maxLen) {
+    text = `${text.slice(0, maxLen - 1)}…`;
+  }
+  return text;
+}
 
 function isTruthyEnv(value) {
   if (typeof value !== 'string') return false;
@@ -283,12 +305,18 @@ function defaultOpenUrl(
 
 function defaultWriteClipboard(
   text,
-  { platform = process.platform, env = process.env, spawn = defaultSpawn } = {},
+  {
+    platform = process.platform,
+    env = process.env,
+    spawn = defaultSpawn,
+    timeoutMs = 2000,
+  } = {},
 ) {
-  if (typeof text !== 'string' || text.length === 0) return false;
+  if (typeof text !== 'string' || text.length === 0) {
+    return Promise.resolve(false);
+  }
   if (platform === 'darwin' || platform === 'win32') {
-    writeOsClipboard(text, { platform, env, spawn });
-    return true;
+    return writeOsClipboard(text, { platform, env, spawn, timeoutMs });
   }
   if (platform === 'linux') {
     const hasWayland =
@@ -297,7 +325,7 @@ function defaultWriteClipboard(
     const hasX11 =
       typeof env.DISPLAY === 'string' && env.DISPLAY.trim().length > 0;
     if (!hasWayland && !hasX11) {
-      return false;
+      return Promise.resolve(false);
     }
 
     const candidates = hasWayland
@@ -311,29 +339,65 @@ function defaultWriteClipboard(
           { cmd: 'xsel', args: ['--clipboard', '--input'] },
         ];
 
-    const tryCandidate = (index) => {
-      if (index >= candidates.length) return;
-      const { cmd, args } = candidates[index];
-      try {
-        const child = spawn(cmd, args, {
-          env,
-          stdio: ['pipe', 'ignore', 'ignore'],
-        });
-        child.unref?.();
-        child.on?.('error', () => {
-          tryCandidate(index + 1);
-        });
-        child.stdin?.on?.('error', () => {});
-        child.stdin?.end(text, 'utf8');
-      } catch {
-        tryCandidate(index + 1);
-      }
-    };
+    return new Promise((resolve) => {
+      const tryCandidate = (index) => {
+        if (index >= candidates.length) {
+          resolve(false);
+          return;
+        }
+        const { cmd, args } = candidates[index];
+        let settled = false;
+        let child = null;
+        let timer = null;
 
-    tryCandidate(0);
-    return true;
+        const next = (ok) => {
+          if (settled) return;
+          settled = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (ok) {
+            resolve(true);
+          } else {
+            tryCandidate(index + 1);
+          }
+        };
+
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            try {
+              child?.kill?.('SIGTERM');
+            } catch {}
+            next(false);
+          }, timeoutMs);
+          timer.unref?.();
+        }
+
+        try {
+          child = spawn(cmd, args, {
+            env,
+            stdio: ['pipe', 'ignore', 'ignore'],
+          });
+          if (!child) {
+            next(false);
+            return;
+          }
+          child.unref?.();
+          child.on?.('error', () => next(false));
+          child.on?.('close', (code) => next(code === 0));
+          child.on?.('exit', (code) => next(code === 0));
+          child.stdin?.on?.('error', () => next(false));
+          child.stdin?.end(text, 'utf8');
+        } catch {
+          next(false);
+        }
+      };
+
+      tryCandidate(0);
+    });
   }
-  return false;
+  return Promise.resolve(false);
 }
 
 function defaultRequestLocalApi({
@@ -416,6 +480,9 @@ function createTrayController(options = {}) {
     argv = process.argv.slice(2),
     projectRoot = path.resolve(__dirname, '../..'),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    notifyCooldownMs = DEFAULT_NOTIFY_COOLDOWN_MS,
+    noticeTooltipMs = DEFAULT_NOTICE_TOOLTIP_MS,
+    nowImpl = () => Date.now(),
     helperPath: explicitHelperPath = null,
     spawnImpl = defaultSpawn,
     execFileImpl = defaultExecFile,
@@ -428,24 +495,50 @@ function createTrayController(options = {}) {
 
   let child = null;
   let pollTimer = null;
+  let noticeTooltipTimer = null;
   let stopped = false;
   let warnedOnce = false;
   let ready = false;
+  let supportsNotify = false;
   let restarting = false;
   let currentPort = normalizePort(getPort()) || 5050;
   let lastInfo = null;
   let autostartEnabled = false;
   let stdoutBuffer = '';
   let lastSentPayload = '';
+  let noticeTooltip = null;
+  const lastNotifyAt = new Map();
+
+  function getKnownSecrets(extraSecrets = []) {
+    const secrets = [];
+    if (Array.isArray(extraSecrets)) {
+      for (const s of extraSecrets) {
+        if (typeof s === 'string' && s.length > 0) secrets.push(s);
+      }
+    }
+    const pin = lastInfo?.officeSecurity?.pin;
+    if (typeof pin === 'string' && pin.length > 0) {
+      secrets.push(pin);
+    }
+    return secrets;
+  }
+
+  function logWarning(message, extraSecrets = []) {
+    try {
+      if (logger && typeof logger.warn === 'function') {
+        const safe = sanitizeTrayMessage(
+          message,
+          getKnownSecrets(extraSecrets),
+        );
+        logger.warn(`[AirBridge Tray] ${safe}`);
+      }
+    } catch {}
+  }
 
   function warnOnce(message) {
     if (warnedOnce) return;
     warnedOnce = true;
-    try {
-      if (logger && typeof logger.warn === 'function') {
-        logger.warn(`[AirBridge Tray] ${message}`);
-      }
-    } catch {}
+    logWarning(message);
   }
 
   function getActivePort() {
@@ -494,9 +587,74 @@ function createTrayController(options = {}) {
     });
     sendCommand({
       type: 'update',
-      tooltip: model.tooltip,
+      tooltip: noticeTooltip || model.tooltip,
       items: model.items,
     });
+  }
+
+  function clearNoticeTooltipTimer() {
+    if (noticeTooltipTimer) {
+      clearTimeout(noticeTooltipTimer);
+      noticeTooltipTimer = null;
+    }
+  }
+
+  function emitNotification({
+    title = 'AirBridge',
+    body = '',
+    level = 'info',
+    key = '',
+    secrets = [],
+  } = {}) {
+    const knownSecrets = getKnownSecrets(secrets);
+    const safeLevel = VALID_NOTIFY_LEVELS.has(level) ? level : 'info';
+    const safeTitle =
+      sanitizeTrayMessage(title, knownSecrets, 80) || 'AirBridge';
+    const safeBody = sanitizeTrayMessage(body, knownSecrets, 200);
+    const rateKey = key || `${safeLevel}:${safeTitle}:${safeBody}`;
+
+    if (notifyCooldownMs > 0) {
+      const now = nowImpl();
+      const prev = lastNotifyAt.get(rateKey);
+      if (typeof prev === 'number' && now - prev < notifyCooldownMs) {
+        return false;
+      }
+      if (lastNotifyAt.size >= 64) {
+        lastNotifyAt.clear();
+      }
+      lastNotifyAt.set(rateKey, now);
+    }
+
+    const sent = sendCommand({
+      type: 'notify',
+      title: safeTitle,
+      body: safeBody,
+      level: safeLevel,
+    });
+
+    if (!supportsNotify && !stopped) {
+      noticeTooltip = sanitizeTrayMessage(
+        safeBody ? `${safeTitle}: ${safeBody}` : safeTitle,
+        knownSecrets,
+        120,
+      );
+      lastSentPayload = '';
+      pushMenuUpdate();
+      clearNoticeTooltipTimer();
+      if (noticeTooltipMs > 0) {
+        noticeTooltipTimer = setTimeout(() => {
+          noticeTooltipTimer = null;
+          noticeTooltip = null;
+          lastSentPayload = '';
+          if (!stopped) {
+            pushMenuUpdate();
+          }
+        }, noticeTooltipMs);
+        noticeTooltipTimer.unref?.();
+      }
+    }
+
+    return sent;
   }
 
   async function refresh() {
@@ -545,6 +703,7 @@ function createTrayController(options = {}) {
     if (stopped || typeof actionId !== 'string') return;
     const port = getActivePort();
     const token = readTokenForPort(port);
+    const secrets = token ? [token] : [];
 
     try {
       if (actionId === 'open_dashboard') {
@@ -562,49 +721,123 @@ function createTrayController(options = {}) {
           pathname: '/api/info',
           token,
         });
+        if (!infoRes || !infoRes.ok || !infoRes.data) {
+          const reason = infoRes?.data?.error || `HTTP ${infoRes?.status || 0}`;
+          logWarning(`Copy LAN URL failed (${reason})`, secrets);
+          emitNotification({
+            title: 'Copy LAN URL Failed',
+            body: 'Could not retrieve the LAN URL from AirBridge.',
+            level: 'error',
+            key: 'copy_lan_url_api_failed',
+            secrets,
+          });
+          return;
+        }
+        lastInfo = infoRes.data;
         const verifiedUrl =
-          infoRes &&
-          infoRes.ok &&
-          infoRes.data &&
-          typeof infoRes.data.url === 'string' &&
-          infoRes.data.url.trim()
+          typeof infoRes.data.url === 'string' && infoRes.data.url.trim()
             ? infoRes.data.url.trim()
             : `http://localhost:${port}`;
-        if (infoRes && infoRes.ok && infoRes.data) {
-          lastInfo = infoRes.data;
+        const copied = await Promise.resolve(
+          writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl }),
+        );
+        if (copied === false) {
+          logWarning('Copy LAN URL failed: OS clipboard write failed', secrets);
+          emitNotification({
+            title: 'Copy LAN URL Failed',
+            body: 'Could not write the LAN URL to the system clipboard.',
+            level: 'error',
+            key: 'copy_lan_url_clipboard_failed',
+            secrets,
+          });
         }
-        writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl });
         return;
       }
 
       if (actionId === 'copy_room_pin') {
+        if (!token) {
+          logWarning('Copy Room PIN failed: host runtime token missing');
+          emitNotification({
+            title: 'Copy Room PIN Failed',
+            body: 'Host authorization token is unavailable. Try restarting AirBridge.',
+            level: 'error',
+            key: 'copy_room_pin_no_token',
+          });
+          return;
+        }
         const infoRes = await requestLocalApi({
           port,
           method: 'GET',
           pathname: '/api/info',
           token,
         });
+        if (!infoRes || !infoRes.ok || !infoRes.data) {
+          const reason = infoRes?.data?.error || `HTTP ${infoRes?.status || 0}`;
+          logWarning(`Copy Room PIN failed (${reason})`, secrets);
+          emitNotification({
+            title: 'Copy Room PIN Failed',
+            body: 'Could not retrieve Office Security settings from AirBridge.',
+            level: 'error',
+            key: 'copy_room_pin_api_failed',
+            secrets,
+          });
+          return;
+        }
+        lastInfo = infoRes.data;
+        const pin = infoRes.data.officeSecurity?.pin;
         if (
-          infoRes &&
-          infoRes.ok &&
-          infoRes.data &&
-          infoRes.data.officeSecurity &&
-          infoRes.data.officeSecurity.enabled &&
-          typeof infoRes.data.officeSecurity.pin === 'string' &&
-          infoRes.data.officeSecurity.pin.length > 0
+          !infoRes.data.officeSecurity?.enabled ||
+          typeof pin !== 'string' ||
+          pin.length === 0
         ) {
-          lastInfo = infoRes.data;
-          writeClipboardImpl(infoRes.data.officeSecurity.pin, {
+          logWarning(
+            'Copy Room PIN failed: Office Security PIN unavailable',
+            secrets,
+          );
+          emitNotification({
+            title: 'Copy Room PIN Unavailable',
+            body: 'Office Security PIN is not currently enabled.',
+            level: 'warning',
+            key: 'copy_room_pin_unavailable',
+            secrets,
+          });
+          return;
+        }
+        const pinSecrets = [...secrets, pin];
+        const copied = await Promise.resolve(
+          writeClipboardImpl(pin, {
             platform,
             env,
             spawn: spawnImpl,
+          }),
+        );
+        if (copied === false) {
+          logWarning(
+            'Copy Room PIN failed: OS clipboard write failed',
+            pinSecrets,
+          );
+          emitNotification({
+            title: 'Copy Room PIN Failed',
+            body: 'Could not write the Room PIN to the system clipboard.',
+            level: 'error',
+            key: 'copy_room_pin_clipboard_failed',
+            secrets: pinSecrets,
           });
         }
         return;
       }
 
       if (actionId === 'toggle_autostart') {
-        if (!token) return;
+        if (!token) {
+          logWarning('Launch at Startup failed: host runtime token missing');
+          emitNotification({
+            title: 'Launch at Startup Failed',
+            body: 'Host authorization token is unavailable. Try restarting AirBridge.',
+            level: 'error',
+            key: 'autostart_no_token',
+          });
+          return;
+        }
         let currentEnabled = autostartEnabled;
         try {
           const statusRes = await requestLocalApi({
@@ -628,12 +861,37 @@ function createTrayController(options = {}) {
         if (toggleRes && toggleRes.ok && toggleRes.data) {
           autostartEnabled = Boolean(toggleRes.data.enabled);
           pushMenuUpdate();
+        } else {
+          const reason =
+            toggleRes?.data?.error || `HTTP ${toggleRes?.status || 0}`;
+          logWarning(`Launch at Startup update failed (${reason})`, secrets);
+          emitNotification({
+            title: 'Launch at Startup Failed',
+            body:
+              typeof toggleRes?.data?.error === 'string' &&
+              toggleRes.data.error.trim()
+                ? toggleRes.data.error.trim()
+                : 'Could not update Launch at Startup setting.',
+            level: 'error',
+            key: 'autostart_api_failed',
+            secrets,
+          });
+          pushMenuUpdate();
         }
         return;
       }
 
       if (actionId === 'restart_server') {
-        if (!token) return;
+        if (!token) {
+          logWarning('Restart Server failed: host runtime token missing');
+          emitNotification({
+            title: 'Restart Server Failed',
+            body: 'Host authorization token is unavailable. Restart AirBridge from the dashboard or terminal.',
+            level: 'error',
+            key: 'restart_no_token',
+          });
+          return;
+        }
         restarting = true;
         pushMenuUpdate();
         const restartRes = await requestLocalApi({
@@ -643,6 +901,24 @@ function createTrayController(options = {}) {
           token,
           body: {},
         });
+        if (!restartRes || !restartRes.ok) {
+          restarting = false;
+          pushMenuUpdate();
+          const apiError =
+            typeof restartRes?.data?.error === 'string' &&
+            restartRes.data.error.trim()
+              ? restartRes.data.error.trim()
+              : `HTTP ${restartRes?.status || 0}`;
+          logWarning(`Restart Server failed (${apiError})`, secrets);
+          emitNotification({
+            title: 'Restart Server Failed',
+            body: `${apiError}. Check network settings in the AirBridge dashboard and try again.`,
+            level: 'error',
+            key: 'restart_api_failed',
+            secrets,
+          });
+          return;
+        }
         const nextPort = normalizePort(
           restartRes?.data?.targetRuntime?.httpPort,
         );
@@ -657,17 +933,69 @@ function createTrayController(options = {}) {
       }
 
       if (actionId === 'quit_airbridge') {
-        if (!token) return;
-        await requestLocalApi({
+        if (!token) {
+          logWarning('Quit AirBridge failed: host runtime token missing');
+          emitNotification({
+            title: 'Quit AirBridge Failed',
+            body: 'Host authorization token is unavailable. Stop AirBridge from your terminal or activity monitor.',
+            level: 'error',
+            key: 'quit_no_token',
+          });
+          return;
+        }
+        const stopRes = await requestLocalApi({
           port,
           method: 'POST',
           pathname: '/api/network-settings/stop',
           token,
           body: {},
         });
+        if (!stopRes || !stopRes.ok) {
+          const apiError =
+            typeof stopRes?.data?.error === 'string' &&
+            stopRes.data.error.trim()
+              ? stopRes.data.error.trim()
+              : `HTTP ${stopRes?.status || 0}`;
+          logWarning(`Quit AirBridge failed (${apiError})`, secrets);
+          emitNotification({
+            title: 'Quit AirBridge Failed',
+            body: `${apiError}. Try stopping AirBridge from the dashboard or terminal.`,
+            level: 'error',
+            key: 'quit_api_failed',
+            secrets,
+          });
+        }
       }
-    } catch {
+    } catch (err) {
       // Never propagate tray action errors into the server process.
+      if (actionId === 'restart_server' && restarting) {
+        restarting = false;
+        pushMenuUpdate();
+      }
+      const errMsg =
+        err && typeof err.message === 'string' && err.message.trim()
+          ? err.message.trim()
+          : 'Unexpected error';
+      logWarning(`Tray action "${actionId}" failed: ${errMsg}`, secrets);
+      const titleMap = {
+        open_dashboard: 'Open AirBridge Failed',
+        copy_lan_url: 'Copy LAN URL Failed',
+        copy_room_pin: 'Copy Room PIN Failed',
+        toggle_autostart: 'Launch at Startup Failed',
+        restart_server: 'Restart Server Failed',
+        quit_airbridge: 'Quit AirBridge Failed',
+      };
+      const guidance =
+        actionId === 'restart_server'
+          ? ' Check the AirBridge dashboard or restart manually.'
+          : '';
+      emitNotification({
+        title: titleMap[actionId] || 'AirBridge Action Failed',
+        body: `${errMsg}.${guidance}`,
+        level: 'error',
+        key: `${actionId}_exception`,
+        secrets,
+      });
     }
   }
 
@@ -690,6 +1018,9 @@ function createTrayController(options = {}) {
 
       if (msg.type === 'ready') {
         ready = true;
+        supportsNotify = Boolean(
+          msg.notify === true || msg.capabilities?.notify === true,
+        );
         lastSentPayload = '';
         void refresh();
       } else if (msg.type === 'unavailable') {
@@ -778,8 +1109,11 @@ function createTrayController(options = {}) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    clearNoticeTooltipTimer();
+    noticeTooltip = null;
     child = null;
     ready = false;
+    supportsNotify = false;
   }
 
   function updatePort(nextPort) {
@@ -800,9 +1134,12 @@ function createTrayController(options = {}) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    clearNoticeTooltipTimer();
+    noticeTooltip = null;
     const activeChild = child;
     child = null;
     ready = false;
+    supportsNotify = false;
     if (!activeChild) {
       return;
     }
@@ -825,13 +1162,17 @@ function createTrayController(options = {}) {
     refresh,
     updatePort,
     handleAction,
+    notify: emitNotification,
     isRunning: () => Boolean(child && !stopped),
     isReady: () => ready,
+    supportsNotifications: () => supportsNotify,
+    isRestarting: () => restarting,
   };
 }
 
 module.exports = {
   SUPPORTED_TRAY_PLATFORMS,
+  sanitizeTrayMessage,
   parseServerCliFlags,
   shouldEnableTray,
   getTrayHelperTargetName,

@@ -76,30 +76,74 @@ function readOsClipboard({
 
 function writeOsClipboard(
   text,
-  { platform = process.platform, env = process.env, spawn = defaultSpawn } = {},
+  {
+    platform = process.platform,
+    env = process.env,
+    spawn = defaultSpawn,
+    timeoutMs = 2000,
+  } = {},
 ) {
-  if (!text) return;
-  try {
-    if (platform === 'darwin') {
-      const p = spawn('pbcopy', [], { env: buildMacUtf8Env(env) });
-      p.on?.('error', () => {});
-      p.stdin?.on?.('error', () => {});
-      p.stdin?.end(text, 'utf8');
-    } else if (platform === 'win32') {
-      const p = spawn(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
-        ],
-        { env },
-      );
-      p.on?.('error', () => {});
-      p.stdin?.on?.('error', () => {});
-      p.stdin?.end(text, 'utf8');
+  if (typeof text !== 'string' || text.length === 0) {
+    return Promise.resolve(false);
+  }
+  if (platform !== 'darwin' && platform !== 'win32') {
+    return Promise.resolve(false);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let proc = null;
+    let timer = null;
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(Boolean(ok));
+    };
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          proc?.kill?.('SIGTERM');
+        } catch {}
+        finish(false);
+      }, timeoutMs);
+      timer.unref?.();
     }
-  } catch {}
+
+    try {
+      if (platform === 'darwin') {
+        proc = spawn('pbcopy', [], { env: buildMacUtf8Env(env) });
+      } else {
+        proc = spawn(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
+          ],
+          { env, windowsHide: true },
+        );
+      }
+
+      if (!proc) {
+        finish(false);
+        return;
+      }
+
+      proc.on?.('error', () => finish(false));
+      proc.on?.('close', (code) => finish(code === 0));
+      proc.on?.('exit', (code) => finish(code === 0));
+      proc.stdin?.on?.('error', () => finish(false));
+      proc.stdin?.end(text, 'utf8');
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 const MAC_CLIPBOARD_IMAGE_CLASSES = {

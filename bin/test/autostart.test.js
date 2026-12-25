@@ -16,6 +16,7 @@ const {
   enableAutostart,
   disableAutostart,
   getAutostartStatus,
+  coordinateServiceStop,
 } = require('../lib/autostart');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-autostart-'));
@@ -54,6 +55,11 @@ describe('cross-platform autostart module', () => {
     assert.match(plist, /com\.airbridge\.server/);
     assert.match(plist, /<key>AUTO_OPEN<\/key>/);
     assert.match(plist, /<string>--hidden<\/string>/);
+    assert.match(
+      plist,
+      /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/,
+    );
+    assert.doesNotMatch(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
     assert.doesNotMatch(plist, /<key>PORT<\/key>/);
     assert.doesNotMatch(plist, /5050/);
 
@@ -300,5 +306,85 @@ describe('exported OS integration helpers', () => {
 
     assert.equal(await removeIfExists(nestedDir, { recursive: true }), true);
     assert.equal(fs.existsSync(nestedDir), false);
+  });
+
+  it('coordinates service-aware stop on macOS by migrating stale KeepAlive=true plists and stopping launchd cleanly', async () => {
+    // Non-darwin is a clean no-op
+    const linuxRes = await coordinateServiceStop({ platform: 'linux' });
+    assert.equal(linuxRes.coordinated, false);
+    assert.equal(linuxRes.migratedPlist, false);
+
+    // Missing plist on darwin is a clean no-op
+    const emptyHome = path.join(TMP_ROOT, 'coord-empty');
+    const missingRes = await coordinateServiceStop({
+      platform: 'darwin',
+      homeDir: emptyHome,
+      execFileImpl: () => {
+        throw new Error('should not invoke launchctl when plist is absent');
+      },
+    });
+    assert.equal(missingRes.coordinated, false);
+
+    // Stale KeepAlive=true plist is rewritten in place and booted out without deleting plist
+    const staleHome = path.join(TMP_ROOT, 'coord-stale');
+    const staleDir = path.join(staleHome, 'Library', 'LaunchAgents');
+    const stalePlistPath = path.join(staleDir, 'com.airbridge.server.plist');
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.writeFileSync(
+      stalePlistPath,
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<plist version="1.0"><dict>',
+        '  <key>Label</key><string>com.airbridge.server</string>',
+        '  <key>RunAtLoad</key><true/>',
+        '  <key>KeepAlive</key>',
+        '  <true/>',
+        '</dict></plist>',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const staleCalls = [];
+    const staleRes = await coordinateServiceStop({
+      platform: 'darwin',
+      homeDir: staleHome,
+      uid: 501,
+      execFileImpl: (cmd, args, _opts, cb) => {
+        staleCalls.push([cmd, ...args]);
+        cb(null, '', '');
+      },
+    });
+    assert.equal(staleRes.coordinated, true);
+    assert.equal(staleRes.migratedPlist, true);
+    assert.equal(staleRes.stoppedLaunchAgent, true);
+    assert.equal(fs.existsSync(stalePlistPath), true);
+
+    const migratedContent = fs.readFileSync(stalePlistPath, 'utf8');
+    assert.match(
+      migratedContent,
+      /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/,
+    );
+    assert.doesNotMatch(migratedContent, /<key>KeepAlive<\/key>\s*<true\/>/);
+    assert.deepEqual(staleCalls, [
+      ['launchctl', 'bootout', 'gui/501/com.airbridge.server'],
+    ]);
+
+    // Already-migrated plist invokes launchctl stop without rewriting
+    const freshCalls = [];
+    const freshRes = await coordinateServiceStop({
+      platform: 'darwin',
+      homeDir: staleHome,
+      uid: 501,
+      execFileImpl: (cmd, args, _opts, cb) => {
+        freshCalls.push([cmd, ...args]);
+        cb(null, '', '');
+      },
+    });
+    assert.equal(freshRes.coordinated, true);
+    assert.equal(freshRes.migratedPlist, false);
+    assert.equal(freshRes.stoppedLaunchAgent, true);
+    assert.deepEqual(freshCalls, [
+      ['launchctl', 'stop', 'com.airbridge.server'],
+    ]);
   });
 });

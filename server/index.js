@@ -66,6 +66,7 @@ const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
+const { coordinateServiceStop } = require('../bin/lib/autostart');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -2672,6 +2673,9 @@ const serverLifecycle = createServerLifecycleManager({
       }
     } catch {}
     if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
+      try {
+        await coordinateServiceStop();
+      } catch {}
       setImmediate(() => process.exit(0));
     }
   },

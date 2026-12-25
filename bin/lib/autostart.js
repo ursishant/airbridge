@@ -184,7 +184,10 @@ function buildMacLaunchAgentPlist(target) {
     '  <key>RunAtLoad</key>',
     '  <true/>',
     '  <key>KeepAlive</key>',
-    '  <true/>',
+    '  <dict>',
+    '    <key>SuccessfulExit</key>',
+    '    <false/>',
+    '  </dict>',
     '  <key>StandardOutPath</key>',
     `  <string>${escapeXml(target.logPath)}</string>`,
     '  <key>StandardErrorPath</key>',
@@ -524,6 +527,103 @@ async function getAutostartStatus(options = {}) {
   };
 }
 
+const STALE_MAC_KEEPALIVE_RE = /<key>KeepAlive<\/key>\s*<true\s*\/>/;
+const SAFE_MAC_KEEPALIVE_XML = [
+  '<key>KeepAlive</key>',
+  '  <dict>',
+  '    <key>SuccessfulExit</key>',
+  '    <false/>',
+  '  </dict>',
+].join('\n');
+
+async function coordinateServiceStop(options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform !== 'darwin') {
+    return {
+      coordinated: false,
+      platform,
+      migratedPlist: false,
+      stoppedLaunchAgent: false,
+    };
+  }
+
+  const target = resolveAutostartTarget({ ...options, platform: 'darwin' });
+  const execFileImpl = options.execFileImpl || execFile;
+  const shouldRunOsCommands =
+    target.platform === process.platform ||
+    typeof options.execFileImpl === 'function';
+
+  const plistExists = await pathExists(target.targetPath);
+  if (!plistExists) {
+    return {
+      coordinated: false,
+      platform: target.platform,
+      migratedPlist: false,
+      stoppedLaunchAgent: false,
+      path: target.targetPath,
+    };
+  }
+
+  let migratedPlist = false;
+  try {
+    const existingPlist = await fs.promises.readFile(target.targetPath, 'utf8');
+    if (STALE_MAC_KEEPALIVE_RE.test(existingPlist)) {
+      const updatedPlist = existingPlist.replace(
+        STALE_MAC_KEEPALIVE_RE,
+        SAFE_MAC_KEEPALIVE_XML,
+      );
+      await fs.promises.writeFile(target.targetPath, updatedPlist, 'utf8');
+      migratedPlist = true;
+    }
+  } catch {}
+
+  let stoppedLaunchAgent = false;
+  if (shouldRunOsCommands) {
+    if (migratedPlist) {
+      const uid =
+        options.uid !== undefined
+          ? String(options.uid)
+          : typeof process.getuid === 'function'
+            ? String(process.getuid())
+            : '';
+      if (uid !== '') {
+        try {
+          await runExecFile(execFileImpl, 'launchctl', [
+            'bootout',
+            `gui/${uid}/${MAC_LAUNCH_AGENT_LABEL}`,
+          ]);
+          stoppedLaunchAgent = true;
+        } catch {}
+      }
+      if (!stoppedLaunchAgent) {
+        try {
+          await runExecFile(execFileImpl, 'launchctl', [
+            'unload',
+            target.targetPath,
+          ]);
+          stoppedLaunchAgent = true;
+        } catch {}
+      }
+    } else {
+      try {
+        await runExecFile(execFileImpl, 'launchctl', [
+          'stop',
+          MAC_LAUNCH_AGENT_LABEL,
+        ]);
+        stoppedLaunchAgent = true;
+      } catch {}
+    }
+  }
+
+  return {
+    coordinated: migratedPlist || stoppedLaunchAgent,
+    platform: target.platform,
+    migratedPlist,
+    stoppedLaunchAgent,
+    path: target.targetPath,
+  };
+}
+
 module.exports = {
   SUPPORTED_PLATFORMS,
   MAC_LAUNCH_AGENT_LABEL,
@@ -544,4 +644,5 @@ module.exports = {
   enableAutostart,
   disableAutostart,
   getAutostartStatus,
+  coordinateServiceStop,
 };
