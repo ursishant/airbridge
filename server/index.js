@@ -66,6 +66,8 @@ const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
+const { openBrowserUrl } = require('./lib/openBrowserUrl');
+const autostart = require('../bin/lib/autostart');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -99,6 +101,7 @@ const {
 } = require('./middleware/auth');
 const {
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
   getLocalCertInfo,
   getTlsStatus,
   createCorsMiddleware,
@@ -964,8 +967,26 @@ function broadcast(message, excludeWs = null) {
         clientWs.isAuthenticated = true;
       }
 
-      if (clientWs.isHost || clientWs.isAuthenticated) {
+      if (clientWs.isHost || (isSecEnabled && clientWs.isAuthenticated)) {
         clientWs.send(JSON.stringify(message));
+      } else if (!isSecEnabled) {
+        // Never leak a retained Room PIN to non-host clients when Office Security is disabled
+        const redactedOfficeSecurity = {
+          ...(message.officeSecurity &&
+          typeof message.officeSecurity === 'object'
+            ? message.officeSecurity
+            : {}),
+          enabled: Boolean(message.officeSecurity?.enabled),
+          requireApproval: Boolean(message.officeSecurity?.requireApproval),
+        };
+        delete redactedOfficeSecurity.pin;
+        clientWs.send(
+          JSON.stringify({
+            ...message,
+            type: 'office_security_updated',
+            officeSecurity: redactedOfficeSecurity,
+          }),
+        );
       } else {
         // Never leak the plaintext Room PIN to unauthenticated or pending clients
         clientWs.send(
@@ -977,16 +998,14 @@ function broadcast(message, excludeWs = null) {
             },
           }),
         );
-        if (isSecEnabled) {
-          clientWs.send(
-            JSON.stringify({
-              type: 'auth_required',
-              officeSecurity: true,
-              requiresApproval: Boolean(state.officeSecurity?.requireApproval),
-              clientId: info?.id,
-            }),
-          );
-        }
+        clientWs.send(
+          JSON.stringify({
+            type: 'auth_required',
+            officeSecurity: true,
+            requiresApproval: Boolean(state.officeSecurity?.requireApproval),
+            clientId: info?.id,
+          }),
+        );
       }
     }
     resetDevicesBroadcastCache();
@@ -1517,6 +1536,7 @@ function kickDeviceById(deviceId) {
   }
   broadcastDevicesList();
   osClipboardPoller?.refresh();
+  trayController?.scheduleRefresh();
 }
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
@@ -1817,6 +1837,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
   connectedClients.set(ws, initialDeviceInfo);
   osClipboardPoller?.refresh();
+  trayController?.scheduleRefresh();
 
   function sendClientInit(targetWs, snapshot = null) {
     const s = stateStore.getState();
@@ -2028,6 +2049,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const snapshot = buildRoomDeviceSnapshot();
           sendClientInit(ws, snapshot);
           broadcastDevicesList(snapshot);
+          trayController?.scheduleRefresh();
         } else {
           if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
           ws.send(
@@ -2428,6 +2450,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     const info = connectedClients.get(ws);
     connectedClients.delete(ws);
     osClipboardPoller?.refresh();
+    trayController?.scheduleRefresh();
     if (ws.deviceIpRegistered && info && info.id) {
       const targetIp = ws.remoteIp || info.ip || ip;
       let stillConnectedFromSameIp = false;
@@ -2604,11 +2627,33 @@ app.use(
 
 let writtenRuntimeTokenPort = null;
 const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
+
+function getTrayStateSnapshot() {
+  const net = getNetworkIps();
+  const state = stateStore.getState();
+  const httpPort = activeHttpPort;
+  const httpsPort = activeHttpsPort;
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  return {
+    port: httpPort,
+    url: `http://${net.primaryIp}:${httpPort}`,
+    httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
+    connectedCount: getUniqueDevices().length,
+    officeSecurity: {
+      enabled: isSecEnabled,
+      pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
+    },
+  };
+}
+
 const trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
   env: process.env,
   argv: process.argv.slice(2),
+  getStateSnapshot: getTrayStateSnapshot,
+  getAutostartStatus: () => autostart.getAutostartStatus(),
+  getHostToken: () => BOOT_HOST_SECRET,
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -2644,6 +2689,7 @@ const serverLifecycle = createServerLifecycleManager({
   BOOT_HOST_SECRET,
   getNetworkIps,
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
   getTlsStatus,
   handleUpgradeRequest,
   onRebind: (nextRuntime) => {
@@ -2688,6 +2734,9 @@ app.use(
     broadcast,
     serverLifecycle,
     bandwidthLimiter: transferBandwidthLimiter,
+    onAutostartUpdated: (enabled) => {
+      trayController.setAutostartEnabled(enabled);
+    },
   }),
 );
 
@@ -2705,6 +2754,9 @@ app.use(
     broadcastDevicesList,
     onRoomSettingsUpdated: () => {
       osClipboardPoller?.refresh();
+    },
+    onOfficeSecurityUpdated: () => {
+      trayController.scheduleRefresh();
     },
   }),
 );
@@ -3586,6 +3638,30 @@ app.get('/join.js', (_req, res) => {
 
 // Serve frontend in production (static build)
 if (fs.existsSync(publicDir)) {
+  const resolvedPublicDir = path.resolve(publicDir);
+  const resolvedAssetsDir = path.join(resolvedPublicDir, 'assets');
+  const noCacheStaticFiles = new Set([
+    'index.html',
+    'sw.js',
+    'boot.js',
+    'manifest.webmanifest',
+  ]);
+  const setStaticAssetCacheHeaders = (res, filePath) => {
+    const relativeToAssets = path.relative(resolvedAssetsDir, filePath);
+    if (
+      relativeToAssets &&
+      !relativeToAssets.startsWith('..') &&
+      !path.isAbsolute(relativeToAssets)
+    ) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return;
+    }
+    const relativeToPublic = path.relative(resolvedPublicDir, filePath);
+    if (noCacheStaticFiles.has(relativeToPublic)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  };
+
   app.use((req, res, next) => {
     if (
       req.method === 'GET' &&
@@ -3597,7 +3673,11 @@ if (fs.existsSync(publicDir)) {
     }
     next();
   });
-  app.use(express.static(publicDir));
+  app.use(
+    express.static(publicDir, {
+      setHeaders: setStaticAssetCacheHeaders,
+    }),
+  );
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
       if (req.path.startsWith('/sw-download/')) {
@@ -3606,7 +3686,10 @@ if (fs.existsSync(publicDir)) {
           .type('text/plain')
           .send('Service worker download stream unavailable');
       }
-      return res.sendFile(path.join(publicDir, 'index.html'));
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.sendFile(path.join(publicDir, 'index.html'), {
+        cacheControl: false,
+      });
     }
     next();
   });
@@ -3742,17 +3825,7 @@ function failToStart(err) {
           );
 
           if (!serverCliFlags.hidden) {
-            if (isMac) {
-              execFile('open', ['--', defaultUrl], () => {});
-            } else if (isWindows) {
-              execFile(
-                'rundll32.exe',
-                ['url.dll,FileProtocolHandler', defaultUrl],
-                () => {},
-              );
-            } else if (isLinux) {
-              execFile('xdg-open', [defaultUrl], () => {});
-            }
+            openBrowserUrl(defaultUrl);
           }
           process.exit(0);
         } catch {
@@ -3974,17 +4047,7 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       trayController.start();
 
       if (!serverCliFlags.autoOpenDisabled) {
-        if (isWindows) {
-          execFile(
-            'rundll32.exe',
-            ['url.dll,FileProtocolHandler', defaultUrl],
-            () => {},
-          );
-        } else if (isMac) {
-          execFile('open', ['--', defaultUrl], () => {});
-        } else if (isLinux) {
-          execFile('xdg-open', [defaultUrl], () => {});
-        }
+        openBrowserUrl(defaultUrl);
       }
 
       if (isStandaloneSea() && !isAutoUpdateWorkerArgv(process.argv)) {
