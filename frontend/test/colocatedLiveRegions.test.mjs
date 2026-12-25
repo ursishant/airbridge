@@ -3223,6 +3223,14 @@ async function testDecryptionProgressBar(browser, baseUrl) {
       });
     });
 
+    await page.route('**/api/share/tok-enc/encrypted-header**', async (route) => {
+      await route.fulfill({
+        status: 415,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'File is not an ABENC2 encrypted payload' }),
+      });
+    });
+
     await page.route('**/api/share/tok-enc/events**', async (route) => {
       await route.fulfill({
         status: 200,
