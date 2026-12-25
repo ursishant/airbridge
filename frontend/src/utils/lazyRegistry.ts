@@ -159,6 +159,10 @@ export const LazyClipboardQrModal = createLazyComponent(() =>
   import('../components/ClipboardQrModal.tsx').then((m) => ({ default: m.ClipboardQrModal }))
 );
 
+export const LazyVaultGridCard = createLazyComponent(() =>
+  import('../components/VaultGridCard.tsx').then((m) => ({ default: m.VaultGridCard }))
+);
+
 export function preloadTab(tab: TabType): Promise<void> {
   switch (tab) {
     case 'clipboard':
