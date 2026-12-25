@@ -16,6 +16,7 @@ const {
   isCurrentSession,
   BOOT_HOST_SECRET,
   getHostAddresses,
+  getPublicUrlInfo,
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
@@ -136,6 +137,7 @@ function createServerInfoBuilder(options) {
     isLinux,
     getSanitizedDownloadsDir,
     getUniqueDevices,
+    getPublicUrlInfo: getPublicUrlInfoOpt,
   } = options;
 
   return function buildServerInfo({
@@ -206,6 +208,28 @@ function createServerInfoBuilder(options) {
       ? `https://${localHostname}:${activeHttpsPort}`
       : undefined;
 
+    const publicUrlInfo =
+      typeof getPublicUrlInfoOpt === 'function'
+        ? getPublicUrlInfoOpt()
+        : getPublicUrlInfo();
+    let url = `http://${net.primaryIp}:${activeHttpPort}`;
+    let httpsUrl = activeHttpsPort
+      ? `https://${net.primaryIp}:${activeHttpsPort}`
+      : undefined;
+    if (publicUrlInfo) {
+      url = publicUrlInfo.origin;
+      if (publicUrlInfo.protocol === 'https:') {
+        httpsUrl = publicUrlInfo.origin;
+      } else if (activeHttpsPort) {
+        httpsUrl =
+          Number(activeHttpsPort) === 443
+            ? `https://${publicUrlInfo.hostname}`
+            : `https://${publicUrlInfo.hostname}:${activeHttpsPort}`;
+      } else {
+        httpsUrl = undefined;
+      }
+    }
+
     return {
       primaryIp: net.primaryIp,
       allIps: net.allIps,
@@ -213,10 +237,8 @@ function createServerInfoBuilder(options) {
       httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
       tls: tlsStatus,
-      url: `http://${net.primaryIp}:${activeHttpPort}`,
-      httpsUrl: activeHttpsPort
-        ? `https://${net.primaryIp}:${activeHttpsPort}`
-        : undefined,
+      url,
+      httpsUrl,
       localHostname,
       mdnsUrl,
       mdnsHttpsUrl,

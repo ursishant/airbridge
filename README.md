@@ -216,6 +216,14 @@ docker compose up -d --build
 
 AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
 
+When using Docker's default bridge networking, set `AIRBRIDGE_PUBLIC_URL` (and optionally `AIRBRIDGE_ALLOWED_ORIGINS` as a comma-separated list of extra origins, without wildcards) in `docker-compose.yml` so browser origin checks, WebSocket upgrades, pairing QR codes, and self-signed TLS certificate SANs use your host LAN IP instead of the container's bridge IP:
+
+```yaml
+environment:
+  - AIRBRIDGE_PUBLIC_URL=http://192.168.1.50:5050
+  - AIRBRIDGE_ALLOWED_ORIGINS=https://192.168.1.50:5443
+```
+
 #### Persistent Volumes
 
 `docker-compose.yml` mounts three persistent volumes so uploads, room configuration, and self-signed TLS certificates survive container restarts and upgrades:
@@ -247,7 +255,16 @@ Docker bridge networking isolates multicast UDP traffic (`5353/udp`) and display
 
 #### Optional: Reverse Proxy
 
-If you run AirBridge behind Nginx, Caddy, or Traefik, uncomment `AIRBRIDGE_TRUST_PROXY=1` (and optionally `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`.
+If you run AirBridge behind Nginx, Caddy, or Traefik, set `AIRBRIDGE_PUBLIC_URL` to your external HTTPS origin alongside `AIRBRIDGE_TRUST_PROXY=1` (and `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`. You can also set `AIRBRIDGE_ALLOWED_ORIGINS` if you expose additional exact origins:
+
+```yaml
+environment:
+  - AIRBRIDGE_TRUST_PROXY=1
+  - DISABLE_HTTPS=1
+  - AIRBRIDGE_PUBLIC_URL=https://airbridge.example.com
+  # Optional additional exact origins (comma-separated, no wildcards):
+  # - AIRBRIDGE_ALLOWED_ORIGINS=https://files.example.com
+```
 
 ---
 
