@@ -2,7 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const { sanitizeMdnsLabel, isValidDnsName } = require('../lib/mdnsResponder');
 
 const CERT_VALIDITY_DAYS = 825;
@@ -34,6 +34,7 @@ let cachedCertInfo = null;
 let cachedCertDir = null;
 let lastTlsStatus = createDefaultTlsStatus();
 let unavailableOpensslKey = null;
+const inFlightCertPromises = new Map();
 
 function resolveSslDir(options = {}) {
   if (options && typeof options.sslDir === 'string' && options.sslDir.trim()) {
@@ -51,6 +52,15 @@ function resolveSslDir(options = {}) {
 function isSymlinkSafe(targetPath) {
   try {
     const st = fs.lstatSync(targetPath);
+    return !st.isSymbolicLink();
+  } catch (err) {
+    return Boolean(err && err.code === 'ENOENT');
+  }
+}
+
+async function isSymlinkSafeAsync(targetPath) {
+  try {
+    const st = await fs.promises.lstat(targetPath);
     return !st.isSymbolicLink();
   } catch (err) {
     return Boolean(err && err.code === 'ENOENT');
@@ -270,11 +280,19 @@ function encodeCnName(commonName) {
   ]);
 }
 
-/**
- * Generates an RSA-2048 SHA-256 X.509 v3 Root CA certificate (CA:TRUE) in-process using Node.js crypto.
- * Compatible with Node.js >=20 with zero external or native dependencies.
- */
-function generateRootCaInProcess(options = {}) {
+function generateKeyPairAsync(type, options) {
+  return new Promise((resolve, reject) => {
+    crypto.generateKeyPair(type, options, (err, publicKey, privateKey) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve({ publicKey, privateKey });
+    });
+  });
+}
+
+function signRootCaFromKeyPair(spkiDer, privateKeyPem, options = {}) {
   const validityDays =
     Number.isInteger(options.validityDays) && options.validityDays > 0
       ? options.validityDays
@@ -283,13 +301,6 @@ function generateRootCaInProcess(options = {}) {
     typeof options.commonName === 'string' && options.commonName.trim()
       ? options.commonName.trim()
       : CA_COMMON_NAME;
-
-  const { publicKey: spkiDer, privateKey: privateKeyPem } =
-    crypto.generateKeyPairSync('rsa', {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'der' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
 
   const serialBytes = generatePositiveSerialBytes();
   const sigAlgDer = derSequence([derOid(OID_SHA256_WITH_RSA), derNull()]);
@@ -349,10 +360,36 @@ function generateRootCaInProcess(options = {}) {
 }
 
 /**
- * Generates an RSA-2048 SHA-256 X.509 v3 leaf server certificate (CA:FALSE) signed by the given Root CA.
+ * Generates an RSA-2048 SHA-256 X.509 v3 Root CA certificate (CA:TRUE) in-process using Node.js crypto.
  * Compatible with Node.js >=20 with zero external or native dependencies.
  */
-function generateLeafCertSignedByCaInProcess(
+function generateRootCaInProcess(options = {}) {
+  const { publicKey: spkiDer, privateKey: privateKeyPem } =
+    crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  return signRootCaFromKeyPair(spkiDer, privateKeyPem, options);
+}
+
+/**
+ * Asynchronously generates an RSA-2048 SHA-256 X.509 v3 Root CA certificate (CA:TRUE) in-process
+ * using crypto.generateKeyPair on the libuv thread pool.
+ */
+async function generateRootCaInProcessAsync(options = {}) {
+  const { publicKey: spkiDer, privateKey: privateKeyPem } =
+    await generateKeyPairAsync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  return signRootCaFromKeyPair(spkiDer, privateKeyPem, options);
+}
+
+function signLeafCertFromKeyPair(
+  spkiDer,
+  privateKeyPem,
   sanList,
   caKeyPem,
   caCertPem,
@@ -370,13 +407,6 @@ function generateLeafCertSignedByCaInProcess(
   const caX509 = new crypto.X509Certificate(caCertPem);
   const caSpkiDer = caX509.publicKey.export({ type: 'spki', format: 'der' });
   const caSkiHash = computeSubjectKeyIdentifier(caSpkiDer);
-
-  const { publicKey: spkiDer, privateKey: privateKeyPem } =
-    crypto.generateKeyPairSync('rsa', {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'der' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
 
   const serialBytes = generatePositiveSerialBytes();
   const sigAlgDer = derSequence([derOid(OID_SHA256_WITH_RSA), derNull()]);
@@ -463,20 +493,67 @@ function generateLeafCertSignedByCaInProcess(
 }
 
 /**
- * Generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process using Node.js crypto.
+ * Generates an RSA-2048 SHA-256 X.509 v3 leaf server certificate (CA:FALSE) signed by the given Root CA.
  * Compatible with Node.js >=20 with zero external or native dependencies.
  */
-function generateSelfSignedCertInProcess(sanList, options = {}) {
-  const validityDays =
-    Number.isInteger(options.validityDays) && options.validityDays > 0
-      ? options.validityDays
-      : CERT_VALIDITY_DAYS;
+function generateLeafCertSignedByCaInProcess(
+  sanList,
+  caKeyPem,
+  caCertPem,
+  options = {},
+) {
   const { publicKey: spkiDer, privateKey: privateKeyPem } =
     crypto.generateKeyPairSync('rsa', {
       modulusLength: 2048,
       publicKeyEncoding: { type: 'spki', format: 'der' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
+  return signLeafCertFromKeyPair(
+    spkiDer,
+    privateKeyPem,
+    sanList,
+    caKeyPem,
+    caCertPem,
+    options,
+  );
+}
+
+/**
+ * Asynchronously generates an RSA-2048 SHA-256 X.509 v3 leaf server certificate (CA:FALSE)
+ * signed by the given Root CA using crypto.generateKeyPair on the libuv thread pool.
+ */
+async function generateLeafCertSignedByCaInProcessAsync(
+  sanList,
+  caKeyPem,
+  caCertPem,
+  options = {},
+) {
+  const { publicKey: spkiDer, privateKey: privateKeyPem } =
+    await generateKeyPairAsync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  return signLeafCertFromKeyPair(
+    spkiDer,
+    privateKeyPem,
+    sanList,
+    caKeyPem,
+    caCertPem,
+    options,
+  );
+}
+
+function signSelfSignedCertFromKeyPair(
+  spkiDer,
+  privateKeyPem,
+  sanList,
+  options = {},
+) {
+  const validityDays =
+    Number.isInteger(options.validityDays) && options.validityDays > 0
+      ? options.validityDays
+      : CERT_VALIDITY_DAYS;
 
   const serialBytes = generatePositiveSerialBytes();
 
@@ -539,6 +616,44 @@ function generateSelfSignedCertInProcess(sanList, options = {}) {
     keyPem: privateKeyPem,
     certPem: formatPem('CERTIFICATE', certDer),
   };
+}
+
+/**
+ * Generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process using Node.js crypto.
+ * Compatible with Node.js >=20 with zero external or native dependencies.
+ */
+function generateSelfSignedCertInProcess(sanList, options = {}) {
+  const { publicKey: spkiDer, privateKey: privateKeyPem } =
+    crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  return signSelfSignedCertFromKeyPair(
+    spkiDer,
+    privateKeyPem,
+    sanList,
+    options,
+  );
+}
+
+/**
+ * Asynchronously generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process
+ * using crypto.generateKeyPair on the libuv thread pool before X.509 DER signing.
+ */
+async function generateSelfSignedCertInProcessAsync(sanList, options = {}) {
+  const { publicKey: spkiDer, privateKey: privateKeyPem } =
+    await generateKeyPairAsync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  return signSelfSignedCertFromKeyPair(
+    spkiDer,
+    privateKeyPem,
+    sanList,
+    options,
+  );
 }
 
 /**
@@ -655,11 +770,14 @@ function formatOpensslFailureReason(err) {
   if (err.code === 'ENOENT') {
     return 'ENOENT: openssl executable not found on PATH';
   }
-  if (err.code === 'ETIMEDOUT') {
+  if (err.code === 'ETIMEDOUT' || err.killed) {
     return 'ETIMEDOUT: openssl timed out while generating certificate';
   }
   if (Number.isInteger(err.status)) {
     return `EXIT_${err.status}: openssl exited with status ${err.status}`;
+  }
+  if (Number.isInteger(err.code)) {
+    return `EXIT_${err.code}: openssl exited with status ${err.code}`;
   }
   if (typeof err.code === 'string' && err.code) {
     return `${err.code}: openssl certificate generation failed`;
@@ -725,6 +843,44 @@ function writeFileAtomic(filePath, content, mode) {
     } catch {}
     throw err;
   }
+}
+
+async function writeFileAtomicAsync(filePath, content, mode) {
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath);
+  const tmpPath = path.join(
+    dir,
+    `.${base}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`,
+  );
+  try {
+    await fs.promises.writeFile(tmpPath, content, { encoding: 'utf8', mode });
+    if (process.platform !== 'win32') {
+      try {
+        await fs.promises.chmod(tmpPath, mode);
+      } catch {}
+    }
+    await fs.promises.rename(tmpPath, filePath);
+  } catch (err) {
+    try {
+      await fs.promises.unlink(tmpPath);
+    } catch {}
+    throw err;
+  }
+}
+
+function runExecFileAsync(execFileImpl, bin, args, opts) {
+  if (execFileImpl === execFile || execFileImpl.length >= 4) {
+    return new Promise((resolve, reject) => {
+      execFileImpl(bin, args, opts, (err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
+    });
+  }
+  return Promise.resolve().then(() => execFileImpl(bin, args, opts));
 }
 
 function extractCertMetadata(certBuf) {
@@ -794,6 +950,20 @@ function readCachedGenerator(certMetaPath) {
   return 'cached';
 }
 
+async function readCachedGeneratorAsync(certMetaPath) {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(certMetaPath, 'utf8'));
+    if (
+      parsed &&
+      (parsed.generator === 'openssl' ||
+        parsed.generator === 'in_process_fallback')
+    ) {
+      return parsed.generator;
+    }
+  } catch {}
+  return 'cached';
+}
+
 function loadValidRootCa(caKeyPath, caCertPath) {
   try {
     if (process.platform !== 'win32') {
@@ -824,43 +994,108 @@ function loadValidRootCa(caKeyPath, caCertPath) {
   }
 }
 
+async function loadValidRootCaAsync(caKeyPath, caCertPath) {
+  try {
+    if (process.platform !== 'win32') {
+      try {
+        await fs.promises.chmod(caKeyPath, 0o600);
+      } catch {}
+    }
+    const [caKeyBuf, caCertBuf] = await Promise.all([
+      fs.promises.readFile(caKeyPath),
+      fs.promises.readFile(caCertPath),
+    ]);
+    const caMeta = extractCertMetadata(caCertBuf);
+    if (!caMeta || !caMeta.isCa || caMeta.isExpiringSoon) {
+      return null;
+    }
+    const derivedPub = crypto
+      .createPublicKey(caKeyBuf)
+      .export({ type: 'spki', format: 'der' });
+    const certPub = caMeta.x509.publicKey.export({
+      type: 'spki',
+      format: 'der',
+    });
+    if (!derivedPub.equals(certPub)) {
+      return null;
+    }
+    return { caKeyBuf, caCertBuf, caMeta };
+  } catch {
+    return null;
+  }
+}
+
+function buildRootCaOpensslArgs(caKeyPath, caCertPath) {
+  return [
+    'req',
+    '-x509',
+    '-newkey',
+    'rsa:2048',
+    '-nodes',
+    '-keyout',
+    caKeyPath,
+    '-out',
+    caCertPath,
+    '-days',
+    String(CA_VALIDITY_DAYS),
+    '-sha256',
+    '-subj',
+    `/CN=${CA_COMMON_NAME}`,
+    '-addext',
+    'basicConstraints=critical,CA:TRUE,pathlen:0',
+    '-addext',
+    'keyUsage=critical,keyCertSign,cRLSign',
+    '-addext',
+    'subjectKeyIdentifier=hash',
+  ];
+}
+
 function generateRootCaWithOpenssl(
   execFileSyncImpl,
   opensslBin,
   caKeyPath,
   caCertPath,
 ) {
-  execFileSyncImpl(
-    opensslBin,
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-keyout',
-      caKeyPath,
-      '-out',
-      caCertPath,
-      '-days',
-      String(CA_VALIDITY_DAYS),
-      '-sha256',
-      '-subj',
-      `/CN=${CA_COMMON_NAME}`,
-      '-addext',
-      'basicConstraints=critical,CA:TRUE,pathlen:0',
-      '-addext',
-      'keyUsage=critical,keyCertSign,cRLSign',
-      '-addext',
-      'subjectKeyIdentifier=hash',
-    ],
-    { stdio: 'ignore', timeout: 10000 },
-  );
+  execFileSyncImpl(opensslBin, buildRootCaOpensslArgs(caKeyPath, caCertPath), {
+    stdio: 'ignore',
+    timeout: 10000,
+  });
   if (process.platform !== 'win32') {
     try {
       fs.chmodSync(caKeyPath, 0o600);
     } catch {}
   }
+}
+
+async function generateRootCaWithOpensslAsync(
+  execFileImpl,
+  opensslBin,
+  caKeyPath,
+  caCertPath,
+) {
+  await runExecFileAsync(
+    execFileImpl,
+    opensslBin,
+    buildRootCaOpensslArgs(caKeyPath, caCertPath),
+    { timeout: 10000, windowsHide: true },
+  );
+  if (process.platform !== 'win32') {
+    try {
+      await fs.promises.chmod(caKeyPath, 0o600);
+    } catch {}
+  }
+}
+
+function buildLeafExtContent(sanStr) {
+  return [
+    'basicConstraints=critical,CA:FALSE',
+    'keyUsage=critical,digitalSignature,keyEncipherment',
+    'extendedKeyUsage=serverAuth',
+    'subjectKeyIdentifier=hash',
+    'authorityKeyIdentifier=keyid,issuer',
+    `subjectAltName=${sanStr}`,
+    '',
+  ].join('\n');
 }
 
 function generateLeafCertWithOpenssl(
@@ -882,16 +1117,7 @@ function generateLeafCertWithOpenssl(
     throw symlinkErr;
   }
   try {
-    const extContent = [
-      'basicConstraints=critical,CA:FALSE',
-      'keyUsage=critical,digitalSignature,keyEncipherment',
-      'extendedKeyUsage=serverAuth',
-      'subjectKeyIdentifier=hash',
-      'authorityKeyIdentifier=keyid,issuer',
-      `subjectAltName=${sanStr}`,
-      '',
-    ].join('\n');
-    writeFileAtomic(extPath, extContent, 0o600);
+    writeFileAtomic(extPath, buildLeafExtContent(sanStr), 0o600);
 
     execFileSyncImpl(
       opensslBin,
@@ -947,6 +1173,91 @@ function generateLeafCertWithOpenssl(
     } catch {}
     try {
       fs.unlinkSync(extPath);
+    } catch {}
+  }
+}
+
+async function generateLeafCertWithOpensslAsync(
+  execFileImpl,
+  opensslBin,
+  sslDir,
+  keyPath,
+  certPath,
+  caKeyPath,
+  caCertPath,
+  sanStr,
+) {
+  const rand = crypto.randomBytes(4).toString('hex');
+  const csrPath = path.join(sslDir, `.leaf.${process.pid}.${rand}.csr`);
+  const extPath = path.join(sslDir, `.leaf.${process.pid}.${rand}.ext`);
+  const [csrSafe, extSafe] = await Promise.all([
+    isSymlinkSafeAsync(csrPath),
+    isSymlinkSafeAsync(extPath),
+  ]);
+  if (!csrSafe || !extSafe) {
+    const symlinkErr = new Error('Symlink rejected');
+    symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+    throw symlinkErr;
+  }
+  try {
+    await writeFileAtomicAsync(extPath, buildLeafExtContent(sanStr), 0o600);
+
+    await runExecFileAsync(
+      execFileImpl,
+      opensslBin,
+      [
+        'req',
+        '-new',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-keyout',
+        keyPath,
+        '-out',
+        csrPath,
+        '-subj',
+        `/CN=${CERT_COMMON_NAME}`,
+      ],
+      { timeout: 10000, windowsHide: true },
+    );
+
+    const serialHex = generatePositiveSerialBytes().toString('hex');
+    await runExecFileAsync(
+      execFileImpl,
+      opensslBin,
+      [
+        'x509',
+        '-req',
+        '-in',
+        csrPath,
+        '-CA',
+        caCertPath,
+        '-CAkey',
+        caKeyPath,
+        '-set_serial',
+        `0x${serialHex}`,
+        '-out',
+        certPath,
+        '-days',
+        String(CERT_VALIDITY_DAYS),
+        '-sha256',
+        '-extfile',
+        extPath,
+      ],
+      { timeout: 10000, windowsHide: true },
+    );
+
+    if (process.platform !== 'win32') {
+      try {
+        await fs.promises.chmod(keyPath, 0o600);
+      } catch {}
+    }
+  } finally {
+    try {
+      await fs.promises.unlink(csrPath);
+    } catch {}
+    try {
+      await fs.promises.unlink(extPath);
     } catch {}
   }
 }
@@ -1195,6 +1506,286 @@ function ensureSelfSignedCert(ips, options = {}) {
   }
 }
 
+async function ensureSelfSignedCertAsyncImpl(sslDir, sanList, sanStr, options) {
+  let fallbackReason = null;
+  try {
+    if (!(await isSymlinkSafeAsync(sslDir))) {
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
+    }
+
+    await fs.promises.mkdir(sslDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try {
+        await fs.promises.chmod(sslDir, 0o700);
+      } catch {}
+    }
+
+    const caKeyPath = path.join(sslDir, 'ca-key.pem');
+    const caCertPath = path.join(sslDir, 'ca-cert.pem');
+    const keyPath = path.join(sslDir, 'key.pem');
+    const certPath = path.join(sslDir, 'cert.pem');
+    const metaPath = path.join(sslDir, 'ips.txt');
+    const certMetaPath = path.join(sslDir, 'cert-meta.json');
+    const [caKeySafe, caCertSafe, keySafe, certSafe, metaSafe, certMetaSafe] =
+      await Promise.all([
+        isSymlinkSafeAsync(caKeyPath),
+        isSymlinkSafeAsync(caCertPath),
+        isSymlinkSafeAsync(keyPath),
+        isSymlinkSafeAsync(certPath),
+        isSymlinkSafeAsync(metaPath),
+        isSymlinkSafeAsync(certMetaPath),
+      ]);
+    if (
+      !caKeySafe ||
+      !caCertSafe ||
+      !keySafe ||
+      !certSafe ||
+      !metaSafe ||
+      !certMetaSafe
+    ) {
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
+    }
+
+    const execFileImpl =
+      typeof options.execFile === 'function' ? options.execFile : execFile;
+    const opensslBin =
+      typeof options.opensslBin === 'string' && options.opensslBin
+        ? options.opensslBin
+        : 'openssl';
+    const useDefaultOpenssl =
+      execFileImpl === execFile && opensslBin === 'openssl';
+    const opensslEnvKey = useDefaultOpenssl
+      ? `${opensslBin}\0${process.env.PATH || ''}`
+      : null;
+
+    let opensslUnavailable = Boolean(
+      opensslEnvKey && unavailableOpensslKey === opensslEnvKey,
+    );
+    if (opensslUnavailable) {
+      fallbackReason = 'ENOENT: openssl executable not found on PATH (cached)';
+    }
+
+    // 1. Load or create persistent host-local Root CA (never rotated on IP/hostname changes)
+    let loadedCa = await loadValidRootCaAsync(caKeyPath, caCertPath);
+    let caGeneratedNow = false;
+    let generator = null;
+    if (!loadedCa) {
+      let generatedCaWithOpenssl = false;
+      if (!opensslUnavailable) {
+        try {
+          await generateRootCaWithOpensslAsync(
+            execFileImpl,
+            opensslBin,
+            caKeyPath,
+            caCertPath,
+          );
+          generatedCaWithOpenssl = true;
+          generator = 'openssl';
+        } catch (opensslErr) {
+          if (opensslEnvKey && opensslErr && opensslErr.code === 'ENOENT') {
+            unavailableOpensslKey = opensslEnvKey;
+          }
+          opensslUnavailable = true;
+          fallbackReason = formatOpensslFailureReason(opensslErr);
+        }
+      }
+
+      if (!generatedCaWithOpenssl) {
+        const generatedCa = await generateRootCaInProcessAsync();
+        await writeFileAtomicAsync(caKeyPath, generatedCa.keyPem, 0o600);
+        await writeFileAtomicAsync(caCertPath, generatedCa.certPem, 0o644);
+        generator = 'in_process_fallback';
+      }
+
+      loadedCa = await loadValidRootCaAsync(caKeyPath, caCertPath);
+      if (!loadedCa) {
+        const parseErr = new Error('Generated TLS Root CA is invalid');
+        parseErr.code = 'TLS_CA_INVALID';
+        parseErr.tlsSafeMessage =
+          'Generated TLS Root CA certificate failed validation';
+        throw parseErr;
+      }
+      caGeneratedNow = true;
+    }
+
+    const { caKeyBuf, caCertBuf, caMeta } = loadedCa;
+
+    // 2. Load or regenerate leaf server certificate signed by the persistent Root CA
+    let prevSan = '';
+    try {
+      prevSan = (await fs.promises.readFile(metaPath, 'utf8')).trim();
+    } catch {}
+
+    let keyBuf = null;
+    let certBuf = null;
+    let certMeta = null;
+    if (!caGeneratedNow && prevSan === sanStr) {
+      try {
+        if (process.platform !== 'win32') {
+          try {
+            await fs.promises.chmod(keyPath, 0o600);
+          } catch {}
+        }
+        [keyBuf, certBuf] = await Promise.all([
+          fs.promises.readFile(keyPath),
+          fs.promises.readFile(certPath),
+        ]);
+        certMeta = extractCertMetadata(certBuf);
+        const signedByCurrentCa = Boolean(
+          certMeta &&
+          !certMeta.isCa &&
+          !certMeta.isExpiringSoon &&
+          certMeta.x509.verify(caMeta.x509.publicKey),
+        );
+        if (!signedByCurrentCa) {
+          keyBuf = null;
+          certBuf = null;
+          certMeta = null;
+        } else {
+          generator = await readCachedGeneratorAsync(certMetaPath);
+        }
+      } catch {
+        keyBuf = null;
+        certBuf = null;
+        certMeta = null;
+      }
+    }
+
+    if (!keyBuf || !certBuf) {
+      let generatedLeafWithOpenssl = false;
+      if (!opensslUnavailable) {
+        try {
+          await generateLeafCertWithOpensslAsync(
+            execFileImpl,
+            opensslBin,
+            sslDir,
+            keyPath,
+            certPath,
+            caKeyPath,
+            caCertPath,
+            sanStr,
+          );
+          generatedLeafWithOpenssl = true;
+          generator = 'openssl';
+        } catch (opensslErr) {
+          if (opensslEnvKey && opensslErr && opensslErr.code === 'ENOENT') {
+            unavailableOpensslKey = opensslEnvKey;
+          }
+          fallbackReason = formatOpensslFailureReason(opensslErr);
+        }
+      }
+
+      if (!generatedLeafWithOpenssl) {
+        const generatedLeaf = await generateLeafCertSignedByCaInProcessAsync(
+          sanList,
+          caKeyBuf.toString('utf8'),
+          caCertBuf.toString('utf8'),
+        );
+        await writeFileAtomicAsync(keyPath, generatedLeaf.keyPem, 0o600);
+        await writeFileAtomicAsync(certPath, generatedLeaf.certPem, 0o644);
+        generator = 'in_process_fallback';
+      }
+
+      await writeFileAtomicAsync(metaPath, sanStr, 0o600);
+      try {
+        await writeFileAtomicAsync(
+          certMetaPath,
+          JSON.stringify({ generator }),
+          0o600,
+        );
+      } catch {}
+
+      [keyBuf, certBuf] = await Promise.all([
+        fs.promises.readFile(keyPath),
+        fs.promises.readFile(certPath),
+      ]);
+      certMeta = extractCertMetadata(certBuf);
+      if (!certMeta || !certMeta.x509.verify(caMeta.x509.publicKey)) {
+        const parseErr = new Error('Generated TLS certificate is invalid');
+        parseErr.code = 'TLS_CERT_INVALID';
+        parseErr.tlsSafeMessage = 'Generated TLS certificate failed validation';
+        throw parseErr;
+      }
+    }
+
+    cachedCertDir = sslDir;
+    cachedCertInfo = certMeta
+      ? {
+          fingerprint256: certMeta.fingerprint256,
+          validTo: certMeta.validTo,
+          certPem: certMeta.certPem,
+          caFingerprint256: caMeta.fingerprint256,
+          caValidTo: caMeta.validTo,
+          caCertPem: caMeta.certPem,
+          trustFormats: [...TRUST_ARTIFACT_FORMATS],
+        }
+      : null;
+
+    lastTlsStatus = {
+      status: 'ready',
+      generator,
+      fallbackReason,
+      errorCode: null,
+      errorMessage: null,
+    };
+
+    return {
+      key: keyBuf,
+      cert: certBuf,
+      caCert: caCertBuf,
+      fingerprint256: cachedCertInfo?.fingerprint256 || null,
+      caFingerprint256: cachedCertInfo?.caFingerprint256 || null,
+    };
+  } catch (err) {
+    const { errorCode, errorMessage } = formatTlsError(err, fallbackReason);
+    lastTlsStatus = {
+      status: 'error',
+      generator: null,
+      fallbackReason,
+      errorCode,
+      errorMessage,
+    };
+    return null;
+  }
+}
+
+/**
+ * Asynchronously creates or loads a local self-signed X.509 certificate without blocking
+ * the Node.js event loop. Concurrent calls for the same certificate directory and SAN list
+ * are coalesced onto a single in-flight operation.
+ */
+function ensureSelfSignedCertAsync(ips, options = {}) {
+  const sslDir = resolveSslDir(options);
+  const sanList = buildCertSanList(
+    ips,
+    options.hostname !== undefined ? options.hostname : os.hostname(),
+  );
+  const sanStr = sanList.join(',');
+  const inflightKey = `${sslDir}\0${sanStr}`;
+
+  const existing = inFlightCertPromises.get(inflightKey);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = ensureSelfSignedCertAsyncImpl(
+    sslDir,
+    sanList,
+    sanStr,
+    options,
+  ).finally(() => {
+    if (inFlightCertPromises.get(inflightKey) === promise) {
+      inFlightCertPromises.delete(inflightKey);
+    }
+  });
+  inFlightCertPromises.set(inflightKey, promise);
+  return promise;
+}
+
 /**
  * Returns structured TLS certificate bootstrap status without exposing private keys or host paths.
  */
@@ -1255,9 +1846,11 @@ module.exports = {
   buildCertSanList,
   certPemToDer,
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
   generateLeafCertSignedByCaInProcess,
   generateRootCaInProcess,
   generateSelfSignedCertInProcess,
+  generateSelfSignedCertInProcessAsync,
   getLocalCertInfo,
   getTlsStatus,
 };

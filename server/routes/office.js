@@ -67,6 +67,7 @@ function createOfficeRouter(options) {
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
     onRoomSettingsUpdated,
+    onOfficeSecurityUpdated,
     maxSseClientsTotal = MAX_SSE_CLIENTS_TOTAL,
     maxSseClientsPerIp = MAX_SSE_CLIENTS_PER_IP,
     sseHeartbeatIntervalMs = SSE_HEARTBEAT_INTERVAL_MS,
@@ -257,6 +258,7 @@ function createOfficeRouter(options) {
     if (lockout.locked) {
       res.status(429).json({
         error: `${lockoutMessagePrefix}. Please wait ${lockout.waitSeconds} seconds.`,
+        errorCode: 'OFFICE_PIN_LOCKED',
         locked: true,
         waitSeconds: lockout.waitSeconds,
       });
@@ -274,6 +276,8 @@ function createOfficeRouter(options) {
     if (deviceIdTooLong) {
       res.status(400).json({
         error: `Device ID must be at most ${MAX_DEVICE_ID_LENGTH} characters`,
+        errorCode: 'OFFICE_DEVICE_ID_TOO_LONG',
+        maxLength: MAX_DEVICE_ID_LENGTH,
       });
       return null;
     }
@@ -283,9 +287,10 @@ function createOfficeRouter(options) {
       !verifiedDeviceId &&
       isDeviceIdBoundToOtherIp(rawRequestedDeviceId, ip)
     ) {
-      res
-        .status(403)
-        .json({ error: 'Device ID is bound to another IP address' });
+      res.status(403).json({
+        error: 'Device ID is bound to another IP address',
+        errorCode: 'OFFICE_DEVICE_ID_BOUND_OTHER_IP',
+      });
       return null;
     }
     const { deviceId, deviceToken } = ensureJoinDeviceIdentity(
@@ -299,6 +304,7 @@ function createOfficeRouter(options) {
       if (capacity && capacity.full) {
         res.status(403).json({
           error: `Room is full (${capacity.currentCount}/${capacity.maxParticipants} people joined)`,
+          errorCode: 'OFFICE_ROOM_FULL',
           roomFull: true,
           maxParticipants: capacity.maxParticipants,
           currentCount: capacity.currentCount,
@@ -388,6 +394,7 @@ function createOfficeRouter(options) {
             return res.status(429).json({
               error:
                 'Too many pending approval requests from this IP address. Please wait for the host to respond.',
+              errorCode: 'OFFICE_APPROVAL_IP_LIMIT',
             });
           }
           if (
@@ -396,6 +403,7 @@ function createOfficeRouter(options) {
           ) {
             return res.status(429).json({
               error: 'Approval request queue is full. Please try again later.',
+              errorCode: 'OFFICE_APPROVAL_QUEUE_FULL',
             });
           }
         }
@@ -471,6 +479,11 @@ function createOfficeRouter(options) {
         pendingApproval: true,
         deviceId,
         ...(deviceToken ? { deviceToken } : {}),
+        statusCode: viaPairingCode
+          ? 'OFFICE_PAIRING_CODE_PENDING_APPROVAL'
+          : viaTicket
+            ? 'OFFICE_QR_TICKET_PENDING_APPROVAL'
+            : 'OFFICE_PIN_PENDING_APPROVAL',
         message: viaPairingCode
           ? 'Pairing code verified. Waiting for host approval.'
           : viaTicket
@@ -512,9 +525,11 @@ function createOfficeRouter(options) {
       extractCredential,
       validateCredential,
       invalidInputError,
+      invalidInputErrorCode,
       consumeCredential,
       rejectedAuditDetail,
       rejectedError,
+      rejectedErrorCode,
       kind,
       joinFlags,
     },
@@ -536,7 +551,10 @@ function createOfficeRouter(options) {
       typeof validateCredential === 'function' &&
       !validateCredential(rawCredential)
     ) {
-      return res.status(400).json({ error: invalidInputError });
+      return res.status(400).json({
+        error: invalidInputError,
+        ...(invalidInputErrorCode ? { errorCode: invalidInputErrorCode } : {}),
+      });
     }
 
     const payload = consumeCredential(rawCredential);
@@ -545,7 +563,10 @@ function createOfficeRouter(options) {
         ip,
         detail: rejectedAuditDetail,
       });
-      return res.status(401).json({ error: rejectedError });
+      return res.status(401).json({
+        error: rejectedError,
+        ...(rejectedErrorCode ? { errorCode: rejectedErrorCode } : {}),
+      });
     }
 
     emitCredentialConsumedSse(kind, { deviceId, deviceName });
@@ -837,6 +858,7 @@ function createOfficeRouter(options) {
     if (updatedLockout.failedAttempts >= 5) {
       return res.status(429).json({
         error: 'Too many PIN verification attempts. Please wait 15 minutes.',
+        errorCode: 'OFFICE_PIN_LOCKED_15M',
         locked: true,
         remainingAttempts: 0,
       });
@@ -844,6 +866,7 @@ function createOfficeRouter(options) {
 
     return res.status(401).json({
       error: 'Incorrect Room PIN',
+      errorCode: 'OFFICE_PIN_INCORRECT',
       success: false,
       remainingAttempts: Math.max(0, 5 - updatedLockout.failedAttempts),
     });
@@ -871,6 +894,7 @@ function createOfficeRouter(options) {
       consumeCredential: consumeJoinTicket,
       rejectedAuditDetail: 'Invalid, expired, or already-used QR join ticket',
       rejectedError: 'QR join ticket is invalid, expired, or already used',
+      rejectedErrorCode: 'OFFICE_QR_TICKET_INVALID',
       kind: 'ticket',
       joinFlags: { viaTicket: true },
     }),
@@ -908,10 +932,12 @@ function createOfficeRouter(options) {
           : '',
       validateCredential: (code) => /^\d{6}$/.test(code),
       invalidInputError: 'Please enter a valid 6-digit pairing code',
+      invalidInputErrorCode: 'OFFICE_PAIRING_CODE_INVALID_FORMAT',
       consumeCredential: consumePairingCode,
       rejectedAuditDetail:
         'Invalid, expired, or already-used 6-digit pairing code',
       rejectedError: 'Pairing code is invalid, expired, or already used',
+      rejectedErrorCode: 'OFFICE_PAIRING_CODE_INVALID',
       kind: 'code',
       joinFlags: { viaPairingCode: true },
     }),
@@ -1135,6 +1161,9 @@ function createOfficeRouter(options) {
         ip: getNormalizedRemoteAddress(req),
         detail: `Office security ${state.officeSecurity.enabled ? 'enabled' : 'disabled'}${state.officeSecurity.requireApproval ? ' (approval required)' : ''}`,
       });
+      try {
+        onOfficeSecurityUpdated?.(state.officeSecurity);
+      } catch {}
     }
 
     broadcast({
@@ -1142,7 +1171,9 @@ function createOfficeRouter(options) {
       reauthenticate: securityChanged,
       officeSecurity: {
         enabled: state.officeSecurity.enabled,
-        pin: state.officeSecurity.pin,
+        pin: state.officeSecurity.enabled
+          ? state.officeSecurity.pin
+          : undefined,
         requireApproval: state.officeSecurity.requireApproval,
       },
       approvedCount: (state.approvedDevices || []).length,
