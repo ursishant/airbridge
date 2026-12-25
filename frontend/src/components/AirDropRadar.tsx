@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, Suspense } from 'react';
+import React, { useState, useRef, Suspense } from 'react';
 import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
@@ -129,19 +129,14 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const clearDragHighlights = () => {
+  const [wasGlobalDragging, setWasGlobalDragging] = useState(isGlobalDragging);
+  if (wasGlobalDragging !== isGlobalDragging) {
+    setWasGlobalDragging(isGlobalDragging);
+    if (!isGlobalDragging) {
       setIsDraggingStage(false);
       setHoveredTargetPeerId(null);
-    };
-    window.addEventListener('dragend', clearDragHighlights);
-    window.addEventListener('blur', clearDragHighlights);
-    return () => {
-      window.removeEventListener('dragend', clearDragHighlights);
-      window.removeEventListener('blur', clearDragHighlights);
-    };
-  }, []);
+    }
+  }
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;

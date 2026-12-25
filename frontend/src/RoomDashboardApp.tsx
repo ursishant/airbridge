@@ -939,22 +939,23 @@ const RoomDashboardContent: React.FC = () => {
       }
     };
 
-    window.addEventListener('dragenter', handleDragEnter);
-    window.addEventListener('dragleave', handleDragLeave);
-    window.addEventListener('dragover', handleDragOver);
-    window.addEventListener('drop', clearGlobalDragging, true);
-    window.addEventListener('drop', handleDrop);
-    window.addEventListener('dragend', clearGlobalDragging);
-    window.addEventListener('blur', clearGlobalDragging);
+    const listeners: Array<[keyof WindowEventMap, EventListener, boolean?]> = [
+      ['dragenter', handleDragEnter as EventListener],
+      ['dragleave', handleDragLeave as EventListener],
+      ['dragover', handleDragOver as EventListener],
+      ['drop', clearGlobalDragging, true],
+      ['drop', handleDrop as unknown as EventListener],
+      ['dragend', clearGlobalDragging],
+      ['blur', clearGlobalDragging],
+    ];
+    for (const [eventName, handler, capture] of listeners) {
+      window.addEventListener(eventName, handler, capture);
+    }
 
     return () => {
-      window.removeEventListener('dragenter', handleDragEnter);
-      window.removeEventListener('dragleave', handleDragLeave);
-      window.removeEventListener('dragover', handleDragOver);
-      window.removeEventListener('drop', clearGlobalDragging, true);
-      window.removeEventListener('drop', handleDrop);
-      window.removeEventListener('dragend', clearGlobalDragging);
-      window.removeEventListener('blur', clearGlobalDragging);
+      for (const [eventName, handler, capture] of listeners) {
+        window.removeEventListener(eventName, handler, capture);
+      }
     };
   }, [handleGlobalUpload, showToast]);
 
@@ -1471,7 +1472,7 @@ const RoomDashboardContent: React.FC = () => {
             </div>
           }
         >
-          <DragDropPortal isDragging={isGlobalDragging && !isChatDraggingFiles} targetCount={selectedTargetIds.length} />
+          <DragDropPortal isDragging targetCount={selectedTargetIds.length} />
         </Suspense>
       )}
 
