@@ -52,7 +52,10 @@ cat <<EOF > ~/Library/LaunchAgents/com.airbridge.server.plist
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
     <key>StandardOutPath</key>
     <string>$LOG_DIR/airbridge.log</string>
     <key>StandardErrorPath</key>

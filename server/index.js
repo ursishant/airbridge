@@ -66,6 +66,7 @@ const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
+const { migrateLegacyMacLaunchAgent } = require('../bin/lib/autostart');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -3960,6 +3961,10 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       console.log(
         '\n============================================================\n',
       );
+
+      if (isMac) {
+        void migrateLegacyMacLaunchAgent().catch(() => {});
+      }
 
       trayController.start();
 

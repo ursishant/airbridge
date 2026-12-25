@@ -14,6 +14,7 @@ const {
   parseServerCliFlags,
   shouldEnableTray,
   buildTrayMenuModel,
+  defaultWriteClipboard,
   createTrayController,
 } = require('../lib/trayController');
 const {
@@ -201,6 +202,26 @@ describe('buildTrayMenuModel', () => {
     const ids = model.items.map((i) => i.id).filter(Boolean);
     assert.equal(ids.includes('https_url_info'), false);
     assert.equal(ids.includes('copy_room_pin'), false);
+  });
+
+  it('surfaces transient feedbackMessage in status header and tooltip without leaking room PIN', () => {
+    const model = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        officeSecurity: { enabled: true, pin: '991122' },
+      },
+      autostartEnabled: false,
+      restarting: false,
+      feedbackMessage: 'Failed to copy Room PIN (991122)',
+    });
+
+    assert.match(model.tooltip, /Failed to copy Room PIN/);
+    assert.equal(model.tooltip.includes('991122'), false);
+    const statusHeader = model.items.find((i) => i.id === 'status_header');
+    assert.match(statusHeader.label, /Failed to copy Room PIN/);
+    assert.equal(statusHeader.label.includes('991122'), false);
   });
 });
 
@@ -427,6 +448,250 @@ describe('createTrayController IPC and authenticated local API actions', () => {
     fakeProc.emit('exit', 1, null);
     assert.equal(warnings2.length, 1);
     assert.equal(crashCtrl.isRunning(), false);
+  });
+
+  it('logs warnings and surfaces transient feedback on missing tokens, clipboard errors, autostart failures, and restart failures', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const warnings = [];
+    const secretToken = 'super-secret-host-token-123';
+    const secretPin = '445566';
+    let currentToken = null;
+    let clipboardOutcome = false;
+    let autostartStatus = 500;
+    let restartMode = 'http_error';
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      appDataDir: path.join(TMP_ROOT, 'feedback-test'),
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      feedbackDurationMs: 40,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      readHostTokenImpl: () => (currentToken ? { token: currentToken } : null),
+      writeClipboardImpl: async () => clipboardOutcome,
+      requestLocalApi: async ({ method, pathname }) => {
+        if (pathname === '/api/info') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              port: 5050,
+              url: 'http://192.168.1.99:5050',
+              connectedCount: 1,
+              officeSecurity: { enabled: true, pin: secretPin },
+            },
+          };
+        }
+        if (
+          pathname === '/api/network-settings/autostart' &&
+          method === 'GET'
+        ) {
+          return { ok: true, status: 200, data: { enabled: false } };
+        }
+        if (
+          pathname === '/api/network-settings/autostart' &&
+          method === 'POST'
+        ) {
+          return {
+            ok: autostartStatus >= 200 && autostartStatus < 300,
+            status: autostartStatus,
+            data: { error: 'LaunchAgent write failed' },
+          };
+        }
+        if (pathname === '/api/network-settings/restart') {
+          if (restartMode === 'throw') {
+            throw new Error(
+              `Connection refused with ${secretToken} and ${secretPin}`,
+            );
+          }
+          return {
+            ok: false,
+            status: 409,
+            data: { error: 'Port already in use' },
+          };
+        }
+        if (pathname === '/api/network-settings/stop') {
+          return { ok: false, status: 503, data: { error: 'Unavailable' } };
+        }
+        return { ok: false, status: 404, data: null };
+      },
+      logger: { warn: (msg) => warnings.push(msg) },
+    });
+
+    const getLastUpdate = () => {
+      const updates = fakeProc.receivedCommands.filter(
+        (cmd) => cmd.type === 'update',
+      );
+      return updates[updates.length - 1];
+    };
+
+    try {
+      assert.equal(controller.start().started, true);
+      await controller.refresh();
+
+      // 1. Missing token surfaces feedback and logs warnings instead of silently returning.
+      await controller.handleAction('toggle_autostart');
+      assert.match(getLastUpdate().tooltip, /Host auth token unavailable/);
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('toggle_autostart') && w.includes('missing_host_token'),
+        ),
+      );
+
+      await controller.handleAction('restart_server');
+      const restartItemAfterMissingToken = getLastUpdate().items.find(
+        (i) => i.id === 'restart_server',
+      );
+      assert.equal(restartItemAfterMissingToken.enabled, true);
+
+      await controller.handleAction('quit_airbridge');
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('quit_airbridge') && w.includes('missing_host_token'),
+        ),
+      );
+
+      await controller.handleAction('copy_room_pin');
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('copy_room_pin') && w.includes('missing_host_token'),
+        ),
+      );
+
+      // Provide host token for authenticated failure cases.
+      currentToken = secretToken;
+
+      // 2. Clipboard write failures on copy_lan_url and copy_room_pin.
+      clipboardOutcome = false;
+      await controller.handleAction('copy_lan_url');
+      assert.match(getLastUpdate().tooltip, /Failed to copy LAN URL/);
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('copy_lan_url') && w.includes('clipboard_write_failed'),
+        ),
+      );
+
+      await controller.handleAction('copy_room_pin');
+      assert.match(getLastUpdate().tooltip, /Failed to copy Room PIN/);
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('copy_room_pin') && w.includes('clipboard_write_failed'),
+        ),
+      );
+
+      // 3. Autostart non-2xx error.
+      autostartStatus = 500;
+      await controller.handleAction('toggle_autostart');
+      assert.match(
+        getLastUpdate().tooltip,
+        /Failed to update Launch at Startup/,
+      );
+      assert.ok(
+        warnings.some(
+          (w) => w.includes('toggle_autostart') && w.includes('status=500'),
+        ),
+      );
+
+      // 4. Restart non-2xx error clears restarting state and re-enables Restart Server.
+      restartMode = 'http_error';
+      await controller.handleAction('restart_server');
+      let lastUpdate = getLastUpdate();
+      assert.match(lastUpdate.tooltip, /Failed to restart server/);
+      assert.equal(
+        lastUpdate.items.find((i) => i.id === 'restart_server').enabled,
+        true,
+      );
+      assert.ok(
+        warnings.some(
+          (w) => w.includes('restart_server') && w.includes('status=409'),
+        ),
+      );
+
+      // 5. Restart thrown error clears restarting state, re-enables Restart Server, and redacts secrets.
+      restartMode = 'throw';
+      await controller.handleAction('restart_server');
+      lastUpdate = getLastUpdate();
+      assert.match(lastUpdate.tooltip, /Failed to restart server/);
+      assert.equal(
+        lastUpdate.items.find((i) => i.id === 'restart_server').enabled,
+        true,
+      );
+
+      // 6. Quit non-2xx error logs warning and shows feedback.
+      await controller.handleAction('quit_airbridge');
+      assert.match(getLastUpdate().tooltip, /Failed to quit AirBridge/);
+
+      // Ensure no PIN or host runtime token leaked to warnings, tooltips, or labels.
+      for (const msg of warnings) {
+        assert.equal(msg.includes(secretToken), false);
+        assert.equal(msg.includes(secretPin), false);
+      }
+      for (const cmd of fakeProc.receivedCommands) {
+        const serialized = JSON.stringify(cmd);
+        assert.equal(serialized.includes(secretToken), false);
+        assert.equal(serialized.includes(secretPin), false);
+      }
+
+      // 7. Transient feedback expires automatically and restores normal running status.
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      const restored = getLastUpdate();
+      assert.match(restored.tooltip, /Running/);
+      assert.equal(
+        restored.items.find((i) => i.id === 'status_header').label,
+        'AirBridge Running',
+      );
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('defaultWriteClipboard falls back across Linux clipboard utilities and returns false when all fail', async () => {
+    const attempted = [];
+    const fallbackOk = await defaultWriteClipboard('http://192.168.1.5:5050', {
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' },
+      spawn: (cmd) => {
+        attempted.push(cmd);
+        const proc = new EventEmitter();
+        proc.unref = () => {};
+        proc.stdin = Object.assign(new EventEmitter(), {
+          end: () => {
+            if (cmd === 'wl-copy') {
+              setImmediate(() => proc.emit('error', new Error('ENOENT')));
+            } else {
+              setImmediate(() => proc.emit('close', 0, null));
+            }
+          },
+        });
+        return proc;
+      },
+    });
+    assert.equal(fallbackOk, true);
+    assert.deepEqual(attempted, ['wl-copy', 'xclip']);
+
+    const allFailed = await defaultWriteClipboard('http://192.168.1.5:5050', {
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      spawn: () => {
+        const proc = new EventEmitter();
+        proc.unref = () => {};
+        proc.stdin = Object.assign(new EventEmitter(), {
+          end: () => {
+            setImmediate(() => proc.emit('close', 1, null));
+          },
+        });
+        return proc;
+      },
+    });
+    assert.equal(allFailed, false);
   });
 });
 
