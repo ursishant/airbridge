@@ -519,8 +519,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [inputText, activeChannelId]);
 
   const stageChatFiles = useCallback(
-    (rawFiles: File[]): boolean => {
-      if (!rawFiles || rawFiles.length === 0) return false;
+    (rawFiles: File[], preSkippedHiddenCount = 0): boolean => {
+      const safePreSkippedHidden = Math.max(0, preSkippedHiddenCount);
+      if ((!rawFiles || rawFiles.length === 0) && safePreSkippedHidden === 0) return false;
 
       if (isOfficeLocked) {
         showToast(t('chat.roomLockedAttachments'), 'error');
@@ -543,20 +544,21 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         return true;
       }
 
-      const normalized = rawFiles.map((file) => ({
+      const normalized = (rawFiles || []).map((file) => ({
         file,
         relativePath: file.name,
       }));
       const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
+      const totalSkippedHidden = safePreSkippedHidden + skippedHidden.length;
       if (shareable.length === 0) {
         showToast(t('chat.hiddenFilesBlocked'), 'error');
         return true;
       }
-      if (skippedHidden.length > 0) {
+      if (totalSkippedHidden > 0) {
         showToast(
-          skippedHidden.length === 1
+          totalSkippedHidden === 1
             ? t('chat.skippedHiddenOne')
-            : t('chat.skippedHiddenMany', { count: skippedHidden.length.toLocaleString(locale) }),
+            : t('chat.skippedHiddenMany', { count: totalSkippedHidden.toLocaleString(locale) }),
           'info'
         );
       }
@@ -691,9 +693,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     dragCounterRef.current = 0;
     setIsDraggingFiles(false);
     try {
-      const scanned = await scanDataTransferItems(e.dataTransfer.items);
-      if (scanned.length > 0) {
-        stageChatFiles(scanned.map((entry) => entry.file));
+      const { files, skippedHiddenCount } = await scanDataTransferItems(e.dataTransfer.items);
+      if (files.length > 0 || skippedHiddenCount > 0) {
+        stageChatFiles(
+          files.map((entry) => entry.file),
+          skippedHiddenCount
+        );
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {

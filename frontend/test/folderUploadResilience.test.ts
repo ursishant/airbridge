@@ -648,4 +648,320 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
     assert.match(await runFailureCase('batch', 'network'), /Network error during batch upload/);
     assert.match(await runFailureCase('batch', 'timeout'), /Batch upload timed out/);
   });
+
+  describe('scanDataTransferItems pruning, bounded concurrency, and error handling', () => {
+    interface MockEntryStats {
+      createReaderCalls: string[];
+      readEntriesCalls: string[];
+      fileCalls: string[];
+      inFlight: number;
+      maxInFlight: number;
+    }
+
+    type MockNode =
+      | { kind: 'file'; name: string; content?: string; fail?: boolean; delayMs?: number }
+      | { kind: 'dir'; name: string; children: MockNode[]; batchSize?: number; fail?: boolean; delayMs?: number };
+
+    function createStats(): MockEntryStats {
+      return {
+        createReaderCalls: [],
+        readEntriesCalls: [],
+        fileCalls: [],
+        inFlight: 0,
+        maxInFlight: 0,
+      };
+    }
+
+    function buildMockEntry(node: MockNode, stats: MockEntryStats, parentPath = ''): any {
+      const fullPath = parentPath ? `${parentPath}/${node.name}` : node.name;
+      if (node.kind === 'file') {
+        return {
+          isFile: true,
+          isDirectory: false,
+          name: node.name,
+          file(onSuccess: (file: File) => void, onError?: (err: Error) => void) {
+            stats.fileCalls.push(fullPath);
+            stats.inFlight += 1;
+            stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
+            const finish = () => {
+              stats.inFlight -= 1;
+              if (node.fail) {
+                onError?.(new Error('Simulated file read failure'));
+              } else {
+                onSuccess(new File([node.content ?? 'ok'], node.name));
+              }
+            };
+            if (node.delayMs && node.delayMs > 0) {
+              setTimeout(finish, node.delayMs);
+            } else {
+              queueMicrotask(finish);
+            }
+          },
+        };
+      }
+
+      const childEntries = node.children.map((child) => buildMockEntry(child, stats, fullPath));
+      const batchSize = node.batchSize ?? 100;
+
+      return {
+        isFile: false,
+        isDirectory: true,
+        name: node.name,
+        createReader() {
+          stats.createReaderCalls.push(fullPath);
+          let offset = 0;
+          return {
+            readEntries(onSuccess: (entries: any[]) => void, onError?: (err: Error) => void) {
+              stats.readEntriesCalls.push(fullPath);
+              stats.inFlight += 1;
+              stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
+              const finish = () => {
+                stats.inFlight -= 1;
+                if (node.fail) {
+                  onError?.(new Error('Simulated readEntries failure'));
+                  return;
+                }
+                const slice = childEntries.slice(offset, offset + batchSize);
+                offset += slice.length;
+                onSuccess(slice);
+              };
+              if (node.delayMs && node.delayMs > 0) {
+                setTimeout(finish, node.delayMs);
+              } else {
+                queueMicrotask(finish);
+              }
+            },
+          };
+        },
+      };
+    }
+
+    function toDataTransferItems(entries: any[]): DataTransferItemList {
+      const items = entries.map((entry) => ({
+        kind: 'file',
+        webkitGetAsEntry: () => entry,
+        getAsFile: () => null,
+      }));
+      return items as unknown as DataTransferItemList;
+    }
+
+    it('prunes hidden directories and dotfiles before calling createReader, readEntries, or entry.file', async () => {
+      const stats = createStats();
+      const rootNode: MockNode = {
+        kind: 'dir',
+        name: 'my-repo',
+        children: [
+          {
+            kind: 'dir',
+            name: '.git',
+            children: [
+              { kind: 'file', name: 'HEAD' },
+              {
+                kind: 'dir',
+                name: 'objects',
+                children: Array.from({ length: 50 }, (_, i) => ({ kind: 'file' as const, name: `obj-${i}` })),
+              },
+            ],
+          },
+          {
+            kind: 'dir',
+            name: '.cache',
+            children: [{ kind: 'file', name: 'bundle.bin' }],
+          },
+          { kind: 'file', name: '.env' },
+          { kind: 'file', name: '.DS_Store' },
+          { kind: 'file', name: 'README.md' },
+          {
+            kind: 'dir',
+            name: 'src',
+            children: [
+              { kind: 'file', name: 'index.ts' },
+              { kind: 'file', name: '.env.local' },
+              { kind: 'file', name: 'app.v2.tsx' },
+            ],
+          },
+        ],
+      };
+
+      const entry = buildMockEntry(rootNode, stats);
+      const result = await folderMod.scanDataTransferItems(toDataTransferItems([entry]));
+
+      assert.deepEqual(
+        result.files.map((item) => item.relativePath).sort(),
+        ['my-repo/README.md', 'my-repo/src/app.v2.tsx', 'my-repo/src/index.ts']
+      );
+      // 5 pruned hidden entries: .git, .cache, .env, .DS_Store, src/.env.local
+      assert.equal(result.skippedHiddenCount, 5);
+      assert.equal(
+        stats.createReaderCalls.some((p) => p.includes('.git') || p.includes('.cache')),
+        false,
+        `Expected zero createReader calls for hidden directories, got ${JSON.stringify(stats.createReaderCalls)}`
+      );
+      assert.equal(
+        stats.readEntriesCalls.some((p) => p.includes('.git') || p.includes('.cache')),
+        false,
+        `Expected zero readEntries calls for hidden directories, got ${JSON.stringify(stats.readEntriesCalls)}`
+      );
+      assert.equal(
+        stats.fileCalls.some((p) => folderMod.hasHiddenPathSegment(p)),
+        false,
+        `Expected zero entry.file calls for hidden entries, got ${JSON.stringify(stats.fileCalls)}`
+      );
+    });
+
+    it('enforces bounded concurrency across readEntries and entry.file without deadlocking on deep trees', async () => {
+      // Build a tree with multiple sibling folders, multi-batch readEntries, and depth 12
+      const buildDeepChain = (depth: number): MockNode => {
+        if (depth === 0) {
+          return { kind: 'file', name: 'leaf.txt', delayMs: 2 };
+        }
+        return {
+          kind: 'dir',
+          name: `level-${depth}`,
+          delayMs: 2,
+          children: [
+            { kind: 'file', name: `file-at-${depth}.txt`, delayMs: 2 },
+            buildDeepChain(depth - 1),
+          ],
+        };
+      };
+
+      const tree: MockNode = {
+        kind: 'dir',
+        name: 'assets',
+        batchSize: 10,
+        delayMs: 2,
+        children: [
+          ...Array.from({ length: 45 }, (_, i) => ({
+            kind: 'file' as const,
+            name: `photo-${String(i).padStart(2, '0')}.jpg`,
+            delayMs: 3,
+          })),
+          buildDeepChain(12),
+        ],
+      };
+
+      // 1. Default concurrency (16)
+      const defaultStats = createStats();
+      const defaultResult = await folderMod.scanDataTransferItems(
+        toDataTransferItems([buildMockEntry(tree, defaultStats)])
+      );
+      assert.ok(
+        defaultStats.maxInFlight > 1,
+        `Expected concurrent execution (maxInFlight > 1), got ${defaultStats.maxInFlight}`
+      );
+      assert.ok(
+        defaultStats.maxInFlight <= folderMod.DEFAULT_SCAN_CONCURRENCY,
+        `Expected maxInFlight <= ${folderMod.DEFAULT_SCAN_CONCURRENCY}, got ${defaultStats.maxInFlight}`
+      );
+
+      // 2. Custom concurrency limit (4) smaller than tree depth (12) — must not deadlock
+      const boundedStats = createStats();
+      const boundedResult = await folderMod.scanDataTransferItems(
+        toDataTransferItems([buildMockEntry(tree, boundedStats)]),
+        { concurrency: 4 }
+      );
+      assert.ok(
+        boundedStats.maxInFlight > 1 && boundedStats.maxInFlight <= 4,
+        `Expected 1 < maxInFlight <= 4, got ${boundedStats.maxInFlight}`
+      );
+
+      // 3. Serial concurrency (1) produces the exact same set of visible files
+      const serialStats = createStats();
+      const serialResult = await folderMod.scanDataTransferItems(
+        toDataTransferItems([buildMockEntry(tree, serialStats)]),
+        { concurrency: 1 }
+      );
+      assert.equal(serialStats.maxInFlight, 1);
+
+      const expectedPaths = serialResult.files.map((item) => item.relativePath).sort();
+      assert.equal(expectedPaths.length, 45 + 12 + 1);
+      assert.deepEqual(
+        defaultResult.files.map((item) => item.relativePath).sort(),
+        expectedPaths
+      );
+      assert.deepEqual(
+        boundedResult.files.map((item) => item.relativePath).sort(),
+        expectedPaths
+      );
+    });
+
+    it('propagates deterministic user-facing error messages on entry.file, readEntries, and getAsFile failures', async () => {
+      // 1. entry.file failure
+      const fileFailStats = createStats();
+      const fileFailEntry = buildMockEntry(
+        {
+          kind: 'dir',
+          name: 'docs',
+          children: [
+            { kind: 'file', name: 'ok.txt', delayMs: 2 },
+            { kind: 'file', name: 'broken.pdf', fail: true, delayMs: 1 },
+          ],
+        },
+        fileFailStats
+      );
+      await assert.rejects(
+        () => folderMod.scanDataTransferItems(toDataTransferItems([fileFailEntry])),
+        /Could not read docs\/broken\.pdf\. Select the folder again using the Folder button\./
+      );
+
+      // 2. dirReader.readEntries failure
+      const dirFailStats = createStats();
+      const dirFailEntry = buildMockEntry(
+        {
+          kind: 'dir',
+          name: 'workspace',
+          children: [
+            { kind: 'dir', name: 'locked-sub', fail: true, children: [] },
+          ],
+        },
+        dirFailStats
+      );
+      await assert.rejects(
+        () => folderMod.scanDataTransferItems(toDataTransferItems([dirFailEntry])),
+        /Could not read workspace\/locked-sub\. Select the folder again using the Folder button\./
+      );
+
+      // 3. getAsFile() returning null when webkitGetAsEntry is absent
+      const brokenItems = [
+        { kind: 'file', getAsFile: () => null },
+      ] as unknown as DataTransferItemList;
+      await assert.rejects(
+        () => folderMod.scanDataTransferItems(brokenItems),
+        /Could not read a dropped file\. Select it again using Files or Folder\./
+      );
+    });
+
+    it('returns empty files with non-zero skippedHiddenCount for hidden-only drops and getAsFile fallbacks', async () => {
+      const stats = createStats();
+      const gitDir = buildMockEntry(
+        {
+          kind: 'dir',
+          name: '.git',
+          children: [{ kind: 'file', name: 'config' }],
+        },
+        stats
+      );
+      const envFile = buildMockEntry({ kind: 'file', name: '.env' }, stats);
+
+      const hiddenOnly = await folderMod.scanDataTransferItems(toDataTransferItems([gitDir, envFile]));
+      assert.equal(hiddenOnly.files.length, 0);
+      assert.equal(hiddenOnly.skippedHiddenCount, 2);
+      assert.equal(stats.createReaderCalls.length, 0);
+      assert.equal(stats.readEntriesCalls.length, 0);
+      assert.equal(stats.fileCalls.length, 0);
+
+      // Fallback path when webkitGetAsEntry is unavailable
+      const fallbackItems = [
+        { kind: 'file', getAsFile: () => new File(['secret'], '.env') },
+        { kind: 'file', getAsFile: () => new File(['hello'], 'notes.txt') },
+      ] as unknown as DataTransferItemList;
+      const fallbackResult = await folderMod.scanDataTransferItems(fallbackItems);
+      assert.equal(fallbackResult.skippedHiddenCount, 1);
+      assert.deepEqual(
+        fallbackResult.files.map((item) => item.relativePath),
+        ['notes.txt']
+      );
+    });
+  });
 });

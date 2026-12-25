@@ -1182,10 +1182,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     });
   };
 
-  const appendSelectedItems = (incoming: TraversedFile[]) => {
-    if (incoming.length === 0 || isUploading) return;
+  const appendSelectedItems = (incoming: TraversedFile[], preSkippedHiddenCount = 0) => {
+    if ((incoming.length === 0 && preSkippedHiddenCount <= 0) || isUploading) return;
     const maxAllowed = meta?.singleUse ? MAX_GUEST_UPLOAD_FILES : Number.POSITIVE_INFINITY;
-    const result = stageGuestUploadFiles(selectedFilesRef.current, incoming, maxAllowed);
+    const result = stageGuestUploadFiles(selectedFilesRef.current, incoming, maxAllowed, preSkippedHiddenCount);
     setUploadDoneCount(null);
     setUploadCanceled(false);
     setUploadItemStatuses([]);
@@ -1221,9 +1221,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setIsDragging(false);
     if (isUploading) return;
     try {
-      const scanned = await scanDataTransferItems(e.dataTransfer.items);
-      if (scanned.length > 0) {
-        appendSelectedItems(scanned);
+      const { files, skippedHiddenCount } = await scanDataTransferItems(e.dataTransfer.items);
+      if (files.length > 0 || skippedHiddenCount > 0) {
+        appendSelectedItems(files, skippedHiddenCount);
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {

@@ -160,16 +160,18 @@ export function deriveGuestUploadItemStatuses(
 export function stageGuestUploadFiles(
   existing: TraversedFile[],
   incoming: TraversedFile[],
-  maxFiles: number = MAX_GUEST_UPLOAD_FILES
+  maxFiles: number = MAX_GUEST_UPLOAD_FILES,
+  preSkippedHiddenCount = 0
 ): GuestStageResult {
   const { shareable, skippedHidden } = partitionHiddenFiles(incoming);
+  const totalSkippedHidden = Math.max(0, preSkippedHiddenCount) + skippedHidden.length;
   const attemptedTotal = existing.length + shareable.length;
 
   if (Number.isFinite(maxFiles) && attemptedTotal > maxFiles) {
     return {
       nextFiles: existing,
       addedCount: 0,
-      skippedHiddenCount: skippedHidden.length,
+      skippedHiddenCount: totalSkippedHidden,
       limitExceeded: true,
       attemptedTotal,
     };
@@ -178,7 +180,7 @@ export function stageGuestUploadFiles(
   return {
     nextFiles: shareable.length > 0 ? [...existing, ...shareable] : existing,
     addedCount: shareable.length,
-    skippedHiddenCount: skippedHidden.length,
+    skippedHiddenCount: totalSkippedHidden,
     limitExceeded: false,
     attemptedTotal,
   };

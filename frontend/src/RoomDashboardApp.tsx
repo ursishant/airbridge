@@ -598,7 +598,14 @@ const RoomDashboardContent: React.FC = () => {
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
-  const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
+  const stageIncomingFilesRef = useRef<
+    ((
+      items: TraversedFile[] | FileList | File[],
+      isFromInput?: boolean,
+      explicitTargetIds?: string[],
+      preSkippedHiddenCount?: number
+    ) => void) | null
+  >(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -707,9 +714,11 @@ const RoomDashboardContent: React.FC = () => {
   const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
-    explicitTargetIds?: string[]
+    explicitTargetIds?: string[],
+    preSkippedHiddenCount = 0
   ) => {
-    if (!items || (items as any).length === 0) return;
+    const safePreSkippedHidden = Math.max(0, preSkippedHiddenCount);
+    if ((!items || (items as any).length === 0) && safePreSkippedHidden === 0) return;
 
     if (isOfficeLocked) {
       showToast('Room is locked. Unlock to stage files for upload.', 'error');
@@ -734,9 +743,10 @@ const RoomDashboardContent: React.FC = () => {
       }
     }
 
-    if (normalized.length === 0) return;
+    if (normalized.length === 0 && safePreSkippedHidden === 0) return;
 
     const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
+    const totalSkippedHidden = safePreSkippedHidden + skippedHidden.length;
     if (shareable.length === 0) {
       showToast('Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.', 'error');
       return;
@@ -765,9 +775,9 @@ const RoomDashboardContent: React.FC = () => {
           'info',
         );
       }
-    } else if (skippedHidden.length > 0) {
+    } else if (totalSkippedHidden > 0) {
       showToast(
-        `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+        `Skipped ${totalSkippedHidden.toLocaleString()} hidden dotfile${totalSkippedHidden === 1 ? '' : 's'} (.git, .DS_Store)`,
         'info',
       );
     } else if (switchedFromOtherTab && addedCount > 0) {
@@ -815,9 +825,9 @@ const RoomDashboardContent: React.FC = () => {
       e.preventDefault();
       if (!e.dataTransfer) return;
       try {
-        const scanned = await scanDataTransferItems(e.dataTransfer.items);
-        if (scanned.length > 0) {
-          handleGlobalUpload(scanned);
+        const { files, skippedHiddenCount } = await scanDataTransferItems(e.dataTransfer.items);
+        if (files.length > 0 || skippedHiddenCount > 0) {
+          handleGlobalUpload(files, false, undefined, skippedHiddenCount);
           return;
         }
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {

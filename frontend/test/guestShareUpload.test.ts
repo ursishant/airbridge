@@ -60,6 +60,29 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
     assert.equal(result.nextFiles[0].relativePath, 'notes.txt');
   });
 
+  it('combines preSkippedHiddenCount from pruned scans with partitionHiddenFiles counts', () => {
+    const existing = [makeItem('notes.txt', 100)];
+
+    // Mixed drop where .git was pruned before reading and .DS_Store was in incoming
+    const mixed = guestMod.stageGuestUploadFiles(
+      existing,
+      [makeItem('repo/index.ts', 200), makeItem('repo/.DS_Store', 10)],
+      guestMod.MAX_GUEST_UPLOAD_FILES,
+      2
+    );
+    assert.equal(mixed.limitExceeded, false);
+    assert.equal(mixed.addedCount, 1);
+    assert.equal(mixed.skippedHiddenCount, 3);
+    assert.equal(mixed.nextFiles.length, 2);
+
+    // Hidden-only drop where scanDataTransferItems pruned all entries
+    const hiddenOnly = guestMod.stageGuestUploadFiles(existing, [], guestMod.MAX_GUEST_UPLOAD_FILES, 2);
+    assert.equal(hiddenOnly.limitExceeded, false);
+    assert.equal(hiddenOnly.addedCount, 0);
+    assert.equal(hiddenOnly.skippedHiddenCount, 2);
+    assert.equal(hiddenOnly.nextFiles.length, 1);
+  });
+
   it('enforces the 200-file single-batch limit client-side across single and cumulative selections', () => {
     const batch150 = Array.from({ length: 150 }, (_, i) => makeItem(`folder/file-${i}.txt`, 10));
     const first = guestMod.stageGuestUploadFiles([], batch150);

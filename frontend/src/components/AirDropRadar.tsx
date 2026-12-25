@@ -62,7 +62,12 @@ interface AirDropRadarProps {
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
   onRingDevice: (target: 'mobile' | 'android' | 'ios' | 'mac' | 'all', targetDeviceId?: string, targetLabel?: string) => void;
-  onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
+  onDropFiles: (
+    files: TraversedFile[] | FileList | File[],
+    isFromInput?: boolean,
+    explicitTargetIds?: string[],
+    preSkippedHiddenCount?: number
+  ) => void;
   showToast: (message: string) => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
@@ -173,9 +178,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     setIsDraggingStage(false);
     setHoveredTargetPeerId(null);
     try {
-      const scanned = await scanDataTransferItems(e.dataTransfer.items);
-      if (scanned.length > 0) {
-        onDropFiles(scanned, false, [targetDeviceId]);
+      const { files, skippedHiddenCount } = await scanDataTransferItems(e.dataTransfer.items);
+      if (files.length > 0 || skippedHiddenCount > 0) {
+        onDropFiles(files, false, [targetDeviceId], skippedHiddenCount);
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
@@ -191,9 +196,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     e.stopPropagation();
     setIsDraggingStage(false);
     try {
-      const scanned = await scanDataTransferItems(e.dataTransfer.items);
-      if (scanned.length > 0) {
-        onDropFiles(scanned, false);
+      const { files, skippedHiddenCount } = await scanDataTransferItems(e.dataTransfer.items);
+      if (files.length > 0 || skippedHiddenCount > 0) {
+        onDropFiles(files, false, undefined, skippedHiddenCount);
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
