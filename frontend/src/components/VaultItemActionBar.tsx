@@ -140,6 +140,7 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
       <button
         type="button"
         onClick={onDecrypt}
+        disabled={isDecrypting}
         className={`ab-btn ab-btn-success h-8 ${primaryPaddingClass} text-xs`}
         title={decryptTitle}
       >
@@ -148,7 +149,7 @@ export const VaultItemActionBar: React.FC<VaultItemActionBarProps> = ({
         ) : (
           <Lock className="w-3.5 h-3.5" />
         )}
-        <span className={layout === 'list' ? 'tabular-nums' : undefined}>
+        <span className="tabular-nums">
           {formatDecryptButtonLabel({
             layout,
             isDecrypting,

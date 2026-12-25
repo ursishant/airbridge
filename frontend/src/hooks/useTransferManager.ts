@@ -3,6 +3,7 @@ import type {
   TransferBatchZipInput,
   TransferCompletedDownloadInput,
   TransferDownloadInput,
+  TransferEncryptedDownloadInput,
   TransferJob,
   TransferManagerCallbacks,
   TransferManagerSnapshot,
@@ -13,6 +14,7 @@ export interface TransferManagerContextValue extends TransferManagerSnapshot {
   enqueueUpload: (input: TransferUploadInput) => string;
   enqueueDownload: (input: TransferDownloadInput) => string;
   enqueueBatchZipDownload: (input: TransferBatchZipInput) => string;
+  enqueueEncryptedDownload: (input: TransferEncryptedDownloadInput) => string;
   recordCompletedDownload: (input: TransferCompletedDownloadInput) => string;
   pauseTransfer: (id: string) => void;
   resumeTransfer: (id: string) => void;

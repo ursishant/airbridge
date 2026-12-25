@@ -2,6 +2,7 @@ import type {
   TransferBatchZipInput,
   TransferCompletedDownloadInput,
   TransferDownloadInput,
+  TransferEncryptedDownloadInput,
   TransferKind,
   TransferManager,
   TransferManagerCallbacks,
@@ -40,6 +41,7 @@ type PendingOp =
   | { type: 'enqueueUpload'; input: TransferUploadInput; pendingId: string }
   | { type: 'enqueueDownload'; input: TransferDownloadInput; pendingId: string }
   | { type: 'enqueueBatchZipDownload'; input: TransferBatchZipInput; pendingId: string }
+  | { type: 'enqueueEncryptedDownload'; input: TransferEncryptedDownloadInput; pendingId: string }
   | { type: 'recordCompletedDownload'; input: TransferCompletedDownloadInput; pendingId: string }
   | { type: 'setCallbacks'; callbacks: TransferManagerCallbacks }
   | { type: 'pauseTransfer'; id: string }
@@ -127,6 +129,11 @@ export function createLazyTransferManager(
             }
             case 'enqueueBatchZipDownload': {
               const realId = created.enqueueBatchZipDownload(op.input);
+              pendingIdToRealId.set(op.pendingId, realId);
+              break;
+            }
+            case 'enqueueEncryptedDownload': {
+              const realId = created.enqueueEncryptedDownload(op.input);
               pendingIdToRealId.set(op.pendingId, realId);
               break;
             }
@@ -229,6 +236,19 @@ export function createLazyTransferManager(
       return pendingId;
     }
     pendingOps.push({ type: 'enqueueBatchZipDownload', input, pendingId });
+    ensureLoaded();
+    return pendingId;
+  };
+
+  const enqueueEncryptedDownload = (input: TransferEncryptedDownloadInput): string => {
+    if (manager) {
+      return manager.enqueueEncryptedDownload(input);
+    }
+    const pendingId = generatePendingTransferId('download');
+    if (destroyed) {
+      return pendingId;
+    }
+    pendingOps.push({ type: 'enqueueEncryptedDownload', input, pendingId });
     ensureLoaded();
     return pendingId;
   };
@@ -366,6 +386,7 @@ export function createLazyTransferManager(
     enqueueUpload,
     enqueueDownload,
     enqueueBatchZipDownload,
+    enqueueEncryptedDownload,
     recordCompletedDownload,
     pauseTransfer,
     resumeTransfer,

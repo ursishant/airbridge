@@ -84,6 +84,10 @@ function createFakeTransferManager(initialCallbacks?: TransferManagerCallbacks):
         ops.push({ op: 'enqueueBatchZipDownload', args: [input] });
         return addJob('download', input.label || input.filename, 'queued');
       },
+      enqueueEncryptedDownload: (input) => {
+        ops.push({ op: 'enqueueEncryptedDownload', args: [input] });
+        return addJob('download', input.label || input.filename, 'active');
+      },
       recordCompletedDownload: (input) => {
         ops.push({ op: 'recordCompletedDownload', args: [input] });
         return addJob('download', input.label || input.filename, 'completed');
@@ -332,5 +336,40 @@ describe('createLazyTransferManager', () => {
     assert.equal(createCalls, 0, 'Destroyed lazy manager must not construct underlying manager');
     assert.equal(lazy.isLoaded(), false);
     assert.deepEqual(lazy.getSnapshot().jobs, []);
+  });
+
+  it('queues enqueueEncryptedDownload and maps pending ID on cancelTransfer after module loads', async () => {
+    let resolveLoad!: (mod: TransferManagerModule) => void;
+    let fakeRecord: FakeManagerRecord | null = null;
+
+    const lazy = createLazyTransferManager({
+      loadModule: () =>
+        new Promise<TransferManagerModule>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    });
+
+    const pendingId = lazy.enqueueEncryptedDownload({
+      filename: 'secret.zip',
+      label: 'secret.zip.abenc',
+      totalBytes: 1024,
+      encryptedSource: { path: '/api/files/secret.zip.abenc', name: 'secret.zip.abenc', size: 1024 },
+      run: async () => ({ status: 'completed', filename: 'secret.zip', totalBytes: 1024, durationMs: 10 }),
+    });
+    lazy.cancelTransfer(pendingId);
+
+    resolveLoad({
+      createTransferManager: (deps) => {
+        fakeRecord = createFakeTransferManager(deps?.callbacks);
+        return fakeRecord.manager;
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.ok(fakeRecord !== null);
+    const ops = (fakeRecord as FakeManagerRecord).ops;
+    assert.equal(ops[0].op, 'enqueueEncryptedDownload');
+    assert.equal(ops[1].op, 'cancelTransfer');
+    assert.equal(ops[1].args[0], 'real_download_1');
   });
 });

@@ -220,11 +220,25 @@ export function buildHttpsSwitchUrl(
   return `https://${formattedHost}:${port}${pathname}${search}${hash}`;
 }
 
+function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
 export async function readResponseWithProgress(
   response: Response,
   fallbackTotalBytes?: number,
-  onProgress?: (progress: DownloadProgress) => void
+  onProgress?: (progress: DownloadProgress) => void,
+  signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {});
+    throw createAbortError();
+  }
   const headerLen = Number(response.headers.get('content-length'));
   const total =
     Number.isFinite(headerLen) && headerLen > 0
@@ -235,6 +249,9 @@ export async function readResponseWithProgress(
 
   if (!response.body || typeof response.body.getReader !== 'function') {
     const buf = new Uint8Array(await response.arrayBuffer());
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const finalTotal = total || buf.byteLength;
     onProgress?.({
       loaded: buf.byteLength,
@@ -244,15 +261,24 @@ export async function readResponseWithProgress(
     return buf;
   }
 
-  return readStreamWithProgress(response.body.getReader(), total, undefined, onProgress);
+  return readStreamWithProgress(response.body.getReader(), total, undefined, onProgress, signal);
 }
 
 export async function readStreamWithProgress(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   totalBytes: number,
   initialChunks?: Uint8Array[],
-  onProgress?: (progress: DownloadProgress) => void
+  onProgress?: (progress: DownloadProgress) => void,
+  signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (signal?.aborted) {
+    await reader.cancel().catch(() => {});
+    throw createAbortError();
+  }
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   const total = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
   const chunks: Uint8Array[] = [];
   let loaded = 0;
@@ -301,7 +327,13 @@ export async function readStreamWithProgress(
 
   try {
     while (true) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (done) break;
       if (value && value.byteLength > 0) {
         chunks.push(value);
@@ -323,6 +355,7 @@ export async function readStreamWithProgress(
       }
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     clearPendingTimer();
   }
 
@@ -757,8 +790,13 @@ export async function openAbenc2DecryptStream(
   passphrase: string,
   fallbackName = 'decrypted-file',
   totalCiphertextBytes = 0,
-  onProgress?: (progress: DownloadProgress) => void
+  onProgress?: (progress: DownloadProgress) => void,
+  signal?: AbortSignal
 ): Promise<OpenedAbenc2DecryptStream> {
+  if (signal?.aborted) {
+    await reader.cancel().catch(() => {});
+    throw createAbortError();
+  }
   if (!passphrase) {
     await reader.cancel().catch(() => {});
     throw new Error('Passphrase is required to decrypt');
@@ -767,6 +805,21 @@ export async function openAbenc2DecryptStream(
     await reader.cancel().catch(() => {});
     throw new Error('Client-side decryption requires HTTPS or localhost');
   }
+
+  let readerClosed = false;
+  const cancelReaderOnce = async () => {
+    if (!readerClosed) {
+      readerClosed = true;
+      await reader.cancel().catch(() => {});
+    }
+  };
+  const onAbort = () => {
+    void cancelReaderOnce();
+  };
+  const cleanupAbortListener = () => {
+    signal?.removeEventListener('abort', onAbort);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   let prefixChunks: Uint8Array[] = initialBytes.byteLength > 0 ? [initialBytes] : [];
   let prefixBuffered = initialBytes.byteLength;
@@ -783,7 +836,13 @@ export async function openAbenc2DecryptStream(
 
   const readUntilAtLeast = async (needed: number): Promise<void> => {
     while (prefixBuffered < needed) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       if (done) {
         throw new Error('Invalid or truncated encrypted payload');
       }
@@ -824,12 +883,16 @@ export async function openAbenc2DecryptStream(
         : mergePrefixChunks();
 
     session = await parseAndAuthenticateAbenc2Prefix(fullPrefixBuf, passphrase, fallbackName);
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     leftover =
       fullPrefixBuf.byteLength > session.prefixBytesLength
         ? fullPrefixBuf.slice(session.prefixBytesLength)
         : new Uint8Array(0);
   } catch (err) {
-    await reader.cancel().catch(() => {});
+    cleanupAbortListener();
+    await cancelReaderOnce();
     throw err;
   }
 
@@ -844,7 +907,7 @@ export async function openAbenc2DecryptStream(
     : null;
 
   const emitProgress = (force = false) => {
-    if (!onProgress) return;
+    if (!onProgress || signal?.aborted) return;
     const now = nowMs();
     const percent = total > 0 ? Math.min(100, Math.round((loadedCipherBytes / total) * 100)) : null;
     if (force) {
@@ -876,10 +939,15 @@ export async function openAbenc2DecryptStream(
   });
 
   let leftoverSent = leftover.byteLength === 0;
-  let readerClosed = false;
 
   const ciphertextDataStream = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      if (signal?.aborted) {
+        cleanupAbortListener();
+        await cancelReaderOnce();
+        controller.error(createAbortError());
+        return;
+      }
       if (!leftoverSent) {
         leftoverSent = true;
         loadedCipherBytes += leftover.byteLength;
@@ -889,8 +957,15 @@ export async function openAbenc2DecryptStream(
         return;
       }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        cleanupAbortListener();
+        await cancelReaderOnce();
+        controller.error(createAbortError());
+        return;
+      }
       if (done) {
         readerClosed = true;
+        cleanupAbortListener();
         emitProgress(true);
         controller.close();
         return;
@@ -902,10 +977,8 @@ export async function openAbenc2DecryptStream(
       }
     },
     async cancel() {
-      if (!readerClosed) {
-        readerClosed = true;
-        await reader.cancel().catch(() => {});
-      }
+      cleanupAbortListener();
+      await cancelReaderOnce();
     },
   });
 
@@ -923,10 +996,8 @@ export async function openAbenc2DecryptStream(
     expectedPlaintextSize,
     plaintextStream,
     cancel: async () => {
-      if (!readerClosed) {
-        readerClosed = true;
-        await reader.cancel().catch(() => {});
-      }
+      cleanupAbortListener();
+      await cancelReaderOnce();
     },
   };
 }

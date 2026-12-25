@@ -4,8 +4,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PassphraseInput } from './PassphraseInput';
 import { ProgressBar } from './ProgressBar';
-import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
-import type { DownloadProgress } from '../utils/e2ee';
+import type { DecryptProgress, DecryptStage } from '../hooks/useEncryptedFileDecrypt';
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
@@ -18,7 +17,7 @@ export interface VaultDecryptModalProps {
   onPassphraseChange: (value: string) => void;
   isDecrypting: boolean;
   decryptStage: DecryptStage;
-  decryptProgress: DownloadProgress | null;
+  decryptProgress: DecryptProgress | null;
   decryptError: string | null;
   onSubmit: (e: React.SubmitEvent<HTMLFormElement>) => void;
   onClose: () => void;
@@ -132,25 +131,32 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                 <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                   <span>
                     {decryptStage === 'decrypting'
-                      ? 'Decrypting file...'
+                      ? decryptProgress && decryptProgress.percent !== null
+                        ? `Decrypting ${decryptProgress.percent}%`
+                        : 'Decrypting file...'
                       : decryptProgress && decryptProgress.percent !== null
                         ? `Downloading ${decryptProgress.percent}%`
                         : 'Downloading...'}
                   </span>
-                  {decryptStage === 'downloading' && decryptProgress && (
+                  {decryptProgress && (decryptProgress.loaded > 0 || decryptProgress.total > 0) && (
                     <span>
                       {decryptProgress.total > 0
                         ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
                         : formatByteCount(decryptProgress.loaded)}
+                      {decryptProgress.speedMBs && decryptProgress.speedMBs > 0
+                        ? ` · ${decryptProgress.speedMBs} MB/s`
+                        : ''}
                     </span>
                   )}
                 </div>
                 <ProgressBar
-                  value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+                  value={decryptProgress?.percent ?? (decryptStage === 'decrypting' ? 100 : 15)}
                   label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
                   valueText={
                     decryptStage === 'decrypting'
-                      ? 'Decrypting file'
+                      ? decryptProgress && decryptProgress.percent !== null
+                        ? `Decrypting ${decryptProgress.percent}%`
+                        : 'Decrypting file'
                       : decryptProgress && decryptProgress.percent !== null
                         ? `Downloading ${decryptProgress.percent}%`
                         : 'Downloading'
@@ -176,7 +182,6 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                disabled={isDecrypting}
                 className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
               >
                 {t('common.cancel')}

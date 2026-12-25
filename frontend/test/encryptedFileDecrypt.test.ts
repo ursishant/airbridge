@@ -628,4 +628,216 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       (globalThis as any).document = originalDoc;
     }
   });
+
+  it('aborts fetchCiphertext cleanly when AbortSignal fires before response resolves', async () => {
+    const harness = createHarness();
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+
+    const promise = hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abort-fetch',
+        fallbackName: 'locked.bin.abenc',
+        fallbackTotalBytes: 2048,
+        passphrase: 'secret',
+        signal: controller.signal,
+        fetchCiphertext: async (signal) => {
+          seenSignal = signal;
+          return await new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+              { once: true }
+            );
+          });
+        },
+      },
+      harness.callbacks
+    );
+
+    await new Promise((r) => setTimeout(r, 10));
+    controller.abort();
+    const res = await promise;
+
+    assert.equal(seenSignal?.aborted, true);
+    assert.equal(res.status, 'aborted');
+    assert.deepEqual(harness.errorHistory, ['']);
+    assert.equal(harness.stageHistory[harness.stageHistory.length - 1], 'idle');
+  });
+
+  it('aborts ABENC2 direct_disk delivery mid-stream and calls writable.abort() without closing', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 4 + 123);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 11) & 0xff;
+    const originalFile = new File([payload], 'cancel-disk.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'disk-cancel-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    let writableClosed = false;
+    let writableAborted = false;
+    let writeCount = 0;
+    const controller = new AbortController();
+
+    (globalThis as any).window = {
+      showSaveFilePicker: async () => ({
+        createWritable: async () => ({
+          async write() {
+            writeCount++;
+            if (writeCount === 2) {
+              controller.abort();
+            }
+          },
+          async close() {
+            writableClosed = true;
+          },
+          async abort() {
+            writableAborted = true;
+          },
+        }),
+      }),
+    };
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-disk-cancel',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'disk-cancel-pass',
+          signal: controller.signal,
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'aborted');
+      assert.equal(writableAborted, true, 'Aborted direct_disk stream must call writable.abort()');
+      assert.equal(writableClosed, false, 'Aborted direct_disk stream must not call writable.close()');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+    }
+  });
+
+  it('hands off ABENC2 stream after Frame 0 auth, clears passphrase immediately, opens picker in gesture, and supports background progress + cancellation', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 4 + 99);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 7) & 0xff;
+    const originalFile = new File([payload], 'handoff-movie.mp4', { type: 'video/mp4' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'handoff-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    let pickerCalls = 0;
+    let writableClosed = false;
+    let writableAborted = false;
+    const writtenChunks: Uint8Array[] = [];
+
+    (globalThis as any).window = {
+      showSaveFilePicker: async () => {
+        pickerCalls++;
+        return {
+          createWritable: async () => ({
+            async write(chunk: Uint8Array) {
+              writtenChunks.push(new Uint8Array(chunk));
+            },
+            async close() {
+              writableClosed = true;
+            },
+            async abort() {
+              writableAborted = true;
+            },
+          }),
+        };
+      },
+    };
+
+    try {
+      const harness = createHarness();
+      let capturedHandoff: import('../src/hooks/useEncryptedFileDecrypt.ts').Abenc2StreamHandoff | null = null;
+
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-handoff',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'handoff-pass',
+          fetchCiphertext: async () => {
+            let offset = 0;
+            const sliceSize = 2048;
+            const stream = new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                if (offset >= encryptedBytes.byteLength) {
+                  controller.close();
+                  return;
+                }
+                const end = Math.min(offset + sliceSize, encryptedBytes.byteLength);
+                const chunk = encryptedBytes.subarray(offset, end);
+                offset = end;
+                if (offset > sliceSize) {
+                  await new Promise((r) => setTimeout(r, 20));
+                }
+                controller.enqueue(chunk);
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            });
+          },
+          onAbenc2Handoff: (handoff) => {
+            capturedHandoff = handoff;
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'handed_off');
+      assert.equal(pickerCalls, 1, 'showSaveFilePicker must be called before handoff returns');
+      assert.equal(harness.passphraseCleared, 1, 'Passphrase must be cleared immediately after Frame 0 auth');
+      assert.ok(capturedHandoff !== null);
+
+      const handoff = capturedHandoff as import('../src/hooks/useEncryptedFileDecrypt.ts').Abenc2StreamHandoff;
+      assert.equal(handoff.name, 'handoff-movie.mp4');
+      assert.equal(handoff.totalBytes, encryptedBytes.byteLength);
+      assert.equal(writableClosed, false, 'Background stream must not run until handoff.run is invoked');
+
+      const progressUpdates: Array<{ loadedBytes: number; percent: number | null }> = [];
+      const bgController = new AbortController();
+      const bgResult = await handoff.run(
+        bgController.signal,
+        (p) => progressUpdates.push({ loadedBytes: p.loadedBytes, percent: p.percent })
+      );
+
+      assert.equal(bgResult.status, 'completed');
+      assert.equal(bgResult.mode, 'disk');
+      assert.equal(writableClosed, true);
+      assert.equal(writableAborted, false);
+      assert.ok(progressUpdates.length >= 2, 'Background stream must emit incremental progress updates');
+      assert.equal(progressUpdates[progressUpdates.length - 1].loadedBytes, encryptedBytes.byteLength);
+
+      const merged = new Uint8Array(writtenChunks.reduce((s, c) => s + c.byteLength, 0));
+      let off = 0;
+      for (const c of writtenChunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      assert.deepEqual(merged, payload);
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+    }
+  });
 });

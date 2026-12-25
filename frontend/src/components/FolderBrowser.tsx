@@ -17,8 +17,10 @@ import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
 import {
   buildVaultItemInteractiveSurfaceProps,
+  getDecryptProgressBarWidth,
   normalizeVaultShareRelPath,
 } from '../utils/vaultItemActions';
+import type { DecryptProgress, DecryptStage } from '../hooks/useEncryptedFileDecrypt';
 import { isPreviewableFile } from '../utils/filePreview';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
@@ -46,6 +48,7 @@ export interface OpenedFolderState {
 interface FolderBrowserProps {
   folder: OpenedFolderState;
   getActiveDownload: (trackingKey: string) => TransferJob | undefined;
+  getActiveEncryptedDownload?: (path: string) => TransferJob | undefined;
   localDownloadTimings: Record<string, TransferTimingRecord>;
   onBack: () => void;
   onUpdateFolder: (updater: (prev: OpenedFolderState | null) => OpenedFolderState | null) => void;
@@ -64,6 +67,7 @@ const SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
   getActiveDownload,
+  getActiveEncryptedDownload,
   localDownloadTimings,
   onBack,
   onUpdateFolder,
@@ -405,6 +409,23 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             const typeLabel = classifyVaultFile(leafName).label;
             const activeEntryDownload = getActiveDownload(trackingKey);
             const isEntryDownloading = Boolean(activeEntryDownload);
+            const activeEncryptedEntry = isEncrypted
+              ? getActiveEncryptedDownload?.(entry.path)
+              : undefined;
+            const isEntryDecrypting = Boolean(activeEncryptedEntry);
+            const entryDecryptStage: DecryptStage = activeEncryptedEntry ? 'decrypting' : 'idle';
+            const entryDecryptProgress: DecryptProgress | null = activeEncryptedEntry
+              ? {
+                  loaded: activeEncryptedEntry.loadedBytes ?? 0,
+                  total: activeEncryptedEntry.totalBytes ?? 0,
+                  percent:
+                    (activeEncryptedEntry.totalBytes ?? 0) > 0
+                      ? activeEncryptedEntry.percent
+                      : null,
+                  speedMBs: activeEncryptedEntry.speedMBs,
+                  etaSecs: activeEncryptedEntry.etaSecs,
+                }
+              : null;
             const isEditingThis = renamingEntry === entry.name;
             const parentPrefix = entry.name.includes('/')
               ? entry.name.slice(0, entry.name.lastIndexOf('/') + 1)
@@ -414,9 +435,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             return (
               <div
                 key={entry.name}
-                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
+                className="px-3 sm:px-4 py-2.5 flex flex-col gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
               >
+                <div className="flex items-center justify-between gap-2">
                 {isEditingThis ? (
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div
@@ -482,11 +504,24 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       </span>
                       <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                         {isEncrypted ? (
-                          <>
-                            <span>{formatByteCount(entry.size)}</span>
-                            <span>·</span>
-                            <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
-                          </>
+                          isEntryDecrypting && entryDecryptProgress ? (
+                            <span style={{ color: 'var(--success)', fontWeight: 600 }}>
+                              {entryDecryptProgress.percent !== null
+                                ? `Decrypting ${entryDecryptProgress.percent}%`
+                                : 'Decrypting'}
+                              {entryDecryptProgress.total > 0
+                                ? ` · ${formatByteCount(entryDecryptProgress.loaded)} / ${formatByteCount(entryDecryptProgress.total)}`
+                                : entryDecryptProgress.loaded > 0
+                                  ? ` · ${formatByteCount(entryDecryptProgress.loaded)}`
+                                  : ''}
+                            </span>
+                          ) : (
+                            <>
+                              <span>{formatByteCount(entry.size)}</span>
+                              <span>·</span>
+                              <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                            </>
+                          )
                         ) : (
                           <>
                             <span>{typeLabel}</span>
@@ -518,6 +553,9 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   isEditing={isEditingThis}
                   isDownloading={isEntryDownloading}
                   activeDownload={activeEntryDownload}
+                  isDecrypting={isEntryDecrypting}
+                  decryptStage={entryDecryptStage}
+                  decryptProgress={entryDecryptProgress}
                   activeLinkPaths={activeLinkPaths}
                   onRename={() => setRenamingEntry(entry.name)}
                   onPreview={() => onPreviewFile({ ...entry, name: leafName })}
@@ -536,6 +574,18 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       : undefined
                   }
                 />
+                </div>
+                {isEntryDecrypting && (
+                  <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{
+                        background: 'var(--success)',
+                        width: getDecryptProgressBarWidth(entryDecryptStage, entryDecryptProgress),
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}

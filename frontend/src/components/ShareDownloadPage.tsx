@@ -182,6 +182,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
+    cancelDecrypt,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
     httpsPort: meta?.httpsPort,
@@ -764,9 +765,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         emptyPassphraseError: 'Enter the passphrase to unlock this file.',
         fallbackDecryptError: 'Incorrect passphrase. Please try again.',
         revokeAfterMs: 60_000,
-        fetchCiphertext: async () => {
+        fetchCiphertext: async (signal) => {
           const res = await fetch(buildDownloadUrl(null, approvalToken), {
             credentials: 'same-origin',
+            signal,
           });
 
           if (res.status === 401) {
@@ -2180,30 +2182,43 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     {decryptStage !== 'idle' && (
                       <div className="space-y-1.5">
                         <div
-                          className="flex items-center justify-between text-[11px] font-mono tabular-nums"
+                          className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums"
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           <span>
                             {decryptStage === 'decrypting'
-                              ? 'Decrypting file...'
+                              ? decryptProgress && decryptProgress.percent !== null
+                                ? `Decrypting ${decryptProgress.percent}%`
+                                : 'Decrypting file...'
                               : decryptProgress && decryptProgress.percent !== null
                                 ? `Downloading ${decryptProgress.percent}%`
                                 : 'Downloading...'}
                           </span>
-                          {decryptStage === 'downloading' && decryptProgress && (
-                            <span>
+                          {decryptProgress && (
+                            <span className="truncate">
                               {decryptProgress.total > 0
                                 ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
                                 : formatByteCount(decryptProgress.loaded)}
+                              {decryptProgress.speedMBs && decryptProgress.speedMBs > 0
+                                ? ` · ${decryptProgress.speedMBs.toFixed(1)} MB/s`
+                                : ''}
                             </span>
                           )}
                         </div>
                         <ProgressBar
-                          value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+                          value={
+                            decryptProgress?.percent !== null && decryptProgress?.percent !== undefined
+                              ? decryptProgress.percent
+                              : decryptStage === 'decrypting'
+                                ? 0
+                                : 15
+                          }
                           label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
                           valueText={
                             decryptStage === 'decrypting'
-                              ? 'Decrypting file'
+                              ? decryptProgress && decryptProgress.percent !== null
+                                ? `Decrypting ${decryptProgress.percent}%`
+                                : 'Decrypting file'
                               : decryptProgress && decryptProgress.percent !== null
                                 ? `Downloading ${decryptProgress.percent}%`
                                 : 'Downloading'
@@ -2245,6 +2260,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                               : t('shareDownload.decryptAndDownload')}
                       </span>
                     </button>
+
+                    {decryptStage !== 'idle' && (
+                      <button
+                        type="button"
+                        onClick={cancelDecrypt}
+                        data-testid="share-decrypt-cancel-btn"
+                        className="ab-btn ab-btn-ghost w-full h-10 text-xs"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Cancel download</span>
+                      </button>
+                    )}
 
                     <p
                       className="flex items-center justify-center gap-1.5 text-xs"

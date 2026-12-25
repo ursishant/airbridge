@@ -49,6 +49,7 @@ export const TransferManagerProvider: React.FC<TransferManagerProviderProps> = (
     enqueueUpload: manager.enqueueUpload,
     enqueueDownload: manager.enqueueDownload,
     enqueueBatchZipDownload: manager.enqueueBatchZipDownload,
+    enqueueEncryptedDownload: manager.enqueueEncryptedDownload,
     recordCompletedDownload: manager.recordCompletedDownload,
     pauseTransfer: manager.pauseTransfer,
     resumeTransfer: manager.resumeTransfer,

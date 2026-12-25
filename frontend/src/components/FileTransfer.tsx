@@ -73,14 +73,18 @@ import {
   getGridImageKey,
 } from '../utils/thumbnailGuard';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
+import {
+  useEncryptedFileDecrypt,
+  type DecryptProgress,
+  type DecryptStage,
+} from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
   isIosDevice,
   isMobileDevice,
   supportsServiceWorkerStream,
 } from '../utils/downloadCapabilities';
-import type { TransferEncryptedSource } from '../utils/transferManager';
+import type { TransferEncryptedSource, TransferJob } from '../utils/transferManager';
 import { useTransferManager } from '../hooks/useTransferManager';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
@@ -153,7 +157,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onUpdateVaultDestination,
 }) => {
   const { t } = useTranslation();
-  const { enqueueDownload, recordCompletedDownload, getActiveDownloadForKey } = useTransferManager();
+  const {
+    jobs: transferJobs,
+    enqueueDownload,
+    enqueueEncryptedDownload,
+    recordCompletedDownload,
+    getActiveDownloadForKey,
+  } = useTransferManager();
   const shareLinksContext = useShareLinksContext({ standaloneFetch: true });
   const {
     links: activeShareLinks,
@@ -231,11 +241,26 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     webCryptoReady,
     httpsSwitchUrl,
     reset: resetDecrypt,
+    cancelDecrypt,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
     httpsPort: serverInfo?.httpsPort,
     resetKey: decryptTarget?.path ?? null,
   });
+  const activeEncryptedByPath = useMemo(() => {
+    const map = new Map<string, TransferJob>();
+    for (const job of transferJobs) {
+      if (
+        job.kind === 'download' &&
+        job.isEncryptedSource &&
+        job.encryptedSource?.path &&
+        (job.status === 'active' || job.status === 'queued')
+      ) {
+        map.set(job.encryptedSource.path, job);
+      }
+    }
+    return map;
+  }, [transferJobs]);
   const [encryptedMenuCloseSignal, setEncryptedMenuCloseSignal] = useState(0);
   const hasEncryptedFiles = useMemo(
     () => allFiles.some((f) => !f.isDirectory && isEncryptedPayloadFilename(f.name)),
@@ -249,7 +274,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   };
 
   const closeDecryptModal = () => {
-    if (isDecrypting) return;
+    if (isDecrypting) {
+      cancelDecrypt();
+    }
     setDecryptTarget(null);
     resetDecrypt();
   };
@@ -557,17 +584,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       fallbackTotalBytes: target.size,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fallbackDecryptError: 'Decryption failed',
-      fetchCiphertext: async () => {
+      saveHintForBrowser: isMobile ? mobileSaveHint : 'Browser Downloads folder',
+      fetchCiphertext: async (signal) => {
         const dlToken = await ensureDownloadToken().catch(() => '');
         const separator = target.path.includes('?') ? '&' : '?';
         const fetchPath = dlToken
           ? `${target.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
           : target.path;
-        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
+        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders(), signal });
         if (!res.ok) {
           throw new Error(`Failed to fetch encrypted file (${res.status})`);
         }
         return res;
+      },
+      onAbenc2Handoff: (handoff) => {
+        enqueueEncryptedDownload({
+          filename: handoff.name,
+          label: target.name,
+          trackingKey: target.path,
+          totalBytes: handoff.totalBytes,
+          encryptedSource: {
+            path: target.path,
+            name: target.name,
+            size: target.size,
+          },
+          initialProgress: {
+            loadedBytes: handoff.initialProgress.loaded,
+            percent: handoff.initialProgress.percent ?? 0,
+          },
+          run: handoff.run,
+        });
+        setDecryptTarget(null);
+        resetDecrypt();
       },
       onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, deliveryMode }) => {
         recordCompletedDownload({
@@ -1110,6 +1158,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             key={activeOpenedFolder.name}
             folder={activeOpenedFolder}
             getActiveDownload={getActiveDownloadForKey}
+            getActiveEncryptedDownload={(path) => activeEncryptedByPath.get(path)}
             localDownloadTimings={{ ...transferTimings, ...localDownloadTimings }}
             onBack={() => setOpenedFolder(null)}
             onUpdateFolder={setOpenedFolder}
@@ -1160,7 +1209,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
-            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
+            const activeEncryptedJob = isEncrypted ? activeEncryptedByPath.get(file.path) : undefined;
+            const isModalDecryptingThis = isDecrypting && decryptTarget?.path === file.path;
+            const isThisDecrypting = Boolean(activeEncryptedJob) || isModalDecryptingThis;
+            const rowDecryptStage: DecryptStage = activeEncryptedJob
+              ? 'decrypting'
+              : isModalDecryptingThis
+                ? decryptStage
+                : 'idle';
+            const rowDecryptProgress: DecryptProgress | null = activeEncryptedJob
+              ? {
+                  loaded: activeEncryptedJob.loadedBytes ?? 0,
+                  total: activeEncryptedJob.totalBytes ?? 0,
+                  percent:
+                    (activeEncryptedJob.totalBytes ?? 0) > 0
+                      ? activeEncryptedJob.percent
+                      : null,
+                  speedMBs: activeEncryptedJob.speedMBs,
+                  etaSecs: activeEncryptedJob.etaSecs,
+                }
+              : isModalDecryptingThis
+                ? decryptProgress
+                : null;
             const isSelected = selectedFiles.has(file.name);
             const isEditingThis = renamingItem === file.name;
             const timing = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
@@ -1246,11 +1316,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         </span>
                         <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                           {isEncrypted ? (
-                            <>
-                              <span>{formatByteCount(file.size)}</span>
-                              <span>·</span>
-                              <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
-                            </>
+                            isThisDecrypting && rowDecryptProgress ? (
+                              <span style={{ color: 'var(--success)', fontWeight: 600 }}>
+                                {rowDecryptStage === 'decrypting'
+                                  ? rowDecryptProgress.percent !== null
+                                    ? `Decrypting ${rowDecryptProgress.percent}%`
+                                    : 'Decrypting'
+                                  : rowDecryptProgress.percent !== null
+                                    ? `Downloading ${rowDecryptProgress.percent}%`
+                                    : 'Downloading'}
+                                {rowDecryptProgress.total > 0
+                                  ? ` · ${formatByteCount(rowDecryptProgress.loaded)} / ${formatByteCount(rowDecryptProgress.total)}`
+                                  : rowDecryptProgress.loaded > 0
+                                    ? ` · ${formatByteCount(rowDecryptProgress.loaded)}`
+                                    : ''}
+                              </span>
+                            ) : (
+                              <>
+                                <span>{formatByteCount(file.size)}</span>
+                                <span>·</span>
+                                <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                              </>
+                            )
                           ) : (
                             <>
                               <span>{classification.label}</span>
@@ -1290,8 +1377,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     isDownloading={isThisDownloading}
                     activeDownload={activeDownload}
                     isDecrypting={isThisDecrypting}
-                    decryptStage={decryptStage}
-                    decryptProgress={decryptProgress}
+                    decryptStage={rowDecryptStage}
+                    decryptProgress={rowDecryptProgress}
                     activeLinkPaths={activeLinkPaths}
                     encryptedMenuCloseSignal={encryptedMenuCloseSignal}
                     revealTitle={
@@ -1329,7 +1416,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       className="h-full rounded-full transition-all duration-200"
                       style={{
                         background: 'var(--success)',
-                        width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
+                        width: getDecryptProgressBarWidth(rowDecryptStage, rowDecryptProgress),
                       }}
                     />
                   </div>
@@ -1358,7 +1445,28 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
             const activeDownload = getActiveDownloadForKey(downloadKey);
             const isThisDownloading = Boolean(activeDownload);
-            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
+            const activeEncryptedJob = isEncrypted ? activeEncryptedByPath.get(file.path) : undefined;
+            const isModalDecryptingThis = isDecrypting && decryptTarget?.path === file.path;
+            const isThisDecrypting = Boolean(activeEncryptedJob) || isModalDecryptingThis;
+            const cardDecryptStage: DecryptStage = activeEncryptedJob
+              ? 'decrypting'
+              : isModalDecryptingThis
+                ? decryptStage
+                : 'idle';
+            const cardDecryptProgress: DecryptProgress | null = activeEncryptedJob
+              ? {
+                  loaded: activeEncryptedJob.loadedBytes ?? 0,
+                  total: activeEncryptedJob.totalBytes ?? 0,
+                  percent:
+                    (activeEncryptedJob.totalBytes ?? 0) > 0
+                      ? activeEncryptedJob.percent
+                      : null,
+                  speedMBs: activeEncryptedJob.speedMBs,
+                  etaSecs: activeEncryptedJob.etaSecs,
+                }
+              : isModalDecryptingThis
+                ? decryptProgress
+                : null;
             const isSelected = selectedFiles.has(file.name);
             const isEditingThis = renamingItem === file.name;
             const cardTiming = localDownloadTimings[downloadKey] || localDownloadTimings[file.name] || transferTimings[downloadKey] || transferTimings[file.name];
@@ -1490,8 +1598,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   isDownloading={isThisDownloading}
                   activeDownload={activeDownload}
                   isDecrypting={isThisDecrypting}
-                  decryptStage={decryptStage}
-                  decryptProgress={decryptProgress}
+                  decryptStage={cardDecryptStage}
+                  decryptProgress={cardDecryptProgress}
                   activeLinkPaths={activeLinkPaths}
                   encryptedMenuCloseSignal={encryptedMenuCloseSignal}
                   onRename={() => setRenamingItem(file.name)}
@@ -1511,6 +1619,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   }
                   onDelete={() => setDeleteTarget({ name: file.name, isDirectory: file.isDirectory })}
                 />
+                {isThisDecrypting && (
+                  <div className="w-full h-1.5 rounded-full overflow-hidden mt-2" style={{ background: 'var(--surface)' }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{
+                        background: 'var(--success)',
+                        width: getDecryptProgressBarWidth(cardDecryptStage, cardDecryptProgress),
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}

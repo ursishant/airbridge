@@ -105,8 +105,8 @@ function getStatusBadge(
     case 'active':
       return {
         label: `${Math.round(job.percent)}%`,
-        color: 'var(--accent)',
-        bg: 'var(--accent-soft)',
+        color: job.isEncryptedSource ? 'var(--status-success-text)' : 'var(--accent)',
+        bg: job.isEncryptedSource ? 'rgba(16, 185, 129, 0.12)' : 'var(--accent-soft)',
       };
     case 'paused':
       return {
@@ -415,7 +415,9 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                     ? 'var(--status-warning-text)'
                                     : job.status === 'completed'
                                       ? 'var(--status-success-text)'
-                                      : 'var(--accent)',
+                                      : job.isEncryptedSource
+                                        ? 'var(--success)'
+                                        : 'var(--accent)',
                             }}
                             aria-hidden="true"
                           >
@@ -439,6 +441,8 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               ) : (
                                 <ArrowUp className="w-3.5 h-3.5" />
                               )
+                            ) : job.isEncryptedSource ? (
+                              <Lock className="w-3.5 h-3.5" />
                             ) : (
                               <ArrowDown className="w-3.5 h-3.5" />
                             )}
@@ -494,6 +498,18 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] font-mono tabular-nums"
                                 style={{ color: 'var(--text-tertiary)' }}
                               >
+                                {job.isEncryptedSource && (
+                                  <span style={{ color: 'var(--status-success-text)' }}>Decrypting</span>
+                                )}
+                                {job.isEncryptedSource &&
+                                  job.loadedBytes !== undefined &&
+                                  (job.totalBytes && job.totalBytes > 0 ? (
+                                    <span>
+                                      {formatByteCount(job.loadedBytes)} / {formatByteCount(job.totalBytes)}
+                                    </span>
+                                  ) : job.loadedBytes > 0 ? (
+                                    <span>{formatByteCount(job.loadedBytes)}</span>
+                                  ) : null)}
                                 {job.totalFiles && job.totalFiles > 1 && (
                                   <span>
                                     {job.fileIndex || 1}/{job.totalFiles} {t('common.files')}
@@ -507,7 +523,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 {job.etaSecs !== undefined && job.etaSecs > 0.3 && (
                                   <span>{t('transferTray.etaLeft', { eta: formatSecondsCompact(job.etaSecs) })}</span>
                                 )}
-                                {(!job.speedMBs || job.speedMBs <= 0) && (
+                                {!job.isEncryptedSource && (!job.speedMBs || job.speedMBs <= 0) && (
                                   <span>{job.kind === 'upload' ? t('common.upload') : t('common.download')}</span>
                                 )}
                               </div>
@@ -681,7 +697,9 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               )}
                             </>
                           )}
-                          {job.status === 'completed' &&
+                          {(job.status === 'completed' ||
+                            job.status === 'cancelled' ||
+                            job.status === 'failed') &&
                             job.kind === 'download' &&
                             !job.blobUrl &&
                             job.isEncryptedSource &&
@@ -762,7 +780,11 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             style={{
                               width: `${Math.min(100, Math.max(2, job.percent))}%`,
                               background:
-                                job.status === 'paused' ? 'var(--status-warning-text)' : 'var(--accent)',
+                                job.status === 'paused'
+                                  ? 'var(--status-warning-text)'
+                                  : job.isEncryptedSource
+                                    ? 'var(--success)'
+                                    : 'var(--accent)',
                               opacity: job.status === 'paused' ? 0.8 : 1,
                             }}
                           />

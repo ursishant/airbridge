@@ -124,6 +124,18 @@ export function formatDecryptButtonLabel({
     return idleLabel;
   }
   if (decryptStage === 'decrypting') {
+    if (decryptProgress && decryptProgress.percent !== null) {
+      const pct = Math.round(decryptProgress.percent);
+      if (layout === 'list') {
+        return decryptProgress.total > 0
+          ? `Decrypting ${pct}% · ${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+          : `Decrypting ${pct}%`;
+      }
+      return `Decrypting ${pct}%`;
+    }
+    if (layout === 'list' && decryptProgress && decryptProgress.loaded > 0) {
+      return `Decrypting ${formatByteCount(decryptProgress.loaded)}`;
+    }
     return layout === 'grid' ? 'Decrypting...' : 'Decrypting file...';
   }
   if (layout === 'grid') {
@@ -144,12 +156,14 @@ export function getDecryptProgressBarWidth(
   decryptStage: VaultDecryptStage = 'idle',
   decryptProgress?: VaultDecryptProgressState | null
 ): string {
-  if (decryptStage === 'decrypting') {
-    return '100%';
+  if (decryptProgress && decryptProgress.percent !== null) {
+    const clamped = Math.min(100, Math.max(0, decryptProgress.percent));
+    return `${clamped}%`;
   }
-  const rawPercent = decryptProgress?.percent ?? 15;
-  const clamped = Math.min(100, Math.max(0, rawPercent));
-  return `${clamped}%`;
+  if (decryptProgress && decryptProgress.percent === null) {
+    return '15%';
+  }
+  return decryptStage === 'decrypting' ? '100%' : '15%';
 }
 
 /**

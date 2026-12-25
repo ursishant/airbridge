@@ -208,8 +208,53 @@ describe('vaultItemActions utilities', () => {
       );
     });
 
+    it('formats live streaming decrypting labels for list and grid layouts', () => {
+      assert.equal(
+        formatDecryptButtonLabel({
+          layout: 'list',
+          isDecrypting: true,
+          decryptStage: 'decrypting',
+          decryptProgress: { loaded: 524288, total: 1048576, percent: 50 },
+          idleLabel: 'Decrypt & Save',
+        }),
+        'Decrypting 50% · 512 KB / 1 MB'
+      );
+      assert.equal(
+        formatDecryptButtonLabel({
+          layout: 'list',
+          isDecrypting: true,
+          decryptStage: 'decrypting',
+          decryptProgress: { loaded: 2048, total: 0, percent: null },
+          idleLabel: 'Decrypt & Save',
+        }),
+        'Decrypting 2 KB'
+      );
+      assert.equal(
+        formatDecryptButtonLabel({
+          layout: 'grid',
+          isDecrypting: true,
+          decryptStage: 'decrypting',
+          decryptProgress: { loaded: 524288, total: 1048576, percent: 42 },
+          idleLabel: 'Decrypt & Save',
+        }),
+        'Decrypting 42%'
+      );
+      assert.equal(
+        formatDecryptButtonLabel({
+          layout: 'list',
+          isDecrypting: true,
+          decryptStage: 'decrypting',
+          decryptProgress: null,
+          idleLabel: 'Decrypt & Save',
+        }),
+        'Decrypting file...'
+      );
+    });
+
     it('computes clamped progress bar width for decrypt stages', () => {
-      assert.equal(getDecryptProgressBarWidth('decrypting', { loaded: 50, total: 100, percent: 50 }), '100%');
+      assert.equal(getDecryptProgressBarWidth('decrypting', { loaded: 50, total: 100, percent: 50 }), '50%');
+      assert.equal(getDecryptProgressBarWidth('decrypting', { loaded: 50, total: 0, percent: null }), '15%');
+      assert.equal(getDecryptProgressBarWidth('decrypting', null), '100%');
       assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 50, total: 100, percent: 62 }), '62%');
       assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 50, total: 0, percent: null }), '15%');
       assert.equal(getDecryptProgressBarWidth('downloading', null), '15%');

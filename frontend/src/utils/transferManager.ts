@@ -141,6 +141,44 @@ export interface TransferCompletedDownloadInput {
   encryptedSource?: TransferEncryptedSource;
 }
 
+export interface TransferEncryptedDownloadProgress {
+  loadedBytes: number;
+  totalBytes?: number;
+  percent: number | null;
+  speedMBs?: number;
+  elapsedSecs?: number;
+  etaSecs?: number;
+}
+
+export interface TransferEncryptedDownloadResult {
+  status: 'completed' | 'cancelled' | 'failed';
+  filename?: string;
+  totalBytes?: number;
+  durationMs?: number;
+  avgSpeedMBs?: number;
+  mode?: DownloadStats['mode'];
+  saveHint?: string;
+  blobUrl?: string;
+  mimeType?: string;
+  error?: string;
+}
+
+export interface TransferEncryptedDownloadInput {
+  filename: string;
+  label?: string;
+  trackingKey?: string;
+  totalBytes?: number;
+  encryptedSource?: TransferEncryptedSource;
+  initialProgress?: {
+    loadedBytes?: number;
+    percent?: number;
+  };
+  run: (
+    signal: AbortSignal,
+    onProgress: (progress: TransferEncryptedDownloadProgress) => void
+  ) => Promise<TransferEncryptedDownloadResult>;
+}
+
 export interface TransferManagerTiming {
   kind: TransferKind;
   durationMs: number;
@@ -251,6 +289,7 @@ export interface TransferManager {
   enqueueUpload: (input: TransferUploadInput) => string;
   enqueueDownload: (input: TransferDownloadInput) => string;
   enqueueBatchZipDownload: (input: TransferBatchZipInput) => string;
+  enqueueEncryptedDownload: (input: TransferEncryptedDownloadInput) => string;
   recordCompletedDownload: (input: TransferCompletedDownloadInput) => string;
   pauseTransfer: (id: string) => void;
   resumeTransfer: (id: string) => void;
@@ -1711,6 +1750,226 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     return id;
   };
 
+  const runEncryptedDownloadJob = async (
+    id: string,
+    state: InternalJobState,
+    input: TransferEncryptedDownloadInput
+  ) => {
+    const myController = state.controller;
+    const label = input.label || input.filename;
+    const startedAt = Date.now();
+    const tracker = callbacks.createProgressTracker?.('download', label);
+    tracker?.start();
+
+    const markCancelled = () => {
+      updateJob(id, {
+        status: 'cancelled',
+        speedMBs: undefined,
+        etaSecs: undefined,
+        error: undefined,
+        canRetry: false,
+      });
+      tracker?.fail(`Download cancelled: ${label}`);
+      callbacks.onToast?.(`Download cancelled: ${label}`, 'info');
+    };
+
+    const markFailed = (message: string) => {
+      updateJob(id, {
+        status: 'failed',
+        error: message,
+        speedMBs: undefined,
+        etaSecs: undefined,
+        canRetry: false,
+      });
+      tracker?.fail(message);
+      callbacks.onToast?.(message, 'error');
+    };
+
+    try {
+      const result = await input.run(myController.signal, (progress) => {
+        if (state.controller !== myController || myController.signal.aborted) return;
+        const liveJob = jobs.find((j) => j.id === id);
+        if (!liveJob) return;
+
+        const resolvedTotal =
+          progress.totalBytes && progress.totalBytes > 0
+            ? progress.totalBytes
+            : (liveJob.totalBytes ?? input.totalBytes ?? 0);
+        const loadedBytes = Math.max(0, progress.loadedBytes);
+        const rawPercent =
+          progress.percent !== null
+            ? progress.percent
+            : resolvedTotal > 0
+              ? Math.round((loadedBytes / resolvedTotal) * 100)
+              : liveJob.percent;
+        const percent = Math.min(100, Math.max(0, rawPercent));
+        const elapsedSecs =
+          progress.elapsedSecs !== undefined
+            ? progress.elapsedSecs
+            : Math.max(0.001, (Date.now() - startedAt) / 1000);
+        const speedMBs =
+          progress.speedMBs !== undefined
+            ? progress.speedMBs
+            : elapsedSecs >= 0.15 && loadedBytes > 0
+              ? Math.round((loadedBytes / elapsedSecs / (1024 * 1024)) * 10) / 10
+              : undefined;
+        let etaSecs = progress.etaSecs;
+        if (
+          etaSecs === undefined &&
+          resolvedTotal > 0 &&
+          loadedBytes > 0 &&
+          loadedBytes < resolvedTotal &&
+          elapsedSecs >= 0.15
+        ) {
+          const bytesPerSec = loadedBytes / elapsedSecs;
+          if (bytesPerSec > 0) {
+            etaSecs = (resolvedTotal - loadedBytes) / bytesPerSec;
+          }
+        }
+
+        tracker?.update(percent);
+        updateJob(id, {
+          percent,
+          loadedBytes,
+          ...(resolvedTotal > 0 ? { totalBytes: resolvedTotal } : {}),
+          speedMBs,
+          elapsedSecs,
+          etaSecs,
+        });
+      });
+
+      if (state.controller !== myController) {
+        return;
+      }
+
+      if (result.status === 'cancelled' || myController.signal.aborted) {
+        if (result.blobUrl) {
+          revokeObjectUrl(result.blobUrl);
+        }
+        markCancelled();
+        return;
+      }
+
+      if (result.status === 'failed') {
+        if (result.blobUrl) {
+          revokeObjectUrl(result.blobUrl);
+        }
+        markFailed(result.error || 'Decryption failed');
+        return;
+      }
+
+      const existingJob = jobs.find((j) => j.id === id);
+      if (!existingJob) {
+        if (result.blobUrl) {
+          revokeObjectUrl(result.blobUrl);
+        }
+        return;
+      }
+
+      if (result.blobUrl) {
+        scheduleBlobUrlExpiry(id, result.blobUrl);
+      } else {
+        revokeStateBlobUrl(internals.get(id));
+      }
+
+      const finalName = result.filename || input.filename;
+      const finalBytes = result.totalBytes ?? existingJob.totalBytes;
+      const durationMs = result.durationMs ?? Math.max(1, Date.now() - startedAt);
+      const avgSpeedMBs =
+        result.avgSpeedMBs ??
+        (finalBytes && finalBytes > 0 && durationMs > 0
+          ? Math.round((finalBytes / (durationMs / 1000) / (1024 * 1024)) * 10) / 10
+          : undefined);
+      const hint =
+        result.saveHint || (isMobileDevice() ? getMobileSaveHint() : 'Browser Downloads folder');
+
+      updateJob(id, {
+        status: 'completed',
+        label: finalName,
+        percent: 100,
+        loadedBytes: finalBytes,
+        totalBytes: finalBytes,
+        durationMs,
+        avgSpeedMBs,
+        mode: result.mode ?? 'parallel',
+        saveHint: hint,
+        blobUrl: result.blobUrl,
+        blobUrlExpired: false,
+        mimeType: result.mimeType,
+        canRedownload: false,
+        canRetry: false,
+        speedMBs: undefined,
+        etaSecs: 0,
+        error: undefined,
+      });
+
+      callbacks.onRecordTiming?.(input.trackingKey || finalName, {
+        kind: 'download',
+        durationMs,
+        speedMBs: avgSpeedMBs,
+      });
+
+      const completeMessage = `Unlocked & saved ${finalName}`;
+      tracker?.complete(completeMessage);
+      callbacks.onToast?.(completeMessage, 'success');
+    } catch (err: any) {
+      if (state.controller !== myController) {
+        return;
+      }
+      if (myController.signal.aborted) {
+        markCancelled();
+        return;
+      }
+      markFailed(err?.message || 'Decryption failed');
+    } finally {
+      pruneHistory();
+      pumpQueue();
+    }
+  };
+
+  const enqueueEncryptedDownload = (input: TransferEncryptedDownloadInput): string => {
+    const id = generateTransferId('download');
+    const now = Date.now();
+    const label = input.label || input.filename;
+    const trackingKey = input.trackingKey || input.encryptedSource?.path || input.filename;
+    const initialLoaded = Math.max(0, input.initialProgress?.loadedBytes ?? 0);
+    const initialPercent = Math.min(100, Math.max(0, input.initialProgress?.percent ?? 0));
+
+    const job: TransferJob = {
+      id,
+      kind: 'download',
+      label,
+      trackingKey,
+      status: 'active',
+      percent: initialPercent,
+      loadedBytes: initialLoaded,
+      totalBytes: input.totalBytes,
+      isEncryptedSource: true,
+      encryptedSource: input.encryptedSource ? { ...input.encryptedSource } : undefined,
+      canPause: false,
+      canRedownload: false,
+      canRetry: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const state: InternalJobState = {
+      controller: new AbortController(),
+      retryMeta: {
+        kind: 'encrypted',
+        encryptedSource: input.encryptedSource ? { ...input.encryptedSource } : undefined,
+      },
+      started: true,
+    };
+
+    internals.set(id, state);
+    jobs = [job, ...jobs];
+    pruneHistory();
+    emit();
+    void runEncryptedDownloadJob(id, state, input);
+    return id;
+  };
+
   const recordCompletedDownload = (input: TransferCompletedDownloadInput): string => {
     const id = generateTransferId('download');
     const now = Date.now();
@@ -2286,6 +2545,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     enqueueUpload,
     enqueueDownload,
     enqueueBatchZipDownload,
+    enqueueEncryptedDownload,
     recordCompletedDownload,
     pauseTransfer,
     resumeTransfer,

@@ -1856,4 +1856,156 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       manager.destroy();
     });
   });
+
+  describe('enqueueEncryptedDownload lifecycle and cancellation', () => {
+    it('tracks live streaming progress, completes with toast and timing, and never stores passphrase', async () => {
+      const toasts: Array<{ msg: string; type?: string }> = [];
+      const timings: Array<{ name: string; kind: string; durationMs: number }> = [];
+      const manager = managerMod.createTransferManager({
+        callbacks: {
+          onToast: (msg, type) => toasts.push({ msg, type }),
+          onRecordTiming: (name, timing) =>
+            timings.push({ name, kind: timing.kind, durationMs: timing.durationMs }),
+        },
+      });
+
+      let resolveRun!: (result: import('../src/utils/transferManager.ts').TransferEncryptedDownloadResult) => void;
+      let reportProgress!: (progress: import('../src/utils/transferManager.ts').TransferEncryptedDownloadProgress) => void;
+
+      const jobId = manager.enqueueEncryptedDownload({
+        filename: 'vault-video.mp4',
+        label: 'vault-video.mp4.abenc',
+        trackingKey: '/api/download/vault-video.mp4.abenc',
+        totalBytes: 1000,
+        encryptedSource: {
+          path: '/api/download/vault-video.mp4.abenc',
+          name: 'vault-video.mp4.abenc',
+          size: 1024,
+        },
+        initialProgress: { loadedBytes: 100, percent: 10 },
+        run: (_signal, onProgress) => {
+          reportProgress = onProgress;
+          return new Promise((resolve) => {
+            resolveRun = resolve;
+          });
+        },
+      });
+
+      const initialJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(initialJob.status, 'active');
+      assert.equal(initialJob.isEncryptedSource, true);
+      assert.equal(initialJob.canPause, false);
+      assert.equal(initialJob.canRetry, false);
+      assert.equal(initialJob.percent, 10);
+      assert.equal('passphrase' in initialJob, false, 'TransferJob must never store plaintext passphrase');
+
+      reportProgress({
+        loadedBytes: 420,
+        totalBytes: 1000,
+        percent: 42,
+        speedMBs: 18.5,
+        etaSecs: 12,
+      });
+
+      const midJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(midJob.loadedBytes, 420);
+      assert.equal(midJob.totalBytes, 1000);
+      assert.equal(midJob.percent, 42);
+      assert.equal(midJob.speedMBs, 18.5);
+      assert.equal(midJob.etaSecs, 12);
+
+      resolveRun({
+        status: 'completed',
+        filename: 'vault-video.mp4',
+        totalBytes: 1000,
+        durationMs: 250,
+        mode: 'disk',
+        saveHint: 'Saved to chosen location',
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+
+      const doneJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(doneJob.percent, 100);
+      assert.equal(doneJob.loadedBytes, 1000);
+      assert.equal(doneJob.saveHint, 'Saved to chosen location');
+      assert.equal(doneJob.mode, 'disk');
+      assert.equal(toasts.some((t) => t.msg.includes('Unlocked & saved vault-video.mp4')), true);
+      assert.equal(timings.length, 1);
+      assert.equal(timings[0].name, '/api/download/vault-video.mp4.abenc');
+      manager.destroy();
+    });
+
+    it('aborts active encrypted download when cancelTransfer is called', async () => {
+      const toasts: Array<{ msg: string; type?: string }> = [];
+      const manager = managerMod.createTransferManager({
+        callbacks: {
+          onToast: (msg, type) => toasts.push({ msg, type }),
+        },
+      });
+
+      let signalAborted = false;
+      const jobId = manager.enqueueEncryptedDownload({
+        filename: 'large-backup.tar',
+        label: 'large-backup.tar.abenc',
+        totalBytes: 5000,
+        encryptedSource: {
+          path: '/api/download/large-backup.tar.abenc',
+          name: 'large-backup.tar.abenc',
+          size: 5100,
+        },
+        run: (signal) =>
+          new Promise((resolve) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                signalAborted = true;
+                resolve({
+                  status: 'cancelled',
+                  filename: 'large-backup.tar',
+                  totalBytes: 5000,
+                  durationMs: 20,
+                });
+              },
+              { once: true }
+            );
+          }),
+      });
+
+      assert.equal(manager.getSnapshot().activeCount, 1);
+      manager.cancelTransfer(jobId);
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'cancelled');
+
+      assert.equal(signalAborted, true, 'cancelTransfer must abort the encrypted download signal');
+      assert.equal(manager.getSnapshot().activeCount, 0);
+      assert.equal(toasts.some((t) => t.type === 'error'), false, 'Cancellation must not emit an error toast');
+      manager.destroy();
+    });
+
+    it('marks encrypted download job as failed when background stream throws', async () => {
+      const manager = managerMod.createTransferManager();
+
+      const jobId = manager.enqueueEncryptedDownload({
+        filename: 'corrupt.bin',
+        label: 'corrupt.bin.abenc',
+        totalBytes: 4096,
+        encryptedSource: {
+          path: '/api/download/corrupt.bin.abenc',
+          name: 'corrupt.bin.abenc',
+          size: 4200,
+        },
+        run: async () => {
+          throw new Error('Incorrect passphrase or tampered encrypted payload.');
+        },
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'failed');
+
+      const failedJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(failedJob.status, 'failed');
+      assert.match(failedJob.error || '', /tampered encrypted payload/i);
+      manager.destroy();
+    });
+  });
 });

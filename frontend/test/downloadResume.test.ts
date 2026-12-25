@@ -809,6 +809,7 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
           enqueueUpload: () => '',
           enqueueDownload: () => '',
           enqueueBatchZipDownload: () => '',
+          enqueueEncryptedDownload: () => '',
           recordCompletedDownload: () => '',
           pauseTransfer: () => {},
           resumeTransfer: () => {},

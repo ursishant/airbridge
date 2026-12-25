@@ -57,6 +57,7 @@ const MOCK_TRANSFER_MANAGER = {
   enqueueUpload: () => 'job-1',
   enqueueDownload: () => 'job-1',
   enqueueBatchZipDownload: () => 'job-1',
+  enqueueEncryptedDownload: () => 'job-1',
   recordCompletedDownload: () => 'job-1',
   pauseTransfer: () => {},
   resumeTransfer: () => {},

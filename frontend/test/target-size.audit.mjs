@@ -174,6 +174,7 @@ const MOCK_TRANSFER_CONTEXT = {
   enqueueUpload: () => 'noop',
   enqueueDownload: () => 'noop',
   enqueueBatchZipDownload: () => 'noop',
+  enqueueEncryptedDownload: () => 'noop',
   recordCompletedDownload: () => 'noop',
   pauseTransfer: () => {},
   resumeTransfer: () => {},
