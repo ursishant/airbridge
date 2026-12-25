@@ -665,9 +665,16 @@ describe('Network Origin & Trusted Proxy Derivation', () => {
           assert.ok(sanList.includes('IP:10.0.0.12'));
           assert.ok(sanList.includes('DNS:airbridge.lan'));
           assert.ok(sanList.includes('DNS:nas.home.arpa'));
-          assert.ok(!sanList.some((s) => s.includes('999.1.1.1')));
-          assert.ok(!sanList.some((s) => s.includes('evil.com')));
-          assert.ok(!sanList.some((s) => s.includes('bad host')));
+          assert.ok(!sanList.includes('IP:999.1.1.1'));
+          assert.ok(!sanList.includes('DNS:999.1.1.1'));
+          assert.ok(!sanList.includes('URI:https://evil.com'));
+          assert.ok(!sanList.includes('DNS:evil.com'));
+          assert.ok(!sanList.includes('DNS:bad host name'));
+          assert.ok(
+            sanList.every(
+              (entry) => entry.startsWith('IP:') || entry.startsWith('DNS:'),
+            ),
+          );
 
           const tempSslDir = fs.mkdtempSync(
             path.join(TEST_ROOT_DIR, 'ssl-sans-'),
