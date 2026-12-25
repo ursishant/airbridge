@@ -62,6 +62,9 @@ export interface SendChannelAttachmentsRequest {
   isBroadcast: boolean;
   targetName?: string | null;
   targetLabel?: string;
+  onProgress?: (progress: ChatAttachmentUploadProgress) => void;
+  onFailed?: (error: string) => void;
+  onSendFailed?: (attachmentCount: number) => void;
 }
 
 export type SendChannelAttachmentsOutcome =
@@ -341,6 +344,7 @@ export function createChatDraftsStore(options: ChatDraftsStoreOptions = {}): Cha
             ...snapshot.activeUploadsByChannel,
             [channelId]: progress,
           });
+          request.onProgress?.(progress);
         },
       });
 
@@ -356,6 +360,7 @@ export function createChatDraftsStore(options: ChatDraftsStoreOptions = {}): Cha
             error: result.error,
           });
         }
+        request.onFailed?.(result.error || '');
         return 'upload-failed';
       }
 
@@ -365,6 +370,7 @@ export function createChatDraftsStore(options: ChatDraftsStoreOptions = {}): Cha
           targetLabel: resolvedTargetLabel,
           error: 'No files were uploaded',
         });
+        request.onFailed?.('');
         return 'upload-failed';
       }
 
@@ -428,16 +434,19 @@ export function createChatDraftsStore(options: ChatDraftsStoreOptions = {}): Cha
           attachmentCount: combinedAttachments.length,
         });
       }
+      request.onSendFailed?.(combinedAttachments.length);
       return 'send-failed';
     } catch (err) {
       if (disposed || controller.signal.aborted) {
         return 'cancelled';
       }
+      const rawError = err instanceof Error ? err.message : '';
       callbacks.onUploadFailed?.({
         channelId,
         targetLabel: resolvedTargetLabel,
-        error: err instanceof Error ? err.message : 'Failed to upload chat attachments',
+        error: rawError || 'Failed to upload chat attachments',
       });
+      request.onFailed?.(rawError);
       return 'upload-failed';
     } finally {
       if (abortControllersByChannel.get(channelId) === controller) {
