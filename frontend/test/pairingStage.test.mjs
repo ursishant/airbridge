@@ -36,6 +36,7 @@ const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
 const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const trustedMode = params.get('trusted') || '';
 const hostToken = params.get('hostToken') || '';
 if (hostToken) {
   sessionStorage.setItem('airbridge_host_token', hostToken);
@@ -57,6 +58,24 @@ const serverInfo = {
   mdnsHttpsUrl: tlsEnabled ? 'https://airbridge.local:5443' : undefined,
   mdnsActive: true,
   tlsFingerprint: tlsEnabled ? 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' : undefined,
+  ...(trustedMode === 'active' || trustedMode === 'blocked'
+    ? {
+        trustedHostname: '192-168-1-42.a1b2c3d4e5f67890.lan.airbridge',
+        trustedHttpsUrl: 'https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443',
+        trustedHttpsActive: true,
+        tls: {
+          trustedHttps: {
+            status: 'active',
+            active: true,
+            hostname: '192-168-1-42.a1b2c3d4e5f67890.lan.airbridge',
+            wildcardDomain: '*.a1b2c3d4e5f67890.lan.airbridge',
+            issuer: 'ACME Public CA',
+            dnsReachable: true,
+            dnsRebindingBlocked: false,
+          },
+        },
+      }
+    : {}),
   isHost: true,
   allIps: [
     { interface: 'en0', address: '192.168.1.42', isWifi: true },
@@ -510,6 +529,52 @@ try {
     return el && el.textContent.trim() === '903 154';
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
+
+  // 6. Test trusted LAN HTTPS default selection and DNS rebinding fallback banner
+  await page.route('https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443/api/info', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&trusted=active`, {
+    waitUntil: 'networkidle',
+  });
+  await page.getByTestId('first-run-trusted-https-status').waitFor({ state: 'visible' });
+  const stageTrustedUrl = await page.getByText('https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443').count();
+  assert.ok(stageTrustedUrl >= 1, 'Expected FirstRunPairingStage to default to trusted LAN HTTPS URL');
+  assert.equal(
+    await page.getByText('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99').count(),
+    0,
+    'Expected self-signed fingerprint card to be hidden when trusted HTTPS is active'
+  );
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-trusted-https-dark.png') });
+  }
+
+  // Simulate router DNS rebinding protection blocking the trusted subdomain
+  await page.unroute('https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443/api/info');
+  await page.route('https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443/api/info', async (route) => {
+    await route.abort('namenotresolved');
+  });
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark&trusted=blocked`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.getByTestId('pairing-trusted-https-fallback-banner').waitFor({ state: 'visible', timeout: 3000 });
+  await page.getByTestId('pairing-retry-trusted-https').waitFor({ state: 'visible' });
+  assert.equal(
+    await page.getByRole('button', { name: 'HTTP', exact: true }).getAttribute('aria-pressed'),
+    'true',
+    'Expected HTTP protocol toggle to be pressed after DNS rebinding fallback'
+  );
+  assert.equal(
+    await page.getByRole('button', { name: '.local', exact: true }).getAttribute('aria-pressed'),
+    'true',
+    'Expected .local address mode toggle to be pressed after DNS rebinding fallback'
+  );
+  const fallbackUrlCount = await page.getByText(/http:\/\/airbridge\.local:5050/).count();
+  assert.ok(fallbackUrlCount >= 1, 'Expected DevicePairingQR to fall back to local URL when DNS rebinding blocks trusted HTTPS');
+  if (SCREENSHOT_DIR) {
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pairing-modal-dns-rebinding-fallback.png') });
+  }
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

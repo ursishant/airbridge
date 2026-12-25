@@ -246,6 +246,7 @@ export const Header: React.FC<HeaderProps> = ({
     setAddressMode: setPairingAddressMode,
     hasHttps,
     useHttps,
+    useTrustedHttps,
     hasMdns,
     useMdns,
     hasValidTicket: hasValidIslandTicket,
@@ -1187,7 +1188,7 @@ export const Header: React.FC<HeaderProps> = ({
                                             }}
                                           />
                                         )}
-                                        {hasMdns && (
+                                        {hasMdns && !useTrustedHttps && (
                                           <PairingAddressModeToggle
                                             useMdns={useMdns}
                                             onSelectAddressMode={setPairingAddressMode}
@@ -1219,9 +1220,11 @@ export const Header: React.FC<HeaderProps> = ({
                                   )}
                                   {hasHttps && (
                                     <p className={`text-[10px] leading-snug ${islandMuted}`}>
-                                      {useHttps
-                                        ? t('header.quickQrHttpsHint')
-                                        : t('header.quickQrHttpHint')}
+                                      {useTrustedHttps
+                                        ? t('header.quickQrTrustedHttpsHint')
+                                        : useHttps
+                                          ? t('header.quickQrHttpsHint')
+                                          : t('header.quickQrHttpHint')}
                                     </p>
                                   )}
                                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">

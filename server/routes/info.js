@@ -33,6 +33,28 @@ function normalizeTlsStatus(raw) {
   };
 }
 
+function normalizeTrustedHttpsInfo(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const hostname =
+    typeof raw.hostname === 'string' && raw.hostname.trim()
+      ? raw.hostname.trim().toLowerCase()
+      : null;
+  return {
+    status: typeof raw.status === 'string' ? raw.status : 'disabled',
+    active: Boolean(raw.active),
+    hostname,
+    wildcardDomain:
+      typeof raw.wildcardDomain === 'string' ? raw.wildcardDomain : null,
+    issuer: typeof raw.issuer === 'string' ? raw.issuer : null,
+    validTo: typeof raw.validTo === 'string' ? raw.validTo : null,
+    dnsReachable:
+      typeof raw.dnsReachable === 'boolean' ? raw.dnsReachable : null,
+    dnsRebindingBlocked: Boolean(raw.dnsRebindingBlocked),
+    fallbackReason:
+      typeof raw.fallbackReason === 'string' ? raw.fallbackReason : null,
+  };
+}
+
 function normalizePort(value, fallback = null) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 && num <= 65535 ? num : fallback;
@@ -129,6 +151,7 @@ function createServerInfoBuilder(options) {
     getHttpsPort,
     getCertInfo,
     getTlsStatus: getTlsStatusOpt,
+    getTrustedTlsInfo,
     getMdnsInfo,
     getSanitizedHostname,
     isWindows,
@@ -182,6 +205,20 @@ function createServerInfoBuilder(options) {
         ? getTlsStatusOpt()
         : getTlsStatus(),
     );
+    const trustedHttps = normalizeTrustedHttpsInfo(
+      typeof getTrustedTlsInfo === 'function'
+        ? getTrustedTlsInfo(net.primaryIp)
+        : null,
+    );
+    const trustedHostname =
+      activeHttpsPort && trustedHttps?.hostname
+        ? trustedHttps.hostname
+        : undefined;
+    const trustedHttpsUrl =
+      activeHttpsPort && trustedHttps?.active && trustedHostname
+        ? `https://${trustedHostname}:${activeHttpsPort}`
+        : undefined;
+    const trustedHttpsActive = Boolean(trustedHttpsUrl);
     const isAllowedOrigin = isAllowedBrowserOrigin(req, {
       httpPort: activeHttpPort,
       httpsPort: activeHttpsPort,
@@ -212,11 +249,17 @@ function createServerInfoBuilder(options) {
       port: activeHttpPort,
       httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
-      tls: tlsStatus,
+      tls: {
+        ...tlsStatus,
+        ...(trustedHttps ? { trustedHttps } : {}),
+      },
       url: `http://${net.primaryIp}:${activeHttpPort}`,
       httpsUrl: activeHttpsPort
         ? `https://${net.primaryIp}:${activeHttpsPort}`
         : undefined,
+      trustedHostname,
+      trustedHttpsUrl,
+      trustedHttpsActive,
       localHostname,
       mdnsUrl,
       mdnsHttpsUrl,
@@ -271,6 +314,7 @@ function createInfoRouter(options) {
     getHttpsPort,
     getCertInfo,
     getTlsStatus: getTlsStatusOpt,
+    getTrustedTlsInfo,
     getSanitizedHostname,
     isWindows,
     isMac,
@@ -389,6 +433,11 @@ function createInfoRouter(options) {
         ? getTlsStatusOpt()
         : getTlsStatus(),
     );
+    const trustedHttps = normalizeTrustedHttpsInfo(
+      typeof getTrustedTlsInfo === 'function'
+        ? getTrustedTlsInfo(net.primaryIp)
+        : null,
+    );
 
     const uniqueDevices = getUniqueDevices();
     const wsClientCount =
@@ -425,6 +474,7 @@ function createInfoRouter(options) {
       tls: {
         enabled: Boolean(activeHttpsPort),
         ...tlsStatus,
+        ...(trustedHttps ? { trustedHttps } : {}),
         fingerprint256: certInfo?.fingerprint256 || null,
         validTo: certInfo?.validTo || null,
       },

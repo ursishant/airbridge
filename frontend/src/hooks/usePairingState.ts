@@ -10,13 +10,17 @@ import { getHostToken } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
+  TRUSTED_HTTPS_PROBE_TIMEOUT_MS,
   buildJoinPathUrl,
   buildPairingBaseUrl,
+  buildTrustedLanHttpsUrlForIp,
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  hasActiveTrustedHttps,
   mintJoinTicket,
   mintPairingCode,
+  probeTrustedHttpsReachable,
   resolveActiveIp,
   resolveDefaultAddressMode,
   resolvePairingUrl,
@@ -110,6 +114,11 @@ export interface UsePairingStateResult {
   setAddressMode: (mode: PairingAddressMode) => void;
   hasHttps: boolean;
   useHttps: boolean;
+  hasTrustedHttps: boolean;
+  useTrustedHttps: boolean;
+  trustedHttpsChecking: boolean;
+  trustedHttpsFallbackReason: string | null;
+  retryTrustedHttps: () => void;
   hasMdns: boolean;
   addressMode: PairingAddressMode;
   useMdns: boolean;
@@ -132,8 +141,10 @@ export function usePairingState({
 }: UsePairingStateOptions): UsePairingStateResult {
   const { t, locale } = useTranslation();
   const [selectedIp, setSelectedIp] = useState<string>('');
-  const [protocol, setProtocol] = useState<PairingProtocol>('http');
+  const [protocolOverride, setProtocolOverride] = useState<PairingProtocol | null>(null);
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
+  const [probeResult, setProbeResult] = useState<{ url: string; reachable: boolean } | null>(null);
+  const [probeAttempt, setProbeAttempt] = useState(0);
   const [ticketConsumedVersion, setTicketConsumedVersion] = useState(0);
   const [codeConsumedVersion, setCodeConsumedVersion] = useState(0);
   const [ticketRotatedNotice, setTicketRotatedNotice] = useState(false);
@@ -257,6 +268,10 @@ export function usePairingState({
     };
   }, [codeEnabled, enabled, isHost, refreshJoinTicket, refreshPairingCode]);
 
+  const setProtocol = useCallback((next: PairingProtocol) => {
+    setProtocolOverride(next);
+  }, []);
+
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
     setAddressModeOverride(mode);
   }, []);
@@ -266,19 +281,88 @@ export function usePairingState({
     setAddressModeOverride('ip');
   }, []);
 
+  const retryTrustedHttps = useCallback(() => {
+    setProbeResult(null);
+    setProtocolOverride(null);
+    setAddressModeOverride(null);
+    setProbeAttempt((n) => n + 1);
+  }, []);
+
   const hasHttps = Boolean(serverInfo?.httpsPort);
+  const hasTrustedHttps = hasActiveTrustedHttps(serverInfo);
+  const activeIp = resolveActiveIp(serverInfo, selectedIp);
+  const trustedCandidateUrl = hasTrustedHttps
+    ? buildTrustedLanHttpsUrlForIp(serverInfo, activeIp)
+    : null;
+
+  useEffect(() => {
+    if (!trustedCandidateUrl || typeof fetch !== 'function') {
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    void probeTrustedHttpsReachable(trustedCandidateUrl, {
+      timeoutMs: TRUSTED_HTTPS_PROBE_TIMEOUT_MS,
+      signal: controller.signal,
+    }).then((reachable) => {
+      if (!cancelled) {
+        setProbeResult({ url: trustedCandidateUrl, reachable });
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [trustedCandidateUrl, probeAttempt]);
+
+  const trustedHttpsBlockedByProbe = Boolean(
+    trustedCandidateUrl &&
+      probeResult &&
+      probeResult.url === trustedCandidateUrl &&
+      !probeResult.reachable
+  );
+  const trustedHttpsChecking = Boolean(
+    hasTrustedHttps &&
+      trustedCandidateUrl &&
+      (!probeResult || probeResult.url !== trustedCandidateUrl)
+  );
+  const defaultProtocol: PairingProtocol =
+    hasTrustedHttps && !trustedHttpsBlockedByProbe ? 'https' : 'http';
+  const protocol: PairingProtocol = hasHttps ? (protocolOverride ?? defaultProtocol) : 'http';
   const useHttps = hasHttps && protocol === 'https';
+  const useTrustedHttps = Boolean(
+    useHttps &&
+      hasTrustedHttps &&
+      Boolean(trustedCandidateUrl) &&
+      !trustedHttpsBlockedByProbe &&
+      addressModeOverride === null
+  );
+
+  const serverTrustedInfo = serverInfo?.tls?.trustedHttps;
+  const trustedHttpsFallbackReason: string | null = trustedHttpsBlockedByProbe
+    ? 'dns_rebinding_blocked'
+    : !hasTrustedHttps && serverTrustedInfo?.dnsRebindingBlocked
+      ? 'dns_rebinding_blocked'
+      : !hasTrustedHttps &&
+          (serverTrustedInfo?.status === 'fallback' || serverTrustedInfo?.status === 'error')
+        ? serverTrustedInfo.fallbackReason || 'offline'
+        : null;
+
   const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
   const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
   const addressMode: PairingAddressMode = hasMdns
     ? (addressModeOverride ?? defaultAddressMode)
     : 'ip';
-  const useMdns = hasMdns && addressMode === 'mdns';
+  const useMdns = !useTrustedHttps && hasMdns && addressMode === 'mdns';
 
-  const activeIp = resolveActiveIp(serverInfo, selectedIp);
   const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
   const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
+  const baseUrl = buildPairingBaseUrl(serverInfo, {
+    selectedIp,
+    protocol,
+    addressMode,
+    useTrustedHttps,
+  });
   const joinUrl = buildJoinPathUrl(baseUrl);
   const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
   const hasValidCode = Boolean(pairingCode) && codeStatus !== 'expired' && !codeError;
@@ -343,6 +427,11 @@ export function usePairingState({
     setAddressMode,
     hasHttps,
     useHttps,
+    hasTrustedHttps,
+    useTrustedHttps,
+    trustedHttpsChecking,
+    trustedHttpsFallbackReason,
+    retryTrustedHttps,
     hasMdns,
     addressMode,
     useMdns,

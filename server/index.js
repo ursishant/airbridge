@@ -100,6 +100,7 @@ const {
   ensureSelfSignedCert,
   getLocalCertInfo,
   getTlsStatus,
+  setTrustedLanDomainSuffix,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -108,6 +109,7 @@ const {
   createSocketRateLimiter,
   flushLockouts,
 } = require('./security');
+const { createAcmeLanCertManager } = require('./security/acmeLanCert');
 
 const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
@@ -2568,6 +2570,13 @@ const mdnsResponder = createMdnsResponder({
   getDisplayName: () => getSanitizedHostname(),
 });
 
+const acmeLanCertManager = createAcmeLanCertManager({
+  onStatusChange: () => {
+    setTrustedLanDomainSuffix(acmeLanCertManager.getDomainSuffix());
+  },
+});
+setTrustedLanDomainSuffix(acmeLanCertManager.getDomainSuffix());
+
 const sharedInfoOptions = {
   getNetworkIps,
   PORT,
@@ -2575,6 +2584,7 @@ const sharedInfoOptions = {
   getHttpsPort: () => activeHttpsPort,
   getCertInfo: getLocalCertInfo,
   getTlsStatus,
+  getTrustedTlsInfo: (primaryIp) => acmeLanCertManager.getStatus(primaryIp),
   getMdnsInfo: () => mdnsResponder.getStatus(),
   getSanitizedHostname,
   isWindows,
@@ -2644,6 +2654,7 @@ const serverLifecycle = createServerLifecycleManager({
   getNetworkIps,
   ensureSelfSignedCert,
   getTlsStatus,
+  acmeLanCertManager,
   handleUpgradeRequest,
   onRebind: (nextRuntime) => {
     try {
@@ -2651,6 +2662,9 @@ const serverLifecycle = createServerLifecycleManager({
     } catch {}
   },
   onStop: async () => {
+    try {
+      acmeLanCertManager.stop();
+    } catch {}
     try {
       trayController.stop();
     } catch {}
@@ -3879,6 +3893,7 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
           httpsServer = https.createServer(
             {
               ...creds,
+              SNICallback: acmeLanCertManager.createSniCallback(creds),
               highWaterMark: 2 * 1024 * 1024,
               noDelay: true,
               keepAlive: true,
@@ -3920,6 +3935,21 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
               console.log(
                 `  Secure mDNS URL:         https://${localHostname}:${activeHttpsPort}`,
               );
+            }
+            if (acmeLanCertManager.isEnabled()) {
+              void acmeLanCertManager
+                .provisionInBackground(net.primaryIp)
+                .then((acmeStatus) => {
+                  setTrustedLanDomainSuffix(
+                    acmeLanCertManager.getDomainSuffix(),
+                  );
+                  if (acmeStatus && acmeStatus.active && acmeStatus.hostname) {
+                    console.log(
+                      `  Trusted LAN HTTPS URL:   https://${acmeStatus.hostname}:${activeHttpsPort}`,
+                    );
+                  }
+                })
+                .catch(() => {});
             }
           });
         } catch (httpsErr) {

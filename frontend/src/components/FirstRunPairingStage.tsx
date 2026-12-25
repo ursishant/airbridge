@@ -13,6 +13,8 @@ import {
   Download,
   RefreshCw,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Wifi,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
@@ -88,6 +90,11 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     setAddressMode,
     hasHttps,
     useHttps,
+    hasTrustedHttps,
+    useTrustedHttps,
+    trustedHttpsChecking,
+    trustedHttpsFallbackReason,
+    retryTrustedHttps,
     hasMdns,
     useMdns,
     activeIp,
@@ -380,7 +387,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   onSelectProtocol={setProtocol}
                 />
               )}
-              {hasMdns && (
+              {hasMdns && !useTrustedHttps && (
                 <PairingAddressModeToggle
                   useMdns={useMdns}
                   onSelectAddressMode={setAddressMode}
@@ -408,8 +415,72 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </button>
           </div>
 
-          {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
-          {useHttps && serverInfo?.tlsFingerprint && (
+          {/* Trusted HTTPS Status Card or DNS Rebinding Fallback Banner */}
+          {useTrustedHttps && (
+            <div
+              data-testid="first-run-trusted-https-status"
+              className="p-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 flex items-start gap-2 text-[11px]"
+            >
+              <ShieldCheck
+                className="w-4 h-4 text-ab-statusSuccess shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <span className="font-semibold text-ab-statusSuccess block">
+                  {trustedHttpsChecking
+                    ? t('pairing.trustedHttpsChecking')
+                    : t('pairing.trustedHttpsBadge')}
+                </span>
+                <span className="text-ab-textSecondary leading-snug block mt-0.5">
+                  {t('pairing.trustedHttpsVerifiedHint')}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {trustedHttpsFallbackReason && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="first-run-trusted-https-fallback-banner"
+              className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-start justify-between gap-2 text-[11px]"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <ShieldAlert
+                  className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <span
+                    className="font-semibold block"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {trustedHttpsFallbackReason === 'dns_rebinding_blocked'
+                      ? t('pairing.dnsRebindingBannerTitle')
+                      : t('pairing.offlineHttpsFallbackTitle')}
+                  </span>
+                  <span className="text-ab-textSecondary leading-snug block mt-0.5">
+                    {trustedHttpsFallbackReason === 'dns_rebinding_blocked'
+                      ? t('pairing.dnsRebindingBannerBody')
+                      : t('pairing.offlineHttpsFallbackBody')}
+                  </span>
+                </div>
+              </div>
+              {hasTrustedHttps && (
+                <button
+                  type="button"
+                  onClick={retryTrustedHttps}
+                  data-testid="first-run-retry-trusted-https"
+                  className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 rounded-lg text-[11px] shrink-0"
+                >
+                  {t('pairing.retryTrustedHttps')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* TLS SHA-256 Fingerprint & Cert Download when local self-signed HTTPS is selected */}
+          {useHttps && !useTrustedHttps && serverInfo?.tlsFingerprint && (
             <div
               className="p-2.5 rounded-xl border flex items-center justify-between gap-2 text-[11px]"
               style={{

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const os = require('os');
 const { BOOT_HOST_SECRET } = require('./session');
 const { sanitizeMdnsLabel } = require('../lib/mdnsResponder');
+const { decodeIpLabel } = require('./lanDnsAcmeService');
 
 function normalizeIpAddress(ip) {
   if (!ip) return '';
@@ -135,6 +136,34 @@ function getAllowedOriginPorts() {
   return { ...allowedOriginPorts };
 }
 
+let trustedLanDomainSuffix = null;
+
+function setTrustedLanDomainSuffix(suffix) {
+  if (typeof suffix !== 'string') {
+    trustedLanDomainSuffix = null;
+    return;
+  }
+  const normalized = suffix.trim().toLowerCase();
+  if (!normalized || !normalized.startsWith('.') || normalized.length < 4) {
+    trustedLanDomainSuffix = null;
+    return;
+  }
+  trustedLanDomainSuffix = normalized;
+}
+
+function getTrustedLanDomainSuffix() {
+  return trustedLanDomainSuffix;
+}
+
+function isTrustedLanHostname(host) {
+  if (!trustedLanDomainSuffix || typeof host !== 'string') return false;
+  const cleanHost = host.trim().toLowerCase();
+  if (!cleanHost.endsWith(trustedLanDomainSuffix)) return false;
+  const ipLabel = cleanHost.slice(0, -trustedLanDomainSuffix.length);
+  if (!ipLabel || ipLabel.includes('.')) return false;
+  return Boolean(decodeIpLabel(ipLabel));
+}
+
 function isAllowedBrowserOrigin(req, ports = null) {
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
@@ -169,7 +198,8 @@ function isAllowedBrowserOrigin(req, ports = null) {
       getHostAddresses().has(host) ||
       host === osHostname ||
       host === `${cleanOsHost}.local` ||
-      host === sanitizedLocalHost
+      host === sanitizedLocalHost ||
+      (parsed.protocol === 'https:' && isTrustedLanHostname(host))
     );
   } catch {
     return false;
@@ -185,5 +215,7 @@ module.exports = {
   getHostAddresses,
   setAllowedOriginPorts,
   getAllowedOriginPorts,
+  setTrustedLanDomainSuffix,
+  getTrustedLanDomainSuffix,
   isAllowedBrowserOrigin,
 };

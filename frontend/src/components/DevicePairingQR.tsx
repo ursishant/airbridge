@@ -6,6 +6,7 @@ import {
   Battery,
   BatteryCharging,
   ShieldCheck,
+  ShieldAlert,
   Download,
   RefreshCw,
   Activity,
@@ -82,6 +83,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     setAddressMode,
     hasHttps,
     useHttps,
+    hasTrustedHttps,
+    useTrustedHttps,
+    trustedHttpsChecking,
+    trustedHttpsFallbackReason,
+    retryTrustedHttps,
     hasMdns,
     useMdns,
     activeIp,
@@ -184,7 +190,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                     />
                   )}
 
-                  {hasMdns && (
+                  {hasMdns && !useTrustedHttps && (
                     <PairingAddressModeToggle
                       useMdns={useMdns}
                       onSelectAddressMode={setAddressMode}
@@ -193,14 +199,54 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 </div>
 
                 <p className="text-[11px] text-ab-textSecondary text-center max-w-xs leading-snug">
-                  {useMdns
-                    ? useHttps
-                      ? t('pairing.descMdnsHttps')
-                      : t('pairing.descMdnsHttp')
-                    : useHttps
-                      ? t('pairing.descIpHttps')
-                      : t('pairing.descIpHttp')}
+                  {useTrustedHttps
+                    ? t('pairing.descTrustedHttps')
+                    : useMdns
+                      ? useHttps
+                        ? t('pairing.descMdnsHttps')
+                        : t('pairing.descMdnsHttp')
+                      : useHttps
+                        ? t('pairing.descIpHttps')
+                        : t('pairing.descIpHttp')}
                 </p>
+              </div>
+            )}
+
+            {trustedHttpsFallbackReason && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="pairing-trusted-https-fallback-banner"
+                className="mb-3 p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-start justify-between gap-2 text-[11px]"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <ShieldAlert
+                    className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] block">
+                      {trustedHttpsFallbackReason === 'dns_rebinding_blocked'
+                        ? t('pairing.dnsRebindingBannerTitle')
+                        : t('pairing.offlineHttpsFallbackTitle')}
+                    </span>
+                    <span className="text-ab-textSecondary leading-snug block mt-0.5">
+                      {trustedHttpsFallbackReason === 'dns_rebinding_blocked'
+                        ? t('pairing.dnsRebindingBannerBody')
+                        : t('pairing.offlineHttpsFallbackBody')}
+                    </span>
+                  </div>
+                </div>
+                {hasTrustedHttps && (
+                  <button
+                    type="button"
+                    onClick={retryTrustedHttps}
+                    data-testid="pairing-retry-trusted-https"
+                    className="ab-btn ab-btn-ghost px-2 py-1 rounded-lg text-[11px] shrink-0"
+                  >
+                    {t('pairing.retryTrustedHttps')}
+                  </button>
+                )}
               </div>
             )}
 
@@ -342,7 +388,29 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               </button>
             </div>
 
-            {useHttps && serverInfo?.tlsFingerprint && (
+            {useTrustedHttps && (
+              <div
+                data-testid="pairing-trusted-https-status"
+                className="mt-2.5 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-2 text-[11px]"
+              >
+                <ShieldCheck
+                  className="w-4 h-4 text-ab-statusSuccess shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <span className="font-semibold text-ab-statusSuccess block">
+                    {trustedHttpsChecking
+                      ? t('pairing.trustedHttpsChecking')
+                      : t('pairing.trustedHttpsBadge')}
+                  </span>
+                  <span className="text-ab-textSecondary leading-snug block mt-0.5">
+                    {t('pairing.trustedHttpsVerifiedHint')}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {useHttps && !useTrustedHttps && serverInfo?.tlsFingerprint && (
               <div className="mt-2.5 p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
                 <div className="min-w-0">
                   <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">

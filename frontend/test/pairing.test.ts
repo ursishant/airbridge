@@ -7,6 +7,7 @@ import {
   appendJoinTicket,
   buildJoinPathUrl,
   buildPairingBaseUrl,
+  buildTrustedLanHttpsUrlForIp,
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
   derivePairingTicketStatus,
@@ -14,10 +15,14 @@ import {
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  hasActiveTrustedHttps,
+  isPrivateLanIpv4,
   mintJoinTicket,
   mintPairingCode,
+  probeTrustedHttpsReachable,
   resolveActiveIp,
   resolveDefaultAddressMode,
+  resolveDefaultProtocol,
   resolvePairingUrl,
   type PairingServerInfo,
 } from '../src/utils/pairing.ts';
@@ -765,6 +770,107 @@ describe('pairing utilities', () => {
         error: 'Request aborted',
         aborted: true,
       });
+    });
+  });
+
+  describe('trusted LAN HTTPS pairing & reachability probe', () => {
+    const trustedServerInfo: PairingServerInfo = {
+      ...sampleServerInfo,
+      localHostname: 'macbook-pro.local',
+      mdnsUrl: 'http://macbook-pro.local:5050',
+      mdnsHttpsUrl: 'https://macbook-pro.local:5443',
+      mdnsActive: true,
+      trustedHostname: '192-168-1-42.a1b2c3d4e5f67890.lan.airbridge',
+      trustedHttpsUrl: 'https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443',
+      trustedHttpsActive: true,
+      tls: {
+        trustedHttps: {
+          status: 'active',
+          active: true,
+          hostname: '192-168-1-42.a1b2c3d4e5f67890.lan.airbridge',
+          wildcardDomain: '*.a1b2c3d4e5f67890.lan.airbridge',
+          issuer: 'ACME Public CA',
+          dnsReachable: true,
+          dnsRebindingBlocked: false,
+        },
+      },
+    };
+
+    it('defaults to trusted HTTPS when active and falls back to HTTP when inactive', () => {
+      assert.equal(hasActiveTrustedHttps(trustedServerInfo), true);
+      assert.equal(resolveDefaultProtocol(trustedServerInfo), 'https');
+      assert.equal(
+        buildPairingBaseUrl(trustedServerInfo),
+        'https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443'
+      );
+
+      // Selecting another private LAN IP rewrites the wildcard subdomain label
+      assert.equal(
+        buildTrustedLanHttpsUrlForIp(trustedServerInfo, '10.0.0.15'),
+        'https://10-0-0-15.a1b2c3d4e5f67890.lan.airbridge:5443'
+      );
+      assert.equal(isPrivateLanIpv4('10.0.0.15'), true);
+      assert.equal(isPrivateLanIpv4('8.8.8.8'), false);
+      assert.equal(buildTrustedLanHttpsUrlForIp(trustedServerInfo, '8.8.8.8'), null);
+
+      // Explicit fallback to local mDNS/IP or HTTP
+      assert.equal(
+        buildPairingBaseUrl(trustedServerInfo, { useTrustedHttps: false, protocol: 'https' }),
+        'https://macbook-pro.local:5443'
+      );
+      assert.equal(
+        buildPairingBaseUrl(trustedServerInfo, { protocol: 'http' }),
+        'http://macbook-pro.local:5050'
+      );
+
+      const offlineInfo: PairingServerInfo = {
+        ...trustedServerInfo,
+        trustedHttpsActive: false,
+        trustedHttpsUrl: undefined,
+      };
+      assert.equal(hasActiveTrustedHttps(offlineInfo), false);
+      assert.equal(resolveDefaultProtocol(offlineInfo), 'http');
+      assert.equal(buildPairingBaseUrl(offlineInfo), 'http://macbook-pro.local:5050');
+    });
+
+    it('probes trusted HTTPS reachability and fails cleanly within timeout on DNS rebinding block', async () => {
+      const ok = await probeTrustedHttpsReachable(
+        'https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443',
+        {
+          timeoutMs: 500,
+          fetchImpl: (async () => new Response('', { status: 200 })) as typeof fetch,
+        }
+      );
+      assert.equal(ok, true);
+
+      const blocked = await probeTrustedHttpsReachable(
+        'https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443',
+        {
+          timeoutMs: 500,
+          fetchImpl: (async () => {
+            throw new TypeError('Failed to fetch');
+          }) as typeof fetch,
+        }
+      );
+      assert.equal(blocked, false);
+
+      const startedAt = Date.now();
+      const timedOut = await probeTrustedHttpsReachable(
+        'https://192-168-1-42.a1b2c3d4e5f67890.lan.airbridge:5443',
+        {
+          timeoutMs: 120,
+          fetchImpl: ((_url, init) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            })) as typeof fetch,
+        }
+      );
+      assert.equal(timedOut, false);
+      assert.ok(Date.now() - startedAt < 1000, 'Expected reachability probe to time out promptly');
     });
   });
 });

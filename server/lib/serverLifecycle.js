@@ -120,6 +120,7 @@ function createServerLifecycleManager(deps) {
     getNetworkIps,
     ensureSelfSignedCert,
     getTlsStatus,
+    acmeLanCertManager,
     handleUpgradeRequest,
     onRebind,
     onStop,
@@ -288,7 +289,12 @@ function createServerLifecycleManager(deps) {
       );
     }
 
-    const nextHttps = createConfiguredHttpsServer(creds);
+    const httpsCreds =
+      acmeLanCertManager &&
+      typeof acmeLanCertManager.createSniCallback === 'function'
+        ? { ...creds, SNICallback: acmeLanCertManager.createSniCallback(creds) }
+        : creds;
+    const nextHttps = createConfiguredHttpsServer(httpsCreds);
     const boundPort = await listenServer(nextHttps, httpsPort, '0.0.0.0');
     nextHttps.on('error', () => {
       if (rebinding || stopping) return;

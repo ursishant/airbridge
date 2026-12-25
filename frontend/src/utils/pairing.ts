@@ -9,6 +9,7 @@ export type PairingAddressMode = 'mdns' | 'ip';
 export const DEFAULT_JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
 export const TICKET_AUTO_REFRESH_LEAD_MS = 30 * 1000;
 export const TICKET_EXPIRING_THRESHOLD_SECONDS = 30;
+export const TRUSTED_HTTPS_PROBE_TIMEOUT_MS = 2500;
 export const PAIRING_CREDENTIAL_CONSUMED_EVENT = 'airbridge_pairing_credential_consumed';
 
 export interface PairingCredentialConsumedDetail {
@@ -65,15 +66,128 @@ export interface PairingNetworkIp {
   isVpn?: boolean;
 }
 
+export interface PairingTrustedHttpsStatus {
+  status?: string;
+  active?: boolean;
+  hostname?: string | null;
+  wildcardDomain?: string | null;
+  issuer?: string | null;
+  validTo?: string | null;
+  dnsReachable?: boolean | null;
+  dnsRebindingBlocked?: boolean;
+  fallbackReason?: string | null;
+}
+
 export interface PairingServerInfo {
   primaryIp: string;
   allIps?: PairingNetworkIp[];
   port: number;
   httpsPort?: number | null;
+  trustedHostname?: string;
+  trustedHttpsUrl?: string;
+  trustedHttpsActive?: boolean;
+  tls?: {
+    trustedHttps?: PairingTrustedHttpsStatus;
+  };
   localHostname?: string;
   mdnsUrl?: string;
   mdnsHttpsUrl?: string;
   mdnsActive?: boolean;
+}
+
+export function isPrivateLanIpv4(ip: string | null | undefined): boolean {
+  if (typeof ip !== 'string') return false;
+  const parts = ip.trim().split('.');
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (part.length > 1 && part.startsWith('0')) return false;
+    const num = Number(part);
+    if (!Number.isInteger(num) || num < 0 || num > 255) return false;
+    octets.push(num);
+  }
+  if (octets[0] === 10) return true;
+  if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+  if (octets[0] === 192 && octets[1] === 168) return true;
+  return false;
+}
+
+export function hasActiveTrustedHttps(
+  serverInfo: PairingServerInfo | null | undefined
+): boolean {
+  return Boolean(
+    serverInfo?.httpsPort &&
+      serverInfo?.trustedHttpsActive &&
+      serverInfo?.trustedHttpsUrl
+  );
+}
+
+export function resolveDefaultProtocol(
+  serverInfo: PairingServerInfo | null | undefined
+): PairingProtocol {
+  return hasActiveTrustedHttps(serverInfo) ? 'https' : 'http';
+}
+
+export function buildTrustedLanHttpsUrlForIp(
+  serverInfo: PairingServerInfo | null | undefined,
+  ip?: string
+): string | null {
+  if (!hasActiveTrustedHttps(serverInfo) || !serverInfo?.httpsPort) {
+    return null;
+  }
+  const targetIp = ip || serverInfo.primaryIp;
+  const wildcard = serverInfo.tls?.trustedHttps?.wildcardDomain?.trim().toLowerCase();
+  if (targetIp && isPrivateLanIpv4(targetIp) && wildcard && wildcard.startsWith('*.')) {
+    const ipLabel = targetIp.trim().replace(/\./g, '-');
+    return `https://${ipLabel}.${wildcard.slice(2)}:${serverInfo.httpsPort}`;
+  }
+  if (serverInfo.trustedHttpsUrl && (!ip || ip === serverInfo.primaryIp)) {
+    return serverInfo.trustedHttpsUrl;
+  }
+  return null;
+}
+
+export async function probeTrustedHttpsReachable(
+  origin: string,
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+  } = {}
+): Promise<boolean> {
+  if (!origin) return false;
+  const {
+    timeoutMs = TRUSTED_HTTPS_PROBE_TIMEOUT_MS,
+    signal,
+    fetchImpl = fetch,
+  } = options;
+  const controller = new AbortController();
+  const handleExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return false;
+    signal.addEventListener('abort', handleExternalAbort, { once: true });
+  }
+  const timer = globalThis.setTimeout(
+    () => controller.abort(),
+    Math.max(100, timeoutMs)
+  );
+  try {
+    const normalized = origin.replace(/\/+$/, '');
+    await fetchImpl(`${normalized}/api/info`, {
+      mode: 'no-cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    globalThis.clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', handleExternalAbort);
+    }
+  }
 }
 
 export function resolveDefaultAddressMode(
@@ -365,12 +479,33 @@ export function buildPairingBaseUrl(
     selectedIp?: string;
     protocol?: PairingProtocol;
     addressMode?: PairingAddressMode;
+    useTrustedHttps?: boolean;
     fallbackOrigin?: string;
   } = {}
 ): string {
-  const { selectedIp, protocol = 'http', addressMode, fallbackOrigin } = options;
+  const {
+    selectedIp,
+    protocol,
+    addressMode,
+    useTrustedHttps,
+    fallbackOrigin,
+  } = options;
   if (serverInfo) {
-    const useHttps = protocol === 'https' && Boolean(serverInfo.httpsPort);
+    const effectiveProtocol: PairingProtocol =
+      protocol ?? resolveDefaultProtocol(serverInfo);
+    const useHttps = effectiveProtocol === 'https' && Boolean(serverInfo.httpsPort);
+    const activeIp = resolveActiveIp(serverInfo, selectedIp);
+    const shouldUseTrustedHttps =
+      useHttps &&
+      (useTrustedHttps ?? (addressMode === undefined && hasActiveTrustedHttps(serverInfo)));
+
+    if (shouldUseTrustedHttps) {
+      const trustedUrl = buildTrustedLanHttpsUrlForIp(serverInfo, activeIp);
+      if (trustedUrl) {
+        return trustedUrl;
+      }
+    }
+
     const effectiveMode: PairingAddressMode = addressMode ?? resolveDefaultAddressMode(serverInfo);
     const localHostname = serverInfo.localHostname?.trim() || '';
 
@@ -381,7 +516,6 @@ export function buildPairingBaseUrl(
       return serverInfo.mdnsUrl || `http://${localHostname}:${serverInfo.port}`;
     }
 
-    const activeIp = resolveActiveIp(serverInfo, selectedIp);
     if (activeIp) {
       return useHttps
         ? `https://${activeIp}:${serverInfo.httpsPort}`

@@ -185,6 +185,18 @@ export interface RoomSettings {
   requireReceiveReview?: boolean;
 }
 
+export interface TrustedHttpsStatus {
+  status: string;
+  active: boolean;
+  hostname?: string | null;
+  wildcardDomain?: string | null;
+  issuer?: string | null;
+  validTo?: string | null;
+  dnsReachable?: boolean | null;
+  dnsRebindingBlocked?: boolean;
+  fallbackReason?: string | null;
+}
+
 export interface ServerInfo {
   primaryIp: string;
   allIps: Array<{
@@ -200,8 +212,19 @@ export interface ServerInfo {
   port: number;
   httpsPort?: number | null;
   tlsFingerprint?: string;
+  tls?: {
+    status?: string;
+    generator?: string | null;
+    fallbackReason?: string | null;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    trustedHttps?: TrustedHttpsStatus;
+  };
   url: string;
   httpsUrl?: string;
+  trustedHostname?: string;
+  trustedHttpsUrl?: string;
+  trustedHttpsActive?: boolean;
   localHostname?: string;
   mdnsUrl?: string;
   mdnsHttpsUrl?: string;
