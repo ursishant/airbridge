@@ -85,14 +85,14 @@ node --test scripts/release-scripts.test.mjs
 
 ### Workflow Lint
 
-If modifying `.github/workflows/`:
+If modifying `.github/workflows/` or `.github/actions/`:
 
 ```bash
 actionlint
-zizmor --strict-collection --collect=workflows .
+zizmor --strict-collection --collect=workflows,actions .
 ```
 
-- Matches the `workflow-lint` CI job (`raven-actions/actionlint` and `zizmorcore/zizmor-action` with `collect: workflows` and `strict-collection: true`); both commands must exit 0 with zero errors or warnings.
+- Matches the `workflow-lint` CI job (`raven-actions/actionlint` and `zizmorcore/zizmor-action` with `collect: workflows,actions` and `strict-collection: true`); both commands must exit 0 with zero errors or warnings.
 
 ### Standalone Toolchain
 
