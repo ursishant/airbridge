@@ -3,7 +3,19 @@ import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
-import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
+import {
+  ACCENT_PRESETS,
+  FONT_SCALE_VALUES,
+  type ChatBubbleStyle,
+  type ChatDensity,
+  type CornerRadius,
+  type FileViewMode,
+  type FontFamilyPreset,
+  type FontScalePreset,
+  type LayoutWidth,
+  type SurfaceStyle,
+  type UiPreferences,
+} from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -205,7 +217,7 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
 );
 
 const RoomDashboardContent: React.FC = () => {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, themeMode, toggleTheme, setThemeMode } = useTheme();
   const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
@@ -214,6 +226,20 @@ const RoomDashboardContent: React.FC = () => {
       const saved = localStorage.getItem('airbridge_ui_prefs');
       if (saved) {
         const parsed = JSON.parse(saved);
+        const fontScale: FontScalePreset =
+          parsed.fontScale === 'small' || parsed.fontScale === 'large' ? parsed.fontScale : 'default';
+        const chatDensity: ChatDensity =
+          parsed.chatDensity === 'compact' ? 'compact' : 'comfortable';
+        const surfaceStyle: SurfaceStyle =
+          parsed.surfaceStyle === 'soft' || parsed.surfaceStyle === 'crisp' ? parsed.surfaceStyle : 'default';
+        const cornerRadius: CornerRadius =
+          parsed.cornerRadius === 'sharp' || parsed.cornerRadius === 'rounded' ? parsed.cornerRadius : 'default';
+        const fontFamily: FontFamilyPreset =
+          parsed.fontFamily === 'system' || parsed.fontFamily === 'mono' ? parsed.fontFamily : 'sans';
+        const layoutWidth: LayoutWidth = parsed.layoutWidth === 'wide' ? 'wide' : 'normal';
+        const defaultFileView: FileViewMode = parsed.defaultFileView === 'grid' ? 'grid' : 'table';
+        const chatBubbleStyle: ChatBubbleStyle =
+          parsed.chatBubbleStyle === 'outlined' ? 'outlined' : 'soft';
         return {
           accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
           confettiEnabled: parsed.confettiEnabled !== false,
@@ -222,6 +248,20 @@ const RoomDashboardContent: React.FC = () => {
           language: normalizeLanguagePreference(parsed.language),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
           autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
+          surfaceStyle,
+          cornerRadius,
+          fontFamily,
+          layoutWidth,
+          defaultFileView,
+          chatBubbleStyle,
+          showSenderAvatars: parsed.showSenderAvatars !== false,
+          showKeyboardHints: parsed.showKeyboardHints !== false,
+          compactHeader: Boolean(parsed.compactHeader),
+          fontScale,
+          chatDensity,
+          showChatTimestamps: parsed.showChatTimestamps !== false,
+          reducedMotion: Boolean(parsed.reducedMotion),
+          sendWithCtrlEnter: Boolean(parsed.sendWithCtrlEnter),
         };
       }
     } catch {}
@@ -233,12 +273,29 @@ const RoomDashboardContent: React.FC = () => {
       language: 'auto',
       desktopNotificationsEnabled: false,
       autoClearCompletedTransfers: false,
+      surfaceStyle: 'default',
+      cornerRadius: 'default',
+      fontFamily: 'sans',
+      layoutWidth: 'normal',
+      defaultFileView: 'table',
+      chatBubbleStyle: 'soft',
+      showSenderAvatars: true,
+      showKeyboardHints: true,
+      compactHeader: false,
+      fontScale: 'default',
+      chatDensity: 'comfortable',
+      showChatTimestamps: true,
+      reducedMotion: false,
+      sendWithCtrlEnter: false,
     };
   });
 
   const updateUiPrefs = (patch: Partial<UiPreferences>) => {
     if (patch.language !== undefined) {
       setLanguagePreference(patch.language);
+    }
+    if (patch.themeMode !== undefined) {
+      setThemeMode(patch.themeMode);
     }
     setUiPrefs((prev) => {
       const next = { ...prev, ...patch };
@@ -424,7 +481,9 @@ const RoomDashboardContent: React.FC = () => {
   );
 
   const effectiveUiPrefs: UiPreferences =
-    uiPrefs.language === languagePreference ? uiPrefs : { ...uiPrefs, language: languagePreference };
+    uiPrefs.language === languagePreference && uiPrefs.themeMode === themeMode
+      ? uiPrefs
+      : { ...uiPrefs, language: languagePreference, themeMode };
 
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;
@@ -432,6 +491,47 @@ const RoomDashboardContent: React.FC = () => {
     root.setProperty('--accent', theme === 'dark' ? preset.darkHex : preset.hex);
     root.setProperty('--accent-soft', preset.soft);
   }, [uiPrefs.accentColor, theme]);
+
+  useEffect(() => {
+    const scaleKey = uiPrefs.fontScale || 'default';
+    const scaleValue = FONT_SCALE_VALUES[scaleKey] ?? '';
+    document.documentElement.style.fontSize = scaleValue;
+    return () => {
+      document.documentElement.style.fontSize = '';
+    };
+  }, [uiPrefs.fontScale]);
+
+  useEffect(() => {
+    if (uiPrefs.reducedMotion) {
+      document.documentElement.setAttribute('data-reduced-motion', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-reduced-motion');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-reduced-motion');
+    };
+  }, [uiPrefs.reducedMotion]);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    const setOrClear = (attr: string, val: string | undefined, defaultVal: string) => {
+      if (val && val !== defaultVal) {
+        html.setAttribute(attr, val);
+      } else {
+        html.removeAttribute(attr);
+      }
+    };
+    setOrClear('data-surface-style', uiPrefs.surfaceStyle, 'default');
+    setOrClear('data-radius', uiPrefs.cornerRadius, 'default');
+    setOrClear('data-font-family', uiPrefs.fontFamily, 'sans');
+    setOrClear('data-layout-width', uiPrefs.layoutWidth, 'normal');
+    return () => {
+      html.removeAttribute('data-surface-style');
+      html.removeAttribute('data-radius');
+      html.removeAttribute('data-font-family');
+      html.removeAttribute('data-layout-width');
+    };
+  }, [uiPrefs.surfaceStyle, uiPrefs.cornerRadius, uiPrefs.fontFamily, uiPrefs.layoutWidth]);
 
   useEffect(() => {
     SoundEffects.setMuted(!uiPrefs.soundEnabled);
@@ -1339,7 +1439,7 @@ const RoomDashboardContent: React.FC = () => {
     null;
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={uiPrefs.reducedMotion ? 'always' : 'user'}>
     <LazyMotion features={loadMotionFeatures} strict>
     <div
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
@@ -1407,7 +1507,7 @@ const RoomDashboardContent: React.FC = () => {
       <main
         id="main-content"
         tabIndex={-1}
-        className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
+        className={`ab-main-container relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
@@ -1995,6 +2095,7 @@ const RoomDashboardContent: React.FC = () => {
               onPreviewFileChange={setPreviewFile}
               pendingFolderToOpen={pendingFolderToOpen}
               onPendingFolderConsumed={handlePendingFolderConsumed}
+              defaultFileView={uiPrefs.defaultFileView || 'table'}
             />
           </m.div>
         )}
@@ -2086,6 +2187,12 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                chatDensity={uiPrefs.chatDensity || 'comfortable'}
+                showTimestamps={uiPrefs.showChatTimestamps !== false}
+                sendWithCtrlEnter={Boolean(uiPrefs.sendWithCtrlEnter)}
+                chatBubbleStyle={uiPrefs.chatBubbleStyle || 'soft'}
+                showSenderAvatars={uiPrefs.showSenderAvatars !== false}
+                showKeyboardHints={uiPrefs.showKeyboardHints !== false}
               />
             </Suspense>
           </m.div>
