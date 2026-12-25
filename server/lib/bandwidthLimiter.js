@@ -5,8 +5,10 @@ const { performance } = require('node:perf_hooks');
 
 const MAX_TRANSFER_RATE_LIMIT_BYTES_PER_SEC = 10 * 1024 * 1024 * 1024; // 10 GiB/s
 const MIN_SLICE_BYTES = 4 * 1024; // 4 KiB
-const MAX_SLICE_BYTES = 64 * 1024; // 64 KiB
+const MAX_SLICE_BYTES = 1024 * 1024; // 1 MiB
+const MAX_BURST_BYTES = 32 * 1024 * 1024; // 32 MiB
 const BURST_WINDOW_SEC = 0.25; // 250ms burst window for smooth pacing
+const QUEUE_COMPACT_THRESHOLD = 64;
 
 const UNIT_MULTIPLIERS = Object.freeze({
   '': 1,
@@ -116,10 +118,10 @@ function normalizeRateBytesPerSec(bytesPerSec) {
 function computeBurstCapacity(rateBytesPerSec) {
   if (rateBytesPerSec <= 0) return 0;
   // Allow up to 250ms burst, at least 16 KiB (or the 1-second rate if smaller),
-  // capped at 1 MiB so pacing stays smooth and responsive.
+  // capped at 32 MiB so high-rate pacing avoids timer quantization loss.
   const quarterSecond = Math.ceil(rateBytesPerSec * BURST_WINDOW_SEC);
   const floor = Math.min(rateBytesPerSec, 16 * 1024);
-  return Math.max(floor, Math.min(1024 * 1024, quarterSecond));
+  return Math.max(floor, Math.min(MAX_BURST_BYTES, quarterSecond));
 }
 
 class TokenBucketBandwidthLimiter {
@@ -129,6 +131,9 @@ class TokenBucketBandwidthLimiter {
     this._tokens = this._burst;
     this._lastRefillMs = performance.now();
     this._queue = [];
+    this._queueHead = 0;
+    this._pendingCount = 0;
+    this._signalSubs = new WeakMap();
     this._timer = null;
   }
 
@@ -183,12 +188,106 @@ class TokenBucketBandwidthLimiter {
     }
   }
 
-  _resolveAllWaiters() {
-    while (this._queue.length > 0) {
-      const waiter = this._queue.shift();
+  _compactQueue() {
+    if (this._queueHead >= this._queue.length) {
+      this._queue.length = 0;
+      this._queueHead = 0;
+    } else if (
+      this._queueHead >= QUEUE_COMPACT_THRESHOLD &&
+      this._queueHead * 2 >= this._queue.length
+    ) {
+      this._queue = this._queue.slice(this._queueHead);
+      this._queueHead = 0;
+    }
+  }
+
+  _peekHead() {
+    while (this._queueHead < this._queue.length) {
+      const waiter = this._queue[this._queueHead];
+      if (!waiter || waiter.cancelled || waiter.settled) {
+        this._queue[this._queueHead] = undefined;
+        this._queueHead++;
+      } else {
+        this._compactQueue();
+        return waiter;
+      }
+    }
+    this._queue.length = 0;
+    this._queueHead = 0;
+    return null;
+  }
+
+  _dequeueHead() {
+    const waiter = this._peekHead();
+    if (!waiter) return null;
+    this._queue[this._queueHead] = undefined;
+    this._queueHead++;
+    this._pendingCount--;
+    this._compactQueue();
+    return waiter;
+  }
+
+  _cancelWaiter(waiter) {
+    if (!waiter || waiter.cancelled || waiter.settled) return;
+    const wasHead = this._peekHead() === waiter;
+    waiter.cancelled = true;
+    waiter.settled = true;
+    this._pendingCount--;
+    if (waiter.cleanup) {
       waiter.cleanup();
+      waiter.cleanup = null;
+    }
+    if (this._pendingCount <= 0) {
+      this._pendingCount = 0;
+      this._queue.length = 0;
+      this._queueHead = 0;
+      this._clearTimer();
+    } else if (wasHead) {
+      this._drainQueue();
+    }
+    waiter.reject(createAbortError());
+  }
+
+  _attachAbortSignal(signal, waiter) {
+    let sub = this._signalSubs.get(signal);
+    if (!sub) {
+      sub = {
+        waiters: new Set(),
+        onAbort: () => {
+          this._signalSubs.delete(signal);
+          const pending = Array.from(sub.waiters);
+          sub.waiters.clear();
+          for (let i = 0; i < pending.length; i++) {
+            this._cancelWaiter(pending[i]);
+          }
+        },
+      };
+      this._signalSubs.set(signal, sub);
+      signal.addEventListener('abort', sub.onAbort, { once: true });
+    }
+    sub.waiters.add(waiter);
+    waiter.cleanup = () => {
+      sub.waiters.delete(waiter);
+    };
+  }
+
+  _resolveAllWaiters() {
+    while (this._queueHead < this._queue.length) {
+      const waiter = this._queue[this._queueHead];
+      this._queue[this._queueHead] = undefined;
+      this._queueHead++;
+      if (!waiter || waiter.cancelled || waiter.settled) continue;
+      waiter.settled = true;
+      this._pendingCount--;
+      if (waiter.cleanup) {
+        waiter.cleanup();
+        waiter.cleanup = null;
+      }
       waiter.resolve();
     }
+    this._queue.length = 0;
+    this._queueHead = 0;
+    this._pendingCount = 0;
   }
 
   _drainQueue() {
@@ -202,13 +301,18 @@ class TokenBucketBandwidthLimiter {
     const now = performance.now();
     this._refill(now);
 
-    while (this._queue.length > 0) {
-      const head = this._queue[0];
+    while (this._pendingCount > 0) {
+      const head = this._peekHead();
+      if (!head) break;
       const needed = Math.min(head.bytes, this._burst);
       if (this._tokens >= needed) {
         this._tokens -= needed;
-        this._queue.shift();
-        head.cleanup();
+        this._dequeueHead();
+        head.settled = true;
+        if (head.cleanup) {
+          head.cleanup();
+          head.cleanup = null;
+        }
         head.resolve();
       } else {
         const deficit = needed - this._tokens;
@@ -234,7 +338,7 @@ class TokenBucketBandwidthLimiter {
     this._refill(now);
     const needed = Math.min(bytes, this._burst);
 
-    if (this._queue.length === 0 && this._tokens >= needed) {
+    if (this._pendingCount === 0 && this._tokens >= needed) {
       this._tokens -= needed;
       return Promise.resolve();
     }
@@ -244,31 +348,18 @@ class TokenBucketBandwidthLimiter {
         bytes: needed,
         resolve,
         reject,
-        cleanup: () => {},
+        cancelled: false,
+        settled: false,
+        cleanup: null,
       };
 
       if (signal) {
-        const onAbort = () => {
-          const idx = this._queue.indexOf(waiter);
-          if (idx !== -1) {
-            this._queue.splice(idx, 1);
-            if (idx === 0) {
-              this._drainQueue();
-            } else if (this._queue.length === 0) {
-              this._clearTimer();
-            }
-          }
-          waiter.cleanup();
-          reject(createAbortError());
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-        waiter.cleanup = () => {
-          signal.removeEventListener('abort', onAbort);
-        };
+        this._attachAbortSignal(signal, waiter);
       }
 
       this._queue.push(waiter);
-      if (this._queue.length === 1) {
+      this._pendingCount++;
+      if (this._pendingCount === 1) {
         this._drainQueue();
       }
     });
@@ -294,13 +385,41 @@ class TokenBucketBandwidthLimiter {
     const externalSignal = options && options.signal ? options.signal : null;
     const limiter = this;
     const internalAbort = new AbortController();
+    let resumeBackpressure = null;
+
+    const releaseBackpressure = (err) => {
+      if (!resumeBackpressure) return;
+      const pending = resumeBackpressure;
+      resumeBackpressure = null;
+      if (err) {
+        pending.reject(err);
+      } else {
+        pending.resolve();
+      }
+    };
+
+    const waitForRead = () => {
+      if (internalAbort.signal.aborted) {
+        return Promise.reject(createAbortError());
+      }
+      return new Promise((resolve, reject) => {
+        resumeBackpressure = { resolve, reject };
+      });
+    };
+
+    const abortInternal = () => {
+      if (!internalAbort.signal.aborted) {
+        internalAbort.abort();
+      }
+      releaseBackpressure(createAbortError());
+    };
 
     const onExternalAbort = () => {
-      internalAbort.abort();
+      abortInternal();
     };
     if (externalSignal) {
       if (externalSignal.aborted) {
-        internalAbort.abort();
+        abortInternal();
       } else {
         externalSignal.addEventListener('abort', onExternalAbort, {
           once: true,
@@ -314,7 +433,11 @@ class TokenBucketBandwidthLimiter {
       }
     };
 
-    const transform = new Transform({
+    const transformOptions = {
+      read(size) {
+        releaseBackpressure();
+        Transform.prototype._read.call(this, size);
+      },
       transform(chunk, _encoding, callback) {
         if (internalAbort.signal.aborted) {
           callback(createAbortError());
@@ -346,13 +469,16 @@ class TokenBucketBandwidthLimiter {
             if (internalAbort.signal.aborted) {
               throw createAbortError();
             }
-            this.push(slice);
+            const canPush = this.push(slice);
             offset = end;
+            if (!canPush && offset < buf.length) {
+              await waitForRead();
+            }
           }
         })()
           .then(() => callback())
           .catch((err) => {
-            if (internalAbort.signal.aborted) {
+            if (internalAbort.signal.aborted && this.destroyed) {
               callback();
               return;
             }
@@ -360,14 +486,26 @@ class TokenBucketBandwidthLimiter {
           });
       },
       destroy(err, callback) {
-        internalAbort.abort();
+        abortInternal();
         cleanupExternal();
         callback(err);
       },
-    });
+    };
+
+    if (options && typeof options.highWaterMark === 'number') {
+      transformOptions.highWaterMark = options.highWaterMark;
+    }
+    if (options && typeof options.readableHighWaterMark === 'number') {
+      transformOptions.readableHighWaterMark = options.readableHighWaterMark;
+    }
+    if (options && typeof options.writableHighWaterMark === 'number') {
+      transformOptions.writableHighWaterMark = options.writableHighWaterMark;
+    }
+
+    const transform = new Transform(transformOptions);
 
     transform.once('close', () => {
-      internalAbort.abort();
+      abortInternal();
       cleanupExternal();
     });
 
@@ -375,7 +513,7 @@ class TokenBucketBandwidthLimiter {
   }
 
   getPendingCount() {
-    return this._queue.length;
+    return this._pendingCount;
   }
 
   hasActiveTimer() {
