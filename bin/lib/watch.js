@@ -12,11 +12,13 @@ const {
 const { mapWithConcurrency } = require('../../server/lib/concurrency');
 const {
   DEFAULT_CONCURRENCY,
+  resolveReceiveLimiter,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
-  downloadUrlToFile,
+  downloadAndMaybeDecryptFile,
 } = require('./receive');
+const { resolvePassphrase } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30000;
@@ -78,15 +80,43 @@ function isFatalWsErrorEvent(errEvent) {
   return /\b401\b/.test(rawMessage) || /\b403\b/.test(rawMessage);
 }
 
-function watchFiles(options) {
+function isAbortError(err, signal) {
+  if (!err) {
+    return Boolean(signal && signal.aborted);
+  }
+  if (err.name === 'AbortError' || err.code === 'ABORT_ERR') {
+    return true;
+  }
+  if (
+    err.cause &&
+    (err.cause.name === 'AbortError' || err.cause.code === 'ABORT_ERR')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function watchFiles(options) {
   const {
     baseUrl,
     outDir = process.cwd(),
     overwrite = false,
     rename = false,
     concurrency = DEFAULT_CONCURRENCY,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
     pin = null,
     name = 'AirBridge CLI',
+    decrypt = false,
+    keepEncrypted = false,
+    passphrase = null,
+    passphraseEnv = null,
+    passphraseFile = null,
+    env = process.env,
+    cwd = process.cwd(),
+    stdin = process.stdin,
+    stderr = process.stderr,
+    promptPassphrase = null,
     fetchImpl = fetch,
     WebSocketImpl = null,
     tlsOptions = null,
@@ -102,30 +132,59 @@ function watchFiles(options) {
   } = options;
 
   if (rename && overwrite) {
-    return Promise.reject(
-      new Error('Cannot combine --rename with --overwrite.'),
-    );
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+
+  if (decrypt && keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
   }
 
   let WebSocketCtor;
   let wsUrl;
   let hasCustomTls = false;
-  try {
-    wsUrl = buildPeersWsUrl(baseUrl, { pin, name });
-    hasCustomTls = Boolean(
-      wsUrl.startsWith('wss:') &&
-      tlsOptions &&
-      typeof tlsOptions === 'object' &&
-      Object.keys(tlsOptions).length > 0,
-    );
-    WebSocketCtor =
-      WebSocketImpl ||
-      resolveWebSocketCtor({
-        commandName: 'airbridge watch',
-        preferWsPackage: hasCustomTls,
+  wsUrl = buildPeersWsUrl(baseUrl, { pin, name });
+  hasCustomTls = Boolean(
+    wsUrl.startsWith('wss:') &&
+    tlsOptions &&
+    typeof tlsOptions === 'object' &&
+    Object.keys(tlsOptions).length > 0,
+  );
+  WebSocketCtor =
+    WebSocketImpl ||
+    resolveWebSocketCtor({
+      commandName: 'airbridge watch',
+      preferWsPackage: hasCustomTls,
+    });
+
+  const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
+
+  let cachedPassphrasePromise = null;
+  const getPassphrase = () => {
+    if (!cachedPassphrasePromise) {
+      cachedPassphrasePromise = resolvePassphrase({
+        passphrase,
+        passphraseEnv,
+        passphraseFile,
+        env,
+        cwd,
+        promptPassphrase,
+        stdin,
+        stderr,
+        signal,
+      }).catch((err) => {
+        cachedPassphrasePromise = null;
+        throw err;
       });
-  } catch (err) {
-    return Promise.reject(err);
+    }
+    return cachedPassphrasePromise;
+  };
+
+  const hasNonInteractivePassphraseFlag =
+    (typeof passphrase === 'string' && passphrase.length > 0) ||
+    (typeof passphraseEnv === 'string' && passphraseEnv.length > 0) ||
+    (typeof passphraseFile === 'string' && passphraseFile.length > 0);
+  if (!keepEncrypted && hasNonInteractivePassphraseFlag) {
+    await getPassphrase();
   }
 
   const resolvedOutDir = path.resolve(outDir);
@@ -231,32 +290,50 @@ function watchFiles(options) {
         rawPaths,
         concurrency,
         async (rawPath) => {
+          if (stopping || (signal && signal.aborted)) {
+            return;
+          }
           try {
             const safeRel = normalizeSafeRelativePath(rawPath);
             const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
             const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
-            const res = await downloadUrlToFile({
+            const res = await downloadAndMaybeDecryptFile({
               url: fileUrl,
               destPath,
+              remotePath: safeRel,
+              outDir: resolvedOutDir,
               overwrite,
               rename,
               pin,
+              decrypt,
+              keepEncrypted,
+              getPassphrase,
               createdDirs,
               inFlightDirs,
               fetchImpl,
+              bandwidthLimiter: limiter,
+              signal,
             });
             downloadsCompleted += 1;
+            const decrypted = Boolean(res.decrypted);
             if (typeof onFileReceived === 'function') {
               onFileReceived({
-                remotePath: safeRel,
-                localPath: res.path,
-                size: res.bytesWritten,
-                renamed: res.path !== destPath,
+                remotePath: res.remotePath,
+                localPath: res.localPath,
+                size: res.size,
+                renamed: !decrypted && res.localPath !== destPath,
+                decrypted,
                 sender,
                 senderDeviceId,
               });
             }
           } catch (err) {
+            if (
+              (stopping || (signal && signal.aborted)) &&
+              isAbortError(err, signal)
+            ) {
+              return;
+            }
             if (typeof onFileError === 'function') {
               onFileError({
                 remotePath: rawPath,

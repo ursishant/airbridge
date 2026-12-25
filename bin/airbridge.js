@@ -1347,8 +1347,19 @@ async function runCli(argv, io = {}) {
           overwrite: parsed.overwrite,
           rename: parsed.rename,
           concurrency: parsed.concurrency,
+          throttleBytesPerSec: parsed.throttleBytesPerSec,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
+          decrypt: parsed.decrypt,
+          keepEncrypted: parsed.keepEncrypted,
+          passphrase: parsed.passphrase,
+          passphraseEnv: parsed.passphraseEnv,
+          passphraseFile: parsed.passphraseFile,
+          env,
+          cwd,
+          stdin,
+          stderr,
+          promptPassphrase: io.promptPassphrase || undefined,
           fetchImpl: effectiveFetchImpl,
           WebSocketImpl: io.WebSocketImpl || undefined,
           tlsOptions: wsTlsOptions,
@@ -1380,6 +1391,7 @@ async function runCli(argv, io = {}) {
             localPath,
             size,
             renamed,
+            decrypted,
             sender,
             senderDeviceId,
           }) => {
@@ -1394,6 +1406,7 @@ async function runCli(argv, io = {}) {
                   localPath,
                   size,
                   renamed,
+                  ...(decrypted ? { decrypted: true } : {}),
                   sender,
                   senderDeviceId,
                 })}\n`,
@@ -1402,9 +1415,10 @@ async function runCli(argv, io = {}) {
               const namePart = renamed
                 ? `${remotePath} -> ${relLocal}`
                 : remotePath;
+              const decryptedSuffix = decrypted ? ', decrypted' : '';
               const fromPart = sender ? ` from ${sender}` : '';
               stdout.write(
-                `Received ${namePart} (${formatBytes(size)})${fromPart}\n`,
+                `Received ${namePart} (${formatBytes(size)}${decryptedSuffix})${fromPart}\n`,
               );
             }
             if (parsed.notify) {

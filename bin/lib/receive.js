@@ -2847,6 +2847,7 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
+  resolveReceiveLimiter,
   getResumeSidecarPath,
   getSha256CheckpointPath,
   parseShareLinkUrl,
@@ -2858,6 +2859,7 @@ module.exports = {
   listRemoteFiles,
   statRemoteTargets,
   downloadUrlToFile,
+  downloadAndMaybeDecryptFile,
   downloadShareLink,
   downloadTargets,
 };
