@@ -164,16 +164,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             >
               <SlidingIndicator
                 activeKey={activeTab}
-                className="rounded-lg bg-[#111827] dark:bg-[#F8FAFC] shadow-sm"
+                className="rounded-lg bg-[var(--accent)] shadow-sm"
                 stiffness={500}
                 damping={36}
               />
               <button
                 {...getTabProps('qr')}
                 data-sliding-active={activeTab === 'qr' ? 'true' : undefined}
-                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   activeTab === 'qr'
-                    ? 'font-semibold text-white dark:text-[#0B0D11]'
+                    ? 'font-semibold text-[var(--accent-on)]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -182,9 +182,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               <button
                 {...getTabProps('code')}
                 data-sliding-active={activeTab === 'code' ? 'true' : undefined}
-                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   activeTab === 'code'
-                    ? 'font-semibold text-white dark:text-[#0B0D11]'
+                    ? 'font-semibold text-[var(--accent-on)]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -249,23 +249,54 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
               <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
                 <div
-                  className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
+                  className="w-full flex items-center gap-1 ps-3 pe-1 py-1 rounded-full border"
                   style={{
                     background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    color: shouldFetchTicket && !hasValidTicket && ticketError
-                      ? 'var(--status-danger-text)'
-                      : shouldFetchTicket && !hasValidTicket
-                        ? 'var(--text-secondary)'
-                        : 'var(--text-primary)',
+                    borderColor: 'var(--border)',
                   }}
-                  title={currentUrl || undefined}
                 >
-                  {shouldFetchTicket && !hasValidTicket
-                    ? ticketError
-                      ? t('pairing.ticketError')
-                      : t('pairing.ticketLoading')
-                    : baseUrl || t('pairing.detectingAddress')}
+                  <span
+                    className="flex-1 min-w-0 text-start font-mono text-[11px] tabular-nums truncate select-all"
+                    style={{
+                      color: shouldFetchTicket && !hasValidTicket && ticketError
+                        ? 'var(--status-danger-text)'
+                        : shouldFetchTicket && !hasValidTicket
+                          ? 'var(--text-secondary)'
+                          : 'var(--text-primary)',
+                    }}
+                    title={currentUrl || undefined}
+                  >
+                    {shouldFetchTicket && !hasValidTicket
+                      ? ticketError
+                        ? t('pairing.ticketError')
+                        : t('pairing.ticketLoading')
+                      : baseUrl || t('pairing.detectingAddress')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    disabled={!linkToCopy}
+                    aria-label={t('pairing.copyJoinLink')}
+                    title={t('pairing.copyJoinLink')}
+                    className="apple-press shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold transition-colors disabled:opacity-40"
+                    style={
+                      copied
+                        ? { background: 'rgba(16, 185, 129, 0.14)', color: 'var(--status-success-text)' }
+                        : { background: 'var(--surface-alt)', color: 'var(--text-primary)' }
+                    }
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                        <span>{t('common.copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                        <span>{t('common.copy')}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 {useMdns && fallbackIpPort && (
@@ -374,9 +405,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             {t('pairing.codeRotatedAfterUse')}
           </LiveStatusRegion>
 
-          {/* Bottom Controls: Protocol Toggle, Address Mode Toggle & Copy Join Link */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Bottom Controls: One calm centered toggle bar (Copy lives inline inside the URL bar on QR tab) */}
+          {(hasHttps || hasMdns || (isHost && activeTab === 'code')) && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
               {hasHttps && (
                 <PairingProtocolToggle
                   useHttps={useHttps}
@@ -389,27 +420,28 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   onSelectAddressMode={setAddressMode}
                 />
               )}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleCopy}
-              disabled={!linkToCopy}
-              className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full ms-auto"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                  <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('pairing.copyJoinLink')}</span>
-                </>
+              {isHost && activeTab === 'code' && (
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  disabled={!linkToCopy}
+                  className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs rounded-full"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+                      <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('pairing.copyJoinLink')}</span>
+                    </>
+                  )}
+                </button>
               )}
-            </button>
-          </div>
+            </div>
+          )}
 
           {/* Trusted HTTPS Status Card or DNS Rebinding Fallback Banner */}
           {useTrustedHttps && (
