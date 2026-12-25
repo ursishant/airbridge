@@ -223,6 +223,13 @@ try {
     assert.equal(ariaLabel, `${visibleText}. Refresh pairing code`);
   }
 
+  function extractQrUrl(ariaLabel) {
+    assert.ok(ariaLabel, 'Expected QR code SVG to define an aria-label');
+    const prefix = 'QR code to connect to AirBridge at ';
+    assert.ok(ariaLabel.startsWith(prefix), `Unexpected QR code aria-label format: ${ariaLabel}`);
+    return new URL(ariaLabel.slice(prefix.length));
+  }
+
   // 1. Test FirstRunPairingStage (dark mode): defaults to HTTPS when TLS is ready
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'networkidle' });
 
@@ -230,10 +237,14 @@ try {
   await page.getByTestId('https-trust-guide').waitFor({ state: 'visible' });
   await page.getByText('11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00').waitFor({ state: 'visible' });
   const initialQrAria = await page.locator('svg[aria-label*="QR code"]').getAttribute('aria-label');
-  assert.ok(
-    initialQrAria && initialQrAria.includes('https://airbridge.local:5443'),
+  const initialQrUrl = extractQrUrl(initialQrAria);
+  assert.equal(
+    initialQrUrl.protocol,
+    'https:',
     `Expected FirstRunPairingStage QR to default to HTTPS, got: ${initialQrAria}`
   );
+  assert.equal(initialQrUrl.hostname, 'airbridge.local');
+  assert.equal(initialQrUrl.port, '5443');
 
   // Expand guided trust walkthrough, verify OS switching updates download artifact format, and test reachability check
   await page.getByTestId('https-trust-guide-toggle').click();
@@ -258,10 +269,13 @@ try {
     await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
   });
   await page.getByTestId('https-reachability-check').click();
-  await page.getByTestId('https-reachability-status').waitFor({ state: 'visible' });
-  assert.match(
-    (await page.getByTestId('https-reachability-status').textContent()) || '',
-    /reachable and trusted/i
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="https-reachability-status"]');
+      return Boolean(el && /reachable and trusted/i.test(el.textContent || ''));
+    },
+    null,
+    { timeout: 5000 }
   );
 
   const certLinks = await page.locator('a[href*="/api/office/tls-cert"]').count();
@@ -276,10 +290,14 @@ try {
   await page.getByRole('button', { name: /^HTTP$/ }).click();
   await page.getByTestId('pairing-http-fallback-notice').waitFor({ state: 'visible' });
   const httpQrAria = await page.locator('svg[aria-label*="QR code"]').getAttribute('aria-label');
-  assert.ok(
-    httpQrAria && httpQrAria.includes('http://airbridge.local:5050'),
+  const httpQrUrl = extractQrUrl(httpQrAria);
+  assert.equal(
+    httpQrUrl.protocol,
+    'http:',
     `Expected HTTP toggle to switch QR to http://, got: ${httpQrAria}`
   );
+  assert.equal(httpQrUrl.hostname, 'airbridge.local');
+  assert.equal(httpQrUrl.port, '5050');
   await page.getByRole('button', { name: /^HTTPS$/ }).click();
   await page.getByTestId('https-trust-guide').waitFor({ state: 'visible' });
 

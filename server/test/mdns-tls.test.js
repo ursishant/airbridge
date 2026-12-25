@@ -7,6 +7,7 @@ const http = require('http');
 const https = require('https');
 const os = require('os');
 const path = require('path');
+const tls = require('tls');
 const { execFileSync } = require('child_process');
 const express = require('express');
 
@@ -35,6 +36,39 @@ const {
 const { createInfoRouter } = require('../routes/info');
 const { createOfficeRouter } = require('../routes/office');
 const { server, stateStore } = require('../index');
+
+function verifyTlsHandshake(port, caCert) {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect(
+      {
+        host: '127.0.0.1',
+        port,
+        ca: caCert,
+        rejectUnauthorized: true,
+      },
+      () => {
+        if (!socket.authorized) {
+          const authErr =
+            socket.authorizationError || new Error('TLS peer not authorized');
+          socket.destroy();
+          reject(authErr);
+          return;
+        }
+        socket.write('GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n');
+      },
+    );
+    let raw = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk) => {
+      raw += chunk;
+    });
+    socket.on('end', () => {
+      const sepIdx = raw.indexOf('\r\n\r\n');
+      resolve(sepIdx >= 0 ? raw.slice(sepIdx + 4) : raw);
+    });
+    socket.on('error', reject);
+  });
+}
 
 function createMockMdnsFactory() {
   const created = [];
@@ -561,24 +595,7 @@ describe('TLS certificate .local SANs', () => {
     await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
     const httpsPort = httpsSrv.address().port;
     try {
-      const body = await new Promise((resolve, reject) => {
-        const req = https.get(
-          {
-            hostname: '127.0.0.1',
-            port: httpsPort,
-            ca: creds.caCert,
-            rejectUnauthorized: true,
-          },
-          (res) => {
-            let data = '';
-            res.on('data', (chunk) => {
-              data += chunk;
-            });
-            res.on('end', () => resolve(data));
-          },
-        );
-        req.on('error', reject);
-      });
+      const body = await verifyTlsHandshake(httpsPort, creds.caCert);
       assert.equal(body, 'ok-tls');
     } finally {
       await new Promise((resolve) => httpsSrv.close(resolve));
@@ -876,24 +893,7 @@ describe('TLS certificate .local SANs', () => {
     await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
     const httpsPort = httpsSrv.address().port;
     try {
-      const body = await new Promise((resolve, reject) => {
-        const req = https.get(
-          {
-            hostname: '127.0.0.1',
-            port: httpsPort,
-            ca: creds1.caCert,
-            rejectUnauthorized: true,
-          },
-          (res) => {
-            let data = '';
-            res.on('data', (chunk) => {
-              data += chunk;
-            });
-            res.on('end', () => resolve(data));
-          },
-        );
-        req.on('error', reject);
-      });
+      const body = await verifyTlsHandshake(httpsPort, creds1.caCert);
       assert.equal(body, 'ok-rotated');
     } finally {
       await new Promise((resolve) => httpsSrv.close(resolve));
@@ -1133,24 +1133,7 @@ describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
     await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
     const httpsPort = httpsSrv.address().port;
     try {
-      const body = await new Promise((resolve, reject) => {
-        const req = https.get(
-          {
-            hostname: '127.0.0.1',
-            port: httpsPort,
-            ca: creds.caCert,
-            rejectUnauthorized: true,
-          },
-          (res) => {
-            let data = '';
-            res.on('data', (chunk) => {
-              data += chunk;
-            });
-            res.on('end', () => resolve(data));
-          },
-        );
-        req.on('error', reject);
-      });
+      const body = await verifyTlsHandshake(httpsPort, creds.caCert);
       assert.equal(body, 'ok-async-tls');
     } finally {
       await new Promise((resolve) => httpsSrv.close(resolve));
