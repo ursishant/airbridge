@@ -302,7 +302,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
 
     const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'pipe-order-'));
     const results = await downloadArchiveToDir({
-      url: 'http://127.0.0.1/mock.zip',
+      url: 'https://127.0.0.1/mock.zip',
       outDir,
       overwrite: true,
       getPassphrase: async () => passphrase,
@@ -376,7 +376,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
     };
 
     const results = await downloadArchiveToDir({
-      url: 'http://127.0.0.1/bp.zip',
+      url: 'https://127.0.0.1/bp.zip',
       outDir,
       overwrite: true,
       progress,
@@ -419,7 +419,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
     const eagerOrder = [];
     const outEager = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'eager-'));
     await downloadArchiveToDir({
-      url: 'http://127.0.0.1/eager.zip',
+      url: 'https://127.0.0.1/eager.zip',
       outDir: outEager,
       overwrite: true,
       eagerPassphrase: true,
@@ -443,7 +443,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
     const deferOrder = [];
     const outDefer = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'defer-'));
     await downloadArchiveToDir({
-      url: 'http://127.0.0.1/defer.zip',
+      url: 'https://127.0.0.1/defer.zip',
       outDir: outDefer,
       overwrite: true,
       eagerPassphrase: false,
@@ -468,7 +468,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
     let plainPromptCalls = 0;
     const outPlain = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'plain-'));
     const plainRes = await downloadArchiveToDir({
-      url: 'http://127.0.0.1/plain.zip',
+      url: 'https://127.0.0.1/plain.zip',
       outDir: outPlain,
       overwrite: true,
       eagerPassphrase: false,
@@ -550,7 +550,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
     await assert.rejects(
       () =>
         downloadArchiveToDir({
-          url: 'http://127.0.0.1/slow.zip',
+          url: 'https://127.0.0.1/slow.zip',
           outDir,
           overwrite: true,
           getPassphrase: async () => 'wrong-passphrase',
@@ -626,7 +626,7 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
     await assert.rejects(
       () =>
         downloadArchiveToDir({
-          url: 'http://127.0.0.1/abort.zip',
+          url: 'https://127.0.0.1/abort.zip',
           outDir,
           overwrite: true,
           getPassphrase: async () => passphrase,
