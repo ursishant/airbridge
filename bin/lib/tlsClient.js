@@ -357,14 +357,33 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
         if (contentType && !hasHeaderCaseInsensitive(headers, 'content-type')) {
           headers['Content-Type'] = contentType;
         }
-        bodyMode = 'buffer';
-        bufferBody = Buffer.from(await serialized.arrayBuffer());
+        if (serialized.body) {
+          bodyMode = 'stream';
+          streamBody = Readable.fromWeb(serialized.body);
+        } else {
+          bodyMode = 'buffer';
+          bufferBody = Buffer.from(await serialized.arrayBuffer());
+        }
       } else if (isBlobBody(body)) {
         if (body.type && !hasHeaderCaseInsensitive(headers, 'content-type')) {
           headers['Content-Type'] = body.type;
         }
-        bodyMode = 'buffer';
-        bufferBody = Buffer.from(await body.arrayBuffer());
+        if (
+          Number.isFinite(body.size) &&
+          body.size >= 0 &&
+          !hasHeaderCaseInsensitive(headers, 'content-length')
+        ) {
+          headers['Content-Length'] = String(body.size);
+        }
+        const webStream =
+          typeof body.stream === 'function' ? body.stream() : null;
+        if (webStream) {
+          bodyMode = 'stream';
+          streamBody = Readable.fromWeb(webStream);
+        } else {
+          bodyMode = 'buffer';
+          bufferBody = Buffer.from(await body.arrayBuffer());
+        }
       } else if (typeof body.getReader === 'function') {
         bodyMode = 'stream';
         streamBody = Readable.fromWeb(body);
@@ -464,6 +483,13 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
         }
       };
 
+      if (bodyMode === 'stream' && streamBody) {
+        streamBody.on('error', (err) => {
+          req.destroy(err);
+          settleReject(err);
+        });
+      }
+
       if (signal) {
         if (signal.aborted) {
           onAbort();
@@ -476,13 +502,15 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
         settleReject(err);
       });
 
+      req.on('close', () => {
+        if (streamBody && !streamBody.destroyed && !streamBody.readableEnded) {
+          streamBody.destroy();
+        }
+      });
+
       if (bodyMode === 'buffer' && bufferBody !== null) {
         req.end(bufferBody);
       } else if (bodyMode === 'stream' && streamBody) {
-        streamBody.on('error', (err) => {
-          req.destroy(err);
-          settleReject(err);
-        });
         streamBody.pipe(req);
       } else {
         req.end();

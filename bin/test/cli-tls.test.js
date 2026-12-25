@@ -876,3 +876,437 @@ describe('End-to-end self-signed HTTPS and WSS CLI workflows', () => {
     assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, prevEnvVal);
   });
 });
+
+describe('createTlsFetch streaming FormData and Blob bodies', () => {
+  let tmpDir;
+  let certBundle;
+  let server;
+  let httpsBaseUrl;
+  let requestHandler = null;
+
+  before(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-tls-stream-'));
+    certBundle = generateSelfSignedCert(tmpDir, 'IP:127.0.0.1,DNS:localhost');
+    server = https.createServer(
+      {
+        key: certBundle.keyPem,
+        cert: certBundle.certPem,
+      },
+      (req, res) => {
+        if (typeof requestHandler === 'function') {
+          requestHandler(req, res);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+    );
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    httpsBaseUrl = `https://127.0.0.1:${port}`;
+  });
+
+  after(async () => {
+    requestHandler = null;
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function createGatedReadableStream(chunk1, chunk2, releaseChunk2, onCancel) {
+    let isCancelled = false;
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(chunk1));
+        releaseChunk2.then(() => {
+          if (isCancelled) return;
+          if (chunk2) {
+            controller.enqueue(new Uint8Array(chunk2));
+          }
+          controller.close();
+        });
+      },
+      cancel(reason) {
+        isCancelled = true;
+        if (typeof onCancel === 'function') {
+          onCancel(reason);
+        }
+      },
+    });
+  }
+
+  it('streams FormData bodies incrementally without buffering and preserves multipart boundary', async () => {
+    const chunk1 = Buffer.from('form-part-chunk-1-'.repeat(64), 'utf8');
+    const chunk2 = Buffer.from('form-part-chunk-2-'.repeat(64), 'utf8');
+    const releaseChunk2 = createDeferred();
+    let streamCalled = false;
+    let arrayBufferCalled = false;
+    let sawChunk1BeforeRelease = false;
+    let capturedHeaders = null;
+
+    class LazyFile extends File {
+      get size() {
+        return chunk1.length + chunk2.length;
+      }
+      arrayBuffer() {
+        arrayBufferCalled = true;
+        throw new Error(
+          'arrayBuffer() must not be called for streamed FormData',
+        );
+      }
+      stream() {
+        streamCalled = true;
+        return createGatedReadableStream(chunk1, chunk2, releaseChunk2.promise);
+      }
+    }
+
+    requestHandler = (req, res) => {
+      capturedHeaders = { ...req.headers };
+      const chunks = [];
+      let received = '';
+      req.on('data', (buf) => {
+        chunks.push(buf);
+        received += buf.toString('utf8');
+        if (
+          !sawChunk1BeforeRelease &&
+          received.includes('form-part-chunk-1-')
+        ) {
+          sawChunk1BeforeRelease = true;
+          releaseChunk2.resolve();
+        }
+      });
+      req.on('end', () => {
+        const bodyText = Buffer.concat(chunks).toString('utf8');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            hasChunk1: bodyText.includes(chunk1.toString('utf8')),
+            hasChunk2: bodyText.includes(chunk2.toString('utf8')),
+            hasField: bodyText.includes('meta-value'),
+          }),
+        );
+      });
+    };
+
+    const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+    const form = new FormData();
+    form.append('meta', 'meta-value');
+    form.append(
+      'files',
+      new LazyFile([], 'streamed.txt', { type: 'text/plain' }),
+    );
+
+    const response = await tlsClient.fetchImpl(`${httpsBaseUrl}/stream-form`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(response.status, 200);
+    const payload = await response.json();
+
+    assert.equal(streamCalled, true);
+    assert.equal(arrayBufferCalled, false);
+    assert.equal(sawChunk1BeforeRelease, true);
+    assert.match(
+      capturedHeaders['content-type'] || '',
+      /^multipart\/form-data;\s*boundary=/i,
+    );
+    assert.equal(capturedHeaders['transfer-encoding'], 'chunked');
+    assert.equal(capturedHeaders['content-length'], undefined);
+    assert.deepEqual(payload, {
+      hasChunk1: true,
+      hasChunk2: true,
+      hasField: true,
+    });
+  });
+
+  it('streams Blob bodies incrementally, sets Content-Type and Content-Length, and respects caller headers', async () => {
+    const chunk1 = Buffer.from('blob-chunk-1-'.repeat(64), 'utf8');
+    const chunk2 = Buffer.from('blob-chunk-2-'.repeat(64), 'utf8');
+    const totalLength = chunk1.length + chunk2.length;
+    const releaseChunk2 = createDeferred();
+    let streamCalled = false;
+    let arrayBufferCalled = false;
+    let sawChunk1BeforeRelease = false;
+    let capturedHeaders = null;
+
+    class LazyBlob extends Blob {
+      get size() {
+        return totalLength;
+      }
+      get type() {
+        return 'application/octet-stream';
+      }
+      arrayBuffer() {
+        arrayBufferCalled = true;
+        throw new Error('arrayBuffer() must not be called for streamed Blob');
+      }
+      stream() {
+        streamCalled = true;
+        return createGatedReadableStream(chunk1, chunk2, releaseChunk2.promise);
+      }
+    }
+
+    requestHandler = (req, res) => {
+      capturedHeaders = { ...req.headers };
+      const chunks = [];
+      let received = '';
+      req.on('data', (buf) => {
+        chunks.push(buf);
+        received += buf.toString('utf8');
+        if (!sawChunk1BeforeRelease && received.includes('blob-chunk-1-')) {
+          sawChunk1BeforeRelease = true;
+          releaseChunk2.resolve();
+        }
+      });
+      req.on('end', () => {
+        const body = Buffer.concat(chunks);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            byteLength: body.length,
+            matches: body.equals(Buffer.concat([chunk1, chunk2])),
+          }),
+        );
+      });
+    };
+
+    const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+    const res1 = await tlsClient.fetchImpl(`${httpsBaseUrl}/stream-blob`, {
+      method: 'POST',
+      body: new LazyBlob([]),
+    });
+    assert.equal(res1.status, 200);
+    const json1 = await res1.json();
+
+    assert.equal(streamCalled, true);
+    assert.equal(arrayBufferCalled, false);
+    assert.equal(sawChunk1BeforeRelease, true);
+    assert.equal(capturedHeaders['content-type'], 'application/octet-stream');
+    assert.equal(capturedHeaders['content-length'], String(totalLength));
+    assert.deepEqual(json1, { byteLength: totalLength, matches: true });
+
+    // Caller-supplied Content-Type and Content-Length are preserved
+    const smallBlob = new Blob(['abc'], { type: 'text/plain' });
+    const res2 = await tlsClient.fetchImpl(`${httpsBaseUrl}/stream-blob-hdrs`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-custom',
+        'content-length': '3',
+      },
+      body: smallBlob,
+    });
+    assert.equal(res2.status, 200);
+    assert.equal(capturedHeaders['content-type'], 'application/x-custom');
+    assert.equal(capturedHeaders['content-length'], '3');
+
+    // Fallback to arrayBuffer() when blob.stream() returns null
+    class FallbackBlob extends Blob {
+      get size() {
+        return 4;
+      }
+      stream() {
+        return null;
+      }
+      async arrayBuffer() {
+        return Buffer.from('fall').buffer.slice(0, 4);
+      }
+    }
+    const res3 = await tlsClient.fetchImpl(`${httpsBaseUrl}/fallback-blob`, {
+      method: 'POST',
+      body: new FallbackBlob([]),
+    });
+    assert.equal(res3.status, 200);
+    const json3 = await res3.json();
+    assert.equal(json3.byteLength, 4);
+  });
+
+  function createPeriodicReadableStream(chunk, onCancel, intervalMs = 15) {
+    let timer = null;
+    let isCancelled = false;
+    return new ReadableStream({
+      pull(controller) {
+        return new Promise((resolve) => {
+          timer = setTimeout(() => {
+            timer = null;
+            if (isCancelled) {
+              resolve();
+              return;
+            }
+            controller.enqueue(new Uint8Array(chunk));
+            resolve();
+          }, intervalMs);
+        });
+      },
+      cancel(reason) {
+        isCancelled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (typeof onCancel === 'function') {
+          onCancel(reason);
+        }
+      },
+    });
+  }
+
+  it('destroys streamed FormData and Blob bodies on AbortSignal cancellation', async () => {
+    const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+
+    for (const kind of ['FormData', 'Blob']) {
+      const neverRelease = createDeferred();
+      const cancelled = createDeferred();
+      const serverGotFirstChunk = createDeferred();
+      const chunk1 = Buffer.from(`${kind}-abort-chunk-`.repeat(64), 'utf8');
+
+      requestHandler = (req, res) => {
+        req.on('data', () => {
+          serverGotFirstChunk.resolve();
+        });
+        req.on('error', () => {});
+        res.on('error', () => {});
+      };
+
+      let body;
+      if (kind === 'FormData') {
+        class AbortableFile extends File {
+          get size() {
+            return chunk1.length * 100;
+          }
+          stream() {
+            return createPeriodicReadableStream(chunk1, () =>
+              cancelled.resolve(true),
+            );
+          }
+        }
+        const form = new FormData();
+        form.append('files', new AbortableFile([], 'abort.bin'));
+        body = form;
+      } else {
+        class AbortableBlob extends Blob {
+          get size() {
+            return chunk1.length * 2;
+          }
+          stream() {
+            return createGatedReadableStream(
+              chunk1,
+              chunk1,
+              neverRelease.promise,
+              () => cancelled.resolve(true),
+            );
+          }
+        }
+        body = new AbortableBlob([]);
+      }
+
+      const controller = new AbortController();
+      const fetchPromise = tlsClient.fetchImpl(
+        `${httpsBaseUrl}/abort-${kind}`,
+        {
+          method: 'POST',
+          body,
+          signal: controller.signal,
+        },
+      );
+
+      await serverGotFirstChunk.promise;
+      controller.abort();
+
+      await assert.rejects(fetchPromise, (err) => {
+        assert.equal(err.name, 'AbortError');
+        assert.equal(err.code, 'ABORT_ERR');
+        return true;
+      });
+      assert.equal(await cancelled.promise, true);
+    }
+  });
+
+  it('destroys streamed body on server disconnect and early HTTP error response', async () => {
+    const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+
+    // Case 1: Server resets connection mid-stream
+    {
+      const neverRelease = createDeferred();
+      const cancelled = createDeferred();
+      const chunk1 = Buffer.from('reset-chunk-'.repeat(64), 'utf8');
+
+      requestHandler = (req) => {
+        req.once('data', () => {
+          req.socket.destroy();
+        });
+      };
+
+      class ResetBlob extends Blob {
+        get size() {
+          return chunk1.length * 2;
+        }
+        stream() {
+          return createGatedReadableStream(
+            chunk1,
+            chunk1,
+            neverRelease.promise,
+            () => cancelled.resolve(true),
+          );
+        }
+      }
+
+      await assert.rejects(
+        tlsClient.fetchImpl(`${httpsBaseUrl}/server-reset`, {
+          method: 'POST',
+          body: new ResetBlob([]),
+        }),
+      );
+      assert.equal(await cancelled.promise, true);
+    }
+
+    // Case 2: Server returns early HTTP 413 and closes connection mid-stream
+    {
+      const cancelled = createDeferred();
+      const chunk1 = Buffer.from('early-413-chunk-'.repeat(64), 'utf8');
+
+      requestHandler = (req, res) => {
+        req.once('data', () => {
+          res.writeHead(413, {
+            'Content-Type': 'application/json',
+            Connection: 'close',
+          });
+          res.end(JSON.stringify({ error: 'Payload too large' }));
+        });
+      };
+
+      class EarlyErrorFile extends File {
+        get size() {
+          return chunk1.length * 100;
+        }
+        stream() {
+          return createPeriodicReadableStream(chunk1, () =>
+            cancelled.resolve(true),
+          );
+        }
+      }
+
+      const form = new FormData();
+      form.append('files', new EarlyErrorFile([], 'large.bin'));
+
+      const response = await tlsClient.fetchImpl(`${httpsBaseUrl}/early-413`, {
+        method: 'POST',
+        body: form,
+      });
+      assert.equal(response.status, 413);
+      assert.equal(await cancelled.promise, true);
+    }
+  });
+});
