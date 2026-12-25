@@ -1653,6 +1653,7 @@ function createShareLinksPublicRouter({
         : null;
 
     return res.json({
+      id: link.id,
       mode: 'send',
       name: link.name,
       isDirectory: link.isDirectory,
@@ -1951,6 +1952,19 @@ function createShareLinksPublicRouter({
     );
     if (!itemIndexResult.ok) return;
     const requestedItemIndex = itemIndexResult.index;
+    const rawBundleSession =
+      req.query && typeof req.query.bundleSession === 'string'
+        ? req.query.bundleSession.trim()
+        : req.headers &&
+            typeof req.headers['x-airbridge-bundle-session'] === 'string'
+          ? req.headers['x-airbridge-bundle-session'].trim()
+          : '';
+    const bundleSession =
+      link.isBundle &&
+      requestedItemIndex !== null &&
+      /^[a-f0-9]{16,64}$/i.test(rawBundleSession)
+        ? rawBundleSession.toLowerCase()
+        : '';
 
     if (!link.autoAccept) {
       const approvalToken = extractShareApproval(req);
@@ -1961,6 +1975,7 @@ function createShareLinksPublicRouter({
           clientIp,
           'download',
           requestedItemIndex,
+          { allowBundleWildcard: Boolean(bundleSession) },
         )
       ) {
         return sendDownloadError(req, res, {
@@ -1972,7 +1987,13 @@ function createShareLinksPublicRouter({
     }
 
     const onConsumeDownload = (request, rangeInfo) => {
-      const allowed = consumeShareDownload(request, link, rangeInfo);
+      const prevDownloadCount = link.downloadCount || 0;
+      const allowed = consumeShareDownload(
+        request,
+        link,
+        rangeInfo,
+        bundleSession ? { bundleSession, itemIndex: requestedItemIndex } : null,
+      );
       if (!allowed) {
         if (wantsHtmlResponse(request)) {
           sendDownloadError(request, res, {
@@ -1986,7 +2007,11 @@ function createShareLinksPublicRouter({
         }
         return false;
       }
-      if (request && request.method !== 'HEAD') {
+      if (
+        request &&
+        request.method !== 'HEAD' &&
+        link.downloadCount !== prevDownloadCount
+      ) {
         emitShareLinksChanged({
           type: 'share_links_updated',
           action: 'consumed',

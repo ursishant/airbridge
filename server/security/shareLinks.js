@@ -24,6 +24,8 @@ const MIN_EXPIRY_MS = 60 * 1000;
 const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DOWNLOAD_LIMIT = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
+const MAX_BUNDLE_ITEM_ATTEMPTS = 5;
+const BUNDLE_SESSION_ID_RE = /^[a-f0-9]{16,64}$/i;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
 const PENDING_REQUEST_TTL_MS = 2 * 60 * 1000;
@@ -41,6 +43,9 @@ const shareLinksById = new Map();
 
 /** @type {Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>} */
 const activeShareDownloadGrants = new Map();
+
+/** @type {Map<string, { linkId: string, expiresAt: number, itemAttempts: Map<number, number> }>} */
+const activeBundleDownloadLeases = new Map();
 
 /** @type {Map<string, Set<object>>} */
 const sseSubscribersByLinkId = new Map();
@@ -355,6 +360,11 @@ setInterval(() => {
       activeShareDownloadGrants.delete(key);
     }
   }
+  for (const [key, lease] of activeBundleDownloadLeases.entries()) {
+    if (lease.expiresAt <= now) {
+      activeBundleDownloadLeases.delete(key);
+    }
+  }
   for (const link of shareLinksById.values()) {
     prunePendingRequestsForLink(link, now);
   }
@@ -418,6 +428,11 @@ function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
   const suffix = `|${linkId}`;
   for (const [key, grant] of activeShareDownloadGrants.entries()) {
     if (key.endsWith(suffix) && grant.expiresAt > now) {
+      return true;
+    }
+  }
+  for (const lease of activeBundleDownloadLeases.values()) {
+    if (lease.linkId === linkId && lease.expiresAt > now) {
       return true;
     }
   }
@@ -1094,36 +1109,108 @@ function verifySharePinAccessToken(
   return true;
 }
 
+function extractBundleSessionId(req) {
+  if (!req) return '';
+  let raw = '';
+  if (req.query && typeof req.query.bundleSession === 'string') {
+    raw = req.query.bundleSession.trim();
+  } else if (
+    req.headers &&
+    typeof req.headers['x-airbridge-bundle-session'] === 'string'
+  ) {
+    raw = req.headers['x-airbridge-bundle-session'].trim();
+  }
+  if (!raw || !BUNDLE_SESSION_ID_RE.test(raw)) {
+    return '';
+  }
+  return raw.toLowerCase();
+}
+
+function getBundleDownloadLeaseKey(req, linkId, bundleSessionId) {
+  const ip = getNormalizedRemoteAddress(req) || 'anon';
+  return `${ip}|${linkId}|${bundleSessionId}`;
+}
+
 function getShareDownloadLeaseKey(req, linkId) {
   const ip = getNormalizedRemoteAddress(req) || 'anon';
   return `${ip}|${linkId}`;
 }
 
 function hasActiveShareDownloadLease(req, linkId) {
+  const now = Date.now();
   const key = getShareDownloadLeaseKey(req, linkId);
   const grant = activeShareDownloadGrants.get(key);
-  return Boolean(grant && grant.expiresAt > Date.now());
+  if (grant && grant.expiresAt > now) {
+    return true;
+  }
+  const bundleSessionId = extractBundleSessionId(req);
+  if (bundleSessionId) {
+    const bundleKey = getBundleDownloadLeaseKey(req, linkId, bundleSessionId);
+    const lease = activeBundleDownloadLeases.get(bundleKey);
+    if (lease && lease.expiresAt > now) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Download quota consumer matching consumeTargetedDownload in server/routes/files.js.
- * Groups parallel non-overlapping HTTP Range requests from the same client into 1 logical download lease.
+ * Groups parallel non-overlapping HTTP Range requests from the same client into 1 logical download lease,
+ * and groups client-side Download All bundle item fetches carrying the same bundleSession into 1 download.
  */
-function consumeShareDownload(req, link, range = null) {
+function consumeShareDownload(req, link, range = null, options = null) {
   if (!link) return false;
   if (req && req.method === 'HEAD') return true;
+
   const limit =
     typeof link.maxDownloads === 'number'
       ? link.maxDownloads
       : link.singleUse
         ? 1
         : null;
+
+  const now = Date.now();
+  const bundleSessionId =
+    options &&
+    typeof options.bundleSession === 'string' &&
+    BUNDLE_SESSION_ID_RE.test(options.bundleSession)
+      ? options.bundleSession.toLowerCase()
+      : '';
+  const bundleItemIndex =
+    options && Number.isInteger(options.itemIndex) ? options.itemIndex : null;
+
+  if (link.isBundle && bundleSessionId && bundleItemIndex !== null) {
+    const bundleKey = getBundleDownloadLeaseKey(req, link.id, bundleSessionId);
+    const existingLease = activeBundleDownloadLeases.get(bundleKey);
+    if (existingLease && existingLease.expiresAt > now) {
+      const attempts = existingLease.itemAttempts.get(bundleItemIndex) || 0;
+      if (attempts >= MAX_BUNDLE_ITEM_ATTEMPTS) {
+        return false;
+      }
+      existingLease.itemAttempts.set(bundleItemIndex, attempts + 1);
+      existingLease.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      return true;
+    }
+    if (limit !== null && (link.downloadCount || 0) >= limit) {
+      return false;
+    }
+    link.downloadCount = (link.downloadCount || 0) + 1;
+    const itemAttempts = new Map();
+    itemAttempts.set(bundleItemIndex, 1);
+    activeBundleDownloadLeases.set(bundleKey, {
+      linkId: link.id,
+      expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
+      itemAttempts,
+    });
+    return true;
+  }
+
   if (limit === null) {
     link.downloadCount = (link.downloadCount || 0) + 1;
     return true;
   }
 
-  const now = Date.now();
   const leaseKey = getShareDownloadLeaseKey(req, link.id);
   const grant = activeShareDownloadGrants.get(leaseKey);
 
@@ -1206,7 +1293,7 @@ function parseAndVerifyShareApprovalToken(
   clientIp,
   expectedAction,
   expectedItemIndex = null,
-  { requireHostApproval = false } = {},
+  { requireHostApproval = false, allowBundleWildcard = false } = {},
 ) {
   const payload = parseAndVerifyShareGrantToken(
     approvalToken,
@@ -1223,7 +1310,16 @@ function parseAndVerifyShareApprovalToken(
   const normPayloadIdx = Number.isInteger(payload.itemIndex)
     ? payload.itemIndex
     : null;
-  if (normPayloadIdx !== normExpectedIdx) return null;
+  if (
+    normPayloadIdx !== normExpectedIdx &&
+    !(
+      allowBundleWildcard &&
+      normPayloadIdx === null &&
+      normExpectedIdx !== null
+    )
+  ) {
+    return null;
+  }
   return payload;
 }
 
@@ -1233,7 +1329,7 @@ function verifyShareApprovalToken(
   clientIp,
   expectedAction,
   expectedItemIndex = null,
-  { requireHostApproval = false } = {},
+  { requireHostApproval = false, allowBundleWildcard = false } = {},
 ) {
   return Boolean(
     parseAndVerifyShareApprovalToken(
@@ -1242,7 +1338,7 @@ function verifyShareApprovalToken(
       clientIp,
       expectedAction,
       expectedItemIndex,
-      { requireHostApproval },
+      { requireHostApproval, allowBundleWildcard },
     ),
   );
 }
@@ -1645,6 +1741,11 @@ function clearLeasesForLink(linkId) {
       activeShareDownloadGrants.delete(key);
     }
   }
+  for (const [key, lease] of activeBundleDownloadLeases.entries()) {
+    if (lease.linkId === linkId) {
+      activeBundleDownloadLeases.delete(key);
+    }
+  }
 }
 
 function revokeShareLink(
@@ -1835,6 +1936,7 @@ function clearShareLinks() {
   closeAllSseSubscribers();
   shareLinksById.clear();
   activeShareDownloadGrants.clear();
+  activeBundleDownloadLeases.clear();
 }
 
 module.exports = {

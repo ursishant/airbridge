@@ -37,6 +37,7 @@ export interface DecryptAndSaveOptions {
   passphrase?: string;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
+  clearPassphraseOnSuccess?: boolean;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
   emptyPassphraseError?: string;
   fallbackDecryptError?: string;
@@ -165,6 +166,7 @@ export async function executeEncryptedFileDecrypt(
     passphrase,
     fetchCiphertext,
     revokeAfterMs,
+    clearPassphraseOnSuccess = true,
     onSuccess,
     emptyPassphraseError = DEFAULT_EMPTY_PASSPHRASE_ERROR,
     fallbackDecryptError = DEFAULT_FALLBACK_DECRYPT_ERROR,
@@ -267,7 +269,7 @@ export async function executeEncryptedFileDecrypt(
               bytes: new Uint8Array(0),
             };
             const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
+            if (clearPassphraseOnSuccess) callbacks.clearPassphrase();
             onSuccess?.({
               decrypted,
               blobUrl: '',
@@ -299,7 +301,7 @@ export async function executeEncryptedFileDecrypt(
               bytes: new Uint8Array(0),
             };
             const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
+            if (clearPassphraseOnSuccess) callbacks.clearPassphrase();
             onSuccess?.({
               decrypted,
               blobUrl: '',
@@ -361,7 +363,7 @@ export async function executeEncryptedFileDecrypt(
             revokeAfterMs
           );
           const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-          callbacks.clearPassphrase();
+          if (clearPassphraseOnSuccess) callbacks.clearPassphrase();
           onSuccess?.({
             decrypted,
             blobUrl,
@@ -422,7 +424,7 @@ export async function executeEncryptedFileDecrypt(
 
     const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
     const totalBytes = decrypted.bytes.byteLength;
-    callbacks.clearPassphrase();
+    if (clearPassphraseOnSuccess) callbacks.clearPassphrase();
     onSuccess?.({
       decrypted,
       blobUrl,

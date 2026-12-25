@@ -76,6 +76,14 @@ import {
   DECRYPT_FETCH_ABORT,
   useEncryptedFileDecrypt,
 } from '../hooks/useEncryptedFileDecrypt';
+import {
+  BUNDLE_FETCH_ABORT,
+  buildClientBundleZipFilename,
+  downloadDecryptedBundleZip,
+  type BundleDownloadProgress,
+  type PassphraseMismatchContext,
+  type PassphraseMismatchDecision,
+} from '../utils/clientZip';
 
 interface ShareMetaItem {
   index: number;
@@ -86,6 +94,7 @@ interface ShareMetaItem {
 }
 
 interface ShareMeta {
+  id?: string;
   mode: 'send' | 'receive';
   name: string;
   isDirectory: boolean;
@@ -170,6 +179,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [verified, setVerified] = useState(false);
   const [downloadStarted, setDownloadStarted] = useState<string | null>(null);
   const [unlockedFilename, setUnlockedFilename] = useState('');
+  const [decryptingItemIndex, setDecryptingItemIndex] = useState<number | null>(null);
+  const [isBundleDownloading, setIsBundleDownloading] = useState(false);
+  const [bundleProgress, setBundleProgress] = useState<BundleDownloadProgress | null>(null);
+  const [bundleStatusMessage, setBundleStatusMessage] = useState('');
+  const [bundleMismatch, setBundleMismatch] = useState<PassphraseMismatchContext | null>(null);
+  const [bundleMismatchPassphrase, setBundleMismatchPassphrase] = useState('');
+  const bundleMismatchResolverRef = useRef<((decision: PassphraseMismatchDecision) => void) | null>(null);
+  const bundleDownloadActiveRef = useRef(false);
   const [isPreflighting, setIsPreflighting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const {
@@ -249,6 +266,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isEncrypted = Boolean(
     meta && meta.mode !== 'receive' && !meta.isBundle && !meta.isDirectory && isEncryptedPayloadFilename(meta.name)
   );
+  const encryptedBundleItems =
+    meta && meta.mode !== 'receive' && meta.isBundle && Array.isArray(meta.items)
+      ? meta.items.filter((item) => !item.isDirectory && isEncryptedPayloadFilename(item.name))
+      : [];
+  const hasEncryptedBundleItems = encryptedBundleItems.length > 0;
 
   const downloadStartedRef = useRef(false);
   useEffect(() => {
@@ -262,6 +284,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setErrorState(null);
     setDownloadStarted(null);
     setUnlockedFilename('');
+    setDecryptingItemIndex(null);
+    setIsBundleDownloading(false);
+    setBundleProgress(null);
+    setBundleStatusMessage('');
+    setBundleMismatch(null);
+    setBundleMismatchPassphrase('');
     setDownloadError('');
     setPinError('');
     setAccessToken('');
@@ -289,6 +317,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     return () => {
       activeUploadAbortRef.current?.();
       activeUploadAbortRef.current = null;
+      bundleMismatchResolverRef.current?.({ action: 'cancel' });
+      bundleMismatchResolverRef.current = null;
+      bundleDownloadActiveRef.current = false;
     };
   }, [token]);
 
@@ -466,8 +497,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         } else if (status === 'exhausted') {
           es.close();
           setPreviewTarget(null);
-          if (downloadStartedRef.current) {
-            setDownloadStarted((prev) => prev || 'completed');
+          if (downloadStartedRef.current || bundleDownloadActiveRef.current) {
+            if (!bundleDownloadActiveRef.current) {
+              setDownloadStarted((prev) => prev || 'completed');
+            }
             setMeta((prev) =>
               prev
                 ? {
@@ -580,11 +613,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const buildDownloadUrl = useCallback(
-    (itemIndex: number | null, approvalToken?: string) => {
+    (itemIndex: number | null, approvalToken?: string, bundleSession?: string) => {
       const params = new URLSearchParams();
       if (accessToken) params.set('access', accessToken);
       if (approvalToken) params.set('approval', approvalToken);
       if (itemIndex !== null) params.set('item', String(itemIndex));
+      if (bundleSession) params.set('bundleSession', bundleSession);
 
       const query = params.toString();
       const base = serverUrl(`/api/share/${encodeURIComponent(token)}/download`);
@@ -753,61 +787,181 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   );
 
   const decryptAndSaveWithUrl = useCallback(
-    async (activePassphrase: string, approvalToken?: string) => {
+    async (activePassphrase: string, approvalToken?: string, itemIndex: number | null = null) => {
       if (!meta) return;
+      const targetItem = itemIndex !== null ? meta.items[itemIndex] : null;
+      const cacheKey = itemIndex !== null ? `${token}:item:${itemIndex}` : token;
+      const fallbackName = targetItem ? targetItem.name : meta.name;
+      const fallbackTotalBytes = targetItem ? targetItem.size : meta.size;
 
-      await decryptAndSave({
-        cacheKey: token,
-        fallbackName: meta.name,
-        fallbackTotalBytes: meta.size,
-        passphrase: activePassphrase,
-        emptyPassphraseError: 'Enter the passphrase to unlock this file.',
-        fallbackDecryptError: 'Incorrect passphrase. Please try again.',
-        revokeAfterMs: 60_000,
-        fetchCiphertext: async () => {
-          const res = await fetch(buildDownloadUrl(null, approvalToken), {
-            credentials: 'same-origin',
-          });
-
-          if (res.status === 401) {
-            setVerified(false);
-            setPinError('PIN verification required');
-            return DECRYPT_FETCH_ABORT;
-          }
-
-          if (res.status === 403) {
-            setApprovalFeedback('Host approval is required before downloading.');
-            return DECRYPT_FETCH_ABORT;
-          }
-
-          if (res.status === 410 || res.status === 404) {
-            const errBody = await res.json().catch(() => ({}));
-            const errorMessage = errBody.error || 'This share link is no longer active';
-            setMeta(null);
-            setErrorState({
-              status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
-              message: errorMessage,
-              mode: resolveShareErrorMode(errBody.mode, meta.mode, errorMessage),
+      setDecryptingItemIndex(itemIndex);
+      setBundleStatusMessage('');
+      try {
+        await decryptAndSave({
+          cacheKey,
+          fallbackName,
+          fallbackTotalBytes,
+          passphrase: activePassphrase,
+          clearPassphraseOnSuccess: itemIndex === null,
+          emptyPassphraseError: 'Enter the passphrase to unlock this file.',
+          fallbackDecryptError: 'Incorrect passphrase. Please try again.',
+          revokeAfterMs: 60_000,
+          fetchCiphertext: async () => {
+            const res = await fetch(buildDownloadUrl(itemIndex, approvalToken), {
+              credentials: 'same-origin',
             });
-            return DECRYPT_FETCH_ABORT;
-          }
 
-          if (!res.ok) {
-            throw new Error(`Could not download encrypted file (${res.status})`);
-          }
+            if (res.status === 401) {
+              setVerified(false);
+              setPinError('PIN verification required');
+              return DECRYPT_FETCH_ABORT;
+            }
 
-          return res;
-        },
-        onSuccess: ({ decrypted }) => {
-          setUnlockedFilename(decrypted.name);
-          setDownloadStarted(decrypted.name);
-        },
-      });
+            if (res.status === 403) {
+              setApprovalFeedback('Host approval is required before downloading.');
+              return DECRYPT_FETCH_ABORT;
+            }
+
+            if (res.status === 410 || res.status === 404) {
+              const errBody = await res.json().catch(() => ({}));
+              const errorMessage = errBody.error || 'This share link is no longer active';
+              setMeta(null);
+              setErrorState({
+                status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
+                message: errorMessage,
+                mode: resolveShareErrorMode(errBody.mode, meta.mode, errorMessage),
+              });
+              return DECRYPT_FETCH_ABORT;
+            }
+
+            if (!res.ok) {
+              throw new Error(`Could not download encrypted file (${res.status})`);
+            }
+
+            return res;
+          },
+          onSuccess: ({ decrypted }) => {
+            setUnlockedFilename(decrypted.name);
+            setDownloadStarted(decrypted.name);
+          },
+        });
+      } finally {
+        setDecryptingItemIndex(null);
+      }
     },
     [buildDownloadUrl, decryptAndSave, meta, token]
   );
 
-  const pendingDecryptPassphraseRef = useRef('');
+  const decryptAndDownloadBundleZip = useCallback(
+    async (activePassphrase: string, approvalToken?: string) => {
+      if (!meta || !meta.items.length || isBundleDownloading) return;
+
+      bundleDownloadActiveRef.current = true;
+      setIsBundleDownloading(true);
+      setDecryptError('');
+      setDownloadError('');
+      setApprovalFeedback('');
+      setBundleStatusMessage('');
+      setBundleMismatch(null);
+      setBundleMismatchPassphrase('');
+      setBundleProgress({
+        itemIndex: 0,
+        completedItems: 0,
+        totalItems: meta.items.length,
+        currentName: stripEncryptedExtension(meta.items[0].name),
+        stage: 'fetching',
+        itemPercent: 0,
+        overallPercent: 0,
+      });
+
+      try {
+        const zipFilename = buildClientBundleZipFilename(meta.id || token);
+        const result = await downloadDecryptedBundleZip({
+          items: meta.items,
+          passphrase: activePassphrase,
+          zipFilename,
+          revokeAfterMs: 60_000,
+          fetchItem: async (itemIndex, bundleSession) => {
+            const res = await fetch(buildDownloadUrl(itemIndex, approvalToken, bundleSession), {
+              credentials: 'same-origin',
+            });
+
+            if (res.status === 401) {
+              setVerified(false);
+              setPinError('PIN verification required');
+              return BUNDLE_FETCH_ABORT;
+            }
+
+            if (res.status === 403) {
+              setApprovalFeedback('Host approval is required before downloading.');
+              return BUNDLE_FETCH_ABORT;
+            }
+
+            if (res.status === 410 || res.status === 404) {
+              const errBody = await res.json().catch(() => ({}));
+              const errorMessage = errBody.error || 'This share link is no longer active';
+              setMeta(null);
+              setErrorState({
+                status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
+                message: errorMessage,
+                mode: resolveShareErrorMode(errBody.mode, meta.mode, errorMessage),
+              });
+              return BUNDLE_FETCH_ABORT;
+            }
+
+            if (!res.ok) {
+              throw new Error(`Could not download bundle item (${res.status})`);
+            }
+
+            return res;
+          },
+          onProgress: (progress) => {
+            setBundleProgress(progress);
+          },
+          onPassphraseMismatch: (context) =>
+            new Promise<PassphraseMismatchDecision>((resolve) => {
+              setBundleMismatch(context);
+              setBundleMismatchPassphrase('');
+              bundleMismatchResolverRef.current = resolve;
+            }),
+        });
+
+        if (result.status === 'success') {
+          setUnlockedFilename(result.filename);
+          setDownloadStarted(result.filename);
+          setPassphrase('');
+          setBundleStatusMessage(
+            result.skippedItems.length > 0
+              ? t('shareDownload.bundleUnlockedSavedSkipped', {
+                  filename: result.filename,
+                  count: result.includedCount,
+                  skipped: result.skippedItems.length,
+                })
+              : t('shareDownload.bundleUnlockedSaved', {
+                  filename: result.filename,
+                  count: result.includedCount,
+                })
+          );
+        } else if (result.status === 'error') {
+          setDecryptError(result.error);
+        }
+      } finally {
+        bundleMismatchResolverRef.current = null;
+        bundleDownloadActiveRef.current = false;
+        setBundleMismatch(null);
+        setBundleMismatchPassphrase('');
+        setIsBundleDownloading(false);
+        setBundleProgress(null);
+      }
+    },
+    [buildDownloadUrl, isBundleDownloading, meta, setDecryptError, setPassphrase, t, token]
+  );
+
+  const pendingDecryptRequestRef = useRef<{
+    passphrase: string;
+    itemIndex: number | null;
+    mode: 'single' | 'bundle';
+  } | null>(null);
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -821,7 +975,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       return;
     }
     if (!meta.autoAccept && !hasCachedCiphertext(token)) {
-      pendingDecryptPassphraseRef.current = passphrase;
+      pendingDecryptRequestRef.current = {
+        passphrase,
+        itemIndex: null,
+        mode: 'single',
+      };
       await requestHostApproval({
         action: 'download',
         itemIndex: null,
@@ -830,6 +988,77 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       return;
     }
     await decryptAndSaveWithUrl(passphrase);
+  };
+
+  const handleBundleUnlockAll = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!meta || isBundleDownloading || decryptStage !== 'idle') return;
+    if (meta.singleUse && Boolean(downloadStarted)) return;
+    if (!webCryptoReady) {
+      setDecryptError('Private decryption requires a secure HTTPS connection.');
+      return;
+    }
+    if (!passphrase) {
+      setDecryptError('Enter the passphrase to unlock encrypted files.');
+      return;
+    }
+    setApprovalFeedback('');
+    setDownloadError('');
+    setDecryptError('');
+    if (!meta.autoAccept) {
+      pendingDecryptRequestRef.current = {
+        passphrase,
+        itemIndex: null,
+        mode: 'bundle',
+      };
+      await requestHostApproval({
+        action: 'download',
+        itemIndex: null,
+        label: `Download All (${meta.items.length} files)`,
+      });
+      return;
+    }
+    await decryptAndDownloadBundleZip(passphrase);
+  };
+
+  const handleBundleItemUnlock = async (item: ShareMetaItem) => {
+    if (!meta || isBundleDownloading || decryptStage !== 'idle') return;
+    if (meta.singleUse && Boolean(downloadStarted)) return;
+    if (!webCryptoReady) {
+      setDecryptError('Private decryption requires a secure HTTPS connection.');
+      return;
+    }
+    if (!passphrase) {
+      setDecryptError('Enter the passphrase to unlock this file.');
+      document.getElementById('share-bundle-passphrase')?.focus();
+      return;
+    }
+    setApprovalFeedback('');
+    setDownloadError('');
+    setDecryptError('');
+    const itemCacheKey = `${token}:item:${item.index}`;
+    if (!meta.autoAccept && !hasCachedCiphertext(itemCacheKey)) {
+      pendingDecryptRequestRef.current = {
+        passphrase,
+        itemIndex: item.index,
+        mode: 'single',
+      };
+      await requestHostApproval({
+        action: 'download',
+        itemIndex: item.index,
+        label: stripEncryptedExtension(item.name),
+      });
+      return;
+    }
+    await decryptAndSaveWithUrl(passphrase, undefined, item.index);
+  };
+
+  const resolveBundleMismatch = (decision: PassphraseMismatchDecision) => {
+    const resolver = bundleMismatchResolverRef.current;
+    bundleMismatchResolverRef.current = null;
+    setBundleMismatch(null);
+    setBundleMismatchPassphrase('');
+    resolver?.(decision);
   };
 
   const executeGuestUpload = useCallback(
@@ -964,10 +1193,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setApprovalFeedback('');
         if (action === 'upload') {
           void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
-        } else if (pendingDecryptPassphraseRef.current) {
-          const activePass = pendingDecryptPassphraseRef.current;
-          pendingDecryptPassphraseRef.current = '';
-          void decryptAndSaveWithUrl(activePass, data.approvalToken);
+        } else if (pendingDecryptRequestRef.current) {
+          const pendingReq = pendingDecryptRequestRef.current;
+          pendingDecryptRequestRef.current = null;
+          if (pendingReq.mode === 'bundle') {
+            void decryptAndDownloadBundleZip(pendingReq.passphrase, data.approvalToken);
+          } else {
+            void decryptAndSaveWithUrl(pendingReq.passphrase, data.approvalToken, pendingReq.itemIndex);
+          }
         } else {
           void triggerBrowserDownload(itemIdx, data.approvalToken);
         }
@@ -975,14 +1208,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       }
 
       if (data.status === 'declined') {
-        pendingDecryptPassphraseRef.current = '';
+        pendingDecryptRequestRef.current = null;
         setPendingApproval(null);
         setApprovalFeedback('The host declined your request.');
         return true;
       }
 
       if (data.status === 'expired') {
-        pendingDecryptPassphraseRef.current = '';
+        pendingDecryptRequestRef.current = null;
         setPendingApproval(null);
         setApprovalFeedback('Approval request timed out after 2 minutes. Please try again.');
         return true;
@@ -990,7 +1223,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       return false;
     },
-    [pendingApproval, accessToken, token, decryptAndSaveWithUrl, executeGuestUpload, triggerBrowserDownload]
+    [
+      pendingApproval,
+      accessToken,
+      token,
+      decryptAndDownloadBundleZip,
+      decryptAndSaveWithUrl,
+      executeGuestUpload,
+      triggerBrowserDownload,
+    ]
   );
 
   useVisibilityAwarePoll({
@@ -1104,10 +1345,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         if (opts.action === 'upload') {
           await executeGuestUpload(selectedFiles, data.approvalToken);
-        } else if (pendingDecryptPassphraseRef.current) {
-          const activePass = pendingDecryptPassphraseRef.current;
-          pendingDecryptPassphraseRef.current = '';
-          await decryptAndSaveWithUrl(activePass, data.approvalToken);
+        } else if (pendingDecryptRequestRef.current) {
+          const pendingReq = pendingDecryptRequestRef.current;
+          pendingDecryptRequestRef.current = null;
+          if (pendingReq.mode === 'bundle') {
+            await decryptAndDownloadBundleZip(pendingReq.passphrase, data.approvalToken);
+          } else {
+            await decryptAndSaveWithUrl(pendingReq.passphrase, data.approvalToken, pendingReq.itemIndex);
+          }
         } else {
           await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
         }
@@ -1485,7 +1730,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 ) : (
                   <FileText className="w-7 h-7" style={{ color: isEncrypted ? 'var(--text-primary)' : 'var(--accent)' }} />
                 )}
-                {isEncrypted && (
+                {(isEncrypted || hasEncryptedBundleItems) && (
                   <span
                     className="absolute -bottom-1.5 -end-1.5 w-6 h-6 rounded-full flex items-center justify-center"
                     style={{
@@ -1504,7 +1749,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 {isReceiveMode
                   ? t('shareDownload.receiveTitle')
                   : isBundle
-                    ? t('fileTransfer.itemsCount', { count: meta.items.length })
+                    ? hasEncryptedBundleItems
+                      ? t('shareDownload.sharedBundleTitle', { count: meta.items.length })
+                      : t('fileTransfer.itemsCount', { count: meta.items.length })
                     : isEncrypted
                       ? stripEncryptedExtension(meta.name)
                       : meta.name}
@@ -1517,7 +1764,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 {isReceiveMode ? (
                   'Isolated upload dropbox · Vault contents remain private'
                 ) : isBundle ? (
-                  `BUNDLE · ${meta.items.length} items · ${formatByteCount(meta.size)}`
+                  hasEncryptedBundleItems ? (
+                    t('shareDownload.encryptedBundleSubtitle', {
+                      size: formatByteCount(meta.size),
+                      encryptedCount: encryptedBundleItems.length,
+                    })
+                  ) : (
+                    `BUNDLE · ${meta.items.length} items · ${formatByteCount(meta.size)}`
+                  )
                 ) : (
                   <>
                     {isEncrypted ? 'ENCRYPTED' : getFileExtensionLabel(meta.name, meta.isDirectory)} ·{' '}
@@ -1673,7 +1927,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   <button
                     type="button"
                     onClick={() => {
-                      pendingDecryptPassphraseRef.current = '';
+                      pendingDecryptRequestRef.current = null;
                       setPendingApproval(null);
                     }}
                     className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs mt-1"
@@ -2283,6 +2537,440 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </div>
                   </form>
                 )
+              ) : isBundle && hasEncryptedBundleItems ? (
+                <div className="flex flex-col gap-4">
+                  {!webCryptoReady ? (
+                    <div
+                      className="flex flex-col gap-3 text-center"
+                      data-testid="share-bundle-https-banner"
+                    >
+                      <div
+                        className="rounded-xl p-3.5 text-start text-xs space-y-1"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {t('shareDownload.webCryptoRequired')}
+                        </p>
+                        <p style={{ color: 'var(--text-secondary)' }}>
+                          {httpsSwitchUrl
+                            ? t('shareDownload.switchToHttps')
+                            : t('shareDownload.webCryptoRequired')}
+                        </p>
+                      </div>
+
+                      {httpsSwitchUrl && (
+                        <a
+                          href={httpsSwitchUrl}
+                          className="ab-btn ab-btn-success w-full h-11 text-sm"
+                          data-testid="share-bundle-switch-https"
+                        >
+                          <Lock className="w-4 h-4" />
+                          <span>{t('shareDownload.switchToHttps')}</span>
+                        </a>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                        onClick={() => handleDownloadAction(null)}
+                        className="text-xs font-medium hover:underline py-1 disabled:opacity-50"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {t('shareDownload.downloadRawBundle')}
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="share-bundle-passphrase-panel"
+                      className="rounded-xl p-4 space-y-3"
+                      style={{
+                        background: 'rgba(16, 185, 129, 0.08)',
+                        border: '1px solid rgba(16, 185, 129, 0.3)',
+                      }}
+                    >
+                      <form onSubmit={(e) => void handleBundleUnlockAll(e)} className="space-y-3">
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="share-bundle-passphrase"
+                            className="block text-xs font-semibold"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {t('shareDownload.bundlePassphraseLabel')}
+                          </label>
+                          <PassphraseInput
+                            id="share-bundle-passphrase"
+                            size="lg"
+                            value={passphrase}
+                            onChange={(e) => {
+                              setPassphrase(e.target.value);
+                              if (decryptError) setDecryptError('');
+                            }}
+                            placeholder={t('shareDownload.passphrasePlaceholder')}
+                            disabled={
+                              isBundleDownloading ||
+                              decryptStage !== 'idle' ||
+                              isRequestingAccess ||
+                              isSingleUseCompleted
+                            }
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          data-testid="share-bundle-unlock-all-btn"
+                          disabled={
+                            isBundleDownloading ||
+                            decryptStage !== 'idle' ||
+                            isRequestingAccess ||
+                            isSingleUseCompleted ||
+                            !passphrase
+                          }
+                          className="ab-btn ab-btn-success w-full h-11 text-sm"
+                        >
+                          {isBundleDownloading || isRequestingAccess ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : isSingleUseCompleted ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : (
+                            <LockOpen className="w-4 h-4" />
+                          )}
+                          <span>
+                            {isBundleDownloading
+                              ? bundleProgress?.stage === 'finalizing'
+                                ? t('shareDownload.bundleAssemblingZip')
+                                : t('shareDownload.decrypting')
+                              : isRequestingAccess
+                                ? t('shareDownload.waitingApproval')
+                                : isSingleUseCompleted
+                                  ? t('shareDownload.downloadStarted')
+                                  : t('shareDownload.unlockAndDownloadAll')}
+                          </span>
+                        </button>
+                      </form>
+
+                      {isBundleDownloading && bundleProgress && (
+                        <div className="space-y-1.5" data-testid="share-bundle-progress">
+                          <div
+                            className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <span className="truncate">
+                              {bundleProgress.stage === 'finalizing'
+                                ? t('shareDownload.bundleAssemblingZip')
+                                : t('shareDownload.bundleProgressItem', {
+                                    current: Math.min(
+                                      bundleProgress.completedItems + 1,
+                                      bundleProgress.totalItems
+                                    ),
+                                    total: bundleProgress.totalItems,
+                                    name: bundleProgress.currentName,
+                                  })}
+                            </span>
+                            <span className="shrink-0">{bundleProgress.overallPercent}%</span>
+                          </div>
+                          <ProgressBar
+                            value={bundleProgress.overallPercent}
+                            label={t('shareDownload.bundleAssemblingZip')}
+                            valueText={`${bundleProgress.overallPercent}%`}
+                            trackStyle={{ background: 'var(--surface)' }}
+                            fillStyle={{ background: 'var(--success)' }}
+                          />
+                        </div>
+                      )}
+
+                      {!isBundleDownloading && decryptStage !== 'idle' && (
+                        <div className="space-y-1.5">
+                          <div
+                            className="flex items-center justify-between text-[11px] font-mono tabular-nums"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <span>
+                              {decryptStage === 'decrypting'
+                                ? t('shareDownload.decrypting')
+                                : decryptProgress && decryptProgress.percent !== null
+                                  ? `Downloading ${decryptProgress.percent}%`
+                                  : t('shareDownload.downloadingEncrypted')}
+                            </span>
+                            {decryptStage === 'downloading' && decryptProgress && (
+                              <span>
+                                {decryptProgress.total > 0
+                                  ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                                  : formatByteCount(decryptProgress.loaded)}
+                              </span>
+                            )}
+                          </div>
+                          <ProgressBar
+                            value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+                            label={t('shareDownload.decrypting')}
+                            valueText={
+                              decryptStage === 'decrypting'
+                                ? t('shareDownload.decrypting')
+                                : decryptProgress && decryptProgress.percent !== null
+                                  ? `Downloading ${decryptProgress.percent}%`
+                                  : t('shareDownload.downloadingEncrypted')
+                            }
+                            trackStyle={{ background: 'var(--surface)' }}
+                            fillStyle={{ background: 'var(--success)' }}
+                            data-testid="share-decrypt-progressbar"
+                          />
+                        </div>
+                      )}
+
+                      {bundleMismatch && (
+                        <div
+                          data-testid="share-bundle-mismatch-panel"
+                          className="rounded-xl p-3.5 space-y-2.5"
+                          style={{
+                            background: 'var(--surface)',
+                            border: '1px solid rgba(245, 158, 11, 0.45)',
+                          }}
+                        >
+                          <div className="space-y-1">
+                            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              {t('shareDownload.bundleMismatchTitle', {
+                                name: bundleMismatch.displayName,
+                              })}
+                            </p>
+                            <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                              {t('shareDownload.bundleMismatchDesc')}
+                            </p>
+                          </div>
+                          <PassphraseInput
+                            id="share-bundle-mismatch-passphrase"
+                            value={bundleMismatchPassphrase}
+                            onChange={(e) => setBundleMismatchPassphrase(e.target.value)}
+                            placeholder={t('shareDownload.passphrasePlaceholder')}
+                            autoFocus
+                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="share-bundle-mismatch-retry"
+                              disabled={!bundleMismatchPassphrase}
+                              onClick={() =>
+                                resolveBundleMismatch({
+                                  action: 'retry',
+                                  passphrase: bundleMismatchPassphrase,
+                                })
+                              }
+                              className="ab-btn ab-btn-success h-8 px-3 text-xs"
+                            >
+                              {t('shareDownload.bundleMismatchRetry')}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="share-bundle-mismatch-skip"
+                              onClick={() => resolveBundleMismatch({ action: 'skip' })}
+                              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            >
+                              {t('shareDownload.bundleMismatchSkip')}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="share-bundle-mismatch-cancel"
+                              onClick={() => resolveBundleMismatch({ action: 'cancel' })}
+                              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            >
+                              {t('common.cancel')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    data-testid="share-bundle-item-list"
+                    className="rounded-xl overflow-hidden divide-y max-h-64 overflow-y-auto"
+                    style={{
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    {meta.items.map((item) => {
+                      const itemIsEncrypted =
+                        !item.isDirectory && isEncryptedPayloadFilename(item.name);
+                      const itemDisplayName = itemIsEncrypted
+                        ? stripEncryptedExtension(item.name)
+                        : item.name;
+                      const isRowDecrypting =
+                        decryptStage !== 'idle' && decryptingItemIndex === item.index;
+                      const itemCanPreview =
+                        !itemIsEncrypted &&
+                        canPreviewSharedItem({
+                          mode: meta.mode,
+                          verified,
+                          autoAccept: meta.autoAccept,
+                          singleUse: meta.singleUse,
+                          maxDownloads: meta.maxDownloads,
+                          isDirectory: item.isDirectory,
+                          name: item.name,
+                        });
+                      return (
+                        <div
+                          key={item.index}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            {item.isDirectory ? (
+                              <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
+                            ) : !itemIsEncrypted ? (
+                              renderGuestFileIcon(item.name)
+                            ) : null}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className="text-xs font-medium truncate"
+                                  style={{ color: 'var(--text-primary)' }}
+                                >
+                                  {itemDisplayName}
+                                </span>
+                                {itemIsEncrypted && (
+                                  <span
+                                    data-testid={`share-bundle-encrypted-badge-${item.index}`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+                                    style={{
+                                      background: 'rgba(16, 185, 129, 0.14)',
+                                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                                      color: 'var(--status-success-text)',
+                                    }}
+                                  >
+                                    <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                    <span>{t('shareDownload.encryptedBadge')}</span>
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className="text-[11px] font-mono tabular-nums"
+                                style={{ color: 'var(--text-tertiary)' }}
+                              >
+                                {item.isDirectory && item.fileCount !== null
+                                  ? `${item.fileCount} items · `
+                                  : ''}
+                                {formatByteCount(item.size)}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {itemCanPreview && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openPreviewTarget({
+                                    name: item.name,
+                                    size: item.size,
+                                    itemIndex: item.index,
+                                  })
+                                }
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                aria-label={t('fileTransfer.previewItemAria', { name: item.name })}
+                                data-testid={`share-bundle-preview-${item.index}`}
+                              >
+                                <Eye className="w-3 h-3" aria-hidden="true" />
+                                <span>{t('common.preview')}</span>
+                              </button>
+                            )}
+                            {itemIsEncrypted ? (
+                              <button
+                                type="button"
+                                data-testid={`share-bundle-unlock-${item.index}`}
+                                disabled={
+                                  !webCryptoReady ||
+                                  isBundleDownloading ||
+                                  decryptStage !== 'idle' ||
+                                  isRequestingAccess ||
+                                  isSingleUseCompleted
+                                }
+                                onClick={() => void handleBundleItemUnlock(item)}
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                aria-label={t('shareDownload.unlockItemAria', {
+                                  name: itemDisplayName,
+                                })}
+                              >
+                                {isRowDecrypting ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <LockOpen className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>{t('common.unlock')}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={
+                                  isBundleDownloading ||
+                                  isRequestingAccess ||
+                                  isPreflighting ||
+                                  isSingleUseCompleted
+                                }
+                                onClick={() => handleDownloadAction(item.index)}
+                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{t('shareDownload.downloadNow')}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <p
+                    className="flex items-center justify-center gap-1.5 text-xs text-center"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <Shield className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+                    <span>{t('shareDownload.bundleTrustCaption')}</span>
+                  </p>
+
+                  <LiveStatusRegion
+                    politeness="assertive"
+                    active={Boolean(decryptError || downloadError || approvalFeedback)}
+                    data-testid="share-decrypt-error"
+                    className="text-xs font-medium text-center"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {decryptError || downloadError || approvalFeedback}
+                  </LiveStatusRegion>
+
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className={
+                      downloadStarted
+                        ? 'flex items-center justify-center gap-1.5 text-xs font-medium text-center'
+                        : 'sr-only'
+                    }
+                    style={downloadStarted ? { color: 'var(--status-success-text)' } : undefined}
+                    data-testid="share-download-status"
+                  >
+                    {downloadStarted ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {bundleStatusMessage
+                            ? meta.singleUse
+                              ? `${bundleStatusMessage} · This single-use link is now used`
+                              : bundleStatusMessage
+                            : unlockedFilename
+                              ? meta.singleUse
+                                ? `Unlocked & saved ${unlockedFilename} · This single-use link is now used`
+                                : `Unlocked & saved ${unlockedFilename}`
+                              : meta.singleUse
+                                ? 'Download started · This single-use link is now used'
+                                : `Download started (${downloadStarted})`}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
               ) : (
                 <div className="flex flex-col gap-3">
                   {!isBundle && canPreviewSingleFile && meta && (

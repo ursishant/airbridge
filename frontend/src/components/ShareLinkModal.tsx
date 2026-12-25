@@ -116,11 +116,20 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   }, [config, target]);
 
   const configKey = buildConfigKey(resolvedConfig);
-  const isEncryptedTarget = Boolean(
-    resolvedConfig?.mode === 'send' &&
-      resolvedConfig.items.length === 1 &&
-      !resolvedConfig.items[0].isDirectory &&
-      isEncryptedPayloadFilename(resolvedConfig.items[0].name)
+  const encryptedItemCount =
+    resolvedConfig?.mode === 'send'
+      ? resolvedConfig.items.filter(
+          (item) => !item.isDirectory && isEncryptedPayloadFilename(item.name)
+        ).length
+      : 0;
+  const isEncryptedTarget = encryptedItemCount > 0;
+  const isEncryptedBundle = Boolean(
+    resolvedConfig?.mode === 'send' && resolvedConfig.items.length > 1 && isEncryptedTarget
+  );
+  const hasDirectoryInEncryptedBundle = Boolean(
+    isEncryptedBundle &&
+      resolvedConfig?.mode === 'send' &&
+      resolvedConfig.items.some((item) => item.isDirectory)
   );
   const { announcePolite } = useAnnouncer();
   const hasLiveAnnouncer = useHasLiveAnnouncer();
@@ -913,6 +922,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
               {isEncryptedTarget && (
                 <div
+                  data-testid="share-link-encrypted-notice"
                   className="w-full px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 text-xs"
                   style={{
                     background: 'rgba(16, 185, 129, 0.08)',
@@ -922,10 +932,29 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 >
                   <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--success)' }} />
                   <span>
-                    {hasHttps
-                      ? t('shareLink.encryptedNoticeHttps')
-                      : t('shareLink.encryptedNoticeHttp')}
+                    {isEncryptedBundle
+                      ? hasHttps
+                        ? t('shareLink.encryptedBundleNoticeHttps', { count: encryptedItemCount })
+                        : t('shareLink.encryptedBundleNoticeHttp', { count: encryptedItemCount })
+                      : hasHttps
+                        ? t('shareLink.encryptedNoticeHttps')
+                        : t('shareLink.encryptedNoticeHttp')}
                   </span>
+                </div>
+              )}
+
+              {hasDirectoryInEncryptedBundle && (
+                <div
+                  data-testid="share-link-encrypted-folder-warning"
+                  className="w-full px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 text-xs"
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.3)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" aria-hidden="true" />
+                  <span>{t('shareLink.encryptedBundleFolderWarning')}</span>
                 </div>
               )}
 

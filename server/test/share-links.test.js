@@ -6160,3 +6160,187 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     }
   });
 });
+
+describe('Encrypted bundle client-side Download All session leases', () => {
+  async function withLocalServer(fn) {
+    const srv = http.createServer(app);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      await fn(url);
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  }
+
+  beforeEach(() => {
+    clearShareLinks();
+    resetShareLinkRateLimiters();
+    clearSecurityEvents();
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const state = stateStore.getState();
+    state.officeSecurity.enabled = true;
+    state.officeSecurity.pin = '7788';
+    state.officeSecurity.requireApproval = false;
+    state.targetedFiles = {};
+    stateStore.targetedFiles.clear();
+  });
+
+  it('counts a full singleUse encrypted bundle Download All (3 items) as 1 download before marking exhausted', async () => {
+    await withLocalServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'doc1.pdf.abenc'), 'cipher-1');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'doc2.pdf.abenc'), 'cipher-2');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'doc3.pdf.abenc'), 'cipher-3');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: ['doc1.pdf.abenc', 'doc2.pdf.abenc', 'doc3.pdf.abenc'],
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Meta includes link id for AirBridge_Share_<id>.zip naming
+      const metaRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/meta`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.json();
+      assert.equal(meta.id, created.id);
+      assert.equal(meta.isBundle, true);
+      assert.equal(meta.items.length, 3);
+
+      const sessionA = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+      // Fetch all 3 items under one bundleSession
+      for (const [idx, expected] of [
+        [0, 'cipher-1'],
+        [1, 'cipher-2'],
+        [2, 'cipher-3'],
+      ]) {
+        const res = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download?item=${idx}&bundleSession=${sessionA}`,
+          { headers: { 'x-airbridge-simulated-peer': 'true' } },
+        );
+        assert.equal(res.status, 200, `item ${idx} should succeed`);
+        assert.equal(await res.text(), expected);
+      }
+
+      // Link downloadCount must be exactly 1
+      const record = getShareLinkById(created.id);
+      assert.equal(record.downloadCount, 1);
+
+      // Retrying item 1 within the same bundleSession (e.g. mixed-passphrase retry) still works
+      const retryRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?item=1&bundleSession=${sessionA}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(retryRes.status, 200);
+      assert.equal(getShareLinkById(created.id).downloadCount, 1);
+
+      // A new bundleSession or un-leased download must now be rejected as exhausted (410)
+      const sessionB = 'ffffffffffffffff0000000000000001';
+      const secondSessionRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?item=0&bundleSession=${sessionB}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(secondSessionRes.status, 410);
+
+      const unleasedRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?item=0`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(unleasedRes.status, 410);
+    });
+  });
+
+  it('allows host-approved Download All approval tokens for per-item bundleSession fetches', async () => {
+    await withLocalServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'a.txt.abenc'), 'enc-a');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'b.txt.abenc'), 'enc-b');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: ['a.txt.abenc', 'b.txt.abenc'],
+          expiresIn: '1h',
+          requirePin: false,
+          maxDownloads: 2,
+          autoAccept: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Guest requests Download All approval (itemIndex: null)
+      const reqRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-access`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ itemIndex: null }),
+        },
+      );
+      assert.equal(reqRes.status, 202);
+      const pending = await reqRes.json();
+
+      // Host accepts request
+      const decideRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(created.id)}/requests/${encodeURIComponent(pending.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ decision: 'accept' }),
+        },
+      );
+      assert.equal(decideRes.status, 200);
+
+      // Guest polls status to get approvalToken
+      const pollRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(pending.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(pollRes.status, 200);
+      const pollData = await pollRes.json();
+      assert.equal(pollData.status, 'approved');
+      assert.ok(pollData.approvalToken);
+
+      const session = '1234567890abcdef1234567890abcdef';
+      const item0Res = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?item=0&bundleSession=${session}&approval=${encodeURIComponent(pollData.approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(item0Res.status, 200);
+      assert.equal(await item0Res.text(), 'enc-a');
+
+      const item1Res = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?item=1&bundleSession=${session}&approval=${encodeURIComponent(pollData.approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(item1Res.status, 200);
+      assert.equal(await item1Res.text(), 'enc-b');
+      assert.equal(getShareLinkById(created.id).downloadCount, 1);
+    });
+  });
+});
