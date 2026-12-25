@@ -414,7 +414,8 @@ export const Header: React.FC<HeaderProps> = ({
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
   const islandMuted = isDark ? 'text-zinc-400' : 'text-gray-600';
   const islandDivider = isDark ? 'bg-white/10' : 'bg-black/10';
-  const islandPillActive = isDark ? 'bg-white text-[#0B0B0E]' : 'bg-[#111827] text-white';
+  const islandLogoBadge = isDark ? 'bg-white text-[#0B0B0E]' : 'bg-[#111827] text-white';
+  const islandPillActive = 'bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)]';
   const islandSoftBg = isDark ? 'bg-white/[0.06]' : 'bg-black/[0.04]';
   const islandHoverBg = isDark ? 'hover:bg-white/[0.12]' : 'hover:bg-black/[0.08]';
   const islandBorder = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
@@ -481,7 +482,7 @@ export const Header: React.FC<HeaderProps> = ({
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
               title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
             >
-              <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
+              <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandLogoBadge}`}>
                 <AirBridgeEmblem className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </span>
               <span className="font-display font-bold text-xs tracking-tight truncate max-w-[88px] sm:max-w-[130px]">
@@ -522,7 +523,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <SlidingIndicator
                     activeKey={activeTab || ''}
                     measureKey={`${locale}-${dir}`}
-                    className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                    className="rounded-full bg-[var(--accent)]"
                     stiffness={500}
                     damping={36}
                   />
@@ -535,25 +536,23 @@ export const Header: React.FC<HeaderProps> = ({
                         onClick={() => onTabChange(tab.id)}
                         {...createPrefetchHandlers(() => preloadTab(tab.id))}
                         aria-current={active ? 'page' : undefined}
+                        aria-label={uiPrefs.compactHeader ? tab.label : undefined}
+                        title={uiPrefs.compactHeader ? tab.label : undefined}
                         data-sliding-active={active ? 'true' : undefined}
-                        className={`relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
+                        className={`apple-press relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
                           active
-                            ? isDark
-                              ? 'text-[#0B0B0E] font-semibold'
-                              : 'text-white font-semibold'
+                            ? 'text-[var(--accent-on)] font-semibold'
                             : `${islandMuted} font-medium`
                         }`}
                       >
                         <span className="relative z-10 flex items-center gap-1.5">
                           {tab.icon}
-                          <span>{tab.label}</span>
+                          {!uiPrefs.compactHeader && <span>{tab.label}</span>}
                           {tab.badge && tab.badge > 0 ? (
                             <span
                               className={`inline-flex items-center justify-center text-[9px] px-1.5 py-0.5 leading-none rounded-full font-mono tabular-nums ${
                                 active
-                                  ? isDark
-                                    ? 'bg-black/10 text-[#0B0B0E]'
-                                    : 'bg-white/20 text-white'
+                                  ? 'bg-black/15 text-[var(--accent-on)]'
                                   : isDark
                                   ? 'bg-white/10 text-zinc-300'
                                   : 'bg-black/[0.06] text-gray-600'
@@ -733,7 +732,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                <div className="p-4 space-y-4">
+                <div className="p-4 space-y-4 max-h-[calc(100dvh-6.5rem)] overflow-y-auto">
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
@@ -743,7 +742,7 @@ export const Header: React.FC<HeaderProps> = ({
                       <SlidingIndicator
                         activeKey={islandTab}
                         measureKey={`${isExpanded}-${locale}-${dir}`}
-                        className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                        className="rounded-full bg-[var(--accent)]"
                         stiffness={520}
                         damping={36}
                       />
@@ -754,11 +753,9 @@ export const Header: React.FC<HeaderProps> = ({
                             key={tab.id}
                             {...getIslandTabProps(tab.id)}
                             data-sliding-active={active ? 'true' : undefined}
-                            className={`ab-focus-inset relative z-10 flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
+                            className={`apple-press ab-focus-inset relative z-10 flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
-                                ? isDark
-                                  ? 'text-[#0B0B0E] font-semibold'
-                                  : 'text-white font-semibold'
+                                ? 'text-[var(--accent-on)] font-semibold'
                                 : islandMuted
                             }`}
                           >
@@ -772,7 +769,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {onOpenCommandPalette && (
+                      {onOpenCommandPalette && uiPrefs.showKeyboardHints !== false && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1408,7 +1405,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 <SlidingIndicator
                                   activeKey={maxLimit}
                                   measureKey={`${isExpanded}-${islandTab}-${locale}-${dir}`}
-                                  className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                                  className="rounded-full bg-[var(--accent)]"
                                   stiffness={520}
                                   damping={36}
                                 />
@@ -1427,11 +1424,9 @@ export const Header: React.FC<HeaderProps> = ({
                                       disabled={savingRoom}
                                       onClick={() => handleApplyRoomLimit(preset.val)}
                                       data-sliding-active={active ? 'true' : undefined}
-                                      className={`relative z-10 px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
+                                      className={`apple-press relative z-10 px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
                                         active
-                                          ? isDark
-                                            ? 'text-[#0B0B0E] font-semibold'
-                                            : 'text-white font-semibold'
+                                          ? 'text-[var(--accent-on)] font-semibold'
                                           : islandMuted
                                       }`}
                                     >
