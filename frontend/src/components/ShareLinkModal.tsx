@@ -18,7 +18,13 @@ import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import { useTranslation } from '../i18n';
+import {
+  getFallbackLang,
+  translateShareError,
+  useTranslation,
+  type TranslationKey,
+  type TranslationParams,
+} from '../i18n';
 import {
   DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
   MAX_CUSTOM_DOWNLOAD_LIMIT,
@@ -84,12 +90,26 @@ function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
   return `send:${cfg.items.map((item) => item.relPath).sort().join('|')}`;
 }
 
-function formatIncomingRequestAnnouncement(requests: PendingShareRequest[]): string {
+function formatIncomingRequestAnnouncement(
+  requests: PendingShareRequest[],
+  t: (key: TranslationKey, params?: TranslationParams) => string
+): string {
   return requests
     .map((req) => {
-      const actionLabel = req.action === 'upload' ? 'upload request' : 'download request';
-      const detail = req.summary ? ` for ${req.summary}` : '';
-      return `New ${actionLabel} from ${req.deviceLabel}${detail}`;
+      if (req.action === 'upload') {
+        return req.summary
+          ? t('shareLink.incomingRequestUploadWithDetail', {
+              device: req.deviceLabel,
+              detail: req.summary,
+            })
+          : t('shareLink.incomingRequestUpload', { device: req.deviceLabel });
+      }
+      return req.summary
+        ? t('shareLink.incomingRequestDownloadWithDetail', {
+            device: req.deviceLabel,
+            detail: req.summary,
+          })
+        : t('shareLink.incomingRequestDownload', { device: req.deviceLabel });
     })
     .join('. ');
 }
@@ -102,7 +122,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   serverInfo,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const qrZoomTitleId = useId();
   const customLimitErrorId = useId();
@@ -159,6 +179,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
   const [error, setError] = useState('');
+  const [errorIsFallback, setErrorIsFallback] = useState(false);
   const [copied, setCopied] = useState(false);
   const [embedPinInQr, setEmbedPinInQr] = useState(true);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
@@ -208,6 +229,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
       setError('');
+      setErrorIsFallback(false);
       setCopied(false);
       setEmbedPinInQr(true);
       setQrZoomOpen(false);
@@ -226,6 +248,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setAutoAccept(false);
       setIsLoading(true);
       setError('');
+      setErrorIsFallback(false);
       setCopied(false);
       setEmbedPinInQr(true);
       setQrZoomOpen(false);
@@ -283,7 +306,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             );
             if (!singleRes.ok) {
               const errData = await singleRes.json().catch(() => ({}));
-              throw new Error(errData.error || 'Could not load active share link');
+              const resolved = translateShareError(
+                locale,
+                errData.errorCode,
+                { waitSeconds: errData.waitSeconds ?? '' },
+                errData.error,
+                'shareLink.loadError'
+              );
+              throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
             }
             existing = (await singleRes.json()) as ShareLinkRecord;
           } else {
@@ -293,7 +323,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             });
             if (!listRes.ok) {
               const errData = await listRes.json().catch(() => ({}));
-              throw new Error(errData.error || 'Could not load active share links');
+              const resolved = translateShareError(
+                locale,
+                errData.errorCode,
+                { waitSeconds: errData.waitSeconds ?? '' },
+                errData.error,
+                'shareLink.loadManyError'
+              );
+              throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
             }
             const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
             existing = Array.isArray(data.links) && data.links.length > 0 ? data.links[0] : null;
@@ -308,7 +345,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           );
           if (!listRes.ok) {
             const errData = await listRes.json().catch(() => ({}));
-            throw new Error(errData.error || 'Could not load active share link');
+            const resolved = translateShareError(
+              locale,
+              errData.errorCode,
+              { waitSeconds: errData.waitSeconds ?? '' },
+              errData.error,
+              'shareLink.loadError'
+            );
+            throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
           }
           const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
           existing = Array.isArray(data.links) && data.links.length > 0 ? data.links[0] : null;
@@ -319,7 +363,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           });
           if (!listRes.ok) {
             const errData = await listRes.json().catch(() => ({}));
-            throw new Error(errData.error || 'Could not load active share links');
+            const resolved = translateShareError(
+              locale,
+              errData.errorCode,
+              { waitSeconds: errData.waitSeconds ?? '' },
+              errData.error,
+              'shareLink.loadManyError'
+            );
+            throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
           }
           const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
           const targetKey = resolvedConfig.items.map((item) => item.relPath).sort().join('|');
@@ -333,6 +384,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         if (!cancelled) {
           setFailedAction(null);
           setError('');
+          setErrorIsFallback(false);
           if (existing) {
             syncFromLink(existing);
           } else {
@@ -344,7 +396,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
           return;
         }
-        setError(err instanceof Error ? err.message : 'Failed to load share link');
+        const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);
+        setError(err instanceof Error ? err.message : t('shareLink.loadError'));
+        setErrorIsFallback(isFallback);
         setFailedAction({ type: 'load' });
       } finally {
         if (!cancelled) {
@@ -357,7 +411,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [configKey, resolvedConfig, reloadNonce, syncFromLink]);
+  }, [configKey, locale, resolvedConfig, reloadNonce, syncFromLink, t]);
 
   // Sync live incoming guest requests and link updates via WebSocket push with guarded fallback polling
   const activeLinkId = link?.id ?? null;
@@ -387,7 +441,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             for (const req of newlyArrived) {
               seenRequestIdsRef.current.add(req.id);
             }
-            const announcement = formatIncomingRequestAnnouncement(newlyArrived);
+            const announcement = formatIncomingRequestAnnouncement(newlyArrived, t);
             if (hasLiveAnnouncer) {
               announcePolite(announcement);
             } else {
@@ -402,7 +456,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     return () => {
       syncController.dispose();
     };
-  }, [activeLinkId, activeLinkAutoAccept, announcePolite, hasLiveAnnouncer]);
+  }, [activeLinkId, activeLinkAutoAccept, announcePolite, hasLiveAnnouncer, t]);
 
   const parsedCustomLimit = useMemo(
     () => parseCustomDownloadLimit(customLimitInput),
@@ -459,16 +513,25 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Could not create share link');
+        const resolved = translateShareError(
+          locale,
+          errData.errorCode,
+          { waitSeconds: errData.waitSeconds ?? '' },
+          errData.error,
+          'shareLink.createError'
+        );
+        throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
       }
       const created = (await res.json()) as ShareLinkRecord;
       syncFromLink(created);
       if (created.requirePin && created.pin) {
-        setPinStatusMessage(`PIN protection enabled. PIN: ${created.pin}`);
+        setPinStatusMessage(t('shareLink.pinEnabledStatus', { pin: created.pin }));
       }
-      showToast?.('Share link created');
+      showToast?.(t('shareLink.createdToast'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create share link');
+      const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);
+      setError(err instanceof Error ? err.message : t('shareLink.createError'));
+      setErrorIsFallback(isFallback);
       setFailedAction({ type: 'create' });
     } finally {
       setIsCreating(false);
@@ -481,8 +544,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     requirePin,
     maxDownloads,
     autoAccept,
+    locale,
     syncFromLink,
     showToast,
+    t,
   ]);
 
   const applySettings = useCallback(
@@ -537,24 +602,31 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || 'Could not update share link');
+          const resolved = translateShareError(
+            locale,
+            errData.errorCode,
+            { waitSeconds: errData.waitSeconds ?? '' },
+            errData.error,
+            'shareLink.updateError'
+          );
+          throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
         }
         const updated = (await res.json()) as ShareLinkRecord;
         const preserveCustomLimitDraft = next.maxDownloads === previous.maxDownloads;
         syncFromLink(updated, { preserveCustomLimitDraft });
         if (next.requirePin && updated.pin) {
           if (!previous.requirePin) {
-            setPinStatusMessage(`PIN protection enabled. PIN: ${updated.pin}`);
+            setPinStatusMessage(t('shareLink.pinEnabledStatus', { pin: updated.pin }));
           } else if (next.regeneratePin || updated.pin !== previous.pin) {
-            setPinStatusMessage(`New share PIN generated: ${updated.pin}`);
+            setPinStatusMessage(t('shareLink.pinRegeneratedStatus', { pin: updated.pin }));
           }
         } else if (previous.requirePin && !next.requirePin) {
-          setPinStatusMessage('PIN protection disabled');
+          setPinStatusMessage(t('shareLink.pinDisabledStatus'));
         }
         if (next.regeneratePin) {
-          showToast?.('Share PIN regenerated');
+          showToast?.(t('shareLink.pinRegeneratedToast'));
         } else if (next.autoAccept && !previous.autoAccept) {
-          showToast?.('Auto Accept enabled - pending requests approved');
+          showToast?.(t('shareLink.autoAcceptEnabledToast'));
         }
       } catch (err) {
         // Roll back optimistic toggles on failure
@@ -562,13 +634,15 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         setRequirePin(previous.requirePin);
         setMaxDownloads(previous.maxDownloads);
         setAutoAccept(previous.autoAccept);
-        setError(err instanceof Error ? err.message : 'Failed to update share link');
+        const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);
+        setError(err instanceof Error ? err.message : t('shareLink.updateError'));
+        setErrorIsFallback(isFallback);
         setFailedAction({ type: 'update', next });
       } finally {
         setIsUpdating(false);
       }
     },
-    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast]
+    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, locale, syncFromLink, showToast, t]
   );
 
   const handleSaveLiveCustomLimit = () => {
@@ -608,6 +682,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       }
     } else if (result.error) {
       setError(result.error);
+      setErrorIsFallback(true);
     }
   };
 
@@ -616,7 +691,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     const ok = await copyToClipboard(shareUrl);
     if (ok) {
       setCopied(true);
-      showToast?.('Share link copied');
+      showToast?.(t('shareLink.copiedToast'));
       setTimeout(() => setCopied(false), 2000);
     }
   };
@@ -628,11 +703,18 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
     setIsRevoking(true);
     setError('');
+    setErrorIsFallback(false);
     setFailedAction(null);
     try {
       const result = await revokeShareLink(link.id, { showToast });
       if (!result.ok) {
-        setError(result.error || 'Could not revoke share link');
+        if (result.error && result.error.trim()) {
+          setError(result.error);
+          setErrorIsFallback(true);
+        } else {
+          setError(t('shareLink.revokeError'));
+          setErrorIsFallback(false);
+        }
         return;
       }
       seenRequestsLinkIdRef.current = null;
@@ -842,7 +924,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       value={shareUrl}
                       aria-label={t('shareLink.scopedUrlAria')}
                       onFocus={(e) => e.currentTarget.select()}
-                      className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono focus:ring-0 focus:outline-none truncate"
+                      className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
                       style={{ color: 'var(--text-primary)' }}
                     />
                     <button
@@ -890,6 +972,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               <LiveStatusRegion
                 politeness="assertive"
                 active={Boolean(error)}
+                lang={getFallbackLang(locale, errorIsFallback)}
                 data-testid="share-link-error"
                 className="w-full px-3 py-2.5 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-3"
                 style={{ color: 'var(--status-danger-text)' }}
@@ -1152,17 +1235,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           </button>
                         )}
                       </div>
-                      {isCustomLimitInvalid ? (
-                        <p
-                          id={customLimitErrorId}
-                          role="alert"
-                          data-testid="share-link-custom-limit-error"
-                          className="text-[11px] leading-snug"
-                          style={{ color: 'var(--status-danger-text)' }}
-                        >
-                          {t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })}
-                        </p>
-                      ) : !link ? (
+                      {!isCustomLimitInvalid && !link && (
                         <p
                           id={customLimitHintId}
                           data-testid="share-link-custom-limit-hint"
@@ -1173,9 +1246,19 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                             max: MAX_CUSTOM_DOWNLOAD_LIMIT,
                           })}
                         </p>
-                      ) : null}
+                      )}
                     </div>
                   )}
+                  <LiveStatusRegion
+                    id={customLimitErrorId}
+                    politeness="assertive"
+                    active={Boolean(customLimitOpen && isCustomLimitInvalid)}
+                    data-testid="share-link-custom-limit-error"
+                    className="text-[11px] leading-snug"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })}
+                  </LiveStatusRegion>
                 </div>
 
                 {/* Setting 3: Require 4-digit PIN */}
@@ -1304,7 +1387,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 className="text-xs font-semibold uppercase tracking-wider"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Incoming Requests
+                {t('shareLink.incomingRequestsTitle')}
               </h4>
               <span
                 className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold"
@@ -1352,20 +1435,20 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <>
                     <ShieldCheck className="w-5 h-5 text-emerald-500" />
                     <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
-                      Auto Accept is ON
+                      {t('shareLink.autoAcceptOnTitle')}
                     </p>
                     <p className="text-[11px] leading-relaxed max-w-[230px]" style={{ color: 'var(--text-secondary)' }}>
-                      Incoming guest {isReceiveMode ? 'uploads' : 'downloads'} are approved automatically.
+                      {isReceiveMode ? t('shareLink.autoAcceptOnUploads') : t('shareLink.autoAcceptOnDownloads')}
                     </p>
                   </>
                 ) : (
                   <>
                     <Clock className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
                     <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {link ? 'Waiting for guest requests...' : 'Approval queue ready'}
+                      {link ? t('shareLink.waitingForRequests') : t('shareLink.approvalQueueReady')}
                     </p>
                     <p className="text-[11px] leading-relaxed max-w-[230px]" style={{ color: 'var(--text-secondary)' }}>
-                      Guests who open this link will appear here for you to accept or decline before bytes transfer.
+                      {t('shareLink.approvalQueueHint')}
                     </p>
                   </>
                 )}
@@ -1374,7 +1457,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           </div>
 
           <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
-            Turn on Auto Accept to approve new requests automatically without changing the link.
+            {t('shareLink.autoAcceptFooterHint')}
           </p>
         </div>
       </div>
@@ -1487,7 +1570,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             value={shareUrl}
             aria-label={t('shareLink.scopedUrlAria')}
             onFocus={(e) => e.currentTarget.select()}
-            className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono focus:ring-0 focus:outline-none truncate"
+            className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
             style={{ color: 'var(--text-primary)' }}
           />
           <button

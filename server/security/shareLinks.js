@@ -26,6 +26,7 @@ const MAX_DOWNLOAD_LIMIT = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
 const MAX_BUNDLE_ITEM_ATTEMPTS = 5;
 const BUNDLE_SESSION_ID_RE = /^[a-f0-9]{16,64}$/i;
+const MAX_ACTIVE_DOWNLOAD_LEASES = 10000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
 const PENDING_REQUEST_TTL_MS = 2 * 60 * 1000;
@@ -41,11 +42,16 @@ const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
 
-/** @type {Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>} */
-const activeShareDownloadGrants = new Map();
+/** @type {Map<string, Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>>} */
+const activeShareDownloadGrantsByLink = new Map();
 
-/** @type {Map<string, { linkId: string, expiresAt: number, itemAttempts: Map<number, number> }>} */
-const activeBundleDownloadLeases = new Map();
+/** @type {Map<object, { linkId: string, ip: string }>} */
+const leaseFifoOrder = new Map();
+
+let activeShareDownloadLeaseCount = 0;
+
+/** @type {Map<string, Map<string, { expiresAt: number, itemAttempts: Map<number, number> }>>} */
+const activeBundleDownloadLeasesByLink = new Map();
 
 /** @type {Map<string, Set<object>>} */
 const sseSubscribersByLinkId = new Map();
@@ -352,19 +358,124 @@ function closeAllSseSubscribers() {
   totalSseConnections = 0;
 }
 
+function deleteDownloadLease(linkId, ip, linkGrants, grant) {
+  if (linkGrants && linkGrants.delete(ip)) {
+    activeShareDownloadLeaseCount -= 1;
+    if (linkGrants.size === 0) {
+      activeShareDownloadGrantsByLink.delete(linkId);
+    }
+  }
+  if (grant) {
+    leaseFifoOrder.delete(grant);
+  }
+}
+
+function compactLeaseFifoOrder() {
+  if (leaseFifoOrder.size <= activeShareDownloadLeaseCount) return;
+  for (const [grant, meta] of leaseFifoOrder.entries()) {
+    const linkGrants = activeShareDownloadGrantsByLink.get(meta.linkId);
+    if (!linkGrants || linkGrants.get(meta.ip) !== grant) {
+      leaseFifoOrder.delete(grant);
+    }
+  }
+}
+
+function evictDownloadLeasesForCapacity(now) {
+  // Evict expired leases first (and discard tombstones from O(1) link clears).
+  for (const [grant, meta] of leaseFifoOrder.entries()) {
+    const linkGrants = activeShareDownloadGrantsByLink.get(meta.linkId);
+    if (!linkGrants || linkGrants.get(meta.ip) !== grant) {
+      leaseFifoOrder.delete(grant);
+      continue;
+    }
+    if (grant.expiresAt <= now) {
+      deleteDownloadLease(meta.linkId, meta.ip, linkGrants, grant);
+      continue;
+    }
+    break;
+  }
+
+  // If still at capacity, evict the oldest active lease(s).
+  while (
+    activeShareDownloadLeaseCount >= MAX_ACTIVE_DOWNLOAD_LEASES &&
+    leaseFifoOrder.size > 0
+  ) {
+    const oldest = leaseFifoOrder.entries().next();
+    if (oldest.done) break;
+    const [grant, meta] = oldest.value;
+    const linkGrants = activeShareDownloadGrantsByLink.get(meta.linkId);
+    if (!linkGrants || linkGrants.get(meta.ip) !== grant) {
+      leaseFifoOrder.delete(grant);
+      continue;
+    }
+    deleteDownloadLease(meta.linkId, meta.ip, linkGrants, grant);
+  }
+}
+
+function setDownloadLease(linkId, ip, nextGrant, now) {
+  let linkGrants = activeShareDownloadGrantsByLink.get(linkId);
+  const existingGrant = linkGrants ? linkGrants.get(ip) : undefined;
+  if (existingGrant) {
+    leaseFifoOrder.delete(existingGrant);
+    linkGrants.set(ip, nextGrant);
+    leaseFifoOrder.set(nextGrant, { linkId, ip });
+    return;
+  }
+
+  if (activeShareDownloadLeaseCount >= MAX_ACTIVE_DOWNLOAD_LEASES) {
+    evictDownloadLeasesForCapacity(now);
+    linkGrants = activeShareDownloadGrantsByLink.get(linkId);
+  }
+
+  if (!linkGrants) {
+    linkGrants = new Map();
+    activeShareDownloadGrantsByLink.set(linkId, linkGrants);
+  }
+  linkGrants.set(ip, nextGrant);
+  activeShareDownloadLeaseCount += 1;
+  leaseFifoOrder.set(nextGrant, { linkId, ip });
+
+  if (leaseFifoOrder.size > MAX_ACTIVE_DOWNLOAD_LEASES * 2) {
+    compactLeaseFifoOrder();
+  }
+}
+
+function pruneExpiredDownloadLeases(now = Date.now()) {
+  for (const [
+    linkId,
+    linkGrants,
+  ] of activeShareDownloadGrantsByLink.entries()) {
+    for (const [ip, grant] of linkGrants.entries()) {
+      if (grant.expiresAt <= now) {
+        linkGrants.delete(ip);
+        leaseFifoOrder.delete(grant);
+        activeShareDownloadLeaseCount -= 1;
+      }
+    }
+    if (linkGrants.size === 0) {
+      activeShareDownloadGrantsByLink.delete(linkId);
+    }
+  }
+  compactLeaseFifoOrder();
+  for (const [
+    linkId,
+    bundleLeases,
+  ] of activeBundleDownloadLeasesByLink.entries()) {
+    for (const [key, lease] of bundleLeases.entries()) {
+      if (lease.expiresAt <= now) {
+        bundleLeases.delete(key);
+      }
+    }
+    if (bundleLeases.size === 0) {
+      activeBundleDownloadLeasesByLink.delete(linkId);
+    }
+  }
+}
+
 // Periodic cleanup of expired download leases and pending approval requests
 setInterval(() => {
   const now = Date.now();
-  for (const [key, grant] of activeShareDownloadGrants.entries()) {
-    if (grant.expiresAt <= now) {
-      activeShareDownloadGrants.delete(key);
-    }
-  }
-  for (const [key, lease] of activeBundleDownloadLeases.entries()) {
-    if (lease.expiresAt <= now) {
-      activeBundleDownloadLeases.delete(key);
-    }
-  }
+  pruneExpiredDownloadLeases(now);
   for (const link of shareLinksById.values()) {
     prunePendingRequestsForLink(link, now);
   }
@@ -425,15 +536,30 @@ function verifyLinkSignature(id, sig) {
 }
 
 function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
-  const suffix = `|${linkId}`;
-  for (const [key, grant] of activeShareDownloadGrants.entries()) {
-    if (key.endsWith(suffix) && grant.expiresAt > now) {
-      return true;
+  const linkGrants = activeShareDownloadGrantsByLink.get(linkId);
+  if (linkGrants) {
+    for (const [ip, grant] of linkGrants.entries()) {
+      if (grant.expiresAt > now) {
+        return true;
+      }
+      linkGrants.delete(ip);
+      leaseFifoOrder.delete(grant);
+      activeShareDownloadLeaseCount -= 1;
+    }
+    if (linkGrants.size === 0) {
+      activeShareDownloadGrantsByLink.delete(linkId);
     }
   }
-  for (const lease of activeBundleDownloadLeases.values()) {
-    if (lease.linkId === linkId && lease.expiresAt > now) {
-      return true;
+  const bundleLeases = activeBundleDownloadLeasesByLink.get(linkId);
+  if (bundleLeases) {
+    for (const [key, lease] of bundleLeases.entries()) {
+      if (lease.expiresAt > now) {
+        return true;
+      }
+      bundleLeases.delete(key);
+    }
+    if (bundleLeases.size === 0) {
+      activeBundleDownloadLeasesByLink.delete(linkId);
     }
   }
   return false;
@@ -1109,6 +1235,10 @@ function verifySharePinAccessToken(
   return true;
 }
 
+function getShareDownloadLeaseIp(req) {
+  return getNormalizedRemoteAddress(req) || 'anon';
+}
+
 function extractBundleSessionId(req) {
   if (!req) return '';
   let raw = '';
@@ -1127,28 +1257,39 @@ function extractBundleSessionId(req) {
 }
 
 function getBundleDownloadLeaseKey(req, linkId, bundleSessionId) {
-  const ip = getNormalizedRemoteAddress(req) || 'anon';
+  const ip = getShareDownloadLeaseIp(req);
   return `${ip}|${linkId}|${bundleSessionId}`;
 }
 
-function getShareDownloadLeaseKey(req, linkId) {
-  const ip = getNormalizedRemoteAddress(req) || 'anon';
-  return `${ip}|${linkId}`;
-}
-
-function hasActiveShareDownloadLease(req, linkId) {
-  const now = Date.now();
-  const key = getShareDownloadLeaseKey(req, linkId);
-  const grant = activeShareDownloadGrants.get(key);
-  if (grant && grant.expiresAt > now) {
-    return true;
+function hasActiveShareDownloadLease(req, linkId, now = Date.now()) {
+  const linkGrants = activeShareDownloadGrantsByLink.get(linkId);
+  if (linkGrants) {
+    const ip = getShareDownloadLeaseIp(req);
+    const grant = linkGrants.get(ip);
+    if (grant) {
+      if (grant.expiresAt <= now) {
+        deleteDownloadLease(linkId, ip, linkGrants, grant);
+      } else {
+        return true;
+      }
+    }
   }
   const bundleSessionId = extractBundleSessionId(req);
   if (bundleSessionId) {
-    const bundleKey = getBundleDownloadLeaseKey(req, linkId, bundleSessionId);
-    const lease = activeBundleDownloadLeases.get(bundleKey);
-    if (lease && lease.expiresAt > now) {
-      return true;
+    const bundleLeases = activeBundleDownloadLeasesByLink.get(linkId);
+    if (bundleLeases) {
+      const bundleKey = getBundleDownloadLeaseKey(req, linkId, bundleSessionId);
+      const lease = bundleLeases.get(bundleKey);
+      if (lease) {
+        if (lease.expiresAt <= now) {
+          bundleLeases.delete(bundleKey);
+          if (bundleLeases.size === 0) {
+            activeBundleDownloadLeasesByLink.delete(linkId);
+          }
+        } else {
+          return true;
+        }
+      }
     }
   }
   return false;
@@ -1182,7 +1323,10 @@ function consumeShareDownload(req, link, range = null, options = null) {
 
   if (link.isBundle && bundleSessionId && bundleItemIndex !== null) {
     const bundleKey = getBundleDownloadLeaseKey(req, link.id, bundleSessionId);
-    const existingLease = activeBundleDownloadLeases.get(bundleKey);
+    let bundleLeases = activeBundleDownloadLeasesByLink.get(link.id);
+    const existingLease = bundleLeases
+      ? bundleLeases.get(bundleKey)
+      : undefined;
     if (existingLease && existingLease.expiresAt > now) {
       const attempts = existingLease.itemAttempts.get(bundleItemIndex) || 0;
       if (attempts >= MAX_BUNDLE_ITEM_ATTEMPTS) {
@@ -1192,14 +1336,24 @@ function consumeShareDownload(req, link, range = null, options = null) {
       existingLease.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
       return true;
     }
+    if (existingLease && bundleLeases) {
+      bundleLeases.delete(bundleKey);
+      if (bundleLeases.size === 0) {
+        activeBundleDownloadLeasesByLink.delete(link.id);
+        bundleLeases = undefined;
+      }
+    }
     if (limit !== null && (link.downloadCount || 0) >= limit) {
       return false;
     }
     link.downloadCount = (link.downloadCount || 0) + 1;
     const itemAttempts = new Map();
     itemAttempts.set(bundleItemIndex, 1);
-    activeBundleDownloadLeases.set(bundleKey, {
-      linkId: link.id,
+    if (!bundleLeases) {
+      bundleLeases = new Map();
+      activeBundleDownloadLeasesByLink.set(link.id, bundleLeases);
+    }
+    bundleLeases.set(bundleKey, {
       expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
       itemAttempts,
     });
@@ -1211,13 +1365,18 @@ function consumeShareDownload(req, link, range = null, options = null) {
     return true;
   }
 
-  const leaseKey = getShareDownloadLeaseKey(req, link.id);
-  const grant = activeShareDownloadGrants.get(leaseKey);
+  const ip = getShareDownloadLeaseIp(req);
+  const linkGrants = activeShareDownloadGrantsByLink.get(link.id);
+  const grant = linkGrants ? linkGrants.get(ip) : undefined;
 
-  if (range && grant && grant.expiresAt > now) {
+  if (grant && grant.expiresAt <= now) {
+    deleteDownloadLease(link.id, ip, linkGrants, grant);
+  } else if (range && grant) {
     const committed = insertCommittedRange(grant, range.start, range.end);
     if (committed.ok) {
       grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      leaseFifoOrder.delete(grant);
+      leaseFifoOrder.set(grant, { linkId: link.id, ip });
       return true;
     }
     if (committed.reason !== 'overlap') {
@@ -1235,7 +1394,7 @@ function consumeShareDownload(req, link, range = null, options = null) {
       expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
     });
     insertCommittedRange(nextGrant, range.start, range.end);
-    activeShareDownloadGrants.set(leaseKey, nextGrant);
+    setDownloadLease(link.id, ip, nextGrant, now);
   }
   return true;
 }
@@ -1735,17 +1894,12 @@ function decideShareAccessRequest(
 }
 
 function clearLeasesForLink(linkId) {
-  const suffix = `|${linkId}`;
-  for (const key of activeShareDownloadGrants.keys()) {
-    if (key.endsWith(suffix)) {
-      activeShareDownloadGrants.delete(key);
-    }
+  const linkGrants = activeShareDownloadGrantsByLink.get(linkId);
+  if (linkGrants) {
+    activeShareDownloadLeaseCount -= linkGrants.size;
+    activeShareDownloadGrantsByLink.delete(linkId);
   }
-  for (const [key, lease] of activeBundleDownloadLeases.entries()) {
-    if (lease.linkId === linkId) {
-      activeBundleDownloadLeases.delete(key);
-    }
-  }
+  activeBundleDownloadLeasesByLink.delete(linkId);
 }
 
 function revokeShareLink(
@@ -1935,8 +2089,10 @@ function serializeShareLinkForOwner(link) {
 function clearShareLinks() {
   closeAllSseSubscribers();
   shareLinksById.clear();
-  activeShareDownloadGrants.clear();
-  activeBundleDownloadLeases.clear();
+  activeShareDownloadGrantsByLink.clear();
+  leaseFifoOrder.clear();
+  activeShareDownloadLeaseCount = 0;
+  activeBundleDownloadLeasesByLink.clear();
 }
 
 module.exports = {
