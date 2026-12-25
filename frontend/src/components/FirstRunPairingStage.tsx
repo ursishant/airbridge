@@ -32,6 +32,7 @@ import {
 } from './PairingControls';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 type PairingMethodTab = 'qr' | 'code';
 const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
@@ -156,16 +157,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             >
               <SlidingIndicator
                 activeKey={activeTab}
-                className="rounded-lg bg-[#111827] dark:bg-[#F8FAFC] shadow-sm"
+                className="rounded-lg bg-[var(--accent)] shadow-sm"
                 stiffness={500}
                 damping={36}
               />
               <button
                 {...getTabProps('qr')}
                 data-sliding-active={activeTab === 'qr' ? 'true' : undefined}
-                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   activeTab === 'qr'
-                    ? 'font-semibold text-white dark:text-[#0B0D11]'
+                    ? 'font-semibold text-[var(--accent-on)]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -174,9 +175,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               <button
                 {...getTabProps('code')}
                 data-sliding-active={activeTab === 'code' ? 'true' : undefined}
-                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   activeTab === 'code'
-                    ? 'font-semibold text-white dark:text-[#0B0D11]'
+                    ? 'font-semibold text-[var(--accent-on)]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -268,18 +269,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     </span>
                   </p>
                 )}
-
-                {ticketRotatedNotice && (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    data-testid="first-run-ticket-rotated-notice"
-                    className="text-[11px] font-medium text-center"
-                    style={{ color: 'var(--status-success-text)' }}
-                  >
-                    {t('pairing.ticketRotatedAfterUse')}
-                  </p>
-                )}
               </div>
             </m.div>
           )}
@@ -351,18 +340,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     />
                   </button>
 
-                  {codeRotatedNotice && (
-                    <p
-                      role="status"
-                      aria-live="polite"
-                      data-testid="first-run-code-rotated-notice"
-                      className="text-[11px] font-medium mb-2"
-                      style={{ color: 'var(--status-success-text)' }}
-                    >
-                      {t('pairing.codeRotatedAfterUse')}
-                    </p>
-                  )}
-
                   <p className="text-xs text-ab-textSecondary leading-relaxed max-w-[270px] break-words">
                     {t('pairing.codeInstruction', { url: joinUrl || '/join' })}
                   </p>
@@ -370,6 +347,25 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               )}
             </m.div>
           )}
+
+          <LiveStatusRegion
+            politeness="polite"
+            active={Boolean((!isHost || activeTab === 'qr') && ticketRotatedNotice)}
+            data-testid="first-run-ticket-rotated-notice"
+            className="text-[11px] font-medium text-center"
+            style={{ color: 'var(--status-success-text)' }}
+          >
+            {t('pairing.ticketRotatedAfterUse')}
+          </LiveStatusRegion>
+          <LiveStatusRegion
+            politeness="polite"
+            active={Boolean(isHost && activeTab === 'code' && hasValidCode && !codeError && codeRotatedNotice)}
+            data-testid="first-run-code-rotated-notice"
+            className="text-[11px] font-medium text-center"
+            style={{ color: 'var(--status-success-text)' }}
+          >
+            {t('pairing.codeRotatedAfterUse')}
+          </LiveStatusRegion>
 
           {/* Bottom Controls: Protocol Toggle, Address Mode Toggle & Copy Join Link */}
           <div className="flex flex-wrap items-center justify-between gap-2">
