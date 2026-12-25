@@ -46,6 +46,8 @@ import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard, extractFilesFromClipboardData } from '../utils/clipboard';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
+import { useAnnouncer } from '../hooks/useAnnouncer';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
 import { formatByteCount } from '../utils/formatDuration';
@@ -185,6 +187,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   unreadByChannel = {},
 }) => {
   const { t, locale } = useTranslation();
+  const { announcePolite, createProgressTracker } = useAnnouncer();
   const composerInputId = useId();
   const [draftsByChannel, setDraftsByChannel] = useState<Record<string, ChannelChatDraft>>(
     (): Record<string, ChannelChatDraft> =>
@@ -244,6 +247,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const stagedFiles = currentDraft.stagedFiles;
   const pendingUploadedAttachments = currentDraft.pendingUploadedAttachments;
   const isUploadingForActiveChannel = activeUpload?.channelId === activeTabId;
+
+  const recoveryAnnouncement =
+    !isUploadingForActiveChannel && pendingUploadedAttachments.length > 0
+      ? pendingUploadedAttachments.length === 1
+        ? t('chat.sendFailedRecoverySingle')
+        : t('chat.sendFailedRecoveryPlural', { count: pendingUploadedAttachments.length })
+      : null;
+  useStatusAnnouncement(recoveryAnnouncement, 'polite');
 
   const setChannelDraftText = useCallback((channelId: string, nextText: string) => {
     setDraftsByChannel((prev) => {
@@ -322,8 +333,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [activeTabId]);
 
   const handleCancelUpload = useCallback(() => {
-    uploadAbortControllerRef.current?.abort();
-  }, []);
+    const controller = uploadAbortControllerRef.current;
+    if (!controller || controller.signal.aborted) return;
+    controller.abort();
+    announcePolite(t('shareDownload.uploadCanceled'));
+  }, [announcePolite, t]);
 
   const handleSelectChannel = useCallback(
     (channelId: string) => {
@@ -852,8 +866,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       const filesToUpload = stagedFiles;
       const existingPending = pendingUploadedAttachments;
       const totalBytes = filesToUpload.reduce((sum, item) => sum + (item.file.size || 0), 0);
+      const uploadLabel =
+        filesToUpload.length === 1
+          ? filesToUpload[0].file.name
+          : `${filesToUpload.length} files`;
+      const tracker = createProgressTracker('upload', uploadLabel);
       const controller = new AbortController();
       uploadAbortControllerRef.current = controller;
+      tracker.start();
       setActiveUpload({
         channelId: targetChannelId,
         progress: {
@@ -871,6 +891,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           {
             signal: controller.signal,
             onProgress: (progress) => {
+              tracker.update(progress.percent);
               setActiveUpload((prev) =>
                 prev && prev.channelId === targetChannelId
                   ? { channelId: targetChannelId, progress }
@@ -879,7 +900,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             },
           }
         );
-        if (controller.signal.aborted || !uploaded || uploaded.length === 0) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (!uploaded || uploaded.length === 0) {
+          tracker.fail();
           return;
         }
         const combinedAttachments = [...existingPending, ...uploaded];
@@ -887,6 +912,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           ? onSendMessage(trimmed, undefined, undefined, combinedAttachments)
           : onSendMessage(trimmed, targetChannelId, targetPeerName, combinedAttachments);
         if (sent) {
+          tracker.complete();
           clearChannelDraft(targetChannelId);
         } else {
           setDraftsByChannel((prev) => {
@@ -905,6 +931,10 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               },
             };
           });
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          tracker.fail(err instanceof Error ? err.message : undefined);
         }
       } finally {
         if (uploadAbortControllerRef.current === controller) {
@@ -1874,8 +1904,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
               }}
-              role="status"
-              aria-live="polite"
             >
               <div className="flex items-center justify-between gap-4">
                 <span
@@ -1933,8 +1961,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 background: 'rgba(245, 158, 11, 0.1)',
                 border: '1px solid rgba(245, 158, 11, 0.25)',
               }}
-              role="status"
-              aria-live="polite"
             >
               <span
                 className="text-xs font-medium min-w-0 truncate"

@@ -119,6 +119,19 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     !isConnected ? `${t('roomDirectory.offlineBannerTitle')}. ${t('roomDirectory.offlineBannerDesc')}` : null,
     'polite'
   );
+  const pendingRemovalAnnouncement =
+    pendingRemovals.length > 0
+      ? pendingRemovals
+          .map((pendingEntry) => {
+            const pendingName = resolvePeerLabel(
+              pendingEntry,
+              peerPreferences[pendingEntry.deviceId]
+            ).displayName;
+            return t('roomDirectory.toastRemovedWithUndo', { name: pendingName });
+          })
+          .join('. ')
+      : null;
+  useStatusAnnouncement(pendingRemovalAnnouncement, 'polite');
 
   useEffect(() => {
     if (!openMenuDeviceId) return;
@@ -871,7 +884,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       {pendingRemovals.length > 0 && (
         <div
           role="region"
-          aria-live="polite"
           aria-label={t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
           className="mb-4 rounded-xl p-3.5"
           style={{

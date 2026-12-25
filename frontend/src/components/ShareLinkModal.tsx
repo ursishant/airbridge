@@ -9,6 +9,7 @@ import {
 } from '../hooks/useShareLinks';
 import { useShareLinksContext } from '../hooks/useShareLinksContext';
 import { useAnnouncer, useHasLiveAnnouncer } from '../hooks/useAnnouncer';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { AccessibleModal } from './AccessibleModal';
 import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -400,6 +401,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     [customLimitInput]
   );
   const isCustomLimitInvalid = customLimitOpen && !parsedCustomLimit.valid;
+
+  useStatusAnnouncement(
+    customLimitOpen && isCustomLimitInvalid
+      ? t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })
+      : null,
+    'assertive'
+  );
   const canSaveCustomLimit = Boolean(
     link && parsedCustomLimit.valid && parsedCustomLimit.value !== maxDownloads
   );
@@ -1126,7 +1134,6 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       {isCustomLimitInvalid ? (
                         <p
                           id={customLimitErrorId}
-                          role="alert"
                           data-testid="share-link-custom-limit-error"
                           className="text-[11px] leading-snug"
                           style={{ color: 'var(--status-danger-text)' }}

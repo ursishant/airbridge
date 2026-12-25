@@ -33,6 +33,7 @@ import {
 import { AccessibleModal } from './AccessibleModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
+import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
 interface DevicePairingQRProps {
   isOpen: boolean;
@@ -99,6 +100,23 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   });
 
   const autoRefreshSeconds = Math.max(0, remainingSeconds - TICKET_EXPIRING_THRESHOLD_SECONDS);
+
+  useStatusAnnouncement(
+    isOpen && ticketRotatedNotice ? t('pairing.ticketRotatedAfterUse') : null,
+    'polite'
+  );
+  useStatusAnnouncement(
+    isOpen && isHost && codeRotatedNotice ? t('pairing.codeRotatedAfterUse') : null,
+    'polite'
+  );
+  useStatusAnnouncement(
+    isOpen && isHost && codeError ? t('pairing.codeError') : null,
+    'assertive'
+  );
+  useStatusAnnouncement(
+    isOpen && isHost && !codeError && !hasValidCode ? t('pairing.codeLoading') : null,
+    'polite'
+  );
 
   const linkKickerText = !shouldFetchTicket
     ? t('pairing.directBrowserLink')
@@ -227,8 +245,6 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 
             {ticketRotatedNotice && (
               <p
-                role="status"
-                aria-live="polite"
                 data-testid="pairing-modal-ticket-rotated-notice"
                 className="mt-2 text-[11px] font-medium text-ab-statusSuccess text-center"
               >
@@ -268,8 +284,6 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       </span>
                       {codeRotatedNotice && (
                         <span
-                          role="status"
-                          aria-live="polite"
                           data-testid="pairing-modal-code-rotated-notice"
                           className="text-[11px] font-medium text-ab-statusSuccess block mt-0.5"
                         >

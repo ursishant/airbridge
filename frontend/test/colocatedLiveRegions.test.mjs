@@ -43,6 +43,7 @@ import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { LazyBoundary } from '/src/components/LazyBoundary.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { PeerChat } from '/src/components/PeerChat.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
@@ -276,6 +277,7 @@ function TransferTrayHarness() {
 function RoomDirectoryHarness() {
   const [isConnected, setIsConnected] = React.useState(true);
   const [saveAttempts, setSaveAttempts] = React.useState(0);
+  const [pendingRemovals, setPendingRemovals] = React.useState([]);
   const entries = React.useMemo(
     () => [
       {
@@ -313,16 +315,132 @@ function RoomDirectoryHarness() {
             },
             isConnected ? 'Go Offline' : 'Go Online'
           ),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => setPendingRemovals([entries[0]]),
+            },
+            'Trigger Pending Removal'
+          ),
           React.createElement('span', { 'data-testid': 'alias-save-attempts', className: 'sr-only' }, String(saveAttempts))
         ),
         React.createElement(RoomDirectoryCard, {
-          entries,
+          entries: pendingRemovals.length > 0 ? [] : entries,
           isHost: true,
           myDeviceId: 'dev-host',
           isConnected,
+          pendingRemovals,
+          onUndoRemoveEntry: (deviceId) => {
+            setPendingRemovals((prev) => prev.filter((item) => item.deviceId !== deviceId));
+            return true;
+          },
+          onUndoAllRemovals: () => {
+            setPendingRemovals([]);
+            return 1;
+          },
           onUpdateEntry: async () => {
             setSaveAttempts((n) => n + 1);
             return false;
+          },
+        })
+      )
+    )
+  );
+}
+
+function PeerChatUploadHarness() {
+  const [sendShouldSucceed, setSendShouldSucceed] = React.useState(true);
+  const sendShouldSucceedRef = React.useRef(true);
+  sendShouldSucceedRef.current = sendShouldSucceed;
+
+  const uploadControllerRef = React.useRef(null);
+  React.useEffect(() => {
+    window.__peerChatUploadControl = {
+      emitProgress: (percent, loadedBytes, totalBytes) => {
+        uploadControllerRef.current?.onProgress?.({
+          loadedBytes,
+          totalBytes,
+          percent,
+          fileCount: 1,
+          phase: 'uploading',
+        });
+      },
+      resolveSuccess: () => {
+        uploadControllerRef.current?.resolve?.([
+          {
+            name: 'report.pdf',
+            relPath: 'report.pdf',
+            size: 102400,
+            mimeType: 'application/pdf',
+          },
+        ]);
+      },
+      resolveFailure: () => {
+        uploadControllerRef.current?.resolve?.(null);
+      },
+    };
+    return () => {
+      delete window.__peerChatUploadControl;
+    };
+  }, []);
+
+  return React.createElement(
+    React.StrictMode,
+    null,
+    React.createElement(
+      LiveAnnouncerProvider,
+      null,
+      React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-4xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+        React.createElement('h1', { className: 'sr-only' }, 'PeerChat Upload Harness'),
+        React.createElement(
+          'div',
+          { className: 'flex gap-2' },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => setSendShouldSucceed((prev) => !prev),
+            },
+            sendShouldSucceed ? 'Fail Next Send' : 'Allow Next Send'
+          )
+        ),
+        React.createElement(PeerChat, {
+          devices: [
+            { id: 'dev-host', name: 'Host Mac', os: 'macOS', connectedAt: Date.now() - 60000 },
+            { id: 'peer-1', name: 'Pixel 9', os: 'Android', connectedAt: Date.now() - 30000 },
+          ],
+          myDeviceId: 'dev-host',
+          deviceName: 'Host Mac',
+          chatMessages: [],
+          onSendMessage: () => sendShouldSucceedRef.current,
+          onUploadChatAttachments: (files, _targetId, options) =>
+            new Promise((resolve) => {
+              uploadControllerRef.current = {
+                onProgress: options?.onProgress,
+                resolve,
+              };
+              options?.signal?.addEventListener('abort', () => {
+                resolve(null);
+              });
+            }),
+          allowUploads: true,
+          allowChat: true,
+          isConnected: true,
+          isHost: true,
+          showToast: () => {},
+          isMac: true,
+          serverInfo: {
+            primaryIp: '192.168.1.42',
+            port: 5050,
+            httpsPort: null,
+            isMac: true,
+            isWindows: false,
+            isLinux: false,
+            isHost: true,
+            allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
           },
         })
       )
@@ -562,6 +680,10 @@ function ColocatedLiveRegionsHarness() {
     return React.createElement(RoomDirectoryHarness);
   }
 
+  if (flow === 'peer-chat-upload') {
+    return React.createElement(PeerChatUploadHarness);
+  }
+
   if (flow === 'media-preview') {
     return React.createElement(MediaPreviewHarness);
   }
@@ -598,7 +720,7 @@ function ColocatedLiveRegionsHarness() {
       );
       return withProvider ? React.createElement(LiveAnnouncerProvider, null, content) : content;
     }
-    return React.createElement(
+    const modalContent = React.createElement(
       'main',
       { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
       React.createElement('h1', { className: 'sr-only' }, 'Device Pairing Modal Harness'),
@@ -612,6 +734,7 @@ function ColocatedLiveRegionsHarness() {
         officePin: '1234',
       })
     );
+    return withProvider ? React.createElement(LiveAnnouncerProvider, null, modalContent) : modalContent;
   }
 
   if (flow === 'incoming-transfer-error') {
@@ -3107,6 +3230,15 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     const dirOfflineText = await waitForStatusText(dirPage, politeSel, 'Host offline');
     assert.match(dirOfflineText, /Host offline/);
     assert.equal(await dirPage.locator('section [role="status"]').count(), 0, 'Offline banner must not mount conditional role="status"');
+
+    // Trigger pending removal -> announces via polite region, Undo Strip has no aria-live
+    await dirPage.getByRole('button', { name: 'Trigger Pending Removal' }).click();
+    const pendingRegion = dirPage.locator('[role="region"][aria-label*="Pending removals"]');
+    await pendingRegion.waitFor({ state: 'visible' });
+    assert.equal(await pendingRegion.getAttribute('aria-live'), null, 'Pending Removals Undo Strip must not have aria-live');
+    assert.equal(await pendingRegion.locator('[aria-live], [role="status"], [role="alert"]').count(), 0);
+    const pendingRemovalText = await waitForStatusText(dirPage, politeSel, 'Removed Studio iPad from room directory');
+    assert.equal(pendingRemovalText.trim(), 'Removed Studio iPad from room directory');
     await maybeScreenshot(dirPage, 'a11y-room-directory-live-announcer.png');
     await runAxeAudit(dirPage, 'RoomDirectoryCard (LiveAnnouncerProvider)');
     await dirPage.close();
@@ -3136,12 +3268,13 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     await runAxeAudit(previewPage, 'MediaPreviewSurface (image loading)');
     await previewPage.close();
 
-    // 3. FirstRunPairingStage 6-digit code loading and error states
+    // 3. FirstRunPairingStage 6-digit code loading, error, and rotation notices
     const pairingPage = await context.newPage();
     let releaseCodeRequest;
     const codeGate = new Promise((resolve) => {
       releaseCodeRequest = resolve;
     });
+    let codeRequestCount = 0;
     await pairingPage.route('**/api/office/join-ticket', async (route) => {
       await route.fulfill({
         status: 200,
@@ -3150,14 +3283,40 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
       });
     });
     await pairingPage.route('**/api/office/pairing-code**', async (route) => {
-      await codeGate;
+      codeRequestCount += 1;
+      if (codeRequestCount === 1) {
+        await codeGate;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Code service unavailable' }),
+        });
+        return;
+      }
       await route.fulfill({
-        status: 500,
+        status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ error: 'Code service unavailable' }),
+        body: JSON.stringify({
+          code: '482913',
+          expiresInMs: 300000,
+          expiresAt: Date.now() + 300000,
+          joinUrl: 'http://192.168.1.42:5050/join',
+        }),
       });
     });
     await pairingPage.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=first-run&provider=1`);
+    await pairingPage.getByRole('tab', { name: '6-Digit Code' }).waitFor({ state: 'visible' });
+    // Dispatch QR ticket rotation on QR tab -> polite announcement without role="status"
+    await pairingPage.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('airbridge_pairing_credential_consumed', { detail: { kind: 'ticket' } }));
+    });
+    const firstRunTicketRotated = pairingPage.locator('[data-testid="first-run-ticket-rotated-notice"]');
+    await firstRunTicketRotated.waitFor({ state: 'visible' });
+    assert.equal(await firstRunTicketRotated.getAttribute('role'), null, 'Ticket rotated notice must not have role="status"');
+    assert.equal(await firstRunTicketRotated.getAttribute('aria-live'), null, 'Ticket rotated notice must not have aria-live');
+    const ticketRotatedText = await waitForStatusText(pairingPage, politeSel, 'Previous QR used');
+    assert.match(ticketRotatedText, /Previous QR used/);
+
     await pairingPage.getByRole('tab', { name: '6-Digit Code' }).click();
     const codePanel = pairingPage.locator('[data-testid="first-run-code-panel"]');
     await codePanel.waitFor({ state: 'visible' });
@@ -3170,8 +3329,84 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     assert.equal(codeErrorText.trim(), 'Unable to generate pairing code');
     assert.equal(await codePanel.locator('[role="alert"]').count(), 0, 'Code error block must not have conditional role="alert"');
     await maybeScreenshot(pairingPage, 'a11y-first-run-code-error-live-announcer.png');
-    await runAxeAudit(pairingPage, 'FirstRunPairingStage (code error via LiveAnnouncerProvider)');
+
+    // Retry code -> valid code -> dispatch code rotation
+    await codePanel.getByRole('button', { name: /Retry/i }).click();
+    await pairingPage.locator('[data-testid="first-run-pairing-code"]').waitFor({ state: 'visible' });
+    await pairingPage.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('airbridge_pairing_credential_consumed', { detail: { kind: 'code' } }));
+    });
+    const firstRunCodeRotated = pairingPage.locator('[data-testid="first-run-code-rotated-notice"]');
+    await firstRunCodeRotated.waitFor({ state: 'visible' });
+    assert.equal(await firstRunCodeRotated.getAttribute('role'), null, 'Code rotated notice must not have role="status"');
+    assert.equal(await firstRunCodeRotated.getAttribute('aria-live'), null, 'Code rotated notice must not have aria-live');
+    const codeRotatedText = await waitForStatusText(pairingPage, politeSel, 'Previous code used');
+    assert.match(codeRotatedText, /Previous code used/);
+    await runAxeAudit(pairingPage, 'FirstRunPairingStage (code & rotation via LiveAnnouncerProvider)');
     await pairingPage.close();
+
+    // 3b. DevicePairingQR modal: code loading, code error, and ticket/code rotation notices
+    const modalPairingPage = await context.newPage();
+    let releaseModalCode;
+    const modalCodeGate = new Promise((resolve) => {
+      releaseModalCode = resolve;
+    });
+    let modalCodeCalls = 0;
+    await modalPairingPage.route('**/api/office/join-ticket', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ticket: 'tkt-modal-1', expiresInMs: 300000 }),
+      });
+    });
+    await modalPairingPage.route('**/api/office/pairing-code**', async (route) => {
+      modalCodeCalls += 1;
+      if (modalCodeCalls === 1) {
+        await modalCodeGate;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Modal code error' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: '739104',
+          expiresInMs: 300000,
+          expiresAt: Date.now() + 300000,
+          joinUrl: 'http://192.168.1.42:5050/join',
+        }),
+      });
+    });
+    await modalPairingPage.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=modal&provider=1`);
+    const modalCodeLoadingText = await waitForStatusText(modalPairingPage, politeSel, 'Generating 6-digit code...');
+    assert.equal(modalCodeLoadingText.trim(), 'Generating 6-digit code...');
+    releaseModalCode();
+    const modalCodeErrorText = await waitForStatusText(modalPairingPage, assertiveSel, 'Unable to generate pairing code');
+    assert.equal(modalCodeErrorText.trim(), 'Unable to generate pairing code');
+    await modalPairingPage.locator('[data-testid="pairing-modal-code-refresh"]').click();
+    await modalPairingPage.locator('[data-testid="pairing-modal-code-value"]').waitFor({ state: 'visible' });
+    await modalPairingPage.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('airbridge_pairing_credential_consumed', { detail: { kind: 'ticket' } }));
+    });
+    const modalTicketRotated = modalPairingPage.locator('[data-testid="pairing-modal-ticket-rotated-notice"]');
+    await modalTicketRotated.waitFor({ state: 'visible' });
+    assert.equal(await modalTicketRotated.getAttribute('role'), null);
+    assert.equal(await modalTicketRotated.getAttribute('aria-live'), null);
+    assert.match(await waitForStatusText(modalPairingPage, politeSel, 'Previous QR used'), /Previous QR used/);
+    await modalPairingPage.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('airbridge_pairing_credential_consumed', { detail: { kind: 'code' } }));
+    });
+    const modalCodeRotated = modalPairingPage.locator('[data-testid="pairing-modal-code-rotated-notice"]');
+    await modalCodeRotated.waitFor({ state: 'visible' });
+    assert.equal(await modalCodeRotated.getAttribute('role'), null);
+    assert.equal(await modalCodeRotated.getAttribute('aria-live'), null);
+    assert.match(await waitForStatusText(modalPairingPage, politeSel, 'Previous code used'), /Previous code used/);
+    await runAxeAudit(modalPairingPage, 'DevicePairingQR (LiveAnnouncerProvider)');
+    await modalPairingPage.close();
 
     // 4. OfficeSecuritySettingsModal audit log loading state
     const auditPage = await context.newPage();
@@ -3215,6 +3450,110 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     await runAxeAudit(auditPage, 'OfficeSecuritySettingsModal (audit loading via LiveAnnouncerProvider)');
     releaseAudit();
     await auditPage.close();
+
+    // 5. ShareLinkModal custom download-limit validation error via LiveAnnouncerProvider
+    const shareLimitPage = await context.newPage();
+    await shareLimitPage.route('**/api/share-links**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ links: [] }),
+      });
+    });
+    await shareLimitPage.goto(`${baseUrl}/colocated-live-regions.html?flow=share-link-with-provider`);
+    await shareLimitPage.getByRole('button', { name: 'Custom' }).click();
+    const customLimitInput = shareLimitPage.locator('[data-testid="share-link-custom-limit-input"]');
+    const customLimitError = shareLimitPage.locator('[data-testid="share-link-custom-limit-error"]');
+    await customLimitInput.fill('0');
+    await customLimitError.waitFor({ state: 'visible' });
+    assert.equal(await customLimitError.getAttribute('role'), null, 'Custom limit error must not mount conditional role="alert"');
+    const customLimitErrorId = await customLimitError.getAttribute('id');
+    assert.ok(customLimitErrorId);
+    assert.equal(await customLimitInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await customLimitInput.getAttribute('aria-describedby'), customLimitErrorId);
+    const customLimitAlertText = await waitForStatusText(shareLimitPage, assertiveSel, 'Enter a whole number between 1 and 1000.');
+    assert.equal(customLimitAlertText.trim(), 'Enter a whole number between 1 and 1000.');
+    await runAxeAudit(shareLimitPage, 'ShareLinkModal (custom limit error via LiveAnnouncerProvider)');
+    await shareLimitPage.close();
+
+    // 6. PeerChat attachment upload milestones, completion, cancellation, failure, and recovery
+    const chatPage = await context.newPage();
+    await chatPage.goto(`${baseUrl}/colocated-live-regions.html?flow=peer-chat-upload`);
+    await chatPage.waitForSelector(politeSel, { state: 'attached' });
+    await chatPage.waitForSelector(assertiveSel, { state: 'attached' });
+
+    const fileInput = chatPage.locator('input[type="file"]');
+    const sendButton = chatPage.locator('form button[type="submit"]');
+
+    // 6a. Upload milestones (start -> 25% -> 50% -> 75% -> complete)
+    await fileInput.setInputFiles({
+      name: 'report.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 sample content'),
+    });
+    await sendButton.click();
+    assert.match(await waitForStatusText(chatPage, politeSel, 'Uploading report.pdf'), /Uploading report\.pdf/);
+
+    // Verify upload banner, progressbar, and Cancel button are not inside any live region
+    const progressBar = chatPage.locator('[role="progressbar"]');
+    await progressBar.waitFor({ state: 'visible' });
+    const progressHasLiveAncestor = await progressBar.evaluate((el) =>
+      Boolean(el.closest('[role="status"], [role="alert"], [aria-live]'))
+    );
+    assert.equal(progressHasLiveAncestor, false, 'Progressbar and upload banner must not be inside a live region');
+    const cancelBtn = chatPage.getByRole('button', { name: 'Cancel', exact: true });
+    const cancelHasLiveAncestor = await cancelBtn.evaluate((el) =>
+      Boolean(el.closest('[role="status"], [role="alert"], [aria-live]'))
+    );
+    assert.equal(cancelHasLiveAncestor, false, 'Cancel button must not be inside a live region');
+
+    await chatPage.evaluate(() => window.__peerChatUploadControl.emitProgress(25, 25600, 102400));
+    assert.match(await waitForStatusText(chatPage, politeSel, '25% complete'), /Uploading report\.pdf, 25% complete/);
+    await chatPage.evaluate(() => window.__peerChatUploadControl.emitProgress(50, 51200, 102400));
+    assert.match(await waitForStatusText(chatPage, politeSel, '50% complete'), /Uploading report\.pdf, 50% complete/);
+    await chatPage.evaluate(() => window.__peerChatUploadControl.emitProgress(75, 76800, 102400));
+    assert.match(await waitForStatusText(chatPage, politeSel, '75% complete'), /Uploading report\.pdf, 75% complete/);
+    await maybeScreenshot(chatPage, 'a11y-peer-chat-upload-live-announcer.png');
+    await runAxeAudit(chatPage, 'PeerChat (active upload via LiveAnnouncerProvider)');
+
+    await chatPage.evaluate(() => window.__peerChatUploadControl.resolveSuccess());
+    assert.match(await waitForStatusText(chatPage, politeSel, 'Upload complete: report.pdf'), /Upload complete: report\.pdf/);
+
+    // 6b. Upload cancellation
+    await fileInput.setInputFiles({
+      name: 'report.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 cancel test'),
+    });
+    await sendButton.click();
+    await progressBar.waitFor({ state: 'visible' });
+    await cancelBtn.click();
+    assert.match(await waitForStatusText(chatPage, politeSel, 'Upload canceled'), /Upload canceled/);
+
+    // 6c. Upload failure (assertive)
+    await sendButton.click();
+    await progressBar.waitFor({ state: 'visible' });
+    await chatPage.evaluate(() => window.__peerChatUploadControl.resolveFailure());
+    assert.match(await waitForStatusText(chatPage, assertiveSel, 'Upload failed for report.pdf'), /Upload failed for report\.pdf/);
+
+    // 6d. Send-failure recovery banner (polite, buttons outside live region)
+    await chatPage.getByRole('button', { name: 'Fail Next Send' }).click();
+    await sendButton.click();
+    await progressBar.waitFor({ state: 'visible' });
+    await chatPage.evaluate(() => window.__peerChatUploadControl.resolveSuccess());
+    const retrySendBtn = chatPage.getByRole('button', { name: 'Retry send' });
+    await retrySendBtn.waitFor({ state: 'visible' });
+    const retryHasLiveAncestor = await retrySendBtn.evaluate((el) =>
+      Boolean(el.closest('[role="status"], [role="alert"], [aria-live]'))
+    );
+    assert.equal(retryHasLiveAncestor, false, 'Retry send button must not be inside a live region');
+    assert.match(
+      await waitForStatusText(chatPage, politeSel, 'Message not sent'),
+      /Message not sent/
+    );
+    await maybeScreenshot(chatPage, 'a11y-peer-chat-recovery-live-announcer.png');
+    await runAxeAudit(chatPage, 'PeerChat (send-failure recovery via LiveAnnouncerProvider)');
+    await chatPage.close();
 
     console.log('  [PASS] LiveAnnouncerProvider migrated flows');
   } finally {

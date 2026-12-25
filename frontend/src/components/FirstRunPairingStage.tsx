@@ -123,6 +123,14 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     isHost && activeTab === 'code' && !codeError && !hasValidCode ? t('pairing.codeLoading') : null,
     'polite'
   );
+  useStatusAnnouncement(
+    activeTab === 'qr' && ticketRotatedNotice ? t('pairing.ticketRotatedAfterUse') : null,
+    'polite'
+  );
+  useStatusAnnouncement(
+    isHost && activeTab === 'code' && codeRotatedNotice ? t('pairing.codeRotatedAfterUse') : null,
+    'polite'
+  );
 
   const handleCopy = async () => {
     if (!linkToCopy) return;
@@ -271,8 +279,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
                 {ticketRotatedNotice && (
                   <p
-                    role="status"
-                    aria-live="polite"
                     data-testid="first-run-ticket-rotated-notice"
                     className="text-[11px] font-medium text-center"
                     style={{ color: 'var(--status-success-text)' }}
@@ -353,8 +359,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
                   {codeRotatedNotice && (
                     <p
-                      role="status"
-                      aria-live="polite"
                       data-testid="first-run-code-rotated-notice"
                       className="text-[11px] font-medium mb-2"
                       style={{ color: 'var(--status-success-text)' }}
