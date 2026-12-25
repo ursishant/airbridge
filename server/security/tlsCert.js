@@ -1,4 +1,5 @@
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
@@ -383,16 +384,74 @@ function extractCertMetadata(certBuf) {
   }
 }
 
+function isValidIpv4San(value) {
+  return (
+    typeof value === 'string' &&
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value) &&
+    net.isIPv4(value)
+  );
+}
+
+function isValidDnsSan(value) {
+  if (!value || !isValidDnsName(value)) return false;
+  // Reject malformed IPv4-like all-numeric strings (e.g. 999.1.1.1)
+  if (/^\d+(?:\.\d+)*$/.test(value)) return false;
+  return true;
+}
+
+function parseExtraTlsSans(rawSans) {
+  const entries = Array.isArray(rawSans)
+    ? rawSans
+    : typeof rawSans === 'string'
+      ? rawSans.split(',')
+      : [];
+  const parsed = [];
+  for (const rawEntry of entries) {
+    if (typeof rawEntry !== 'string') continue;
+    const trimmed = rawEntry.trim();
+    if (!trimmed) continue;
+
+    if (/^ip:/i.test(trimmed)) {
+      const ipVal = trimmed.slice(3).trim();
+      if (isValidIpv4San(ipVal)) {
+        parsed.push(`IP:${ipVal}`);
+      }
+      continue;
+    }
+
+    if (/^dns:/i.test(trimmed)) {
+      const dnsVal = trimmed.slice(4).trim().toLowerCase().replace(/\.$/, '');
+      if (isValidDnsSan(dnsVal)) {
+        parsed.push(`DNS:${dnsVal}`);
+      }
+      continue;
+    }
+
+    if (isValidIpv4San(trimmed)) {
+      parsed.push(`IP:${trimmed}`);
+      continue;
+    }
+
+    const lowerDns = trimmed.toLowerCase().replace(/\.$/, '');
+    if (isValidDnsSan(lowerDns)) {
+      parsed.push(`DNS:${lowerDns}`);
+    }
+  }
+  return parsed;
+}
+
 /**
  * Builds the deduplicated OpenSSL subjectAltName list including IPv4 addresses,
- * localhost, sanitized `<hostname>.local`, and valid raw OS hostname entries.
+ * localhost, sanitized `<hostname>.local`, valid raw OS hostname entries, and
+ * optional extra SANs from AIRBRIDGE_TLS_SANS.
  */
-function buildCertSanList(ips, rawHostname = os.hostname()) {
+function buildCertSanList(
+  ips,
+  rawHostname = os.hostname(),
+  extraSans = process.env.AIRBRIDGE_TLS_SANS,
+) {
   const safeIps = Array.isArray(ips)
-    ? ips.filter(
-        (addr) =>
-          typeof addr === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(addr),
-      )
+    ? ips.filter((addr) => isValidIpv4San(addr))
     : [];
   const rawOsHost = String(rawHostname || '')
     .trim()
@@ -411,6 +470,9 @@ function buildCertSanList(ips, rawHostname = os.hostname()) {
   }
   for (const ip of safeIps) {
     sanList.push(`IP:${ip}`);
+  }
+  for (const extra of parseExtraTlsSans(extraSans)) {
+    sanList.push(extra);
   }
   return Array.from(new Set(sanList));
 }
@@ -468,6 +530,9 @@ function ensureSelfSignedCert(ips, options = {}) {
     const sanList = buildCertSanList(
       ips,
       options.hostname !== undefined ? options.hostname : os.hostname(),
+      options.extraSans !== undefined
+        ? options.extraSans
+        : process.env.AIRBRIDGE_TLS_SANS,
     );
     const sanStr = sanList.join(',');
     let prevSan = '';

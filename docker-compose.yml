@@ -18,9 +18,12 @@ services:
       - AIRBRIDGE_UPLOADS_DIR=/data/uploads
       - AIRBRIDGE_SSL_DIR=/data/ssl
       # Uncomment when running behind a reverse proxy (e.g., Nginx, Caddy, Traefik):
+      # Only enable when AirBridge is unreachable directly from untrusted networks.
       # - AIRBRIDGE_TRUST_PROXY=1
       # Uncomment to disable built-in self-signed HTTPS (e.g., when TLS terminates at a proxy):
       # - DISABLE_HTTPS=1
+      # Optional comma-separated IPv4 addresses or DNS names to add as self-signed TLS SANs in bridge mode:
+      # - AIRBRIDGE_TLS_SANS=192.168.1.50
       # Optional custom ports:
       # - PORT=5050
       # - HTTPS_PORT=5443

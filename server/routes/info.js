@@ -1,9 +1,13 @@
 const express = require('express');
+const nodeNet = require('net');
 const os = require('os');
 const { execFile } = require('child_process');
 const {
   isHostRequest,
   isHostAddress,
+  isLoopbackAddress,
+  getEffectiveRequestOrigin,
+  isPrivateOrLinkLocalIp,
   isAllowedBrowserOrigin,
   isAuthorizedRequest,
   createRequireOfficeAuth,
@@ -206,6 +210,44 @@ function createServerInfoBuilder(options) {
       ? `https://${localHostname}:${activeHttpsPort}`
       : undefined;
 
+    let pairingUrl = `http://${net.primaryIp}:${activeHttpPort}`;
+    let pairingHttpsUrl = activeHttpsPort
+      ? `https://${net.primaryIp}:${activeHttpsPort}`
+      : undefined;
+
+    const effectiveOrigin = getEffectiveRequestOrigin(req);
+    if (effectiveOrigin && !effectiveOrigin.invalid) {
+      if (effectiveOrigin.isProxied) {
+        pairingUrl = effectiveOrigin.origin;
+        pairingHttpsUrl =
+          effectiveOrigin.protocol === 'https:'
+            ? effectiveOrigin.origin
+            : undefined;
+      } else {
+        const bareHost =
+          effectiveOrigin.hostname.startsWith('[') &&
+          effectiveOrigin.hostname.endsWith(']')
+            ? effectiveOrigin.hostname.slice(1, -1)
+            : effectiveOrigin.hostname;
+        const isNonLoopbackLanIp =
+          nodeNet.isIP(bareHost) !== 0 &&
+          !isLoopbackAddress(bareHost) &&
+          (isPrivateOrLinkLocalIp(effectiveOrigin.hostname) ||
+            isHostAddress(bareHost));
+        if (isNonLoopbackLanIp) {
+          if (effectiveOrigin.protocol === 'https:') {
+            pairingHttpsUrl = effectiveOrigin.origin;
+            pairingUrl = `http://${effectiveOrigin.hostname}:${activeHttpPort}`;
+          } else {
+            pairingUrl = effectiveOrigin.origin;
+            pairingHttpsUrl = activeHttpsPort
+              ? `https://${effectiveOrigin.hostname}:${activeHttpsPort}`
+              : undefined;
+          }
+        }
+      }
+    }
+
     return {
       primaryIp: net.primaryIp,
       allIps: net.allIps,
@@ -213,10 +255,8 @@ function createServerInfoBuilder(options) {
       httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
       tls: tlsStatus,
-      url: `http://${net.primaryIp}:${activeHttpPort}`,
-      httpsUrl: activeHttpsPort
-        ? `https://${net.primaryIp}:${activeHttpsPort}`
-        : undefined,
+      url: pairingUrl,
+      httpsUrl: pairingHttpsUrl,
       localHostname,
       mdnsUrl,
       mdnsHttpsUrl,

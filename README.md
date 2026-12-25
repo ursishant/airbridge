@@ -216,6 +216,8 @@ docker compose up -d --build
 
 AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
 
+> **Self-Signed HTTPS in Docker Bridge Mode:** By default, the self-signed TLS certificate only includes the container's internal IP and hostname. If you access `https://<HOST-IP>:5443` in bridge mode, set `AIRBRIDGE_TLS_SANS=<HOST-IP>` (comma-separated IPv4 addresses or DNS names, e.g. `AIRBRIDGE_TLS_SANS=192.168.1.50,airbridge.lan`) in `docker-compose.yml` so the generated certificate includes your host IP at startup.
+
 #### Persistent Volumes
 
 `docker-compose.yml` mounts three persistent volumes so uploads, room configuration, and self-signed TLS certificates survive container restarts and upgrades:
@@ -248,6 +250,10 @@ Docker bridge networking isolates multicast UDP traffic (`5353/udp`) and display
 #### Optional: Reverse Proxy
 
 If you run AirBridge behind Nginx, Caddy, or Traefik, uncomment `AIRBRIDGE_TRUST_PROXY=1` (and optionally `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`.
+
+Configure your reverse proxy to forward both `X-Forwarded-Proto` (e.g. `https`) and `X-Forwarded-Host` (the external hostname and optional port) as single-value headers, as well as WebSocket upgrade headers (`Upgrade` and `Connection`). AirBridge derives the allowed browser origin and `/api/info` pairing URLs from those headers automatically.
+
+> **Security Warning:** Only enable `AIRBRIDGE_TRUST_PROXY=1` when AirBridge is unreachable directly from untrusted networks (for example, bound to `127.0.0.1` or an isolated Docker network behind your proxy). If untrusted clients can connect directly to AirBridge while `AIRBRIDGE_TRUST_PROXY=1` is set, spoofed `X-Forwarded-Proto` or `X-Forwarded-Host` headers could bypass browser origin checks.
 
 ---
 
