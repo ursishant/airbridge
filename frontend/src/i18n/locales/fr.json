@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "Connecté ! Accès à la salle...",
   "joinRoom.invalidCode": "Code d'appairage invalide ou expiré.",
   "joinRoom.networkError": "Impossible de joindre l'hôte. Vérifiez le Wi-Fi et réessayez.",
-  "joinRoom.openDirectly": "Ouvrir AirBridge directement"
+  "joinRoom.openDirectly": "Ouvrir AirBridge directement",
+  "shareDownload.encryptedBadge": "Chiffré",
+  "shareDownload.unlockItem": "Déverrouiller",
+  "shareDownload.unlockItemAria": "Déverrouiller et déchiffrer {name}",
+  "shareDownload.bundleZipEncryptedNotice": "Télécharger tout en ZIP laisse les fichiers .abenc chiffrés. Utilisez Déverrouiller sur chaque fichier chiffré ci-dessus pour le déchiffrer dans votre navigateur."
 }

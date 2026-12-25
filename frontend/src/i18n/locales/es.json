@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "¡Conectado! Entrando en la sala...",
   "joinRoom.invalidCode": "Código de emparejamiento no válido o caducado.",
   "joinRoom.networkError": "No se pudo conectar con el anfitrión. Comprueba el Wi-Fi e inténtalo de nuevo.",
-  "joinRoom.openDirectly": "Abrir AirBridge directamente"
+  "joinRoom.openDirectly": "Abrir AirBridge directamente",
+  "shareDownload.encryptedBadge": "Cifrado",
+  "shareDownload.unlockItem": "Desbloquear",
+  "shareDownload.unlockItemAria": "Desbloquear y descifrar {name}",
+  "shareDownload.bundleZipEncryptedNotice": "Descargar todo como ZIP mantiene cifrados los archivos .abenc. Usa Desbloquear en cada archivo cifrado arriba para descifrarlo en tu navegador."
 }

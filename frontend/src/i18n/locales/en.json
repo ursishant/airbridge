@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "Connected! Entering room...",
   "joinRoom.invalidCode": "Invalid or expired pairing code.",
   "joinRoom.networkError": "Could not reach host. Check Wi-Fi and try again.",
-  "joinRoom.openDirectly": "Open AirBridge directly"
+  "joinRoom.openDirectly": "Open AirBridge directly",
+  "shareDownload.encryptedBadge": "Encrypted",
+  "shareDownload.unlockItem": "Unlock",
+  "shareDownload.unlockItemAria": "Unlock and decrypt {name}",
+  "shareDownload.bundleZipEncryptedNotice": "Downloading all as ZIP keeps .abenc files encrypted. Use Unlock on individual encrypted files above to decrypt them in your browser."
 }

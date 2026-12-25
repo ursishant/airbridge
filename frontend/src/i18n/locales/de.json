@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "Verbunden! Raum wird geöffnet...",
   "joinRoom.invalidCode": "Ungültiger oder abgelaufener Kopplungscode.",
   "joinRoom.networkError": "Host nicht erreichbar. Prüfe das WLAN und versuche es erneut.",
-  "joinRoom.openDirectly": "AirBridge direkt öffnen"
+  "joinRoom.openDirectly": "AirBridge direkt öffnen",
+  "shareDownload.encryptedBadge": "Verschlüsselt",
+  "shareDownload.unlockItem": "Entsperren",
+  "shareDownload.unlockItemAria": "{name} entsperren und entschlüsseln",
+  "shareDownload.bundleZipEncryptedNotice": "Beim Herunterladen als ZIP bleiben .abenc-Dateien verschlüsselt. Nutze Entsperren bei einzelnen Dateien oben, um sie im Browser zu entschlüsseln."
 }

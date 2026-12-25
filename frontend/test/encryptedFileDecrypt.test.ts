@@ -628,4 +628,150 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       (globalThis as any).document = originalDoc;
     }
   });
+
+  it('verifies ABENC2 passphrase against cached header prefix before calling fetchCiphertext', async () => {
+    const plaintext = new TextEncoder().encode('Single-use confidential ABENC2 payload');
+    const sourceFile = new File([plaintext], 'contract.pdf', { type: 'application/pdf' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(sourceFile, 'right-passphrase');
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    // Extract exact bounded ABENC2 prefix (38 header + 4 length + metaCipherLen)
+    const metaCipherLen = new DataView(
+      encryptedBytes.buffer,
+      encryptedBytes.byteOffset + e2eeMod.ABENC2_HEADER_BYTES,
+      4
+    ).getUint32(0, false);
+    const prefixBytes = encryptedBytes.slice(0, e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen);
+
+    const harness = createHarness();
+    let headerPrefixCache: { key: string; bytes: Uint8Array<ArrayBuffer> } | null = null;
+    const callbacksWithPrefixCache = {
+      ...harness.callbacks,
+      getHeaderPrefixCache: () => headerPrefixCache,
+      setHeaderPrefixCache: (entry: { key: string; bytes: Uint8Array<ArrayBuffer> } | null) => {
+        headerPrefixCache = entry;
+      },
+    };
+
+    let headerFetchCalls = 0;
+    let ciphertextFetchCalls = 0;
+
+    // 3 wrong passphrases: header fetched once & cached, ciphertext NEVER fetched (0 quota burned)
+    for (const wrongPass of ['wrong-1', 'wrong-2', 'wrong-3']) {
+      const failRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-tok',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: wrongPass,
+          fetchAbenc2HeaderPrefix: async () => {
+            headerFetchCalls++;
+            return new Response(prefixBytes, { status: 200 });
+          },
+          fetchCiphertext: async () => {
+            ciphertextFetchCalls++;
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            });
+          },
+        },
+        callbacksWithPrefixCache
+      );
+      assert.equal(failRes.status, 'error');
+      assert.equal(ciphertextFetchCalls, 0);
+      assert.equal(headerFetchCalls, 1);
+    }
+
+    // 4th attempt with correct passphrase: reuses cached prefix, calls fetchCiphertext once, succeeds
+    const okRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'single-use-tok',
+        fallbackName: encryptedFile.name,
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'right-passphrase',
+        fetchAbenc2HeaderPrefix: async () => {
+          headerFetchCalls++;
+          return new Response(prefixBytes, { status: 200 });
+        },
+        fetchCiphertext: async () => {
+          ciphertextFetchCalls++;
+          return new Response(encryptedBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          });
+        },
+      },
+      callbacksWithPrefixCache
+    );
+
+    assert.equal(okRes.status, 'success');
+    assert.equal(headerFetchCalls, 1);
+    assert.equal(ciphertextFetchCalls, 1);
+    if (okRes.status === 'success') {
+      assert.equal(okRes.decrypted.name, 'contract.pdf');
+      assert.deepEqual(okRes.decrypted.bytes, plaintext);
+    }
+  });
+
+  it('falls back to legacy ABENC1 full-buffer cache path when header endpoint returns 415', async () => {
+    const plaintext = new TextEncoder().encode('Legacy ABENC1 content');
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const header = new Uint8Array(34);
+    header.set(new TextEncoder().encode('ABENC1'), 0);
+    header.set(salt, 6);
+    header.set(iv, 22);
+    const metaBytes = new TextEncoder().encode(JSON.stringify({ name: 'legacy.txt', mimeType: 'text/plain' }));
+    const frame = new Uint8Array(4 + metaBytes.length + plaintext.length);
+    new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+    frame.set(metaBytes, 4);
+    frame.set(plaintext, 4 + metaBytes.length);
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode('legacy-pass'), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: header, tagLength: 128 }, key, frame);
+    const encryptedBytes = new Uint8Array(34 + cipherBuf.byteLength);
+    encryptedBytes.set(header, 0);
+    encryptedBytes.set(new Uint8Array(cipherBuf), 34);
+
+    const harness = createHarness();
+    let headerCalls = 0;
+    let cipherCalls = 0;
+
+    const okRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'legacy-tok',
+        fallbackName: 'legacy.txt.abenc',
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'legacy-pass',
+        fetchAbenc2HeaderPrefix: async () => {
+          headerCalls++;
+          return new Response(JSON.stringify({ status: 'unsupported_format' }), { status: 415 });
+        },
+        fetchCiphertext: async () => {
+          cipherCalls++;
+          return new Response(encryptedBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          });
+        },
+      },
+      harness.callbacks
+    );
+
+    assert.equal(okRes.status, 'success');
+    assert.equal(headerCalls, 1);
+    assert.equal(cipherCalls, 1);
+    assert.equal(harness.cache?.key, 'legacy-tok');
+    if (okRes.status === 'success') {
+      assert.equal(okRes.decrypted.name, 'legacy.txt');
+      assert.deepEqual(okRes.decrypted.bytes, plaintext);
+    }
+  });
 });

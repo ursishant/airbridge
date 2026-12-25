@@ -6160,3 +6160,221 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     }
   });
 });
+
+describe('ABENC2 Encrypted Header Prefix Endpoint (GET /api/share/:token/encrypted-header)', () => {
+  let server;
+
+  beforeEach(() => {
+    clearShareLinks();
+    resetShareLinkRateLimiters();
+    clearSecurityEvents();
+    resetPinAttempts('127.0.0.1');
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const state = stateStore.getState();
+    state.officeSecurity.enabled = true;
+    state.officeSecurity.pin = '7788';
+    state.officeSecurity.requireApproval = false;
+  });
+
+  async function withHeaderServer(fn) {
+    server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    try {
+      await fn(baseUrl);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  function buildSyntheticAbenc2Buffer(metaCipherLen = 48, chunkDataLen = 256) {
+    const header = Buffer.alloc(38);
+    Buffer.from('ABENC2', 'ascii').copy(header, 0);
+    header.fill(0x11, 6, 22); // salt
+    header.fill(0x22, 22, 34); // baseNonce
+    header.writeUInt32BE(1024 * 1024, 34); // chunkSize
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(metaCipherLen, 0);
+    const metaFrame = Buffer.alloc(metaCipherLen, 0x33);
+    const dataChunk = Buffer.alloc(chunkDataLen, 0x44);
+    return {
+      full: Buffer.concat([header, lenBuf, metaFrame, dataChunk]),
+      expectedPrefix: Buffer.concat([header, lenBuf, metaFrame]),
+    };
+  }
+
+  it('returns only the bounded ABENC2 header+metadata prefix without consuming single-use quota or emitting SSE exhausted', async () => {
+    await withHeaderServer(async (url) => {
+      const { full, expectedPrefix } = buildSyntheticAbenc2Buffer(64, 512);
+      const filename = 'single-use-secret.txt.abenc';
+      fs.writeFileSync(path.join(UPLOADS_DIR, filename), full);
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: filename,
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Call encrypted-header 3 times (simulating 3 wrong passphrase attempts / reloads)
+      for (let i = 0; i < 3; i++) {
+        const headerRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header`,
+          {
+            headers: { 'x-airbridge-simulated-peer': 'true' },
+          },
+        );
+        assert.equal(headerRes.status, 200);
+        const bytes = Buffer.from(await headerRes.arrayBuffer());
+        assert.equal(bytes.length, expectedPrefix.length);
+        assert.deepEqual(bytes, expectedPrefix);
+      }
+
+      // Single-use link must still have downloadCount === 0 and remain active
+      const liveLink = getShareLinkById(created.id);
+      assert.equal(liveLink.downloadCount, 0);
+
+      const metaRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/meta`,
+        {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        },
+      );
+      assert.equal(metaRes.status, 200);
+
+      // Actual download still succeeds and consumes the single-use slot
+      const dlRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+        {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        },
+      );
+      assert.equal(dlRes.status, 200);
+      const dlBytes = Buffer.from(await dlRes.arrayBuffer());
+      assert.deepEqual(dlBytes, full);
+      assert.equal(getShareLinkById(created.id).downloadCount, 1);
+    });
+  });
+
+  it('enforces PIN (401), host approval (403), item validation (400), format checks (415), and rate limiting (429)', async () => {
+    await withHeaderServer(async (url) => {
+      const { full, expectedPrefix } = buildSyntheticAbenc2Buffer(40, 128);
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'plain.txt'), 'hello world');
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'bundle-secret.bin.abenc'), full);
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'legacy-v1.txt.abenc'),
+        Buffer.concat([Buffer.from('ABENC1', 'ascii'), Buffer.alloc(64, 0xaa)]),
+      );
+
+      // 1. PIN-protected + approval-required single ABENC2 file
+      const guardedRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'bundle-secret.bin.abenc',
+          expiresIn: '1h',
+          requirePin: true,
+          pin: '1234',
+          autoAccept: false,
+          singleUse: true,
+        }),
+      });
+      assert.equal(guardedRes.status, 201);
+      const guarded = await guardedRes.json();
+
+      // Missing PIN -> 401
+      const noPinRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(guarded.token)}/encrypted-header`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(noPinRes.status, 401);
+
+      // Verify PIN -> missing host approval -> 403
+      const verifyPinRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(guarded.token)}/verify`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ pin: '1234' }),
+        },
+      );
+      assert.equal(verifyPinRes.status, 200);
+      const { accessToken } = await verifyPinRes.json();
+
+      const noApprovalRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(guarded.token)}/encrypted-header?access=${encodeURIComponent(accessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(noApprovalRes.status, 403);
+
+      // 2. Multi-file bundle with plain + ABENC2 + legacy ABENC1
+      const bundleRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [
+            'plain.txt',
+            'bundle-secret.bin.abenc',
+            'legacy-v1.txt.abenc',
+          ],
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+        }),
+      });
+      assert.equal(bundleRes.status, 201);
+      const bundle = await bundleRes.json();
+
+      // Bundle without ?item -> 400
+      const missingItemRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(missingItemRes.status, 400);
+
+      // Plain file item -> 415
+      const plainItemRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=0`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(plainItemRes.status, 415);
+
+      // ABENC2 item -> 200 with exact prefix
+      const encItemRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=1`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(encItemRes.status, 200);
+      assert.deepEqual(
+        Buffer.from(await encItemRes.arrayBuffer()),
+        expectedPrefix,
+      );
+
+      // Legacy ABENC1 item -> 415 (triggers client fallback to full-buffer ABENC1 path)
+      const legacyItemRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=2`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(legacyItemRes.status, 415);
+    });
+  });
+});

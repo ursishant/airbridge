@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "जुड़ गया! रूम में प्रवेश कर रहे हैं...",
   "joinRoom.invalidCode": "अमान्य या समाप्त हो चुका पेयरिंग कोड।",
   "joinRoom.networkError": "होस्ट तक नहीं पहुंच सके। वाई-फ़ाई जांचें और पुनः प्रयास करें।",
-  "joinRoom.openDirectly": "AirBridge सीधे खोलें"
+  "joinRoom.openDirectly": "AirBridge सीधे खोलें",
+  "shareDownload.encryptedBadge": "एन्क्रिप्टेड",
+  "shareDownload.unlockItem": "अनलॉक करें",
+  "shareDownload.unlockItemAria": "{name} अनलॉक और डिक्रिप्ट करें",
+  "shareDownload.bundleZipEncryptedNotice": "सभी को ZIP के रूप में डाउनलोड करने पर .abenc फाइलें एन्क्रिप्टेड रहती हैं। उन्हें ब्राउज़र में डिक्रिप्ट करने के लिए ऊपर प्रत्येक एन्क्रिप्टेड फाइल पर अनलॉक का उपयोग करें।"
 }

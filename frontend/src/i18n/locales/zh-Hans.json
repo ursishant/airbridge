@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "已连接！正在进入房间...",
   "joinRoom.invalidCode": "配对码无效或已过期。",
   "joinRoom.networkError": "无法连接主机，请检查 Wi-Fi 后重试。",
-  "joinRoom.openDirectly": "直接打开 AirBridge"
+  "joinRoom.openDirectly": "直接打开 AirBridge",
+  "shareDownload.encryptedBadge": "已加密",
+  "shareDownload.unlockItem": "解锁",
+  "shareDownload.unlockItemAria": "解锁并解密 {name}",
+  "shareDownload.bundleZipEncryptedNotice": "全部打包为 ZIP 下载会保留 .abenc 文件的加密状态。请点击上方单个加密文件的“解锁”以在浏览器中解密。"
 }

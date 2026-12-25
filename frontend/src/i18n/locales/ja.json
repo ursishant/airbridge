@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "接続しました！ルームに入室中...",
   "joinRoom.invalidCode": "ペアリングコードが無効か期限切れです。",
   "joinRoom.networkError": "ホストに接続できませんでした。Wi-Fi を確認して再試行してください。",
-  "joinRoom.openDirectly": "AirBridge を直接開く"
+  "joinRoom.openDirectly": "AirBridge を直接開く",
+  "shareDownload.encryptedBadge": "暗号化済み",
+  "shareDownload.unlockItem": "ロック解除",
+  "shareDownload.unlockItemAria": "{name} のロックを解除して復号",
+  "shareDownload.bundleZipEncryptedNotice": "ZIPで一括ダウンロードすると .abenc ファイルは暗号化されたままになります。ブラウザで復号するには上の各ファイルの「ロック解除」を使用してください。"
 }

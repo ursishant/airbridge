@@ -5,6 +5,7 @@ import {
   detectAbencFormat,
   isWebCryptoAvailable,
   openAbenc2DecryptStream,
+  parseAndAuthenticateAbenc2Prefix,
   readResponseWithProgress,
   readStreamWithProgress,
   type DecryptedPayload,
@@ -35,6 +36,7 @@ export interface DecryptAndSaveOptions {
   fallbackName: string;
   fallbackTotalBytes?: number;
   passphrase?: string;
+  fetchAbenc2HeaderPrefix?: () => Promise<DecryptFetchResult | null>;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
@@ -57,6 +59,8 @@ export type DecryptAndSaveResult =
 export interface ExecuteEncryptedFileDecryptCallbacks {
   getCache: () => DecryptCacheEntry | null;
   setCache: (entry: DecryptCacheEntry | null) => void;
+  getHeaderPrefixCache?: () => DecryptCacheEntry | null;
+  setHeaderPrefixCache?: (entry: DecryptCacheEntry | null) => void;
   setIsDecrypting: (value: boolean) => void;
   setDecryptStage: (stage: DecryptStage) => void;
   setDecryptProgress: (progress: DownloadProgress | null) => void;
@@ -163,6 +167,7 @@ export async function executeEncryptedFileDecrypt(
     fallbackName,
     fallbackTotalBytes,
     passphrase,
+    fetchAbenc2HeaderPrefix,
     fetchCiphertext,
     revokeAfterMs,
     onSuccess,
@@ -188,6 +193,35 @@ export async function executeEncryptedFileDecrypt(
     let cipherBytes = cached && cached.key === cacheKey ? cached.bytes : null;
 
     if (!cipherBytes) {
+      if (fetchAbenc2HeaderPrefix) {
+        const cachedPrefix = callbacks.getHeaderPrefixCache?.();
+        let prefixBytes =
+          cachedPrefix && cachedPrefix.key === cacheKey ? cachedPrefix.bytes : null;
+
+        if (!prefixBytes) {
+          callbacks.setDecryptStage('downloading');
+          const prefixRes = await fetchAbenc2HeaderPrefix();
+          if (prefixRes === DECRYPT_FETCH_ABORT) {
+            return { status: 'aborted' };
+          }
+          if (prefixRes !== null && prefixRes.status !== 415) {
+            if (!prefixRes.ok) {
+              throw new Error(`Could not verify encrypted file header (${prefixRes.status})`);
+            }
+            const rawPrefix = new Uint8Array(await prefixRes.arrayBuffer());
+            if (detectAbencFormat(rawPrefix) === 'ABENC2') {
+              prefixBytes = rawPrefix;
+              callbacks.setHeaderPrefixCache?.({ key: cacheKey, bytes: rawPrefix });
+            }
+          }
+        }
+
+        if (prefixBytes) {
+          callbacks.setDecryptStage('decrypting');
+          await parseAndAuthenticateAbenc2Prefix(prefixBytes, passphrase, fallbackName);
+        }
+      }
+
       const totalBytes =
         typeof fallbackTotalBytes === 'number' && fallbackTotalBytes > 0 ? fallbackTotalBytes : 0;
       callbacks.setDecryptStage('downloading');
@@ -483,6 +517,7 @@ export function useEncryptedFileDecrypt({
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
 
   const cacheRef = useRef<DecryptCacheEntry | null>(null);
+  const headerPrefixCacheRef = useRef<DecryptCacheEntry | null>(null);
   const passphraseRef = useRef('');
 
   if (resetKey !== prevResetKey) {
@@ -496,6 +531,7 @@ export function useEncryptedFileDecrypt({
 
   useEffect(() => {
     cacheRef.current = null;
+    headerPrefixCacheRef.current = null;
     passphraseRef.current = '';
   }, [resetKey]);
 
@@ -506,6 +542,7 @@ export function useEncryptedFileDecrypt({
 
   const clearCache = useCallback(() => {
     cacheRef.current = null;
+    headerPrefixCacheRef.current = null;
   }, []);
 
   const hasCachedCiphertext = useCallback((cacheKey: string) => {
@@ -514,6 +551,7 @@ export function useEncryptedFileDecrypt({
 
   const reset = useCallback(() => {
     cacheRef.current = null;
+    headerPrefixCacheRef.current = null;
     passphraseRef.current = '';
     setPassphraseState('');
     setIsDecrypting(false);
@@ -535,6 +573,10 @@ export function useEncryptedFileDecrypt({
         getCache: () => cacheRef.current,
         setCache: (entry) => {
           cacheRef.current = entry;
+        },
+        getHeaderPrefixCache: () => headerPrefixCacheRef.current,
+        setHeaderPrefixCache: (entry) => {
+          headerPrefixCacheRef.current = entry;
         },
         setIsDecrypting,
         setDecryptStage,

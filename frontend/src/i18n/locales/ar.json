@@ -1015,5 +1015,9 @@
   "joinRoom.connected": "تم الاتصال! جاري الدخول إلى الغرفة...",
   "joinRoom.invalidCode": "رمز الإقران غير صالح أو منتهي الصلاحية.",
   "joinRoom.networkError": "تعذر الوصول إلى المضيف. تحقق من شبكة Wi-Fi وحاول مرة أخرى.",
-  "joinRoom.openDirectly": "فتح AirBridge مباشرة"
+  "joinRoom.openDirectly": "فتح AirBridge مباشرة",
+  "shareDownload.encryptedBadge": "مشفر",
+  "shareDownload.unlockItem": "فك التشفير",
+  "shareDownload.unlockItemAria": "فك تشفير وتنزيل {name}",
+  "shareDownload.bundleZipEncryptedNotice": "تنزيل الكل كملف ZIP يبقي ملفات .abenc مشفرة. استخدم فك التشفير لكل ملف مشفر أعلاه لفك تشفيره في المتصفح."
 }
