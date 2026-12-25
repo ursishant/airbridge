@@ -6,6 +6,24 @@ Receiver devices (Android, iOS, tablets, other laptops) do not need any download
 
 Latest release page: https://github.com/ursishant/airbridge/releases/latest
 
+## One-Line Install (Recommended)
+
+The official install scripts automatically detect your OS and CPU architecture, download the matching release archive, verify its SHA-256 digest against `SHA256SUMS.txt`, and install into a user-writable `PATH` directory without requiring `sudo` or administrator privileges.
+
+- **macOS & Linux** (installs to `~/.local/bin/airbridge`):
+  ```bash
+  curl -fsSL https://github.com/ursishant/airbridge/releases/latest/download/install.sh | bash
+  ```
+- **Windows (PowerShell)** (installs to `%LOCALAPPDATA%\AirBridge\airbridge.exe` and adds it to your user `PATH`):
+  ```powershell
+  irm https://github.com/ursishant/airbridge/releases/latest/download/install.ps1 | iex
+  ```
+
+> **Need the full terminal CLI (`airbridge send`, `get`, `discover`, `clipboard`, etc.)?** If you have Node.js 20+, install the published npm package in one command:
+> ```bash
+> npm install -g airbridge-mac-android
+> ```
+
 ## v1.1.0 Direct Downloads
 
 | Platform | Download | Compressed Size |

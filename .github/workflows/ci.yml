@@ -158,6 +158,7 @@ jobs:
         run: |
           for script in \
             install-service.sh \
+            scripts/install.sh \
             start.sh \
             uninstall-service.sh; do
             bash -n "$script"
@@ -166,6 +167,7 @@ jobs:
           shellcheck \
             .githooks/pre-commit \
             install-service.sh \
+            scripts/install.sh \
             start.sh \
             uninstall-service.sh
 

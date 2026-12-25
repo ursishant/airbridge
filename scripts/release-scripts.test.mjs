@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -267,4 +269,207 @@ test('standalone-node-runtime manifest validation rejects malformed JSON, wrong 
     () => validateStandaloneNodeRuntimeManifest(JSON.stringify(nonHexSha)),
     /64-character lowercase hex digest/,
   );
+});
+
+const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
+const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install.ps1');
+
+async function startFixtureReleaseServer(files) {
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url || '/').replace(/^\/+/, '');
+    if (Object.hasOwn(files, reqPath)) {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(files[reqPath]);
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function createFakeStandaloneTarXz(dir, target, scriptBody) {
+  const binName = `AirBridge-${target}`;
+  const binPath = path.join(dir, binName);
+  fs.writeFileSync(binPath, scriptBody, { mode: 0o755 });
+  const archiveName = `AirBridge-v1.1.0-${target}.tar.xz`;
+  const archivePath = path.join(dir, archiveName);
+  const tarResult = spawnSync(
+    'tar',
+    ['-cJf', archivePath, '-C', dir, binName],
+    {
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(
+    tarResult.status,
+    0,
+    `tar failed: ${tarResult.stderr || tarResult.stdout}`,
+  );
+  const archiveBytes = fs.readFileSync(archivePath);
+  const sha256 = crypto.createHash('sha256').update(archiveBytes).digest('hex');
+  return { archiveName, archiveBytes, sha256 };
+}
+
+function runCommandAsync(cmd, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      ...options,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (status) => {
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
+test('install.sh downloads, verifies SHA-256, and installs a runnable binary on matching checksum', async () => {
+  const workDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-install-ok-'),
+  );
+  const installDir = path.join(workDir, 'bin');
+  const fixtureDir = path.join(workDir, 'fixture');
+  fs.mkdirSync(fixtureDir, { recursive: true });
+
+  const { archiveName, archiveBytes, sha256 } = createFakeStandaloneTarXz(
+    fixtureDir,
+    'linux-x64',
+    '#!/usr/bin/env sh\necho "airbridge-standalone-ok"\n',
+  );
+  const sumsContent = Buffer.from(`${sha256}  ${archiveName}\n`, 'utf8');
+
+  const server = await startFixtureReleaseServer({
+    'SHA256SUMS.txt': sumsContent,
+    [archiveName]: archiveBytes,
+  });
+
+  try {
+    const result = await runCommandAsync('bash', [INSTALL_SH], {
+      env: {
+        ...process.env,
+        AIRBRIDGE_OS: 'Linux',
+        AIRBRIDGE_ARCH: 'x86_64',
+        AIRBRIDGE_INSTALL_DIR: installDir,
+        AIRBRIDGE_RELEASE_BASE_URL: server.baseUrl,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /Checksum verified/);
+
+    const installedBin = path.join(installDir, 'airbridge');
+    assert.equal(fs.existsSync(installedBin), true);
+
+    const runBin = spawnSync(installedBin, [], { encoding: 'utf8' });
+    assert.equal(runBin.status, 0, runBin.stderr);
+    assert.equal(runBin.stdout.trim(), 'airbridge-standalone-ok');
+  } finally {
+    await server.close();
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('install.sh aborts without placing a binary on disk when SHA-256 checksum mismatches', async () => {
+  const workDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-install-bad-'),
+  );
+  const installDir = path.join(workDir, 'bin');
+  const fixtureDir = path.join(workDir, 'fixture');
+  fs.mkdirSync(fixtureDir, { recursive: true });
+
+  const { archiveName, archiveBytes } = createFakeStandaloneTarXz(
+    fixtureDir,
+    'linux-x64',
+    '#!/usr/bin/env sh\necho "should-never-install"\n',
+  );
+  const wrongSha = '0'.repeat(64);
+  const sumsContent = Buffer.from(`${wrongSha}  ${archiveName}\n`, 'utf8');
+
+  const server = await startFixtureReleaseServer({
+    'SHA256SUMS.txt': sumsContent,
+    [archiveName]: archiveBytes,
+  });
+
+  try {
+    const result = await runCommandAsync('bash', [INSTALL_SH], {
+      env: {
+        ...process.env,
+        AIRBRIDGE_OS: 'Linux',
+        AIRBRIDGE_ARCH: 'x86_64',
+        AIRBRIDGE_INSTALL_DIR: installDir,
+        AIRBRIDGE_RELEASE_BASE_URL: server.baseUrl,
+      },
+    });
+    assert.notEqual(result.status, 0, 'Expected non-zero exit on SHA mismatch');
+    assert.match(result.stderr, /SHA-256 checksum mismatch/);
+    assert.equal(
+      fs.existsSync(path.join(installDir, 'airbridge')),
+      false,
+      'Binary must not be placed on disk after checksum mismatch',
+    );
+  } finally {
+    await server.close();
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('install.ps1 verifies SHA256SUMS.txt before extracting to user-local LOCALAPPDATA', () => {
+  const ps1 = fs.readFileSync(INSTALL_PS1, 'utf8');
+  assert.match(ps1, /SHA256SUMS\.txt/);
+  assert.match(
+    ps1,
+    /Get-FileHash\s+-LiteralPath\s+\$ArchivePath\s+-Algorithm\s+SHA256/,
+  );
+  assert.match(ps1, /LOCALAPPDATA/);
+  assert.match(
+    ps1,
+    /SetEnvironmentVariable\('Path',\s*\$NewUserPath,\s*'User'\)/,
+  );
+
+  const hashIdx = ps1.indexOf('Get-FileHash');
+  const extractIdx = ps1.indexOf('Expand-Archive');
+  assert.ok(
+    hashIdx > 0 && extractIdx > hashIdx,
+    'install.ps1 must verify SHA-256 hash before calling Expand-Archive',
+  );
+});
+
+test('package.json and release.yml configure npm publishing and standalone installer assets', () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'),
+  );
+  assert.equal(Array.isArray(pkg.files), true);
+  assert.ok(pkg.files.includes('bin/airbridge.js'));
+  assert.ok(pkg.files.includes('bin/lib/'));
+  assert.ok(pkg.files.includes('server/'));
+  assert.ok(pkg.files.includes('server/public/'));
+  assert.equal(typeof pkg.scripts.prepublishOnly, 'string');
+  assert.match(pkg.scripts.prepublishOnly, /npm run build/);
+  assert.equal(typeof pkg.dependencies.express, 'string');
+  assert.equal(typeof pkg.dependencies.ws, 'string');
+
+  const releaseYml = fs.readFileSync(
+    path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'),
+    'utf8',
+  );
+  assert.match(releaseYml, /publish-npm:/);
+  assert.match(releaseYml, /npm publish --provenance --access public/);
+  assert.match(releaseYml, /scripts\/install\.sh/);
+  assert.match(releaseYml, /scripts\/install\.ps1/);
 });

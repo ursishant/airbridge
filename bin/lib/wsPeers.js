@@ -29,21 +29,25 @@ function resolveWebSocketCtor(options = {}) {
   }
 
   const requireFn = options.requireFn || require;
-  const wsModulePath = options.wsModulePath || DEFAULT_SERVER_WS_PATH;
+  const candidatePaths = options.wsModulePath
+    ? [options.wsModulePath]
+    : [DEFAULT_SERVER_WS_PATH, 'ws'];
 
-  try {
-    const wsModule = requireFn(wsModulePath);
-    const ctor =
-      typeof wsModule === 'function'
-        ? wsModule
-        : wsModule && typeof wsModule.WebSocket === 'function'
-          ? wsModule.WebSocket
-          : null;
-    if (ctor) {
-      return ctor;
+  for (const wsModulePath of candidatePaths) {
+    try {
+      const wsModule = requireFn(wsModulePath);
+      const ctor =
+        typeof wsModule === 'function'
+          ? wsModule
+          : wsModule && typeof wsModule.WebSocket === 'function'
+            ? wsModule.WebSocket
+            : null;
+      if (ctor) {
+        return ctor;
+      }
+    } catch {
+      // Try next resolution candidate
     }
-  } catch {
-    // Fall through to actionable runtime error
   }
 
   const commandLabel = options.commandName || 'airbridge peers';

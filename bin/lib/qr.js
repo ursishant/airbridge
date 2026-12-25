@@ -15,15 +15,19 @@ function resolveQrCodeTerminal(options = {}) {
   }
 
   const requireFn = options.requireFn || require;
-  const qrModulePath = options.qrModulePath || DEFAULT_SERVER_QR_PATH;
+  const candidatePaths = options.qrModulePath
+    ? [options.qrModulePath]
+    : [DEFAULT_SERVER_QR_PATH, 'qrcode-terminal'];
 
-  try {
-    const mod = requireFn(qrModulePath);
-    if (mod && typeof mod.generate === 'function') {
-      return mod;
+  for (const qrModulePath of candidatePaths) {
+    try {
+      const mod = requireFn(qrModulePath);
+      if (mod && typeof mod.generate === 'function') {
+        return mod;
+      }
+    } catch {
+      // Optional dependency unavailable; try next candidate or fall back to plain LAN URL
     }
-  } catch {
-    // Optional dependency unavailable; caller falls back to plain LAN URL
   }
 
   return null;

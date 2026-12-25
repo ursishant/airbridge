@@ -13,9 +13,19 @@
   "bin": {
     "airbridge": "./bin/airbridge.js"
   },
+  "files": [
+    "bin/airbridge.js",
+    "bin/lib/",
+    "server/",
+    "server/public/",
+    "!server/test/**",
+    "!server/package-lock.json",
+    "!server/node_modules/**"
+  ],
   "scripts": {
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
+    "prepublishOnly": "npm run build && node -e \"const fs=require('node:fs'); if(!fs.existsSync('server/public/index.html')){console.error('Missing built frontend assets at server/public/index.html');process.exit(1);}\"",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:server": "npm --prefix server run check",
     "check:versions": "node scripts/check-version-parity.mjs",
@@ -57,8 +67,22 @@
   ],
   "author": "Ishant Sharma",
   "license": "Apache-2.0",
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "compression": "^1.8.2",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "multer": "^2.5.0",
+    "multicast-dns": "^7.2.5",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.23.4"
+  },
   "devDependencies": {
     "oxlint": "^1.98.0",
     "prettier": "^3.10.3"
+  },
+  "overrides": {
+    "minimatch": "^11.0.10"
   }
 }

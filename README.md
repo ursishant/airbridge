@@ -117,9 +117,24 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ## Getting Started
 
-### Option 1: Standalone Download (Recommended, No Node.js Required)
+### Option 1: Standalone Install (Recommended, No Node.js Required)
 
 Run AirBridge on your host computer without installing Node.js or cloning the repository. Receiver devices (Android, iOS, tablets, other laptops) need zero downloads and connect directly in any browser.
+
+#### One-Line Verified Install (No `sudo` / Admin Required)
+
+Each installer detects your OS and CPU architecture, downloads the matching release archive, verifies its SHA-256 checksum against `SHA256SUMS.txt`, and installs the binary into a user-writable `PATH` directory:
+
+- **macOS & Linux** (installs to `~/.local/bin/airbridge`):
+  ```bash
+  curl -fsSL https://github.com/ursishant/airbridge/releases/latest/download/install.sh | bash
+  ```
+- **Windows (PowerShell)** (installs to `%LOCALAPPDATA%\AirBridge\airbridge.exe` and updates your user `PATH`):
+  ```powershell
+  irm https://github.com/ursishant/airbridge/releases/latest/download/install.ps1 | iex
+  ```
+
+#### Manual Archive Downloads
 
 | Platform | Download (`v1.1.0`) | Compressed Size |
 |:---|:---|:---:|
@@ -136,7 +151,24 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 
 ---
 
-### Option 2: Run from Source (Node.js >= 20)
+### Option 2: Install CLI via npm (Node.js >= 20)
+
+Install the full `airbridge` CLI (including the host server and all 18 subcommands) in one command without cloning the repository:
+
+```bash
+npm install -g airbridge-mac-android
+
+# Verify installation and start transferring
+airbridge --version
+airbridge status
+airbridge send ./report.pdf
+```
+
+See [Command-Line Interface (CLI)](#command-line-interface-cli) below for `discover`, `hosts`, `send`, `get`, `clipboard`, `peers`, and shell completions.
+
+---
+
+### Option 3: Run from Source (Node.js >= 20)
 
 #### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
@@ -199,7 +231,7 @@ npm start
 
 ---
 
-### Option 3: Docker Compose (Self-Hosted Linux / NAS / Homelab)
+### Option 4: Docker Compose (Self-Hosted Linux / NAS / Homelab)
 
 Run AirBridge in an isolated, non-root container without installing Node.js on the host OS.
 
