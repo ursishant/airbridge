@@ -1,5 +1,9 @@
 export { I18nProvider } from './I18nProvider.tsx';
-export { useTranslation, type I18nContextValue } from './useTranslation.ts';
+export {
+  useTranslation,
+  useEnglishFallbackProps,
+  type I18nContextValue,
+} from './useTranslation.ts';
 export {
   SUPPORTED_LOCALES,
   LOCALE_METADATA,
@@ -11,6 +15,7 @@ export {
   resolveLocale,
   getLocaleDirection,
   getLocaleMetadata,
+  getEnglishFallbackProps,
   isLocaleCatalogLoaded,
   loadLocaleCatalog,
   interpolate,
@@ -19,6 +24,12 @@ export {
   translatePreflightError,
   SECURITY_AUDIT_EVENT_KEY_MAP,
   translateSecurityAuditEventType,
+  OFFICE_ERROR_KEY_MAP,
+  OFFICE_STATUS_KEY_MAP,
+  translateOfficeError,
+  translateOfficeStatus,
+  type EnglishFallbackProps,
+  type LocalizedMessageResult,
 } from './locale.ts';
 export type {
   SupportedLocale,

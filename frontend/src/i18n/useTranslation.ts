@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import {
   formatDurationLocalized,
+  getEnglishFallbackProps,
   getFallbackTranslationLocale,
   isLocaleCatalogLoaded,
   loadLocaleCatalog,
   translate,
   translatePreflightError as translatePreflightErrorForLocale,
+  type EnglishFallbackProps,
 } from './locale.ts';
 import type {
   LanguagePreference,
@@ -68,4 +70,9 @@ export function useTranslation(): I18nContextValue {
     return fallbackReady ? LOADED_DEFAULT_CONTEXT_VALUE : DEFAULT_CONTEXT_VALUE;
   }
   return ctx;
+}
+
+export function useEnglishFallbackProps(): EnglishFallbackProps {
+  const { locale, dir } = useTranslation();
+  return getEnglishFallbackProps(locale, dir);
 }

@@ -18,7 +18,12 @@ import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import { useTranslation } from '../i18n';
+import {
+  useEnglishFallbackProps,
+  useTranslation,
+  type TranslationKey,
+  type TranslationParams,
+} from '../i18n';
 import {
   DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
   MAX_CUSTOM_DOWNLOAD_LIMIT,
@@ -84,12 +89,26 @@ function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
   return `send:${cfg.items.map((item) => item.relPath).sort().join('|')}`;
 }
 
-function formatIncomingRequestAnnouncement(requests: PendingShareRequest[]): string {
+function formatIncomingRequestAnnouncement(
+  requests: PendingShareRequest[],
+  t: (key: TranslationKey, params?: TranslationParams) => string
+): string {
   return requests
     .map((req) => {
-      const actionLabel = req.action === 'upload' ? 'upload request' : 'download request';
-      const detail = req.summary ? ` for ${req.summary}` : '';
-      return `New ${actionLabel} from ${req.deviceLabel}${detail}`;
+      if (req.action === 'upload') {
+        return req.summary
+          ? t('shareLink.incomingUploadRequestWithSummary', {
+              device: req.deviceLabel,
+              summary: req.summary,
+            })
+          : t('shareLink.incomingUploadRequest', { device: req.deviceLabel });
+      }
+      return req.summary
+        ? t('shareLink.incomingDownloadRequestWithSummary', {
+            device: req.deviceLabel,
+            summary: req.summary,
+          })
+        : t('shareLink.incomingDownloadRequest', { device: req.deviceLabel });
     })
     .join('. ');
 }
@@ -103,6 +122,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   showToast,
 }) => {
   const { t } = useTranslation();
+  const englishFallbackProps = useEnglishFallbackProps();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
   const titleId = useId();
   const qrZoomTitleId = useId();
   const customLimitErrorId = useId();
@@ -150,6 +174,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
   const [error, setError] = useState('');
+  const [errorIsFallback, setErrorIsFallback] = useState(false);
   const [copied, setCopied] = useState(false);
   const [embedPinInQr, setEmbedPinInQr] = useState(true);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
@@ -199,6 +224,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
       setError('');
+      setErrorIsFallback(false);
       setCopied(false);
       setEmbedPinInQr(true);
       setQrZoomOpen(false);
@@ -217,6 +243,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setAutoAccept(false);
       setIsLoading(true);
       setError('');
+      setErrorIsFallback(false);
       setCopied(false);
       setEmbedPinInQr(true);
       setQrZoomOpen(false);
@@ -274,7 +301,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             );
             if (!singleRes.ok) {
               const errData = await singleRes.json().catch(() => ({}));
-              throw new Error(errData.error || 'Could not load active share link');
+              const err = new Error(errData.error || tRef.current('shareLink.loadFailed'));
+              (err as Error & { isServerFallback?: boolean }).isServerFallback = Boolean(errData.error);
+              throw err;
             }
             existing = (await singleRes.json()) as ShareLinkRecord;
           } else {
@@ -284,7 +313,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             });
             if (!listRes.ok) {
               const errData = await listRes.json().catch(() => ({}));
-              throw new Error(errData.error || 'Could not load active share links');
+              const err = new Error(errData.error || tRef.current('shareLink.loadManyFailed'));
+              (err as Error & { isServerFallback?: boolean }).isServerFallback = Boolean(errData.error);
+              throw err;
             }
             const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
             existing = Array.isArray(data.links) && data.links.length > 0 ? data.links[0] : null;
@@ -299,7 +330,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           );
           if (!listRes.ok) {
             const errData = await listRes.json().catch(() => ({}));
-            throw new Error(errData.error || 'Could not load active share link');
+            const err = new Error(errData.error || tRef.current('shareLink.loadFailed'));
+            (err as Error & { isServerFallback?: boolean }).isServerFallback = Boolean(errData.error);
+            throw err;
           }
           const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
           existing = Array.isArray(data.links) && data.links.length > 0 ? data.links[0] : null;
@@ -310,7 +343,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           });
           if (!listRes.ok) {
             const errData = await listRes.json().catch(() => ({}));
-            throw new Error(errData.error || 'Could not load active share links');
+            const err = new Error(errData.error || tRef.current('shareLink.loadManyFailed'));
+            (err as Error & { isServerFallback?: boolean }).isServerFallback = Boolean(errData.error);
+            throw err;
           }
           const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
           const targetKey = resolvedConfig.items.map((item) => item.relPath).sort().join('|');
@@ -324,6 +359,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         if (!cancelled) {
           setFailedAction(null);
           setError('');
+          setErrorIsFallback(false);
           if (existing) {
             syncFromLink(existing);
           } else {
@@ -335,7 +371,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
           return;
         }
-        setError(err instanceof Error ? err.message : 'Failed to load share link');
+        const serverFallback = Boolean(
+          err && typeof err === 'object' && 'isServerFallback' in err && (err as { isServerFallback?: boolean }).isServerFallback
+        );
+        setError(err instanceof Error && serverFallback ? err.message : tRef.current('shareLink.loadFailed'));
+        setErrorIsFallback(serverFallback);
         setFailedAction({ type: 'load' });
       } finally {
         if (!cancelled) {
@@ -378,7 +418,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             for (const req of newlyArrived) {
               seenRequestIdsRef.current.add(req.id);
             }
-            const announcement = formatIncomingRequestAnnouncement(newlyArrived);
+            const announcement = formatIncomingRequestAnnouncement(newlyArrived, tRef.current);
             if (hasLiveAnnouncer) {
               announcePolite(announcement);
             } else {
@@ -450,16 +490,22 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Could not create share link');
+        const err = new Error(errData.error || t('shareLink.createFailed'));
+        (err as Error & { isServerFallback?: boolean }).isServerFallback = Boolean(errData.error);
+        throw err;
       }
       const created = (await res.json()) as ShareLinkRecord;
       syncFromLink(created);
       if (created.requirePin && created.pin) {
-        setPinStatusMessage(`PIN protection enabled. PIN: ${created.pin}`);
+        setPinStatusMessage(t('shareLink.pinEnabledStatus', { pin: created.pin }));
       }
       showToast?.('Share link created');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create share link');
+      const serverFallback = Boolean(
+        err && typeof err === 'object' && 'isServerFallback' in err && (err as { isServerFallback?: boolean }).isServerFallback
+      );
+      setError(err instanceof Error && serverFallback ? err.message : t('shareLink.createFailed'));
+      setErrorIsFallback(serverFallback);
       setFailedAction({ type: 'create' });
     } finally {
       setIsCreating(false);
@@ -474,6 +520,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     autoAccept,
     syncFromLink,
     showToast,
+    t,
   ]);
 
   const applySettings = useCallback(
@@ -528,19 +575,21 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || 'Could not update share link');
+          const err = new Error(errData.error || t('shareLink.updateFailed'));
+          (err as Error & { isServerFallback?: boolean }).isServerFallback = Boolean(errData.error);
+          throw err;
         }
         const updated = (await res.json()) as ShareLinkRecord;
         const preserveCustomLimitDraft = next.maxDownloads === previous.maxDownloads;
         syncFromLink(updated, { preserveCustomLimitDraft });
         if (next.requirePin && updated.pin) {
           if (!previous.requirePin) {
-            setPinStatusMessage(`PIN protection enabled. PIN: ${updated.pin}`);
+            setPinStatusMessage(t('shareLink.pinEnabledStatus', { pin: updated.pin }));
           } else if (next.regeneratePin || updated.pin !== previous.pin) {
-            setPinStatusMessage(`New share PIN generated: ${updated.pin}`);
+            setPinStatusMessage(t('shareLink.pinRegeneratedStatus', { pin: updated.pin }));
           }
         } else if (previous.requirePin && !next.requirePin) {
-          setPinStatusMessage('PIN protection disabled');
+          setPinStatusMessage(t('shareLink.pinDisabledStatus'));
         }
         if (next.regeneratePin) {
           showToast?.('Share PIN regenerated');
@@ -553,13 +602,17 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         setRequirePin(previous.requirePin);
         setMaxDownloads(previous.maxDownloads);
         setAutoAccept(previous.autoAccept);
-        setError(err instanceof Error ? err.message : 'Failed to update share link');
+        const serverFallback = Boolean(
+          err && typeof err === 'object' && 'isServerFallback' in err && (err as { isServerFallback?: boolean }).isServerFallback
+        );
+        setError(err instanceof Error && serverFallback ? err.message : t('shareLink.updateFailed'));
+        setErrorIsFallback(serverFallback);
         setFailedAction({ type: 'update', next });
       } finally {
         setIsUpdating(false);
       }
     },
-    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast]
+    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, syncFromLink, showToast, t]
   );
 
   const handleSaveLiveCustomLimit = () => {
@@ -599,6 +652,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       }
     } else if (result.error) {
       setError(result.error);
+      setErrorIsFallback(true);
     }
   };
 
@@ -623,7 +677,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     try {
       const result = await revokeShareLink(link.id, { showToast });
       if (!result.ok) {
-        setError(result.error || 'Could not revoke share link');
+        if (result.error) {
+          setError(result.error);
+          setErrorIsFallback(true);
+        } else {
+          setError(t('shareLink.revokeFailed'));
+          setErrorIsFallback(false);
+        }
         return;
       }
       seenRequestsLinkIdRef.current = null;
@@ -881,6 +941,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               <LiveStatusRegion
                 politeness="assertive"
                 active={Boolean(error)}
+                {...(errorIsFallback ? englishFallbackProps : {})}
                 data-testid="share-link-error"
                 className="w-full px-3 py-2.5 rounded-lg text-xs bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-3"
                 style={{ color: 'var(--status-danger-text)' }}
@@ -1274,6 +1335,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               <h4
                 className="text-xs font-semibold uppercase tracking-wider"
                 style={{ color: 'var(--text-secondary)' }}
+                {...englishFallbackProps}
               >
                 Incoming Requests
               </h4>
@@ -1322,20 +1384,36 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 {autoAccept ? (
                   <>
                     <ShieldCheck className="w-5 h-5 text-emerald-500" />
-                    <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                    <p
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--text-primary)' }}
+                      {...englishFallbackProps}
+                    >
                       Auto Accept is ON
                     </p>
-                    <p className="text-[11px] leading-relaxed max-w-[230px]" style={{ color: 'var(--text-secondary)' }}>
+                    <p
+                      className="text-[11px] leading-relaxed max-w-[230px]"
+                      style={{ color: 'var(--text-secondary)' }}
+                      {...englishFallbackProps}
+                    >
                       Incoming guest {isReceiveMode ? 'uploads' : 'downloads'} are approved automatically.
                     </p>
                   </>
                 ) : (
                   <>
                     <Clock className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
-                    <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                    <p
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--text-primary)' }}
+                      {...englishFallbackProps}
+                    >
                       {link ? 'Waiting for guest requests...' : 'Approval queue ready'}
                     </p>
-                    <p className="text-[11px] leading-relaxed max-w-[230px]" style={{ color: 'var(--text-secondary)' }}>
+                    <p
+                      className="text-[11px] leading-relaxed max-w-[230px]"
+                      style={{ color: 'var(--text-secondary)' }}
+                      {...englishFallbackProps}
+                    >
                       Guests who open this link will appear here for you to accept or decline before bytes transfer.
                     </p>
                   </>
@@ -1344,7 +1422,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             )}
           </div>
 
-          <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+          <p
+            className="text-[11px] leading-relaxed"
+            style={{ color: 'var(--text-tertiary)' }}
+            {...englishFallbackProps}
+          >
             Turn on Auto Accept to approve new requests automatically without changing the link.
           </p>
         </div>

@@ -359,3 +359,108 @@ export function translateSecurityAuditEventType(
   }
   return formatUnknownAuditEventType(normalized);
 }
+
+export const OFFICE_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  OFFICE_RATE_LIMITED: 'office.error.OFFICE_RATE_LIMITED',
+  OFFICE_DEVICE_ID_TOO_LONG: 'office.error.OFFICE_DEVICE_ID_TOO_LONG',
+  OFFICE_DEVICE_ID_IP_MISMATCH: 'office.error.OFFICE_DEVICE_ID_IP_MISMATCH',
+  OFFICE_ROOM_FULL: 'office.error.OFFICE_ROOM_FULL',
+  OFFICE_TOO_MANY_PENDING_REQUESTS_IP: 'office.error.OFFICE_TOO_MANY_PENDING_REQUESTS_IP',
+  OFFICE_APPROVAL_QUEUE_FULL: 'office.error.OFFICE_APPROVAL_QUEUE_FULL',
+  OFFICE_INVALID_PAIRING_CODE_FORMAT: 'office.error.OFFICE_INVALID_PAIRING_CODE_FORMAT',
+  OFFICE_PAIRING_CODE_INVALID_OR_EXPIRED: 'office.error.OFFICE_PAIRING_CODE_INVALID_OR_EXPIRED',
+  OFFICE_TICKET_INVALID_OR_EXPIRED: 'office.error.OFFICE_TICKET_INVALID_OR_EXPIRED',
+  OFFICE_PIN_LOCKED_OUT: 'office.error.OFFICE_PIN_LOCKED_OUT',
+  OFFICE_INCORRECT_PIN: 'office.error.OFFICE_INCORRECT_PIN',
+};
+
+export const OFFICE_STATUS_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  OFFICE_PAIRING_CODE_PENDING_APPROVAL: 'office.status.OFFICE_PAIRING_CODE_PENDING_APPROVAL',
+  OFFICE_TICKET_PENDING_APPROVAL: 'office.status.OFFICE_TICKET_PENDING_APPROVAL',
+  OFFICE_PIN_PENDING_APPROVAL: 'office.status.OFFICE_PIN_PENDING_APPROVAL',
+};
+
+export interface LocalizedMessageResult {
+  text: string;
+  isLocalized: boolean;
+}
+
+export function translateOfficeError(
+  locale: SupportedLocale,
+  errorCode?: string | null,
+  params?: TranslationParams,
+  fallbackMessage?: string | null
+): LocalizedMessageResult {
+  if (errorCode && Object.prototype.hasOwnProperty.call(OFFICE_ERROR_KEY_MAP, errorCode)) {
+    const resolvedParams: TranslationParams = { ...params };
+    if (errorCode === 'OFFICE_RATE_LIMITED' && resolvedParams.seconds === undefined) {
+      resolvedParams.seconds = 60;
+    }
+    if (errorCode === 'OFFICE_DEVICE_ID_TOO_LONG' && resolvedParams.max === undefined) {
+      resolvedParams.max = 128;
+    }
+    if (errorCode === 'OFFICE_ROOM_FULL') {
+      if (resolvedParams.current === undefined) resolvedParams.current = 0;
+      if (resolvedParams.max === undefined) resolvedParams.max = 0;
+    }
+    return {
+      text: translate(locale, OFFICE_ERROR_KEY_MAP[errorCode], resolvedParams),
+      isLocalized: true,
+    };
+  }
+  if (fallbackMessage && fallbackMessage.trim()) {
+    return {
+      text: fallbackMessage,
+      isLocalized: false,
+    };
+  }
+  return {
+    text: translate(locale, 'joinRoom.invalidCode'),
+    isLocalized: true,
+  };
+}
+
+export function translateOfficeStatus(
+  locale: SupportedLocale,
+  statusCode?: string | null,
+  fallbackMessage?: string | null
+): LocalizedMessageResult {
+  if (statusCode && Object.prototype.hasOwnProperty.call(OFFICE_STATUS_KEY_MAP, statusCode)) {
+    return {
+      text: translate(locale, OFFICE_STATUS_KEY_MAP[statusCode]),
+      isLocalized: true,
+    };
+  }
+  if (fallbackMessage && fallbackMessage.trim()) {
+    return {
+      text: fallbackMessage,
+      isLocalized: false,
+    };
+  }
+  return {
+    text: translate(locale, 'joinRoom.pendingApproval'),
+    isLocalized: true,
+  };
+}
+
+export interface EnglishFallbackProps {
+  lang?: 'en';
+  dir?: 'ltr';
+}
+
+/**
+ * WCAG 2.2 SC 3.1.2 (Technique H58) helper for remaining unlocalized English passages.
+ * Omits redundant lang="en" when the active locale is already English, and pairs
+ * lang="en" with dir="ltr" inside RTL locales (such as Arabic) so punctuation and arrows
+ * do not invert. Search for `useEnglishFallbackProps` / `getEnglishFallbackProps` in
+ * follow-up localization PRs to locate and replace every remaining English passage.
+ */
+export function getEnglishFallbackProps(
+  locale: SupportedLocale,
+  dir: TextDirection = getLocaleDirection(locale)
+): EnglishFallbackProps {
+  if (locale === 'en') {
+    return {};
+  }
+  return dir === 'rtl' ? { lang: 'en', dir: 'ltr' } : { lang: 'en' };
+}

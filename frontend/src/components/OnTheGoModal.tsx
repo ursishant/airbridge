@@ -15,7 +15,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
-import { useTranslation } from '../i18n';
+import { useEnglishFallbackProps, useTranslation } from '../i18n';
 import {
   useOnTheGoSetup,
   DESKTOP_OS_OPTIONS,
@@ -56,6 +56,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   initialTab,
 }) => {
   const { t } = useTranslation();
+  const englishFallbackProps = useEnglishFallbackProps();
   const titleId = useId();
   const progressLabelId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
@@ -311,7 +312,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           )}
                           <span>{modeTitle}</span>
                         </div>
-                        <p className="text-xs text-ab-textSecondary mt-1 leading-snug">
+                        <p
+                          className="text-xs text-ab-textSecondary mt-1 leading-snug"
+                          {...englishFallbackProps}
+                        >
                           {option.description}
                         </p>
                       </button>
@@ -354,7 +358,9 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               <div className="bg-[#F3F4F6] dark:bg-[#1E2028] rounded-full px-4 py-2 flex items-center justify-between gap-3 border border-black/[0.05] dark:border-white/[0.07]">
                 <span className="text-xs sm:text-sm font-medium text-[#111827] dark:text-[#FAFAFA] truncate">
                   {desktopShortLabel} &harr; {mobileShortLabel} &middot;{' '}
-                  <span className="text-ab-textSecondary font-normal">{checklist.modeLabel}</span>
+                  <span className="text-ab-textSecondary font-normal" {...englishFallbackProps}>
+                    {checklist.modeLabel}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -472,6 +478,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                                 ? 'font-medium text-[#111827] dark:text-[#FAFAFA] group-hover:text-ab-accent'
                                 : 'text-[#111827] dark:text-[#FAFAFA] group-hover:text-ab-accent'
                           }`}
+                          {...englishFallbackProps}
                         >
                           {step.text}
                         </span>
@@ -489,7 +496,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     className="ab-btn ab-btn-accent !h-9 !px-4 text-xs sm:text-sm"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>{checklist.binary.buttonLabel}</span>
+                    <span {...englishFallbackProps}>{checklist.binary.buttonLabel}</span>
                     <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                   </a>
 

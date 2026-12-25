@@ -13,6 +13,10 @@ export interface LiveStatusRegionProps {
   className?: string;
   /** Optional inline styles applied to the persistent outer live-region container when visible. */
   style?: React.CSSProperties;
+  /** Optional BCP-47 language tag (e.g. 'en') for unmapped fallback server text in non-English views. */
+  lang?: string;
+  /** Optional text direction (e.g. 'ltr') for English fallback text inside RTL views. */
+  dir?: 'ltr' | 'rtl' | 'auto';
   id?: string;
   'data-testid'?: string;
   children?: React.ReactNode;
@@ -24,6 +28,8 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
   visuallyHidden = false,
   className,
   style,
+  lang,
+  dir,
   id,
   'data-testid': dataTestId,
   children,
@@ -43,6 +49,8 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
       role={politeness === 'assertive' ? 'alert' : 'status'}
       aria-live={politeness}
       aria-atomic="true"
+      lang={lang}
+      dir={dir}
       className={resolvedClassName}
       style={resolvedStyle}
       data-testid={dataTestId}

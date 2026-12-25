@@ -621,4 +621,152 @@ describe('6-Digit Pairing Code HTTP routes and /join page', () => {
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('returns structured errorCode and statusCode alongside English error and message fields', async () => {
+    const mockState = {
+      officeSecurity: { enabled: true, pin: '4321', requireApproval: true },
+      approvedDevices: [],
+      pendingApprovalRequests: [],
+    };
+    const mockStore = {
+      getState: () => mockState,
+      save: async () => {},
+    };
+    const testApp = express();
+    testApp.use(express.json());
+    testApp.use(
+      '/api/office',
+      createOfficeRouter({
+        stateStore: mockStore,
+        broadcast: () => {},
+      }),
+    );
+    const testServer = http.createServer(testApp);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const { port } = testServer.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Invalid pairing code format -> 400 + OFFICE_INVALID_PAIRING_CODE_FORMAT
+      const badFormatRes = await fetch(`${baseUrl}/api/office/redeem-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ code: '12ab' }),
+      });
+      assert.equal(badFormatRes.status, 400);
+      const badFormatData = await badFormatRes.json();
+      assert.equal(
+        badFormatData.errorCode,
+        'OFFICE_INVALID_PAIRING_CODE_FORMAT',
+      );
+      assert.equal(
+        badFormatData.error,
+        'Please enter a valid 6-digit pairing code',
+      );
+
+      // 2. Invalid/expired pairing code -> 401 + OFFICE_PAIRING_CODE_INVALID_OR_EXPIRED
+      const badCodeRes = await fetch(`${baseUrl}/api/office/redeem-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ code: '999999' }),
+      });
+      assert.equal(badCodeRes.status, 401);
+      const badCodeData = await badCodeRes.json();
+      assert.equal(
+        badCodeData.errorCode,
+        'OFFICE_PAIRING_CODE_INVALID_OR_EXPIRED',
+      );
+      assert.equal(
+        badCodeData.error,
+        'Pairing code is invalid, expired, or already used',
+      );
+
+      // 3. Invalid/expired QR ticket -> 401 + OFFICE_TICKET_INVALID_OR_EXPIRED
+      const badTicketRes = await fetch(`${baseUrl}/api/office/redeem-ticket`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ ticket: 'nonexistent-ticket' }),
+      });
+      assert.equal(badTicketRes.status, 401);
+      const badTicketData = await badTicketRes.json();
+      assert.equal(badTicketData.errorCode, 'OFFICE_TICKET_INVALID_OR_EXPIRED');
+      assert.equal(
+        badTicketData.error,
+        'QR join ticket is invalid, expired, or already used',
+      );
+
+      // 4. Device ID too long -> 400 + OFFICE_DEVICE_ID_TOO_LONG
+      const longIdRes = await fetch(`${baseUrl}/api/office/redeem-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-id': 'x'.repeat(200),
+        },
+        body: JSON.stringify({ code: '123456' }),
+      });
+      assert.equal(longIdRes.status, 400);
+      const longIdData = await longIdRes.json();
+      assert.equal(longIdData.errorCode, 'OFFICE_DEVICE_ID_TOO_LONG');
+      assert.equal(typeof longIdData.maxDeviceIdLength, 'number');
+
+      // 5. Incorrect Room PIN -> 401 + OFFICE_INCORRECT_PIN
+      const badPinRes = await fetch(`${baseUrl}/api/office/verify-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(badPinRes.status, 401);
+      const badPinData = await badPinRes.json();
+      assert.equal(badPinData.errorCode, 'OFFICE_INCORRECT_PIN');
+      assert.equal(badPinData.error, 'Incorrect Room PIN');
+
+      // 6. Valid pairing code with requireApproval -> 200 + OFFICE_PAIRING_CODE_PENDING_APPROVAL
+      const mintRes = await fetch(`${baseUrl}/api/office/pairing-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ force: true }),
+      });
+      assert.equal(mintRes.status, 200);
+      const { code } = await mintRes.json();
+
+      const pendingRes = await fetch(`${baseUrl}/api/office/redeem-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+        },
+        body: JSON.stringify({ code, deviceName: 'Test Peer' }),
+      });
+      assert.equal(pendingRes.status, 200);
+      const pendingData = await pendingRes.json();
+      assert.equal(pendingData.pendingApproval, true);
+      assert.equal(
+        pendingData.statusCode,
+        'OFFICE_PAIRING_CODE_PENDING_APPROVAL',
+      );
+      assert.equal(
+        pendingData.message,
+        'Pairing code verified. Waiting for host approval.',
+      );
+    } finally {
+      testServer.closeAllConnections?.();
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });

@@ -19,6 +19,11 @@ import {
   translatePreflightError,
   SECURITY_AUDIT_EVENT_KEY_MAP,
   translateSecurityAuditEventType,
+  OFFICE_ERROR_KEY_MAP,
+  OFFICE_STATUS_KEY_MAP,
+  translateOfficeError,
+  translateOfficeStatus,
+  getEnglishFallbackProps,
 } from '../src/i18n/locale.ts';
 import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
 import type { UseTabListOptions } from '../src/hooks/useTabList.ts';
@@ -585,5 +590,127 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const iconsSrc = fs.readFileSync(path.resolve(testDir, '../src/components/M3Icons.tsx'), 'utf8');
     assert.ok(iconsSrc.includes("t('battery.charging')"));
     assert.ok(!iconsSrc.includes('<span className="sr-only"> (charging)</span>'));
+  });
+
+  it('maps all structured server/routes/office.js errorCode and statusCode values across all 8 locales', async () => {
+    const expectedErrorCodes = [
+      'OFFICE_RATE_LIMITED',
+      'OFFICE_DEVICE_ID_TOO_LONG',
+      'OFFICE_DEVICE_ID_IP_MISMATCH',
+      'OFFICE_ROOM_FULL',
+      'OFFICE_TOO_MANY_PENDING_REQUESTS_IP',
+      'OFFICE_APPROVAL_QUEUE_FULL',
+      'OFFICE_INVALID_PAIRING_CODE_FORMAT',
+      'OFFICE_PAIRING_CODE_INVALID_OR_EXPIRED',
+      'OFFICE_TICKET_INVALID_OR_EXPIRED',
+      'OFFICE_PIN_LOCKED_OUT',
+      'OFFICE_INCORRECT_PIN',
+    ] as const;
+
+    const expectedStatusCodes = [
+      'OFFICE_PAIRING_CODE_PENDING_APPROVAL',
+      'OFFICE_TICKET_PENDING_APPROVAL',
+      'OFFICE_PIN_PENDING_APPROVAL',
+    ] as const;
+
+    assert.equal(Object.keys(OFFICE_ERROR_KEY_MAP).length, expectedErrorCodes.length);
+    assert.equal(Object.keys(OFFICE_STATUS_KEY_MAP).length, expectedStatusCodes.length);
+
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const code of expectedErrorCodes) {
+        const res = translateOfficeError(locale, code, { seconds: 45, max: 128, current: 8 });
+        assert.equal(res.isLocalized, true, `${locale}.${code} must be localized`);
+        assert.ok(res.text.trim().length > 0, `${locale}.${code} must be non-empty`);
+        assert.notEqual(res.text, code);
+        assert.ok(!res.text.includes('{'), `${locale}.${code} must interpolate all placeholders: ${res.text}`);
+      }
+      assert.ok(
+        translateOfficeError(locale, 'OFFICE_RATE_LIMITED', { seconds: 42 }).text.includes('42'),
+        `${locale}: OFFICE_RATE_LIMITED must interpolate seconds`
+      );
+      assert.ok(
+        translateOfficeError(locale, 'OFFICE_ROOM_FULL', { current: 5, max: 10 }).text.includes('5/10'),
+        `${locale}: OFFICE_ROOM_FULL must interpolate current/max`
+      );
+
+      for (const code of expectedStatusCodes) {
+        const res = translateOfficeStatus(locale, code);
+        assert.equal(res.isLocalized, true, `${locale}.${code} must be localized`);
+        assert.ok(res.text.trim().length > 0, `${locale}.${code} must be non-empty`);
+        assert.notEqual(res.text, code);
+      }
+    }
+
+    // Unmapped server fallback text is preserved and flagged as unlocalized for lang="en" tagging
+    const unmappedErr = translateOfficeError('ar', 'UNKNOWN_SERVER_ERROR', undefined, 'Custom server error');
+    assert.deepEqual(unmappedErr, { text: 'Custom server error', isLocalized: false });
+
+    const unmappedStatus = translateOfficeStatus('es', 'UNKNOWN_STATUS', 'Custom server status');
+    assert.deepEqual(unmappedStatus, { text: 'Custom server status', isLocalized: false });
+
+    // Missing code and missing fallback falls back to localized default
+    const defaultErr = translateOfficeError('de', undefined, undefined, '');
+    assert.equal(defaultErr.isLocalized, true);
+    assert.equal(defaultErr.text, translate('de', 'joinRoom.invalidCode'));
+
+    const defaultStatus = translateOfficeStatus('ja', undefined, '');
+    assert.equal(defaultStatus.isLocalized, true);
+    assert.equal(defaultStatus.text, translate('ja', 'joinRoom.pendingApproval'));
+  });
+
+  it('computes WCAG SC 3.1.2 lang="en" and RTL dir="ltr" fallback attributes cleanly and wires them in target components', () => {
+    assert.deepEqual(getEnglishFallbackProps('en'), {});
+    assert.deepEqual(getEnglishFallbackProps('en', 'ltr'), {});
+    for (const locale of SUPPORTED_LOCALES) {
+      if (locale === 'en') continue;
+      if (locale === 'ar') {
+        assert.deepEqual(getEnglishFallbackProps(locale), { lang: 'en', dir: 'ltr' });
+      } else {
+        assert.deepEqual(getEnglishFallbackProps(locale), { lang: 'en' });
+      }
+    }
+
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const componentsDir = path.resolve(testDir, '../src/components');
+
+    const liveStatusSrc = fs.readFileSync(path.join(componentsDir, 'LiveStatusRegion.tsx'), 'utf8');
+    assert.ok(liveStatusSrc.includes('lang?: string;'), 'LiveStatusRegion must accept optional lang prop');
+    assert.ok(liveStatusSrc.includes('lang={lang}'), 'LiveStatusRegion must render lang attribute');
+    assert.ok(liveStatusSrc.includes('dir={dir}'), 'LiveStatusRegion must render dir attribute');
+
+    const taggedComponents = [
+      'JoinRoomPage.tsx',
+      'VaultFolderModal.tsx',
+      'VaultDecryptModal.tsx',
+      'ShareLinkModal.tsx',
+      'ShareDownloadPage.tsx',
+      'OnTheGoModal.tsx',
+    ];
+    for (const file of taggedComponents) {
+      const src = fs.readFileSync(path.join(componentsDir, file), 'utf8');
+      assert.ok(
+        src.includes('useEnglishFallbackProps()'),
+        `${file} must use useEnglishFallbackProps() for WCAG SC 3.1.2 tracking`
+      );
+    }
+
+    const officeRouteSrc = fs.readFileSync(
+      path.resolve(testDir, '../../server/routes/office.js'),
+      'utf8'
+    );
+    for (const code of Object.keys(OFFICE_ERROR_KEY_MAP)) {
+      assert.ok(
+        officeRouteSrc.includes(`'${code}'`),
+        `server/routes/office.js must emit errorCode '${code}'`
+      );
+    }
+    for (const code of Object.keys(OFFICE_STATUS_KEY_MAP)) {
+      assert.ok(
+        officeRouteSrc.includes(`'${code}'`),
+        `server/routes/office.js must emit statusCode '${code}'`
+      );
+    }
   });
 });
