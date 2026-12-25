@@ -6,7 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
-const { mapWithConcurrency } = require('../../server/lib/concurrency');
+const {
+  mapWithConcurrency,
+  createConcurrencyLimiter,
+} = require('../../server/lib/concurrency');
 const {
   writeChunkWithBackpressure,
   openOutputFileStream,
@@ -298,6 +301,42 @@ function normalizeConcurrency(value) {
     return DEFAULT_CONCURRENCY;
   }
   return Math.max(1, Math.floor(num));
+}
+
+function getDefaultDecryptConcurrency() {
+  const uvPool = Number.parseInt(process.env.UV_THREADPOOL_SIZE || '', 10);
+  const threadpoolSize =
+    Number.isFinite(uvPool) && uvPool > 0 ? Math.min(uvPool, 1024) : 4;
+  const cpuCount =
+    typeof os.availableParallelism === 'function'
+      ? os.availableParallelism()
+      : Array.isArray(os.cpus()) && os.cpus().length > 0
+        ? os.cpus().length
+        : 1;
+  return Math.max(1, Math.min(cpuCount, threadpoolSize));
+}
+
+function resolveDecryptConcurrency(value = null) {
+  const num = Number(value);
+  if (Number.isFinite(num) && num >= 1) {
+    return Math.max(1, Math.floor(num));
+  }
+  return getDefaultDecryptConcurrency();
+}
+
+function resolveMaxPendingDecryptions(value, workerLimit) {
+  const num = Number(value);
+  if (Number.isFinite(num) && num >= 1) {
+    return Math.max(1, Math.floor(num));
+  }
+  return Math.max(workerLimit, workerLimit * 2);
+}
+
+function createAbortError(message = 'Download cancelled.') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  return err;
 }
 
 async function ensureDirCached(
@@ -1176,76 +1215,224 @@ async function downloadArchiveToDir(options) {
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
     signal = null,
+    decrypt = false,
+    keepEncrypted = false,
+    getPassphrase = null,
+    eagerPassphrase = false,
+    decryptConcurrency = null,
+    maxPendingDecryptions = null,
   } = options;
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const pipelineDecrypt = !keepEncrypted && typeof getPassphrase === 'function';
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    headers: buildAuthHeaders(pin, extraHeaders),
-    ...(signal ? { signal } : {}),
-  });
+  if (signal && signal.aborted) {
+    throw createAbortError();
+  }
 
-  if (!response.ok) {
-    const err = await parseErrorResponse(response, 'Archive download failed');
-    if (
-      response.status === 404 ||
-      response.status === 405 ||
-      response.status === 501
-    ) {
-      err.archiveStreamUnsupported = true;
+  let resolvedPassphrase = null;
+  let passphrasePromise = null;
+  const resolveArchivePassphrase = () => {
+    if (resolvedPassphrase !== null) {
+      return Promise.resolve(resolvedPassphrase);
     }
-    throw err;
-  }
-
-  const contentType =
-    response.headers && typeof response.headers.get === 'function'
-      ? (response.headers.get('content-type') || '').toLowerCase()
-      : '';
-  if (
-    contentType &&
-    !contentType.includes('application/zip') &&
-    !contentType.includes('application/octet-stream') &&
-    !contentType.includes('application/x-zip')
-  ) {
-    if (response.body && typeof response.body.cancel === 'function') {
-      response.body.cancel().catch(() => {});
+    if (!passphrasePromise) {
+      passphrasePromise = Promise.resolve()
+        .then(() => getPassphrase())
+        .then((value) => {
+          resolvedPassphrase = value;
+          return value;
+        })
+        .catch((err) => {
+          passphrasePromise = null;
+          throw err;
+        });
     }
-    const err = new Error(
-      `Archive endpoint returned unexpected content-type: ${contentType}`,
-    );
-    err.archiveStreamUnsupported = true;
-    throw err;
+    return passphrasePromise;
+  };
+
+  if (pipelineDecrypt && (decrypt || eagerPassphrase)) {
+    await resolveArchivePassphrase();
   }
 
-  const contentLength = parseContentLength(response.headers);
-  if (progress && contentLength !== null) {
-    progress.addTotalBytes(contentLength);
-  }
-
-  let stream = response.body;
-  if (!stream) {
-    if (typeof response.arrayBuffer === 'function') {
-      const buf = Buffer.from(await response.arrayBuffer());
-      stream = Readable.from([buf]);
-    } else {
-      throw new Error('Archive response has no readable body.');
-    }
-  }
-
+  const pipelineController = new AbortController();
   let throttleTransform = null;
-  if (limiter && limiter.getRate() > 0) {
-    const nodeStream =
-      typeof stream.getReader === 'function'
-        ? Readable.fromWeb(stream)
-        : stream;
-    throttleTransform = limiter.createThrottleTransform({ signal });
-    nodeStream.pipe(throttleTransform);
-    stream = throttleTransform;
+  let nodeStream = null;
+  let response = null;
+  let stream = null;
+  let streamCancelled = false;
+  let capacityWaiter = null;
+
+  const notifyCapacity = () => {
+    if (capacityWaiter) {
+      const wake = capacityWaiter;
+      capacityWaiter = null;
+      wake();
+    }
+  };
+
+  const cancelArchiveStream = () => {
+    if (streamCancelled) return;
+    streamCancelled = true;
+    if (throttleTransform && !throttleTransform.destroyed) {
+      throttleTransform.destroy();
+    }
+    if (nodeStream && !nodeStream.destroyed) {
+      nodeStream.destroy();
+    } else if (
+      response &&
+      response.body &&
+      typeof response.body.cancel === 'function'
+    ) {
+      response.body.cancel().catch(() => {});
+    } else if (
+      stream &&
+      typeof stream.destroy === 'function' &&
+      !stream.destroyed
+    ) {
+      stream.destroy();
+    }
+  };
+
+  const activeTasks = new Set();
+  const queuedEncryptedPaths = new Set();
+  let pipelineError = null;
+
+  const failPipeline = (err) => {
+    if (!pipelineError) {
+      pipelineError = err;
+      if (!pipelineController.signal.aborted) {
+        pipelineController.abort(err);
+      }
+      cancelArchiveStream();
+      notifyCapacity();
+    }
+  };
+
+  let onExternalAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      failPipeline(createAbortError());
+    } else {
+      onExternalAbort = () => {
+        failPipeline(createAbortError());
+      };
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
   }
 
   try {
-    return await extractZipStream({
+    response = await fetchImpl(url, {
+      method: 'GET',
+      headers: buildAuthHeaders(pin, extraHeaders),
+      signal: pipelineController.signal,
+    });
+
+    if (!response.ok) {
+      const err = await parseErrorResponse(response, 'Archive download failed');
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        response.status === 501
+      ) {
+        err.archiveStreamUnsupported = true;
+      }
+      throw err;
+    }
+
+    const contentType =
+      response.headers && typeof response.headers.get === 'function'
+        ? (response.headers.get('content-type') || '').toLowerCase()
+        : '';
+    if (
+      contentType &&
+      !contentType.includes('application/zip') &&
+      !contentType.includes('application/octet-stream') &&
+      !contentType.includes('application/x-zip')
+    ) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        response.body.cancel().catch(() => {});
+      }
+      const err = new Error(
+        `Archive endpoint returned unexpected content-type: ${contentType}`,
+      );
+      err.archiveStreamUnsupported = true;
+      throw err;
+    }
+
+    const contentLength = parseContentLength(response.headers);
+    if (progress && contentLength !== null) {
+      progress.addTotalBytes(contentLength);
+    }
+
+    stream = response.body;
+    if (!stream) {
+      if (typeof response.arrayBuffer === 'function') {
+        const buf = Buffer.from(await response.arrayBuffer());
+        stream = Readable.from([buf]);
+      } else {
+        throw new Error('Archive response has no readable body.');
+      }
+    }
+
+    if (typeof stream.getReader === 'function') {
+      nodeStream = Readable.fromWeb(stream);
+      stream = nodeStream;
+    }
+
+    if (limiter && limiter.getRate() > 0) {
+      throttleTransform = limiter.createThrottleTransform({
+        signal: pipelineController.signal,
+      });
+      stream.pipe(throttleTransform);
+      stream = throttleTransform;
+    }
+
+    if (!pipelineDecrypt) {
+      return await extractZipStream({
+        stream,
+        outDir,
+        overwrite,
+        rename,
+        ensureDir: (dirPath) =>
+          ensureDirCached(dirPath, createdDirs, inFlightDirs),
+        normalizeSafeRelativePath,
+        resolveSafeOutputPath,
+        onBytes: progress ? (delta) => progress.addBytes(delta) : null,
+        onEntry: progress
+          ? (entry) => progress.incrementFiles(entry.remotePath)
+          : null,
+      });
+    }
+
+    const workerLimit = resolveDecryptConcurrency(decryptConcurrency);
+    const maxPending = resolveMaxPendingDecryptions(
+      maxPendingDecryptions,
+      workerLimit,
+    );
+    const runDecryptLimited = createConcurrencyLimiter(workerLimit);
+    const results = [];
+    let pendingDecryptions = 0;
+
+    const waitForDecryptCapacity = async () => {
+      while (
+        pendingDecryptions >= maxPending &&
+        !pipelineError &&
+        !pipelineController.signal.aborted
+      ) {
+        await new Promise((resolve) => {
+          capacityWaiter = resolve;
+        });
+      }
+      if (pipelineError) {
+        throw pipelineError;
+      }
+      if (pipelineController.signal.aborted) {
+        throw createAbortError();
+      }
+    };
+
+    await extractZipStream({
       stream,
       outDir,
       overwrite,
@@ -1255,18 +1442,122 @@ async function downloadArchiveToDir(options) {
       normalizeSafeRelativePath,
       resolveSafeOutputPath,
       onBytes: progress ? (delta) => progress.addBytes(delta) : null,
-      onEntry: progress
-        ? (entry) => progress.incrementFiles(entry.remotePath)
-        : null,
+      onEntry: async (entry) => {
+        if (progress) {
+          progress.incrementFiles(entry.remotePath);
+        }
+        if (pipelineError) {
+          throw pipelineError;
+        }
+        if (pipelineController.signal.aborted) {
+          throw createAbortError();
+        }
+
+        const entryIndex = results.length;
+        results.push({
+          remotePath: entry.remotePath,
+          localPath: entry.localPath,
+          size: entry.size,
+        });
+
+        if (
+          !entry.localPath ||
+          !shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted })
+        ) {
+          return;
+        }
+
+        let activePassphrase;
+        try {
+          activePassphrase = await resolveArchivePassphrase();
+        } catch (err) {
+          await unlinkQuietly(entry.localPath);
+          failPipeline(err);
+          throw err;
+        }
+
+        if (pipelineError) {
+          await unlinkQuietly(entry.localPath);
+          throw pipelineError;
+        }
+        if (pipelineController.signal.aborted) {
+          await unlinkQuietly(entry.localPath);
+          throw createAbortError();
+        }
+
+        pendingDecryptions += 1;
+        queuedEncryptedPaths.add(entry.localPath);
+
+        const taskPromise = runDecryptLimited(async () => {
+          queuedEncryptedPaths.delete(entry.localPath);
+          if (pipelineError || pipelineController.signal.aborted) {
+            await unlinkQuietly(entry.localPath);
+            return;
+          }
+          const decrypted = await decryptDownloadedFile({
+            encryptedPath: entry.localPath,
+            removeEncryptedSource: true,
+            targetDir: path.dirname(entry.localPath),
+            outDir,
+            fallbackName: path.basename(entry.localPath),
+            overwrite,
+            passphrase: activePassphrase,
+            createdDirs,
+            inFlightDirs,
+            signal: pipelineController.signal,
+          });
+          results[entryIndex] = {
+            remotePath: decrypted.remotePath,
+            localPath: decrypted.localPath,
+            size: decrypted.size,
+            decrypted: true,
+          };
+        })
+          .catch((err) => {
+            failPipeline(err);
+          })
+          .finally(() => {
+            pendingDecryptions -= 1;
+            activeTasks.delete(taskPromise);
+            notifyCapacity();
+          });
+
+        activeTasks.add(taskPromise);
+
+        if (pendingDecryptions >= maxPending) {
+          await waitForDecryptCapacity();
+        }
+      },
     });
+
+    if (activeTasks.size > 0) {
+      await Promise.allSettled(Array.from(activeTasks));
+    }
+
+    if (pipelineError) {
+      throw pipelineError;
+    }
+    if (pipelineController.signal.aborted) {
+      throw createAbortError();
+    }
+
+    return results;
   } catch (err) {
-    if (throttleTransform && !throttleTransform.destroyed) {
-      throttleTransform.destroy();
+    failPipeline(err);
+    if (activeTasks.size > 0) {
+      await Promise.allSettled(Array.from(activeTasks));
     }
-    if (response.body && typeof response.body.cancel === 'function') {
-      response.body.cancel().catch(() => {});
+    if (queuedEncryptedPaths.size > 0) {
+      await Promise.allSettled(
+        Array.from(queuedEncryptedPaths, (filePath) => unlinkQuietly(filePath)),
+      );
+      queuedEncryptedPaths.clear();
     }
-    throw err;
+    throw pipelineError || err;
+  } finally {
+    if (signal && onExternalAbort) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -1286,6 +1577,11 @@ async function downloadFolderViaManifest(options) {
     progress = null,
     bandwidthLimiter = null,
     signal = null,
+    decrypt = false,
+    keepEncrypted = false,
+    getPassphrase = null,
+    eagerPassphrase = false,
+    decryptConcurrency = null,
   } = options;
 
   const manifest = await fetchFolderManifest({
@@ -1308,53 +1604,161 @@ async function downloadFolderViaManifest(options) {
     manifest.folderName || remotePath,
   );
 
-  const downloaded = await mapWithConcurrency(
-    manifest.files,
-    normalizeConcurrency(concurrency),
-    async (entry) => {
-      const safeEntryRel = normalizeSafeRelativePath(
-        entry && entry.relativePath,
-      );
-      const combinedRel =
-        safeEntryRel === safeFolderName ||
-        safeEntryRel.startsWith(`${safeFolderName}/`)
-          ? safeEntryRel
-          : `${safeFolderName}/${safeEntryRel}`;
-      const { destPath } = resolveSafeOutputPath(outDir, combinedRel);
+  const normalizedEntries = manifest.files.map((entry) => {
+    const safeEntryRel = normalizeSafeRelativePath(entry && entry.relativePath);
+    const combinedRel =
+      safeEntryRel === safeFolderName ||
+      safeEntryRel.startsWith(`${safeFolderName}/`)
+        ? safeEntryRel
+        : `${safeFolderName}/${safeEntryRel}`;
+    const { destPath } = resolveSafeOutputPath(outDir, combinedRel);
+    const fileUrl =
+      entry && typeof entry.url === 'string'
+        ? resolveSameOriginApiUrl(baseUrl, entry.url)
+        : `${baseUrl}/api/files/${encodeRemotePath(combinedRel)}`;
+    const needsDecrypt = shouldDecryptTarget(combinedRel, {
+      decrypt,
+      keepEncrypted,
+    });
+    return { combinedRel, destPath, fileUrl, needsDecrypt };
+  });
 
-      const fileUrl =
-        entry && typeof entry.url === 'string'
-          ? resolveSameOriginApiUrl(baseUrl, entry.url)
-          : `${baseUrl}/api/files/${encodeRemotePath(combinedRel)}`;
+  if (
+    resume &&
+    !keepEncrypted &&
+    normalizedEntries.some((item) => item.needsDecrypt)
+  ) {
+    throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
+  }
 
-      const res = await downloadUrlToFile({
-        url: fileUrl,
-        destPath,
-        overwrite,
-        rename,
-        resume,
-        pin,
-        createdDirs,
-        inFlightDirs,
-        fetchImpl,
-        progress,
-        label: combinedRel,
-        addTotalFromHeader: manifest.totalBytes <= 0,
-        bandwidthLimiter,
-        signal,
-      });
-      return {
-        remotePath: combinedRel,
-        localPath: res.path,
-        size: res.bytesWritten,
-        ...(res.resumed ? { resumed: true } : {}),
-        ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
-      };
-    },
-    { abortOnError: true },
+  const shouldDecryptManifest =
+    !keepEncrypted && typeof getPassphrase === 'function';
+  let resolvedPassphrase = null;
+  if (
+    shouldDecryptManifest &&
+    (decrypt ||
+      eagerPassphrase ||
+      normalizedEntries.some((item) => item.needsDecrypt))
+  ) {
+    resolvedPassphrase = await getPassphrase();
+  }
+
+  const workerLimit = resolveDecryptConcurrency(
+    decryptConcurrency ??
+      Math.min(
+        normalizeConcurrency(concurrency),
+        getDefaultDecryptConcurrency(),
+      ),
   );
+  const runDecryptLimited = shouldDecryptManifest
+    ? createConcurrencyLimiter(workerLimit)
+    : null;
 
-  return downloaded;
+  const folderController = new AbortController();
+  let onExternalAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      folderController.abort(signal.reason);
+    } else {
+      onExternalAbort = () => folderController.abort(signal.reason);
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  try {
+    const downloaded = await mapWithConcurrency(
+      normalizedEntries,
+      normalizeConcurrency(concurrency),
+      async ({ combinedRel, destPath, fileUrl, needsDecrypt }) => {
+        if (!shouldDecryptManifest || !needsDecrypt) {
+          const res = await downloadUrlToFile({
+            url: fileUrl,
+            destPath,
+            overwrite,
+            rename,
+            resume,
+            pin,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+            progress,
+            label: combinedRel,
+            addTotalFromHeader: manifest.totalBytes <= 0,
+            bandwidthLimiter,
+            signal: folderController.signal,
+          });
+          return {
+            remotePath: combinedRel,
+            localPath: res.path,
+            size: res.bytesWritten,
+            ...(res.resumed ? { resumed: true } : {}),
+            ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
+          };
+        }
+
+        const targetDir = path.dirname(destPath);
+        await ensureDirCached(targetDir, createdDirs, inFlightDirs);
+        const tempEncPath = makeTempPath(targetDir, 'enc');
+
+        try {
+          await downloadUrlToFile({
+            url: fileUrl,
+            destPath: tempEncPath,
+            overwrite: true,
+            resume: false,
+            pin,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+            progress,
+            label: combinedRel,
+            addTotalFromHeader: manifest.totalBytes <= 0,
+            bandwidthLimiter,
+            signal: folderController.signal,
+          });
+
+          const passphrase =
+            resolvedPassphrase !== null
+              ? resolvedPassphrase
+              : await getPassphrase();
+          const decrypted = await runDecryptLimited(() =>
+            decryptDownloadedFile({
+              encryptedPath: tempEncPath,
+              removeEncryptedSource: true,
+              targetDir,
+              outDir,
+              fallbackName: path.basename(destPath),
+              overwrite,
+              passphrase,
+              createdDirs,
+              inFlightDirs,
+              signal: folderController.signal,
+            }),
+          );
+
+          return {
+            remotePath: decrypted.remotePath,
+            localPath: decrypted.localPath,
+            size: decrypted.size,
+            decrypted: true,
+          };
+        } catch (err) {
+          await unlinkQuietly(tempEncPath);
+          if (!folderController.signal.aborted) {
+            folderController.abort(err);
+          }
+          throw err;
+        }
+      },
+      { abortOnError: true },
+    );
+
+    return downloaded;
+  } finally {
+    if (signal && onExternalAbort) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 async function downloadFolder(options) {
@@ -1374,6 +1778,12 @@ async function downloadFolder(options) {
     progress = null,
     bandwidthLimiter = null,
     signal = null,
+    decrypt = false,
+    keepEncrypted = false,
+    getPassphrase = null,
+    eagerPassphrase = false,
+    decryptConcurrency = null,
+    maxPendingDecryptions = null,
   } = options;
 
   if (archiveStream && !resume) {
@@ -1391,6 +1801,12 @@ async function downloadFolder(options) {
         progress,
         bandwidthLimiter,
         signal,
+        decrypt,
+        keepEncrypted,
+        getPassphrase,
+        eagerPassphrase,
+        decryptConcurrency,
+        maxPendingDecryptions,
       });
     } catch (err) {
       if (!err || !err.archiveStreamUnsupported) {
@@ -1414,6 +1830,11 @@ async function downloadFolder(options) {
     progress,
     bandwidthLimiter,
     signal,
+    decrypt,
+    keepEncrypted,
+    getPassphrase,
+    eagerPassphrase,
+    decryptConcurrency,
   });
 }
 
@@ -1682,44 +2103,84 @@ async function decryptExtractedFilesIfNeeded(entries, options) {
     createdDirs = null,
     inFlightDirs = null,
     signal = null,
+    decryptConcurrency = null,
   } = options;
 
   if (keepEncrypted || !Array.isArray(entries) || entries.length === 0) {
     return entries;
   }
 
-  const output = [];
-  for (const entry of entries) {
-    if (
-      !entry ||
-      !entry.localPath ||
-      !shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted })
-    ) {
-      output.push(entry);
-      continue;
-    }
-
-    const passphrase = await getPassphrase();
-    const decrypted = await decryptDownloadedFile({
-      encryptedPath: entry.localPath,
-      removeEncryptedSource: true,
-      targetDir: path.dirname(entry.localPath),
-      outDir,
-      fallbackName: path.basename(entry.localPath),
-      overwrite,
-      passphrase,
-      createdDirs,
-      inFlightDirs,
-      signal,
-    });
-    output.push({
-      remotePath: decrypted.remotePath,
-      localPath: decrypted.localPath,
-      size: decrypted.size,
-      decrypted: true,
-    });
+  const needsDecryption = entries.some(
+    (entry) =>
+      entry &&
+      !entry.decrypted &&
+      entry.localPath &&
+      shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted }),
+  );
+  if (!needsDecryption) {
+    return entries.slice();
   }
-  return output;
+
+  const passphrase = await getPassphrase();
+  const workerLimit = resolveDecryptConcurrency(decryptConcurrency);
+  const decryptController = new AbortController();
+  let onExternalAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      decryptController.abort(signal.reason);
+    } else {
+      onExternalAbort = () => decryptController.abort(signal.reason);
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  try {
+    return await mapWithConcurrency(
+      entries,
+      workerLimit,
+      async (entry) => {
+        if (
+          !entry ||
+          entry.decrypted ||
+          !entry.localPath ||
+          !shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted })
+        ) {
+          return entry;
+        }
+
+        try {
+          const decrypted = await decryptDownloadedFile({
+            encryptedPath: entry.localPath,
+            removeEncryptedSource: true,
+            targetDir: path.dirname(entry.localPath),
+            outDir,
+            fallbackName: path.basename(entry.localPath),
+            overwrite,
+            passphrase,
+            createdDirs,
+            inFlightDirs,
+            signal: decryptController.signal,
+          });
+          return {
+            remotePath: decrypted.remotePath,
+            localPath: decrypted.localPath,
+            size: decrypted.size,
+            decrypted: true,
+          };
+        } catch (err) {
+          if (!decryptController.signal.aborted) {
+            decryptController.abort(err);
+          }
+          throw err;
+        }
+      },
+      { abortOnError: true },
+    );
+  } finally {
+    if (signal && onExternalAbort) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 async function fetchShareLinkMeta({
@@ -1980,6 +2441,9 @@ async function downloadShareLink(options) {
     decrypt = false,
     keepEncrypted = false,
     getPassphrase = null,
+    eagerPassphrase = false,
+    decryptConcurrency = null,
+    maxPendingDecryptions = null,
     promptPin = null,
     stdin = process.stdin,
     stderr = process.stderr,
@@ -2116,7 +2580,11 @@ async function downloadShareLink(options) {
       );
     }
 
-    const extracted = await downloadArchiveToDir({
+    const hasEncryptedItems =
+      Array.isArray(meta.items) &&
+      meta.items.some((item) => item && isEncryptedPayloadFilename(item.name));
+
+    return downloadArchiveToDir({
       url: downloadUrl,
       outDir,
       overwrite,
@@ -2128,17 +2596,12 @@ async function downloadShareLink(options) {
       progress,
       bandwidthLimiter,
       signal,
-    });
-
-    return decryptExtractedFilesIfNeeded(extracted, {
-      outDir,
-      overwrite,
       decrypt,
       keepEncrypted,
       getPassphrase,
-      createdDirs,
-      inFlightDirs,
-      signal,
+      eagerPassphrase: Boolean(eagerPassphrase || hasEncryptedItems),
+      decryptConcurrency,
+      maxPendingDecryptions,
     });
   }
 
@@ -2343,11 +2806,22 @@ async function downloadTargets(options) {
   const inFlightDirs = new Map();
   const downloaded = [];
 
+  const eagerPassphrase = Boolean(
+    decrypt ||
+    passphrase !== null ||
+    passphraseEnv !== null ||
+    passphraseFile !== null,
+  );
+  const effectiveDecryptConcurrency = Math.min(
+    normalizeConcurrency(concurrency),
+    getDefaultDecryptConcurrency(),
+  );
+
   const downloadTargetFolder = async (
     remotePath,
     useArchiveStream = archiveStream,
   ) => {
-    const entries = await downloadFolder({
+    return downloadFolder({
       baseUrl,
       remotePath,
       outDir,
@@ -2363,25 +2837,11 @@ async function downloadTargets(options) {
       progress: activeProgress,
       bandwidthLimiter: limiter,
       signal,
-    });
-    if (
-      resume &&
-      !keepEncrypted &&
-      entries.some((e) =>
-        shouldDecryptTarget(e.remotePath, { decrypt, keepEncrypted }),
-      )
-    ) {
-      throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
-    }
-    return decryptExtractedFilesIfNeeded(entries, {
-      outDir,
-      overwrite,
       decrypt,
       keepEncrypted,
       getPassphrase,
-      createdDirs,
-      inFlightDirs,
-      signal,
+      eagerPassphrase,
+      decryptConcurrency: effectiveDecryptConcurrency,
     });
   };
 
@@ -2439,6 +2899,8 @@ async function downloadTargets(options) {
           decrypt,
           keepEncrypted,
           getPassphrase,
+          eagerPassphrase,
+          decryptConcurrency: effectiveDecryptConcurrency,
           promptPin,
           stdin,
           stderr,
@@ -2527,7 +2989,7 @@ async function downloadTargets(options) {
 
       if (archiveStream && !resume) {
         try {
-          const extracted = await downloadArchiveToDir({
+          const processed = await downloadArchiveToDir({
             url: `${baseUrl}/api/download-zip?compress=0`,
             outDir,
             overwrite,
@@ -2539,16 +3001,11 @@ async function downloadTargets(options) {
             progress: activeProgress,
             bandwidthLimiter: limiter,
             signal,
-          });
-          const processed = await decryptExtractedFilesIfNeeded(extracted, {
-            outDir,
-            overwrite,
             decrypt,
             keepEncrypted,
             getPassphrase,
-            createdDirs,
-            inFlightDirs,
-            signal,
+            eagerPassphrase,
+            decryptConcurrency: effectiveDecryptConcurrency,
           });
           const totalBytes = processed.reduce(
             (sum, f) => sum + (Number(f.size) || 0),
@@ -2858,6 +3315,10 @@ module.exports = {
   listRemoteFiles,
   statRemoteTargets,
   downloadUrlToFile,
+  downloadArchiveToDir,
+  downloadFolderViaManifest,
+  decryptExtractedFilesIfNeeded,
+  resolveDecryptConcurrency,
   downloadShareLink,
   downloadTargets,
 };
