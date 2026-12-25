@@ -14,6 +14,17 @@ function resolveQrCodeTerminal(options = {}) {
     return options.qrModule || null;
   }
 
+  if (!options.requireFn && !options.qrModulePath) {
+    try {
+      const bundled = require('../../server/node_modules/qrcode-terminal');
+      if (bundled && typeof bundled.generate === 'function') {
+        return bundled;
+      }
+    } catch {
+      // Fall through to dynamic path resolution
+    }
+  }
+
   const requireFn = options.requireFn || require;
   const qrModulePath = options.qrModulePath || DEFAULT_SERVER_QR_PATH;
 

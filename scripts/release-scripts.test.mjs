@@ -268,3 +268,113 @@ test('standalone-node-runtime manifest validation rejects malformed JSON, wrong 
     /64-character lowercase hex digest/,
   );
 });
+
+test('generate-package-manifests generates valid Homebrew, Scoop, and winget manifests from SHA256SUMS.txt', async () => {
+  const { generateAllManifests } =
+    await import('./generate-package-manifests.mjs');
+  const tmpDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-manifests-test-'),
+  );
+  try {
+    const macArmSha = '1'.repeat(64);
+    const macX64Sha = '2'.repeat(64);
+    const linuxX64Sha = '3'.repeat(64);
+    const winX64Sha = 'a'.repeat(64);
+    const checksumsPath = path.join(tmpDir, 'SHA256SUMS.txt');
+    fs.writeFileSync(
+      checksumsPath,
+      [
+        `${macArmSha}  AirBridge-v1.2.3-macos-arm64.tar.xz`,
+        `${macX64Sha}  AirBridge-v1.2.3-macos-x64.tar.xz`,
+        `${linuxX64Sha}  AirBridge-v1.2.3-linux-x64.tar.xz`,
+        `${winX64Sha}  AirBridge-v1.2.3-windows-x64.zip`,
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const outDir = path.join(tmpDir, 'out');
+    const result = generateAllManifests({
+      version: '1.2.3',
+      checksumsPath,
+      outDir,
+      repo: 'ursishant/airbridge',
+      releaseDate: '2026-04-01',
+    });
+
+    const formula = fs.readFileSync(result.homebrewPath, 'utf8');
+    assert.match(formula, /class Airbridge < Formula/);
+    assert.match(formula, /version "1\.2\.3"/);
+    assert.match(formula, new RegExp(`sha256 "${macArmSha}"`));
+    assert.match(formula, new RegExp(`sha256 "${macX64Sha}"`));
+    assert.match(formula, new RegExp(`sha256 "${linuxX64Sha}"`));
+    assert.match(
+      formula,
+      /bin\.install "AirBridge-macos-arm64" => "airbridge"/,
+    );
+
+    const scoop = JSON.parse(fs.readFileSync(result.scoopPath, 'utf8'));
+    assert.equal(scoop.version, '1.2.3');
+    assert.equal(scoop.architecture['64bit'].hash, winX64Sha);
+    assert.deepEqual(scoop.bin, [['AirBridge-windows-x64.exe', 'airbridge']]);
+
+    assert.equal(result.wingetPaths.length, 3);
+    const installerYaml = fs.readFileSync(
+      path.join(outDir, 'winget', 'Ursishant.AirBridge.installer.yaml'),
+      'utf8',
+    );
+    assert.match(installerYaml, /PackageVersion: 1\.2\.3/);
+    assert.match(installerYaml, /PortableCommandAlias: airbridge/);
+    assert.match(
+      installerYaml,
+      new RegExp(`InstallerSha256: ${winX64Sha.toUpperCase()}`),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('build-deb builds a valid .deb package with /usr/bin/airbridge when dpkg-deb is available', async (t) => {
+  const probe = spawnSync('dpkg-deb', ['--version'], { encoding: 'utf8' });
+  if (probe.status !== 0) {
+    t.skip('dpkg-deb not available on this host');
+    return;
+  }
+
+  const { buildDebPackage } = await import('./build-deb.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-deb-test-'));
+  try {
+    const fakeBin = path.join(tmpDir, 'AirBridge-linux-x64');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\necho "airbridge v1.2.3"\n', {
+      mode: 0o755,
+    });
+    const outDir = path.join(tmpDir, 'dist');
+    const res = buildDebPackage({
+      binary: fakeBin,
+      version: '1.2.3',
+      arch: 'amd64',
+      outDir,
+    });
+
+    assert.equal(res.debName, 'airbridge_1.2.3_amd64.deb');
+    assert.equal(fs.existsSync(res.debPath), true);
+    assert.match(res.sha256, /^[0-9a-f]{64}$/);
+    const sumsText = fs.readFileSync(res.sumsPath, 'utf8');
+    assert.equal(sumsText.trim(), `${res.sha256}  airbridge_1.2.3_amd64.deb`);
+
+    const contents = spawnSync('dpkg-deb', ['--contents', res.debPath], {
+      encoding: 'utf8',
+    });
+    assert.equal(contents.status, 0, contents.stderr);
+    assert.match(contents.stdout, /\.\/usr\/bin\/airbridge/);
+
+    const info = spawnSync('dpkg-deb', ['--info', res.debPath], {
+      encoding: 'utf8',
+    });
+    assert.equal(info.status, 0, info.stderr);
+    assert.match(info.stdout, /Package: airbridge/);
+    assert.match(info.stdout, /Version: 1\.2\.3/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

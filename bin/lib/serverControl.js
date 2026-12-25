@@ -21,6 +21,7 @@ const {
   getHostProfile,
   upsertHostProfile,
 } = require('./hostProfiles');
+const { isStandaloneMode } = require('./standalone');
 
 const MAX_INFO_BYTES = 1024 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15000;
@@ -891,6 +892,35 @@ async function recoverStaleHostProfile({
     },
   };
 }
+function resolveServerSpawnSpec({
+  standalone,
+  env = process.env,
+  nodePath = process.execPath,
+  projectRoot = path.resolve(__dirname, '../..'),
+} = {}) {
+  if (isStandaloneMode({ standalone, env })) {
+    return {
+      standalone: true,
+      command: nodePath,
+      args: ['--hidden'],
+      cwd: path.dirname(nodePath),
+    };
+  }
+
+  const serverEntry = path.join(projectRoot, 'server', 'index.js');
+  if (!fs.existsSync(serverEntry)) {
+    throw new Error(
+      `Unable to locate AirBridge server entrypoint at ${serverEntry}`,
+    );
+  }
+  return {
+    standalone: false,
+    command: nodePath,
+    args: [serverEntry],
+    cwd: projectRoot,
+  };
+}
+
 async function ensureServerRunning(options) {
   const {
     baseUrl,
@@ -901,6 +931,7 @@ async function ensureServerRunning(options) {
     autoStart = true,
     projectRoot = path.resolve(__dirname, '../..'),
     nodePath = process.execPath,
+    standalone,
     timeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
     env = process.env,
     hostname = null,
@@ -909,6 +940,7 @@ async function ensureServerRunning(options) {
     stderr = null,
     json = false,
     probeImpl = probeAirBridge,
+    spawnImpl = spawn,
     httpsAgent = null,
     discoverHostsImpl = null,
     promptLineImpl = null,
@@ -977,12 +1009,12 @@ async function ensureServerRunning(options) {
     throw new Error(formatProbeFailureMessage(initial, errorContext));
   }
 
-  const serverEntry = path.join(projectRoot, 'server', 'index.js');
-  if (!fs.existsSync(serverEntry)) {
-    throw new Error(
-      `Unable to locate AirBridge server entrypoint at ${serverEntry}`,
-    );
-  }
+  const spawnSpec = resolveServerSpawnSpec({
+    standalone,
+    env,
+    nodePath,
+    projectRoot,
+  });
 
   let spawnError = null;
   let exitedEarly = null;
@@ -997,8 +1029,8 @@ async function ensureServerRunning(options) {
     delete childEnv.PORT;
   }
 
-  const child = spawn(nodePath, [serverEntry], {
-    cwd: projectRoot,
+  const child = spawnImpl(spawnSpec.command, spawnSpec.args, {
+    cwd: spawnSpec.cwd,
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -1379,6 +1411,7 @@ module.exports = {
   promptLine,
   probeAirBridge,
   recoverStaleHostProfile,
+  resolveServerSpawnSpec,
   ensureServerRunning,
   resolveConfiguredPort,
   findRuntimeTokenMetadata,

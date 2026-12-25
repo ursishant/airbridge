@@ -261,7 +261,8 @@ async function runCli(argv, io = {}) {
   }
 
   if (parsed.version) {
-    stdout.write(`airbridge v${pkg.version}\n`);
+    const version = process.env.AIRBRIDGE_BUILD_VERSION || pkg.version;
+    stdout.write(`airbridge v${version}\n`);
     return 0;
   }
 
@@ -318,6 +319,7 @@ async function runCli(argv, io = {}) {
         appDataDir: io.appDataDir || undefined,
         xdgConfigHome: io.xdgConfigHome || undefined,
         projectRoot,
+        env,
         execFileImpl: io.execFileImpl || undefined,
       };
       if (action === 'on' || action === 'enable' || action === 'install') {
@@ -1015,6 +1017,7 @@ async function runCli(argv, io = {}) {
           platform: parsed.platform || undefined,
           homeDir: io.homeDir || undefined,
           appDataDir: io.appDataDir || undefined,
+          env,
           execFileImpl: io.execFileImpl || undefined,
         });
         if (parsed.json) {
@@ -1029,6 +1032,7 @@ async function runCli(argv, io = {}) {
           platform: parsed.platform || undefined,
           homeDir: io.homeDir || undefined,
           appDataDir: io.appDataDir || undefined,
+          env,
           execFileImpl: io.execFileImpl || undefined,
         });
         if (parsed.json) {
@@ -1044,6 +1048,7 @@ async function runCli(argv, io = {}) {
         platform: parsed.platform || undefined,
         homeDir: io.homeDir || undefined,
         appDataDir: io.appDataDir || undefined,
+        env,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);

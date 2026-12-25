@@ -28,6 +28,23 @@ function resolveWebSocketCtor(options = {}) {
     }
   }
 
+  if (!options.requireFn && !options.wsModulePath) {
+    try {
+      const bundled = require('../../server/node_modules/ws');
+      const ctor =
+        typeof bundled === 'function'
+          ? bundled
+          : bundled && typeof bundled.WebSocket === 'function'
+            ? bundled.WebSocket
+            : null;
+      if (ctor) {
+        return ctor;
+      }
+    } catch {
+      // Fall through to dynamic path resolution
+    }
+  }
+
   const requireFn = options.requireFn || require;
   const wsModulePath = options.wsModulePath || DEFAULT_SERVER_WS_PATH;
 

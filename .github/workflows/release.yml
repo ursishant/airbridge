@@ -165,16 +165,38 @@ jobs:
             --postject "$POSTJECT_BIN" \
             --out-dir dist/standalone
 
+      - name: Build Linux .deb package
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/build-deb.mjs \
+            --binary "${PWD}/dist/standalone/work-linux-x64/AirBridge-linux-x64" \
+            --version "$VERSION" \
+            --out-dir dist/standalone
+
       - name: Smoke test standalone binary
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           BIN_NAME: ${{ matrix.bin_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
           BIN_PATH="${PWD}/dist/standalone/work-${TARGET}/${BIN_NAME}"
           TEST_DIR="${RUNNER_TEMP}/airbridge-smoke"
           mkdir -p "${TEST_DIR}/uploads" "${TEST_DIR}/data"
+
+          # Verify standalone CLI fast-path commands (--version and --help)
+          VERSION_OUT="$("$BIN_PATH" --version)"
+          echo "CLI --version: ${VERSION_OUT}"
+          echo "$VERSION_OUT" | grep -q "airbridge v${VERSION}"
+          "$BIN_PATH" --help | grep -q "Usage:"
+
           PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
             AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
             AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
@@ -207,12 +229,19 @@ jobs:
           curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
           curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q '"currentVersion"' || { cat "${TEST_DIR}/server.log"; exit 1; }
 
+          # Verify standalone CLI status command against running server
+          STATUS_OUT="$("$BIN_PATH" status --port 5059 --json)"
+          echo "CLI status: ${STATUS_OUT}"
+          echo "$STATUS_OUT" | grep -q '"running": true' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          echo "$STATUS_OUT" | grep -q '"httpPort": 5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
+
       - name: Upload standalone artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-${{ matrix.target }}
           path: |
             dist/standalone/AirBridge-v*
+            dist/standalone/airbridge_*.deb
             dist/standalone/SHA256SUMS-*.txt
           if-no-files-found: error
           retention-days: 1
@@ -242,10 +271,20 @@ jobs:
           mv merged.sha256 SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
+      - name: Upload merged checksums artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Attest SLSA build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release-assets/AirBridge-v*
+          subject-path: |
+            release-assets/AirBridge-v*
+            release-assets/airbridge_*.deb
 
       - name: Publish GitHub Release
         env:
@@ -259,3 +298,159 @@ jobs:
             --title "AirBridge ${GITHUB_REF_NAME}" \
             --generate-notes \
             --verify-tag
+
+  publish-packages:
+    name: Publish Package Managers
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Download merged checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: release-assets
+
+      - name: Generate Homebrew, Scoop, and winget manifests
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/generate-package-manifests.mjs \
+            --version "$VERSION" \
+            --checksums release-assets/SHA256SUMS.txt \
+            --out-dir dist/manifests \
+            --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload generated package manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-manifests
+          path: dist/manifests
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish npm package
+        continue-on-error: true
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::warning::Skipping npm publish: NPM_TOKEN secret is not configured."
+            exit 0
+          fi
+          npm publish --access public
+
+      - name: Publish Homebrew tap formula
+        continue-on-error: true
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'ursishant/homebrew-tap' }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "::warning::Skipping Homebrew tap update: HOMEBREW_TAP_TOKEN secret is not configured."
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "${WORK_DIR}/tap"
+          mkdir -p "${WORK_DIR}/tap/Formula"
+          cp dist/manifests/homebrew/airbridge.rb "${WORK_DIR}/tap/Formula/airbridge.rb"
+          cd "${WORK_DIR}/tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/airbridge.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula already up to date for v${VERSION}"
+            exit 0
+          fi
+          git commit -m "airbridge ${VERSION}"
+          git push origin HEAD
+
+      - name: Publish Scoop bucket manifest
+        continue-on-error: true
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO || 'ursishant/scoop-bucket' }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SCOOP_BUCKET_TOKEN:-}" ]; then
+            echo "::warning::Skipping Scoop bucket update: SCOOP_BUCKET_TOKEN secret is not configured."
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          git clone "https://x-access-token:${SCOOP_BUCKET_TOKEN}@github.com/${SCOOP_BUCKET_REPO}.git" "${WORK_DIR}/bucket"
+          mkdir -p "${WORK_DIR}/bucket/bucket"
+          cp dist/manifests/scoop/airbridge.json "${WORK_DIR}/bucket/bucket/airbridge.json"
+          cd "${WORK_DIR}/bucket"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/airbridge.json
+          if git diff --cached --quiet; then
+            echo "Scoop manifest already up to date for v${VERSION}"
+            exit 0
+          fi
+          git commit -m "airbridge: Update to version ${VERSION}"
+          git push origin HEAD
+
+      - name: Submit winget manifest update
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGET_FORK_REPO: ${{ vars.WINGET_FORK_REPO || 'ursishant/winget-pkgs' }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::warning::Skipping winget manifest update: WINGET_TOKEN secret is not configured."
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          BRANCH="airbridge-${VERSION}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${WINGET_FORK_REPO}.git" "${WORK_DIR}/winget-pkgs"
+          cd "${WORK_DIR}/winget-pkgs"
+          git checkout -B "$BRANCH"
+          MANIFEST_DIR="manifests/u/Ursishant/AirBridge/${VERSION}"
+          mkdir -p "$MANIFEST_DIR"
+          cp "${GITHUB_WORKSPACE}/dist/manifests/winget/"*.yaml "$MANIFEST_DIR/"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$MANIFEST_DIR"
+          if git diff --cached --quiet; then
+            echo "winget manifests already up to date for v${VERSION}"
+            exit 0
+          fi
+          git commit -m "New version: Ursishant.AirBridge version ${VERSION}"
+          git push origin "$BRANCH" --force-with-lease
+          OWNER="${WINGET_FORK_REPO%%/*}"
+          gh pr create \
+            --repo microsoft/winget-pkgs \
+            --head "${OWNER}:${BRANCH}" \
+            --base master \
+            --title "New version: Ursishant.AirBridge version ${VERSION}" \
+            --body "Automated winget manifest update for AirBridge v${VERSION}."

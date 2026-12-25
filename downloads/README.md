@@ -1,10 +1,38 @@
 # AirBridge Downloads (No Node.js Required)
 
-Standalone single-file host binaries for **macOS**, **Windows**, and **Linux**. Download the file for your computer, run it, and connect your phones or other laptops by scanning the QR code or opening the displayed LAN IP URL in any browser.
+Standalone single-file host and CLI binaries for **macOS**, **Windows**, and **Linux**. Install via your package manager or download the binary for your computer: run it with no arguments to launch the web server and system tray, or pass any `airbridge` CLI subcommand directly without installing Node.js.
 
 Receiver devices (Android, iOS, tablets, other laptops) do not need any download or install.
 
 Latest release page: https://github.com/ursishant/airbridge/releases/latest
+
+## One-Command Package Manager Installs
+
+| Platform | Manager | Command |
+|:---|:---|:---|
+| macOS / Linux | Homebrew | `brew tap ursishant/tap && brew install airbridge` |
+| Windows | Scoop | `scoop bucket add ursishant https://github.com/ursishant/scoop-bucket && scoop install airbridge` |
+| Windows | winget | `winget install Ursishant.AirBridge` |
+| Debian / Ubuntu | apt (`.deb`) | `sudo apt install ./airbridge_1.1.0_amd64.deb` |
+| Cross-Platform (Node >= 20) | npm | `npm install -g airbridge-mac-android` |
+
+## Unified Server & CLI Usage
+
+```bash
+# Start the local server, web UI, and system tray
+airbridge
+
+# Start silently in the background (headless / no browser auto-open)
+airbridge --hidden
+
+# Run CLI commands directly from the standalone binary (no Node.js required)
+airbridge --version
+airbridge --help
+airbridge status
+airbridge send report.pdf --qr
+airbridge autostart on
+airbridge context-menu on
+```
 
 ## v1.1.0 Direct Downloads
 
@@ -13,7 +41,8 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
 | macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | ~19 MB |
 | macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | ~21 MB |
 | Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | ~26 MB |
-| Linux (64-bit) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | ~23 MB |
+| Linux (64-bit `.tar.xz`) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | ~23 MB |
+| Linux (Debian/Ubuntu `.deb`) | [airbridge_1.1.0_amd64.deb](https://github.com/ursishant/airbridge/releases/download/v1.1.0/airbridge_1.1.0_amd64.deb) | ~24 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
 
 ## How Automatic Updates Work

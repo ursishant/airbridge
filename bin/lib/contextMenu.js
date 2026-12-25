@@ -13,6 +13,7 @@ const {
   pathExists,
   removeIfExists,
 } = require('./autostart');
+const { isStandaloneMode } = require('./standalone');
 
 const ACTION_NAME = 'Send with AirBridge';
 const WINDOWS_REGISTRY_KEYS = [
@@ -34,14 +35,21 @@ function resolveTarget(options = {}) {
   }
 
   const homeDir = options.homeDir || os.homedir();
+  const standalone = isStandaloneMode({
+    standalone: options.standalone,
+    env: options.env,
+  });
   const nodePath = options.nodePath || process.execPath;
-  const cliPath = options.cliPath || path.resolve(__dirname, '../airbridge.js');
+  const cliPath = standalone
+    ? null
+    : options.cliPath || path.resolve(__dirname, '../airbridge.js');
 
   if (platform === 'darwin') {
     const servicesDir = path.join(homeDir, 'Library', 'Services');
     const workflowDir = path.join(servicesDir, `${ACTION_NAME}.workflow`);
     return {
       platform,
+      standalone,
       targetDir: servicesDir,
       targetPath: workflowDir,
       nodePath,
@@ -58,6 +66,7 @@ function resolveTarget(options = {}) {
     const launcherPath = path.join(sendToDir, `${ACTION_NAME}.vbs`);
     return {
       platform,
+      standalone,
       targetDir: sendToDir,
       targetPath: launcherPath,
       registryKeys: [...WINDOWS_REGISTRY_KEYS],
@@ -91,6 +100,7 @@ function resolveTarget(options = {}) {
 
   return {
     platform,
+    standalone,
     targetDir: scriptsDir,
     targetPath: scriptPath,
     desktopAppsDir,
@@ -132,10 +142,22 @@ function buildMacInfoPlist() {
   ].join('\n');
 }
 
+function formatPosixCliInvocation(nodePath, cliPath) {
+  return cliPath
+    ? `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)}`
+    : escapePosixSingleQuoted(nodePath);
+}
+
+function formatDesktopCliInvocation(nodePath, cliPath) {
+  return cliPath
+    ? `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)}`
+    : escapeDesktopExecArg(nodePath);
+}
+
 function buildMacDocumentWflow(nodePath, cliPath) {
   const commandString = [
     'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
-    `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- "$@"`,
+    `${formatPosixCliInvocation(nodePath, cliPath)} send --notify -- "$@"`,
   ].join('\n');
 
   return [
@@ -258,13 +280,15 @@ function buildMacDocumentWflow(nodePath, cliPath) {
 
 function buildWindowsSendToVbs(nodePath, cliPath) {
   const escapedNode = escapeVbsString(nodePath);
-  const escapedCli = escapeVbsString(cliPath);
+  const cmdLine = cliPath
+    ? `cmd = """${escapedNode}"" ""${escapeVbsString(cliPath)}"" send --notify --"`
+    : `cmd = """${escapedNode}"" send --notify --"`;
   return [
     'Option Explicit',
     'Dim WshShell, cmd, i',
     'If WScript.Arguments.Count = 0 Then WScript.Quit 0',
     'Set WshShell = CreateObject("WScript.Shell")',
-    `cmd = """${escapedNode}"" ""${escapedCli}"" send --notify --"`,
+    cmdLine,
     'For i = 0 To WScript.Arguments.Count - 1',
     '  cmd = cmd & " """ & Replace(WScript.Arguments(i), """", """""") & """"',
     'Next',
@@ -278,11 +302,12 @@ function buildWindowsRegistryCommand(launcherPath) {
 }
 
 function buildLinuxNautilusScript(nodePath, cliPath) {
+  const invocation = formatPosixCliInvocation(nodePath, cliPath);
   return [
     '#!/usr/bin/env sh',
     'set -eu',
     'if [ "$#" -gt 0 ]; then',
-    `  exec ${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- "$@"`,
+    `  exec ${invocation} send --notify -- "$@"`,
     'fi',
     'if [ -n "${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}" ]; then',
     '  OLD_IFS="$IFS"',
@@ -290,14 +315,14 @@ function buildLinuxNautilusScript(nodePath, cliPath) {
     "'",
     '  set -- $NAUTILUS_SCRIPT_SELECTED_FILE_PATHS',
     '  IFS="$OLD_IFS"',
-    `  exec ${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- "$@"`,
+    `  exec ${invocation} send --notify -- "$@"`,
     'fi',
     '',
   ].join('\n');
 }
 
 function buildLinuxDesktopEntry(nodePath, cliPath) {
-  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify -- %F`;
+  const execLine = `${formatDesktopCliInvocation(nodePath, cliPath)} send --notify -- %F`;
   return [
     '[Desktop Entry]',
     'Type=Application',
@@ -314,7 +339,7 @@ function buildLinuxDesktopEntry(nodePath, cliPath) {
 }
 
 function buildLinuxDolphinServiceMenu(nodePath, cliPath) {
-  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify -- %F`;
+  const execLine = `${formatDesktopCliInvocation(nodePath, cliPath)} send --notify -- %F`;
   return [
     '[Desktop Entry]',
     'Type=Service',
@@ -331,7 +356,7 @@ function buildLinuxDolphinServiceMenu(nodePath, cliPath) {
 }
 
 function buildLinuxThunarActionXml(nodePath, cliPath) {
-  const command = `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- %F`;
+  const command = `${formatPosixCliInvocation(nodePath, cliPath)} send --notify -- %F`;
   return [
     '  <action>',
     '    <icon>document-send</icon>',

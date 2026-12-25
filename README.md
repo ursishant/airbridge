@@ -117,22 +117,67 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ## Getting Started
 
-### Option 1: Standalone Download (Recommended, No Node.js Required)
+### Option 1: One-Command Install & Standalone Binary (Recommended, No Node.js Required)
 
-Run AirBridge on your host computer without installing Node.js or cloning the repository. Receiver devices (Android, iOS, tablets, other laptops) need zero downloads and connect directly in any browser.
+Install AirBridge in one command via your package manager or download a single-file binary. The standalone binary includes both the local web server + system tray host **and** the full `airbridge` CLI — no Node.js or git clone required. Receiver devices (Android, iOS, tablets, other laptops) need zero downloads and connect directly in any browser.
+
+#### Package Managers
+
+- **macOS & Linux (Homebrew)**:
+  ```bash
+  brew tap ursishant/tap
+  brew install airbridge
+  ```
+- **Windows (Scoop)**:
+  ```powershell
+  scoop bucket add ursishant https://github.com/ursishant/scoop-bucket
+  scoop install airbridge
+  ```
+- **Windows (winget)**:
+  ```powershell
+  winget install Ursishant.AirBridge
+  ```
+- **Debian / Ubuntu (`.deb`)**:
+  ```bash
+  curl -fsSLO https://github.com/ursishant/airbridge/releases/latest/download/airbridge_1.1.0_amd64.deb
+  sudo apt install ./airbridge_1.1.0_amd64.deb
+  ```
+- **Cross-Platform CLI via npm (Node.js >= 20)**:
+  ```bash
+  npm install -g airbridge-mac-android
+  ```
+
+#### Unified Server & CLI Usage
+
+```bash
+# Start the local server, web UI, and system tray (default no-arg launch)
+airbridge
+
+# Send a file from the terminal (auto-starts the local server if needed) and print a QR code
+airbridge send report.pdf --qr
+
+# Check server status, enable launch at login, or install file-manager context menus
+airbridge status
+airbridge autostart on
+airbridge context-menu on
+airbridge --help
+```
+
+#### Direct Downloads (`v1.1.0`)
 
 | Platform | Download (`v1.1.0`) | Compressed Size |
 |:---|:---|:---:|
 | macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | 19.1 MB |
 | macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | 21.2 MB |
-| Linux (64-bit) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (64-bit `.tar.xz`) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (Debian/Ubuntu `.deb`) | [airbridge_1.1.0_amd64.deb](https://github.com/ursishant/airbridge/releases/download/v1.1.0/airbridge_1.1.0_amd64.deb) | ~24 MB |
 | Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | 26.1 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
 
 - **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
 - **Built-in SHA-256 Auto-Updater**: Checks `releases/latest` in the background 3 seconds after startup, verifies the archive against `SHA256SUMS.txt` over HTTPS, and installs new version tags automatically (set `AIRBRIDGE_DISABLE_AUTO_UPDATE=1` to disable).
 - **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.1.0` are included in the next release tag.
-- See [downloads/README.md](downloads/README.md) for unsigned binary first-run notes and verification commands.
+- See [downloads/README.md](downloads/README.md) for package manager details, unified CLI examples, unsigned binary first-run notes, and verification commands.
 
 ---
 

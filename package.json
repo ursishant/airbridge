@@ -13,6 +13,16 @@
   "bin": {
     "airbridge": "./bin/airbridge.js"
   },
+  "files": [
+    "bin/",
+    "!bin/test/**",
+    "server/lib/",
+    "server/security/",
+    "server/index.js",
+    "server/package.json",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",

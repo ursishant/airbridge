@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { isStandaloneMode } = require('./standalone');
 
 const SUPPORTED_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const MAC_LAUNCH_AGENT_LABEL = 'com.airbridge.server';
@@ -82,10 +83,17 @@ function resolveAutostartTarget(options = {}) {
   }
 
   const homeDir = options.homeDir || os.homedir();
-  const projectRoot = options.projectRoot || path.resolve(__dirname, '../..');
+  const standalone = isStandaloneMode({
+    standalone: options.standalone,
+    env: options.env,
+  });
   const nodePath = options.nodePath || process.execPath;
-  const serverPath =
-    options.serverPath || path.join(projectRoot, 'server', 'index.js');
+  const projectRoot = standalone
+    ? options.projectRoot || path.dirname(nodePath)
+    : options.projectRoot || path.resolve(__dirname, '../..');
+  const serverPath = standalone
+    ? null
+    : options.serverPath || path.join(projectRoot, 'server', 'index.js');
 
   if (platform === 'darwin') {
     const launchAgentsDir = path.join(homeDir, 'Library', 'LaunchAgents');
@@ -98,6 +106,7 @@ function resolveAutostartTarget(options = {}) {
     return {
       platform,
       method: 'launchd',
+      standalone,
       targetDir: launchAgentsDir,
       targetPath: plistPath,
       logDir,
@@ -125,6 +134,7 @@ function resolveAutostartTarget(options = {}) {
     return {
       platform,
       method: 'windows-startup',
+      standalone,
       targetDir: startupDir,
       targetPath: vbsPath,
       nodePath,
@@ -146,6 +156,7 @@ function resolveAutostartTarget(options = {}) {
   return {
     platform,
     method: 'systemd',
+    standalone,
     targetDir: systemdUserDir,
     targetPath: systemdUnitPath,
     systemdUserDir,
@@ -159,6 +170,17 @@ function resolveAutostartTarget(options = {}) {
 }
 
 function buildMacLaunchAgentPlist(target) {
+  const programArgs = target.serverPath
+    ? [
+        `    <string>${escapeXml(target.nodePath)}</string>`,
+        `    <string>${escapeXml(target.serverPath)}</string>`,
+        '    <string>--hidden</string>',
+      ]
+    : [
+        `    <string>${escapeXml(target.nodePath)}</string>`,
+        '    <string>--hidden</string>',
+      ];
+
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -168,9 +190,7 @@ function buildMacLaunchAgentPlist(target) {
     `  <string>${escapeXml(MAC_LAUNCH_AGENT_LABEL)}</string>`,
     '  <key>ProgramArguments</key>',
     '  <array>',
-    `    <string>${escapeXml(target.nodePath)}</string>`,
-    `    <string>${escapeXml(target.serverPath)}</string>`,
-    '    <string>--hidden</string>',
+    ...programArgs,
     '  </array>',
     '  <key>WorkingDirectory</key>',
     `  <string>${escapeXml(target.projectRoot)}</string>`,
@@ -198,7 +218,9 @@ function buildMacLaunchAgentPlist(target) {
 function buildWindowsStartupVbs(target) {
   const escapedRoot = escapeVbsString(target.projectRoot);
   const escapedNode = escapeVbsString(target.nodePath);
-  const escapedServer = escapeVbsString(target.serverPath);
+  const cmdLine = target.serverPath
+    ? `cmd = """${escapedNode}"" ""${escapeVbsString(target.serverPath)}"" --hidden"`
+    : `cmd = """${escapedNode}"" --hidden"`;
   return [
     'Option Explicit',
     'Dim WshShell, procEnv, cmd',
@@ -206,14 +228,16 @@ function buildWindowsStartupVbs(target) {
     `WshShell.CurrentDirectory = "${escapedRoot}"`,
     'Set procEnv = WshShell.Environment("Process")',
     'procEnv("AUTO_OPEN") = "false"',
-    `cmd = """${escapedNode}"" ""${escapedServer}"" --hidden"`,
+    cmdLine,
     'WshShell.Run cmd, 0, False',
     '',
   ].join('\r\n');
 }
 
 function buildLinuxSystemdUnit(target) {
-  const execStart = `${escapeSystemdArg(target.nodePath)} ${escapeSystemdArg(target.serverPath)} --hidden`;
+  const execStart = target.serverPath
+    ? `${escapeSystemdArg(target.nodePath)} ${escapeSystemdArg(target.serverPath)} --hidden`
+    : `${escapeSystemdArg(target.nodePath)} --hidden`;
   return [
     '[Unit]',
     'Description=AirBridge Local Network File Transfer Server',
@@ -234,7 +258,9 @@ function buildLinuxSystemdUnit(target) {
 }
 
 function buildLinuxAutostartDesktop(target) {
-  const execLine = `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} ${escapeDesktopExecArg(target.serverPath)} --hidden`;
+  const execLine = target.serverPath
+    ? `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} ${escapeDesktopExecArg(target.serverPath)} --hidden`
+    : `env AUTO_OPEN=false ${escapeDesktopExecArg(target.nodePath)} --hidden`;
   return [
     '[Desktop Entry]',
     'Type=Application',
