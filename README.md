@@ -133,6 +133,7 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 - **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
 - **Built-in SHA-256 Auto-Updater**: Checks `releases/latest` in the background 3 seconds after startup, verifies the archive against `SHA256SUMS.txt` over HTTPS, and installs new version tags automatically (set `AIRBRIDGE_DISABLE_AUTO_UPDATE=1` to disable).
 - **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.1.0` are included in the next release tag.
+- **ARM64 Linux (Raspberry Pi / ARM servers)**: Native `linux-arm64` standalone binaries are included in releases after `v1.1.0`; you can also run the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
 - See [downloads/README.md](downloads/README.md) for unsigned binary first-run notes and verification commands.
 
 ---
@@ -202,12 +203,14 @@ npm start
 
 ### Option 3: Docker Compose (Self-Hosted Linux / NAS / Homelab)
 
-Run AirBridge in an isolated, non-root container without cloning the repository or installing Node.js on the host OS. Prebuilt multi-arch images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry at `ghcr.io/ursishant/airbridge:latest` on every release tag (`v<major>.<minor>.<patch>`, `v<major>.<minor>`, and `latest`).
+Run AirBridge in an isolated, non-root container without installing Node.js or cloning the repository. Prebuilt multi-arch images (`linux/amd64` and `linux/arm64`) are published on **GitHub Container Registry** (`ghcr.io/ursishant/airbridge`) and **Docker Hub** (`ursishant/airbridge`), making Docker a convenient one-command install path for **ARM64 Linux** hosts (such as Raspberry Pi and ARM NAS devices) as well as x86_64 servers.
 
-#### Quick Start (Pull Prebuilt Multi-Arch Image)
+#### Quick Start (Prebuilt Multi-Arch Image)
+
+Download [`docker-compose.yml`](docker-compose.yml) (or paste it directly into Portainer, Synology Container Manager, or Unraid) and start the stack:
 
 ```bash
-# Download docker-compose.yml (no git clone required)
+# Download docker-compose.yml without cloning the repository
 curl -fsSLO https://raw.githubusercontent.com/ursishant/airbridge/main/docker-compose.yml
 
 # Pull the matching amd64/arm64 image and start AirBridge in the background
@@ -215,6 +218,8 @@ docker compose up -d
 ```
 
 AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
+
+> **Image tags & local builds:** `docker-compose.yml` pulls `ghcr.io/ursishant/airbridge:latest` by default (Docker Hub `ursishant/airbridge:latest` and version tags such as `v1.1.0` or `v1.1` are also published on each release). To build locally from a cloned repository instead, comment out `image:` and uncomment `build: .` in `docker-compose.yml`.
 
 #### Persistent Volumes
 
@@ -230,14 +235,12 @@ By default, Docker named volumes (`airbridge_uploads`, `airbridge_config`, `airb
 
 #### Upgrading
 
-Pull the latest multi-arch image and recreate the container without losing your stored files, settings, or TLS certificate:
+Pull the latest prebuilt image and recreate the container without losing your stored files, settings, or TLS certificate:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
-
-> **Building locally from source**: If you want to build the container from a local git checkout instead of pulling from GHCR, comment out `image:` and uncomment `build: .` in `docker-compose.yml`, then run `docker compose up -d --build`.
 
 #### Optional: Host Networking for mDNS (`.local`) Discovery on Linux
 
