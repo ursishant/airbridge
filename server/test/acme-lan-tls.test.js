@@ -130,11 +130,52 @@ function extractSpkiFromCsrDer(csrDer) {
 }
 
 function createTestCa() {
-  const { privateKey: caKeyPem } = crypto.generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-    publicKeyEncoding: { type: 'spki', format: 'der' },
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-  });
+  const { publicKey: caSpkiDer, privateKey: caKeyPem } =
+    crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+  const sigAlgDer = derSequence([derOid('1.2.840.113549.1.1.11'), derNull()]);
+  const caNameDer = derSequence([
+    derSet([
+      derSequence([
+        derOid('2.5.4.3'),
+        derUtf8String('AirBridge Test Public CA'),
+      ]),
+    ]),
+  ]);
+
+  const caNow = new Date(Date.now() - 60 * 1000);
+  const caNotAfter = new Date(caNow.getTime() + 365 * 86400 * 1000);
+  const caSerial = crypto.randomBytes(12);
+  caSerial[0] &= 0x7f;
+  if (caSerial[0] === 0) caSerial[0] = 0x01;
+  const basicConstraintsExt = derSequence([
+    derOid('2.5.29.19'),
+    derTag(0x01, Buffer.from([0xff])),
+    derOctetString(derSequence([derTag(0x01, Buffer.from([0xff]))])),
+  ]);
+  const caTbsDer = derSequence([
+    derTag(0xa0, derInteger(2)),
+    derInteger(caSerial),
+    sigAlgDer,
+    caNameDer,
+    derSequence([derTime(caNow), derTime(caNotAfter)]),
+    caNameDer,
+    caSpkiDer,
+    derTag(0xa3, derSequence([basicConstraintsExt])),
+  ]);
+  const caSigner = crypto.createSign('sha256');
+  caSigner.update(caTbsDer);
+  caSigner.end();
+  const caCertDer = derSequence([
+    caTbsDer,
+    sigAlgDer,
+    derBitString(caSigner.sign(caKeyPem)),
+  ]);
+  const caCertPem = formatPem('CERTIFICATE', caCertDer);
 
   function signWildcardCert(csrDer, wildcardDomain, validityDays = 90) {
     const spkiDer = extractSpkiFromCsrDer(csrDer);
@@ -142,19 +183,10 @@ function createTestCa() {
     serialBytes[0] &= 0x7f;
     if (serialBytes[0] === 0) serialBytes[0] = 0x01;
 
-    const sigAlgDer = derSequence([derOid('1.2.840.113549.1.1.11'), derNull()]);
-    const issuerDer = derSequence([
-      derSet([
-        derSequence([
-          derOid('2.5.4.3'),
-          derUtf8String('AirBridge Test Public CA'),
-        ]),
-      ]),
-    ]);
     const subjectDer = derSequence([
       derSet([derSequence([derOid('2.5.4.3'), derUtf8String(wildcardDomain)])]),
     ]);
-    const now = new Date();
+    const now = new Date(Date.now() - 60 * 1000);
     const notAfter = new Date(now.getTime() + validityDays * 86400 * 1000);
     const validityDer = derSequence([derTime(now), derTime(notAfter)]);
     const sanExt = derSequence([
@@ -168,7 +200,7 @@ function createTestCa() {
       derTag(0xa0, derInteger(2)),
       derInteger(serialBytes),
       sigAlgDer,
-      issuerDer,
+      caNameDer,
       validityDer,
       subjectDer,
       spkiDer,
@@ -186,7 +218,7 @@ function createTestCa() {
     };
   }
 
-  return { signWildcardCert };
+  return { caCertPem, signWildcardCert };
 }
 
 function sendUdpDnsQuery(port, host, qname, qtype = 1) {
@@ -456,7 +488,7 @@ describe('Trusted LAN HTTPS via ACME DNS-01 and Dynamic DNS', () => {
           host: '127.0.0.1',
           port: httpsPort,
           servername: status.hostname,
-          rejectUnauthorized: false,
+          ca: testCa.caCertPem,
         },
         () => {
           const peerCert = sock.getPeerCertificate();
@@ -474,7 +506,7 @@ describe('Trusted LAN HTTPS via ACME DNS-01 and Dynamic DNS', () => {
           host: '127.0.0.1',
           port: httpsPort,
           servername: 'localhost',
-          rejectUnauthorized: false,
+          ca: selfSignedCreds.cert,
         },
         () => {
           const peerCert = sock.getPeerCertificate();

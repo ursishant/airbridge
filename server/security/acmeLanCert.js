@@ -243,6 +243,27 @@ function isValidAcmeServiceUrl(rawUrl) {
   }
 }
 
+function extractNormalizedPemChain(certPem) {
+  if (typeof certPem !== 'string') return null;
+  const BEGIN_MARKER = '-----BEGIN CERTIFICATE-----';
+  const END_MARKER = '-----END CERTIFICATE-----';
+  const normalized = [];
+  let searchFrom = 0;
+  while (searchFrom < certPem.length) {
+    const startIdx = certPem.indexOf(BEGIN_MARKER, searchFrom);
+    if (startIdx === -1) break;
+    const endIdx = certPem.indexOf(END_MARKER, startIdx + BEGIN_MARKER.length);
+    if (endIdx === -1) return null;
+    if (normalized.length >= 5) return null;
+    const block = certPem.slice(startIdx, endIdx + END_MARKER.length);
+    const parsed = new crypto.X509Certificate(block);
+    normalized.push(formatPem('CERTIFICATE', parsed.raw));
+    searchFrom = endIdx + END_MARKER.length;
+  }
+  if (normalized.length === 0) return null;
+  return normalized.join('');
+}
+
 function validateCertificateMatchesKeyAndDomain(
   certPem,
   keyPem,
@@ -250,7 +271,11 @@ function validateCertificateMatchesKeyAndDomain(
   nowMs = Date.now(),
 ) {
   try {
-    const cert = new crypto.X509Certificate(certPem);
+    const normalizedCertPem = extractNormalizedPemChain(certPem);
+    if (!normalizedCertPem) {
+      return { ok: false, reason: 'invalid_cert' };
+    }
+    const cert = new crypto.X509Certificate(normalizedCertPem);
     const privateKey = crypto.createPrivateKey(keyPem);
     if (!cert.checkPrivateKey(privateKey)) {
       return { ok: false, reason: 'key_mismatch' };
@@ -271,6 +296,7 @@ function validateCertificateMatchesKeyAndDomain(
     return {
       ok: true,
       needsRenewal,
+      normalizedCertPem,
       validTo: cert.validTo,
       validToMs,
       issuer: cert.issuer || null,
@@ -611,15 +637,16 @@ function createAcmeLanCertManager(options = {}) {
     }
 
     const { keyPath, certPath, metaPath } = getCertPaths();
+    const verifiedIssuer = validation.issuer || 'ACME Public CA';
     writeFileAtomic(keyPath, keyPem, 0o600);
-    writeFileAtomic(certPath, payload.certPem, 0o644);
+    writeFileAtomic(certPath, validation.normalizedCertPem, 0o644);
     writeFileAtomic(
       metaPath,
       JSON.stringify({
         hostId: id,
         baseDomain,
         wildcardDomain,
-        issuer: payload.issuer || validation.issuer || 'ACME Public CA',
+        issuer: verifiedIssuer,
         validTo: validation.validTo,
         fingerprint256: validation.fingerprint256,
         issuedAt: new Date(now()).toISOString(),
@@ -627,7 +654,12 @@ function createAcmeLanCertManager(options = {}) {
       0o600,
     );
 
-    activateCredentials(keyPem, payload.certPem, validation, payload.issuer);
+    activateCredentials(
+      keyPem,
+      validation.normalizedCertPem,
+      validation,
+      verifiedIssuer,
+    );
     return true;
   }
 
