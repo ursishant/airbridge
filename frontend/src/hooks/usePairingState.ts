@@ -15,10 +15,12 @@ import {
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  isHttpsReady,
   mintJoinTicket,
   mintPairingCode,
   resolveActiveIp,
   resolveDefaultAddressMode,
+  resolveDefaultProtocol,
   resolvePairingUrl,
   type PairingAddressMode,
   type PairingCredentialConsumedDetail,
@@ -132,7 +134,7 @@ export function usePairingState({
 }: UsePairingStateOptions): UsePairingStateResult {
   const { t, locale } = useTranslation();
   const [selectedIp, setSelectedIp] = useState<string>('');
-  const [protocol, setProtocol] = useState<PairingProtocol>('http');
+  const [protocolOverride, setProtocolOverride] = useState<PairingProtocol | null>(null);
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
   const [ticketConsumedVersion, setTicketConsumedVersion] = useState(0);
   const [codeConsumedVersion, setCodeConsumedVersion] = useState(0);
@@ -257,6 +259,10 @@ export function usePairingState({
     };
   }, [codeEnabled, enabled, isHost, refreshJoinTicket, refreshPairingCode]);
 
+  const setProtocol = useCallback((nextProtocol: PairingProtocol) => {
+    setProtocolOverride(nextProtocol);
+  }, []);
+
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
     setAddressModeOverride(mode);
   }, []);
@@ -266,7 +272,11 @@ export function usePairingState({
     setAddressModeOverride('ip');
   }, []);
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
+  const hasHttps = isHttpsReady(serverInfo);
+  const defaultProtocol = resolveDefaultProtocol(serverInfo);
+  const protocol: PairingProtocol = hasHttps
+    ? (protocolOverride ?? defaultProtocol)
+    : 'http';
   const useHttps = hasHttps && protocol === 'https';
   const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
   const defaultAddressMode = resolveDefaultAddressMode(serverInfo);

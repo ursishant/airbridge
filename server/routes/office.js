@@ -36,7 +36,11 @@ const {
   recordSecurityEvent,
   getSecurityEvents,
 } = require('../middleware/auth');
-const { getLocalCertInfo } = require('../security');
+const {
+  buildAppleMobileConfig,
+  certPemToDer,
+  getLocalCertInfo,
+} = require('../security');
 
 const MAX_DEVICE_ID_LENGTH = 128;
 const MAX_DEVICE_NAME_LENGTH = 64;
@@ -924,24 +928,76 @@ function createOfficeRouter(options) {
     return res.json({ events: getSecurityEvents(limit) });
   });
 
-  // Public certificate endpoint for peer manual pinning/inspection (never returns key.pem)
-  router.get('/tls-cert', (_req, res) => {
+  // Public Root CA certificate endpoint for peer OS trust installation (never returns private keys)
+  router.get('/tls-cert', (req, res) => {
     const certInfo =
       typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo();
-    if (!certInfo || !certInfo.certPem) {
+    const publicCertPem = certInfo?.caCertPem || certInfo?.certPem || null;
+    if (!publicCertPem) {
       return res
         .status(404)
         .json({ error: 'Local HTTPS certificate is not initialized' });
     }
-    if (certInfo.fingerprint256) {
-      res.setHeader('X-Certificate-SHA256', certInfo.fingerprint256);
+    const rawFormat =
+      typeof req.query?.format === 'string'
+        ? req.query.format.trim().toLowerCase()
+        : 'pem';
+    const format = rawFormat === 'cer' ? 'der' : rawFormat;
+    if (format !== 'pem' && format !== 'der' && format !== 'mobileconfig') {
+      return res.status(400).json({
+        error:
+          'Unsupported certificate format. Supported formats: pem, der, mobileconfig',
+      });
     }
+
+    const fingerprint =
+      certInfo?.caFingerprint256 || certInfo?.fingerprint256 || null;
+    if (fingerprint) {
+      res.setHeader('X-Certificate-SHA256', fingerprint);
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (format === 'der') {
+      const derBuf = certPemToDer(publicCertPem);
+      if (!derBuf) {
+        return res
+          .status(500)
+          .json({ error: 'Failed to encode local HTTPS certificate as DER' });
+      }
+      res.setHeader('Content-Type', 'application/pkix-cert');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="airbridge-local-ca.cer"',
+      );
+      return res.send(derBuf);
+    }
+
+    if (format === 'mobileconfig') {
+      const profileXml = buildAppleMobileConfig(publicCertPem);
+      if (!profileXml) {
+        return res.status(500).json({
+          error:
+            'Failed to build Apple configuration profile for local Root CA',
+        });
+      }
+      res.setHeader(
+        'Content-Type',
+        'application/x-apple-aspen-config; charset=utf-8',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="airbridge-local-ca.mobileconfig"',
+      );
+      return res.send(profileXml);
+    }
+
     res.setHeader('Content-Type', 'application/x-pem-file; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="airbridge-local-cert.pem"',
+      'attachment; filename="airbridge-local-ca.pem"',
     );
-    return res.send(certInfo.certPem);
+    return res.send(publicCertPem);
   });
 
   // Mint a short-lived scoped download/media grant token so Room PINs are never embedded in file URLs

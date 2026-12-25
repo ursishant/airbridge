@@ -57,6 +57,10 @@ const serverInfo = {
   mdnsHttpsUrl: tlsEnabled ? 'https://airbridge.local:5443' : undefined,
   mdnsActive: true,
   tlsFingerprint: tlsEnabled ? 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' : undefined,
+  tlsCaAvailable: tlsEnabled,
+  tlsCaFingerprint: tlsEnabled ? '11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00' : undefined,
+  tlsTrustFormats: tlsEnabled ? ['pem', 'der', 'mobileconfig'] : undefined,
+  tls: { status: tlsEnabled ? 'ready' : 'uninitialized' },
   isHost: true,
   allIps: [
     { interface: 'en0', address: '192.168.1.42', isWifi: true },
@@ -219,20 +223,71 @@ try {
     assert.equal(ariaLabel, `${visibleText}. Refresh pairing code`);
   }
 
-  // 1. Test FirstRunPairingStage (dark mode)
+  // 1. Test FirstRunPairingStage (dark mode): defaults to HTTPS when TLS is ready
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'networkidle' });
+
+  // Verify HTTPS is active by default (no toggle click needed) and Root CA fingerprint + guided trust card are visible
+  await page.getByTestId('https-trust-guide').waitFor({ state: 'visible' });
+  await page.getByText('11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00').waitFor({ state: 'visible' });
+  const initialQrAria = await page.locator('svg[aria-label*="QR code"]').getAttribute('aria-label');
+  assert.ok(
+    initialQrAria && initialQrAria.includes('https://airbridge.local:5443'),
+    `Expected FirstRunPairingStage QR to default to HTTPS, got: ${initialQrAria}`
+  );
+
+  // Expand guided trust walkthrough, verify OS switching updates download artifact format, and test reachability check
+  await page.getByTestId('https-trust-guide-toggle').click();
+  await page.getByTestId('https-trust-guide-panel').waitFor({ state: 'visible' });
+  await page.getByTestId('https-trust-os-ios').click();
+  assert.ok(
+    (await page.getByTestId('https-trust-os-download').getAttribute('href'))?.includes('format=mobileconfig'),
+    'Expected iOS trust download to use format=mobileconfig'
+  );
+  await page.getByTestId('https-trust-os-android').click();
+  assert.ok(
+    (await page.getByTestId('https-trust-os-download').getAttribute('href'))?.includes('format=der'),
+    'Expected Android trust download to use format=der'
+  );
+  await page.getByTestId('https-trust-os-linux').click();
+  assert.ok(
+    (await page.getByTestId('https-trust-os-download').getAttribute('href'))?.includes('format=pem'),
+    'Expected Linux trust download to use format=pem'
+  );
+
+  await page.route('https://airbridge.local:5443/api/health', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+  });
+  await page.getByTestId('https-reachability-check').click();
+  await page.getByTestId('https-reachability-status').waitFor({ state: 'visible' });
+  assert.match(
+    (await page.getByTestId('https-reachability-status').textContent()) || '',
+    /reachable and trusted/i
+  );
+
+  const certLinks = await page.locator('a[href*="/api/office/tls-cert"]').count();
+  assert.ok(certLinks >= 2, 'Expected TLS cert download link in both trust guide and recovery drawer');
+
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-https-trust-dark.png') });
+  }
+
+  // Collapse trust guide, switch to HTTP fallback and verify http:// URL + inline HTTP notice, then back to HTTPS
+  await page.getByTestId('https-trust-guide-toggle').click();
+  await page.getByRole('button', { name: /^HTTP$/ }).click();
+  await page.getByTestId('pairing-http-fallback-notice').waitFor({ state: 'visible' });
+  const httpQrAria = await page.locator('svg[aria-label*="QR code"]').getAttribute('aria-label');
+  assert.ok(
+    httpQrAria && httpQrAria.includes('http://airbridge.local:5050'),
+    `Expected HTTP toggle to switch QR to http://, got: ${httpQrAria}`
+  );
+  await page.getByRole('button', { name: /^HTTPS$/ }).click();
+  await page.getByTestId('https-trust-guide').waitFor({ state: 'visible' });
 
   // Switch to 6-Digit Code tab
   await page.getByRole('tab', { name: '6-Digit Code' }).click();
   await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('first-run-pairing-code').textContent())?.trim(), '482 917');
   await assertRefreshLabelInName(page.getByTestId('first-run-code-refresh'), /^Expires in \d+:\d{2}$/);
-
-  // Switch protocol to HTTPS (PWA) and verify TLS SHA-256 fingerprint + cert download
-  await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
-  await page.getByText('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99').waitFor({ state: 'visible' });
-  const certLinks = await page.locator('a[href*="/api/office/tls-cert"]').count();
-  assert.ok(certLinks >= 2, 'Expected TLS cert download link in both fingerprint card and recovery drawer');
 
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-dark.png') });

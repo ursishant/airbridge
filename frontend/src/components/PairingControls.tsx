@@ -229,7 +229,7 @@ export const PairingProtocolToggle: React.FC<PairingProtocolToggleProps> = ({
   useHttps,
   onSelectProtocol,
   ariaLabel,
-  httpsLabel = 'HTTPS (PWA)',
+  httpsLabel = 'HTTPS',
   variant = 'surface',
   islandTheme,
 }) => {

@@ -10,14 +10,18 @@ import {
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
   derivePairingTicketStatus,
+  detectDefaultTrustOs,
   formatNetworkIpOptionLabel,
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  getTrustArtifactForOs,
+  isHttpsReady,
   mintJoinTicket,
   mintPairingCode,
   resolveActiveIp,
   resolveDefaultAddressMode,
+  resolveDefaultProtocol,
   resolvePairingUrl,
   type PairingServerInfo,
 } from '../src/utils/pairing.ts';
@@ -765,6 +769,77 @@ describe('pairing utilities', () => {
         error: 'Request aborted',
         aborted: true,
       });
+    });
+  });
+
+  describe('resolveDefaultProtocol and OS trust artifacts', () => {
+    it('defaults to https when httpsPort is active and TLS is ready, and falls back to http otherwise', () => {
+      assert.equal(
+        resolveDefaultProtocol({
+          ...sampleServerInfo,
+          httpsPort: 5443,
+          tls: { status: 'ready' },
+        }),
+        'https'
+      );
+      assert.equal(isHttpsReady({ ...sampleServerInfo, httpsPort: 5443 }), true);
+      assert.equal(
+        resolveDefaultProtocol({
+          ...sampleServerInfo,
+          httpsPort: 5443,
+          tls: { status: 'error' },
+        }),
+        'http'
+      );
+      assert.equal(
+        resolveDefaultProtocol({
+          ...sampleServerInfo,
+          httpsPort: null,
+        }),
+        'http'
+      );
+      assert.equal(resolveDefaultProtocol(null), 'http');
+    });
+
+    it('detects OS and maps each platform to its expected Root CA trust artifact', () => {
+      assert.equal(detectDefaultTrustOs('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'), 'ios');
+      assert.equal(detectDefaultTrustOs('Mozilla/5.0 (Linux; Android 15; Pixel 9)'), 'android');
+      assert.equal(detectDefaultTrustOs('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)'), 'macos');
+      assert.equal(detectDefaultTrustOs('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows');
+      assert.equal(detectDefaultTrustOs('Mozilla/5.0 (X11; Linux x86_64)'), 'linux');
+
+      assert.deepEqual(getTrustArtifactForOs('ios', ['pem', 'der', 'mobileconfig']), {
+        os: 'ios',
+        format: 'mobileconfig',
+        filename: 'airbridge-local-ca.mobileconfig',
+        queryPath: '/api/office/tls-cert?format=mobileconfig',
+      });
+      assert.deepEqual(getTrustArtifactForOs('macos', ['pem', 'der', 'mobileconfig']), {
+        os: 'macos',
+        format: 'mobileconfig',
+        filename: 'airbridge-local-ca.mobileconfig',
+        queryPath: '/api/office/tls-cert?format=mobileconfig',
+      });
+      assert.deepEqual(getTrustArtifactForOs('android', ['pem', 'der', 'mobileconfig']), {
+        os: 'android',
+        format: 'der',
+        filename: 'airbridge-local-ca.cer',
+        queryPath: '/api/office/tls-cert?format=der',
+      });
+      assert.deepEqual(getTrustArtifactForOs('windows', ['pem', 'der', 'mobileconfig']), {
+        os: 'windows',
+        format: 'der',
+        filename: 'airbridge-local-ca.cer',
+        queryPath: '/api/office/tls-cert?format=der',
+      });
+      assert.deepEqual(getTrustArtifactForOs('linux', ['pem', 'der', 'mobileconfig']), {
+        os: 'linux',
+        format: 'pem',
+        filename: 'airbridge-local-ca.pem',
+        queryPath: '/api/office/tls-cert?format=pem',
+      });
+      // Falls back to PEM if server only advertises PEM
+      assert.equal(getTrustArtifactForOs('ios', ['pem']).format, 'pem');
     });
   });
 });

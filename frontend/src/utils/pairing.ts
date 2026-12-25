@@ -5,6 +5,15 @@ import { serverOrigin, serverUrl } from './serverUrl.ts';
 
 export type PairingProtocol = 'http' | 'https';
 export type PairingAddressMode = 'mdns' | 'ip';
+export type TrustTargetOs = 'ios' | 'android' | 'macos' | 'windows' | 'linux';
+export type TrustArtifactFormat = 'pem' | 'der' | 'mobileconfig';
+
+export interface TrustArtifactSpec {
+  os: TrustTargetOs;
+  format: TrustArtifactFormat;
+  filename: string;
+  queryPath: string;
+}
 
 export const DEFAULT_JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
 export const TICKET_AUTO_REFRESH_LEAD_MS = 30 * 1000;
@@ -74,12 +83,78 @@ export interface PairingServerInfo {
   mdnsUrl?: string;
   mdnsHttpsUrl?: string;
   mdnsActive?: boolean;
+  tlsCaAvailable?: boolean;
+  tlsCaFingerprint?: string;
+  tlsTrustFormats?: TrustArtifactFormat[];
+  tls?: {
+    status: string;
+  };
+}
+
+export function isHttpsReady(
+  serverInfo: PairingServerInfo | null | undefined
+): boolean {
+  if (!serverInfo?.httpsPort) return false;
+  if (serverInfo.tls?.status && serverInfo.tls.status !== 'ready') {
+    return false;
+  }
+  return true;
+}
+
+export function resolveDefaultProtocol(
+  serverInfo: PairingServerInfo | null | undefined
+): PairingProtocol {
+  return isHttpsReady(serverInfo) ? 'https' : 'http';
 }
 
 export function resolveDefaultAddressMode(
   serverInfo: PairingServerInfo | null | undefined
 ): PairingAddressMode {
   return serverInfo?.mdnsActive && serverInfo?.localHostname ? 'mdns' : 'ip';
+}
+
+export function detectDefaultTrustOs(userAgent?: string): TrustTargetOs {
+  const ua = (
+    userAgent ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  ).toLowerCase();
+  if (/iphone|ipad|ipod/.test(ua)) return 'ios';
+  if (/android/.test(ua)) return 'android';
+  if (/windows|win32|win64/.test(ua)) return 'windows';
+  if (/macintosh|mac os x/.test(ua)) return 'macos';
+  if (/linux|x11/.test(ua)) return 'linux';
+  return 'ios';
+}
+
+export function getTrustArtifactForOs(
+  os: TrustTargetOs,
+  availableFormats?: readonly TrustArtifactFormat[]
+): TrustArtifactSpec {
+  const supports = (fmt: TrustArtifactFormat) =>
+    !availableFormats || availableFormats.length === 0 || availableFormats.includes(fmt);
+
+  let format: TrustArtifactFormat = 'pem';
+  if ((os === 'ios' || os === 'macos') && supports('mobileconfig')) {
+    format = 'mobileconfig';
+  } else if ((os === 'android' || os === 'windows') && supports('der')) {
+    format = 'der';
+  } else if (supports('pem')) {
+    format = 'pem';
+  }
+
+  const filename =
+    format === 'mobileconfig'
+      ? 'airbridge-local-ca.mobileconfig'
+      : format === 'der'
+        ? 'airbridge-local-ca.cer'
+        : 'airbridge-local-ca.pem';
+
+  return {
+    os,
+    format,
+    filename,
+    queryPath: `/api/office/tls-cert?format=${format}`,
+  };
 }
 
 interface MintPairingRequestOptions {

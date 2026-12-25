@@ -200,6 +200,16 @@ export interface ServerInfo {
   port: number;
   httpsPort?: number | null;
   tlsFingerprint?: string;
+  tlsCaAvailable?: boolean;
+  tlsCaFingerprint?: string;
+  tlsTrustFormats?: Array<'pem' | 'der' | 'mobileconfig'>;
+  tls?: {
+    status: string;
+    generator?: string | null;
+    fallbackReason?: string | null;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+  };
   url: string;
   httpsUrl?: string;
   localHostname?: string;

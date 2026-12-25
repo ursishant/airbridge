@@ -31,6 +31,7 @@ const {
   getTlsStatus,
 } = require('../security/tlsCert');
 const { createInfoRouter } = require('../routes/info');
+const { createOfficeRouter } = require('../routes/office');
 const { server, stateStore } = require('../index');
 
 function createMockMdnsFactory() {
@@ -503,10 +504,16 @@ describe('TLS certificate .local SANs', () => {
     assert.equal(status.errorMessage, null);
 
     const x509 = new crypto.X509Certificate(creds.cert);
+    const caX509 = new crypto.X509Certificate(creds.caCert);
+    assert.equal(caX509.subject, 'CN=AirBridge Local Root CA');
+    assert.equal(caX509.issuer, 'CN=AirBridge Local Root CA');
+    assert.equal(caX509.ca, true);
+    assert.equal(caX509.verify(caX509.publicKey), true);
+
     assert.equal(x509.subject, 'CN=AirBridge Local');
-    assert.equal(x509.issuer, 'CN=AirBridge Local');
+    assert.equal(x509.issuer, 'CN=AirBridge Local Root CA');
     assert.equal(x509.ca, false);
-    assert.equal(x509.verify(x509.publicKey), true);
+    assert.equal(x509.verify(caX509.publicKey), true);
     assert.ok(
       Array.isArray(x509.keyUsage) &&
         x509.keyUsage.includes('1.3.6.1.5.5.7.3.1'),
@@ -535,10 +542,13 @@ describe('TLS certificate .local SANs', () => {
     if (process.platform !== 'win32') {
       const keyMode =
         fs.lstatSync(path.join(tempSslDir, 'key.pem')).mode & 0o777;
+      const caKeyMode =
+        fs.lstatSync(path.join(tempSslDir, 'ca-key.pem')).mode & 0o777;
       assert.equal(keyMode, 0o600);
+      assert.equal(caKeyMode, 0o600);
     }
 
-    // Verify certificate is accepted by https.createServer() for a real TLS handshake
+    // Verify certificate is accepted by https.createServer() for a real TLS handshake trusting the Root CA
     const httpsSrv = https.createServer(
       { key: creds.key, cert: creds.cert },
       (_req, res) => {
@@ -554,7 +564,7 @@ describe('TLS certificate .local SANs', () => {
           {
             hostname: '127.0.0.1',
             port: httpsPort,
-            ca: creds.cert,
+            ca: creds.caCert,
             rejectUnauthorized: true,
           },
           (res) => {
@@ -802,6 +812,218 @@ describe('TLS certificate .local SANs', () => {
       } else {
         process.env.AIRBRIDGE_SSL_DIR = prevSslDir;
       }
+    }
+  });
+
+  it('keeps the persistent Root CA unchanged across IP changes while regenerating only the leaf cert', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-ip-rotation-'),
+    );
+    const creds1 = ensureSelfSignedCert(['192.168.1.42'], {
+      sslDir: tempSslDir,
+      hostname: 'Studio-Mac.local',
+      execFileSync: () => {
+        const err = new Error('spawnSync openssl ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+    });
+    assert.ok(
+      creds1 && creds1.cert && creds1.caCert && creds1.caFingerprint256,
+    );
+
+    const creds2 = ensureSelfSignedCert(['10.0.5.88'], {
+      sslDir: tempSslDir,
+      hostname: 'Studio-Mac.local',
+      execFileSync: () => {
+        const err = new Error('spawnSync openssl ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+    });
+    assert.ok(
+      creds2 && creds2.cert && creds2.caCert && creds2.caFingerprint256,
+    );
+
+    // Root CA stays identical across IP changes
+    assert.equal(creds2.caFingerprint256, creds1.caFingerprint256);
+    assert.equal(
+      creds2.caCert.toString('utf8'),
+      creds1.caCert.toString('utf8'),
+    );
+
+    // Leaf cert is regenerated with the new SAN IP and signed by the same Root CA
+    assert.notEqual(creds2.fingerprint256, creds1.fingerprint256);
+    const caX509 = new crypto.X509Certificate(creds1.caCert);
+    const leaf2X509 = new crypto.X509Certificate(creds2.cert);
+    assert.equal(caX509.ca, true);
+    assert.equal(leaf2X509.ca, false);
+    assert.equal(leaf2X509.verify(caX509.publicKey), true);
+    assert.ok(
+      (leaf2X509.subjectAltName || '').includes('IP Address:10.0.5.88'),
+    );
+
+    // A peer that trusted the original Root CA still trusts the rotated leaf cert over TLS
+    const httpsSrv = https.createServer(
+      { key: creds2.key, cert: creds2.cert },
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok-rotated');
+      },
+    );
+    await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
+    const httpsPort = httpsSrv.address().port;
+    try {
+      const body = await new Promise((resolve, reject) => {
+        const req = https.get(
+          {
+            hostname: '127.0.0.1',
+            port: httpsPort,
+            ca: creds1.caCert,
+            rejectUnauthorized: true,
+          },
+          (res) => {
+            let data = '';
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => resolve(data));
+          },
+        );
+        req.on('error', reject);
+      });
+      assert.equal(body, 'ok-rotated');
+    } finally {
+      await new Promise((resolve) => httpsSrv.close(resolve));
+    }
+  });
+
+  it('serves PEM, DER, and Apple .mobileconfig Root CA artifacts on /api/office/tls-cert and exposes CA metadata on /api/info', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-trust-artifacts-'),
+    );
+    const creds = ensureSelfSignedCert(['192.168.1.77'], {
+      sslDir: tempSslDir,
+      hostname: 'AirBridge-Host.local',
+    });
+    assert.ok(creds && creds.caCert && creds.caFingerprint256);
+    const certInfo = getLocalCertInfo({ sslDir: tempSslDir });
+    assert.ok(certInfo && certInfo.caCertPem && certInfo.caFingerprint256);
+
+    const testApp = express();
+    testApp.use(express.json());
+    testApp.use(
+      '/api/office',
+      createOfficeRouter({
+        stateStore,
+        broadcast: () => {},
+        getCertInfo: () => certInfo,
+      }),
+    );
+    testApp.use(
+      '/api',
+      createInfoRouter({
+        getNetworkIps: () => ({ primaryIp: '192.168.1.77', allIps: [] }),
+        PORT: 5050,
+        getHttpPort: () => 5050,
+        getHttpsPort: () => 5443,
+        getCertInfo: () => certInfo,
+        getTlsStatus: () => getTlsStatus(),
+        getSanitizedHostname: () => 'airbridge-host',
+        isWindows: false,
+        isMac: false,
+        isLinux: true,
+        getSanitizedDownloadsDir: () => '~/Downloads',
+        getUniqueDevices: () => [],
+        stateStore,
+        getHostBattery: async () => null,
+      }),
+    );
+
+    const testSrv = http.createServer(testApp);
+    await new Promise((resolve) => testSrv.listen(0, '127.0.0.1', resolve));
+    const port = testSrv.address().port;
+    try {
+      // /api/info exposes Root CA availability, fingerprint, and trust formats
+      const infoRes = await fetch(`http://127.0.0.1:${port}/api/info`);
+      assert.equal(infoRes.status, 200);
+      const infoBody = await infoRes.json();
+      assert.equal(infoBody.tlsCaAvailable, true);
+      assert.equal(infoBody.tlsCaFingerprint, creds.caFingerprint256);
+      assert.deepEqual(infoBody.tlsTrustFormats, [
+        'pem',
+        'der',
+        'mobileconfig',
+      ]);
+      assert.equal(JSON.stringify(infoBody).includes('PRIVATE KEY'), false);
+
+      // PEM format (default) serves only the public Root CA
+      const pemRes = await fetch(
+        `http://127.0.0.1:${port}/api/office/tls-cert`,
+      );
+      assert.equal(pemRes.status, 200);
+      assert.equal(
+        pemRes.headers.get('x-certificate-sha256'),
+        creds.caFingerprint256,
+      );
+      const pemText = await pemRes.text();
+      assert.equal(pemText.includes('PRIVATE KEY'), false);
+      const pemX509 = new crypto.X509Certificate(pemText);
+      assert.equal(pemX509.ca, true);
+      assert.equal(pemX509.fingerprint256, creds.caFingerprint256);
+
+      // DER (.cer) format serves valid binary DER of the public Root CA
+      const derRes = await fetch(
+        `http://127.0.0.1:${port}/api/office/tls-cert?format=der`,
+      );
+      assert.equal(derRes.status, 200);
+      assert.equal(derRes.headers.get('content-type'), 'application/pkix-cert');
+      assert.ok(
+        (derRes.headers.get('content-disposition') || '').includes(
+          'airbridge-local-ca.cer',
+        ),
+      );
+      const derBuf = Buffer.from(await derRes.arrayBuffer());
+      const derX509 = new crypto.X509Certificate(derBuf);
+      assert.equal(derX509.ca, true);
+      assert.equal(derX509.fingerprint256, creds.caFingerprint256);
+
+      // Apple .mobileconfig profile embeds valid DER Root CA and no private key
+      const profileRes = await fetch(
+        `http://127.0.0.1:${port}/api/office/tls-cert?format=mobileconfig`,
+      );
+      assert.equal(profileRes.status, 200);
+      assert.ok(
+        (profileRes.headers.get('content-type') || '').includes(
+          'application/x-apple-aspen-config',
+        ),
+      );
+      assert.ok(
+        (profileRes.headers.get('content-disposition') || '').includes(
+          'airbridge-local-ca.mobileconfig',
+        ),
+      );
+      const profileXml = await profileRes.text();
+      assert.ok(profileXml.includes('com.apple.security.root'));
+      assert.ok(profileXml.includes('AirBridge Local Root CA'));
+      assert.equal(profileXml.includes('PRIVATE KEY'), false);
+      const dataMatch = /<data>([\s\S]*?)<\/data>/.exec(profileXml);
+      assert.ok(dataMatch, 'Expected <data> element in .mobileconfig');
+      const embeddedDer = Buffer.from(
+        dataMatch[1].replace(/\s+/g, ''),
+        'base64',
+      );
+      const embeddedX509 = new crypto.X509Certificate(embeddedDer);
+      assert.equal(embeddedX509.ca, true);
+      assert.equal(embeddedX509.fingerprint256, creds.caFingerprint256);
+
+      // Invalid format returns 400
+      const badRes = await fetch(
+        `http://127.0.0.1:${port}/api/office/tls-cert?format=pfx`,
+      );
+      assert.equal(badRes.status, 400);
+    } finally {
+      await new Promise((resolve) => testSrv.close(resolve));
     }
   });
 });

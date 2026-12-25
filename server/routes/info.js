@@ -212,6 +212,15 @@ function createServerInfoBuilder(options) {
       port: activeHttpPort,
       httpsPort: activeHttpsPort,
       tlsFingerprint: certInfo?.fingerprint256 || undefined,
+      tlsCaAvailable: Boolean(certInfo?.caCertPem),
+      tlsCaFingerprint: certInfo?.caFingerprint256 || undefined,
+      tlsTrustFormats: certInfo?.caCertPem
+        ? Array.isArray(certInfo.trustFormats)
+          ? certInfo.trustFormats
+          : ['pem', 'der', 'mobileconfig']
+        : certInfo?.certPem
+          ? ['pem']
+          : undefined,
       tls: tlsStatus,
       url: `http://${net.primaryIp}:${activeHttpPort}`,
       httpsUrl: activeHttpsPort
@@ -427,6 +436,15 @@ function createInfoRouter(options) {
         ...tlsStatus,
         fingerprint256: certInfo?.fingerprint256 || null,
         validTo: certInfo?.validTo || null,
+        caAvailable: Boolean(certInfo?.caCertPem),
+        caFingerprint256: certInfo?.caFingerprint256 || null,
+        trustFormats: certInfo?.caCertPem
+          ? Array.isArray(certInfo.trustFormats)
+            ? certInfo.trustFormats
+            : ['pem', 'der', 'mobileconfig']
+          : certInfo?.certPem
+            ? ['pem']
+            : [],
       },
       primaryIp: net.primaryIp,
       interfaces,

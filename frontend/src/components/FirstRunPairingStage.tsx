@@ -10,7 +10,6 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Download,
   RefreshCw,
   Shield,
   Wifi,
@@ -23,6 +22,7 @@ import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
 import { copyToClipboard } from '../utils/clipboard';
 import { serverUrl } from '../utils/serverUrl';
+import { HttpsTrustGuide } from './HttpsTrustGuide';
 import {
   PairingAddressModeToggle,
   PairingIpSelector,
@@ -30,6 +30,10 @@ import {
   PairingQrFrame,
   PairingTicketRefreshButton,
 } from './PairingControls';
+import {
+  detectDefaultTrustOs,
+  getTrustArtifactForOs,
+} from '../utils/pairing';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
@@ -66,7 +70,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
-  const hasTlsCert = Boolean(serverInfo?.tlsFingerprint);
+  const hasTlsCert = Boolean(
+    serverInfo?.tlsCaFingerprint || serverInfo?.tlsFingerprint
+  );
+  const defaultTrustArtifact = getTrustArtifactForOs(
+    detectDefaultTrustOs(),
+    serverInfo?.tlsTrustFormats
+  );
   const shouldFetchTicket = officeSecurityEnabled && isHost;
   const {
     loadingTicket,
@@ -408,35 +418,26 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </button>
           </div>
 
-          {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
-          {useHttps && serverInfo?.tlsFingerprint && (
-            <div
-              className="p-2.5 rounded-xl border flex items-center justify-between gap-2 text-[11px]"
+          {/* Guided Root CA Trust Flow & HTTPS Reachability Check when HTTPS is selected */}
+          {useHttps && hasTlsCert && (
+            <HttpsTrustGuide
+              serverInfo={serverInfo}
+              httpsBaseUrl={baseUrl}
+              variant="stage"
+            />
+          )}
+
+          {hasHttps && !useHttps && (
+            <p
+              data-testid="pairing-http-fallback-notice"
+              className="p-2.5 rounded-xl border text-[11px] text-ab-textSecondary leading-snug"
               style={{
                 background: 'var(--surface-alt)',
                 borderColor: 'var(--border)',
               }}
             >
-              <div className="min-w-0">
-                <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
-                  {t('pairing.tlsFingerprint')}
-                </span>
-                <span
-                  dir="ltr"
-                  className="font-mono text-[10px] text-ab-textSecondary truncate block text-start"
-                >
-                  {serverInfo.tlsFingerprint}
-                </span>
-              </div>
-              <a
-                href={serverUrl('/api/office/tls-cert')}
-                download="airbridge-local-cert.pem"
-                className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
-              >
-                <Download className="w-3 h-3" aria-hidden="true" />
-                <span>{t('pairing.certDownload')}</span>
-              </a>
-            </div>
+              {t('pairing.httpFallbackNotice')}
+            </p>
           )}
 
           {serverInfo && (
@@ -608,8 +609,8 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 {/* Tile 4: TLS Certificate (gated on local TLS certificate availability) */}
                 {hasTlsCert ? (
                   <a
-                    href={serverUrl('/api/office/tls-cert')}
-                    download="airbridge-local-cert.pem"
+                    href={serverUrl(defaultTrustArtifact.queryPath)}
+                    download={defaultTrustArtifact.filename}
                     className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
                     style={{
                       background: 'var(--surface)',
