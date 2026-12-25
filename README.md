@@ -125,7 +125,8 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 |:---|:---|:---:|
 | macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | 19.1 MB |
 | macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | 21.2 MB |
-| Linux (64-bit) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (x64) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (ARM64) | [AirBridge-v<version>-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/latest) *(releases after v1.1.0)* | ~22 MB |
 | Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | 26.1 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
 
@@ -201,17 +202,16 @@ npm start
 
 ### Option 3: Docker Compose (Self-Hosted Linux / NAS / Homelab)
 
-Run AirBridge in an isolated, non-root container without installing Node.js on the host OS.
+Run AirBridge in an isolated, non-root container without cloning the repository or installing Node.js on the host OS. Prebuilt multi-arch images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry at `ghcr.io/ursishant/airbridge:latest` on every release tag (`v<major>.<minor>.<patch>`, `v<major>.<minor>`, and `latest`).
 
-#### Build & Start Locally
+#### Quick Start (Pull Prebuilt Multi-Arch Image)
 
 ```bash
-# Clone the repository
-git clone https://github.com/ursishant/airbridge.git
-cd airbridge
+# Download docker-compose.yml (no git clone required)
+curl -fsSLO https://raw.githubusercontent.com/ursishant/airbridge/main/docker-compose.yml
 
-# Build the image locally and start AirBridge in the background
-docker compose up -d --build
+# Pull the matching amd64/arm64 image and start AirBridge in the background
+docker compose up -d
 ```
 
 AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
@@ -230,12 +230,14 @@ By default, Docker named volumes (`airbridge_uploads`, `airbridge_config`, `airb
 
 #### Upgrading
 
-Pull the latest changes and rebuild without losing your stored files, settings, or TLS certificate:
+Pull the latest multi-arch image and recreate the container without losing your stored files, settings, or TLS certificate:
 
 ```bash
-git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
+
+> **Building locally from source**: If you want to build the container from a local git checkout instead of pulling from GHCR, comment out `image:` and uncomment `build: .` in `docker-compose.yml`, then run `docker compose up -d --build`.
 
 #### Optional: Host Networking for mDNS (`.local`) Discovery on Linux
 

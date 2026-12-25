@@ -88,7 +88,10 @@ function getTrayHelperTargetName(
     return { target: 'windows-x64', binName: 'airbridge-tray.exe' };
   }
   if (platform === 'linux') {
-    return { target: 'linux-x64', binName: 'airbridge-tray' };
+    return {
+      target: arch === 'arm64' ? 'linux-arm64' : 'linux-x64',
+      binName: 'airbridge-tray',
+    };
   }
   return null;
 }
