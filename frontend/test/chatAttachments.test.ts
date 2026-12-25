@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
+import { createServer, type ViteDevServer } from 'vite';
 import {
   EMPTY_CHANNEL_DRAFT,
   MAX_CHAT_ATTACHMENTS,
@@ -12,13 +13,32 @@ import {
   sanitizeChatAttachments,
   type ChatAttachmentUploadProgress,
 } from '../src/utils/chatAttachments.ts';
-import {
-  uploadChatAttachmentsWithPreflight,
-  type ChatUploadXhrLike,
-} from '../src/utils/chatAttachmentUpload.ts';
+import type { ChatUploadXhrLike } from '../src/utils/chatAttachmentUpload.ts';
 import { sanitizeChatMessages } from '../src/utils/historyStore.ts';
 
 describe('chatAttachments utilities', () => {
+  let vite: ViteDevServer;
+  let chatUploadMod: typeof import('../src/utils/chatAttachmentUpload.ts');
+  let preflightMod: typeof import('../src/utils/uploadPreflight.ts');
+
+  before(async () => {
+    vite = await createServer({
+      root: process.cwd(),
+      server: { middlewareMode: true, hmr: false },
+      appType: 'custom',
+      logLevel: 'error',
+    });
+    chatUploadMod = (await vite.ssrLoadModule(
+      '/src/utils/chatAttachmentUpload.ts'
+    )) as typeof import('../src/utils/chatAttachmentUpload.ts');
+    preflightMod = (await vite.ssrLoadModule(
+      '/src/utils/uploadPreflight.ts'
+    )) as typeof import('../src/utils/uploadPreflight.ts');
+  });
+
+  after(async () => {
+    await vite.close();
+  });
   it('sanitizes valid attachments, reconstructs canonical paths, and rejects traversal or hidden files', () => {
     const cleaned = sanitizeChatAttachments([
       {
@@ -229,7 +249,7 @@ describe('chatAttachments utilities', () => {
       return xhr;
     };
 
-    const result = await uploadChatAttachmentsWithPreflight({
+    const result = await chatUploadMod.uploadChatAttachmentsWithPreflight({
       items: [
         { file: fileA, relativePath: 'diagram.png' },
         { file: fileB, relativePath: 'demo.mp4' },
@@ -267,7 +287,7 @@ describe('chatAttachments utilities', () => {
         headers: { 'Content-Type': 'application/json' },
       })) as typeof fetch;
 
-    const result = await uploadChatAttachmentsWithPreflight({
+    const result = await chatUploadMod.uploadChatAttachmentsWithPreflight({
       items: [{ file: new File(['hello'], 'big.bin'), relativePath: 'big.bin' }],
       sender: 'iPhone',
       preflightUrl: '/api/upload-preflight',
@@ -323,7 +343,7 @@ describe('chatAttachments utilities', () => {
       return xhr;
     };
 
-    const result = await uploadChatAttachmentsWithPreflight({
+    const result = await chatUploadMod.uploadChatAttachmentsWithPreflight({
       items: [{ file: new File(['x'.repeat(1000)], 'video.mp4'), relativePath: 'video.mp4' }],
       sender: 'MacBook Pro',
       preflightUrl: '/api/upload-preflight',
@@ -337,5 +357,193 @@ describe('chatAttachments utilities', () => {
 
     assert.equal(xhrAborted, true);
     assert.deepEqual(result, { status: 'cancelled' });
+  });
+
+  it('uses default app-wired preflight URLs, polls pending sessions, and applies conflictActions skips', async () => {
+    const originalWindow = (globalThis as Record<string, unknown>).window;
+    const originalLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    const fetchUrls: string[] = [];
+    let pollCount = 0;
+
+    (globalThis as Record<string, unknown>).window = {
+      location: {
+        origin: 'http://192.168.1.50:3000',
+        hostname: '192.168.1.50',
+        protocol: 'http:',
+        pathname: '/',
+      },
+    };
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    };
+
+    try {
+      const mockFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        fetchUrls.push(url);
+        if (url.endsWith('/api/upload-preflight')) {
+          return new Response(JSON.stringify({ status: 'pending', sessionId: 'sess 1' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Response(JSON.stringify({ status: 'pending' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'approved',
+            transferToken: 'tok-poll',
+            conflictActions: { 'skip-me.txt': 'skip', 'keep-me.txt': 'overwrite' },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }) as typeof fetch;
+
+      let sentFormData: FormData | null = null;
+      const createMockXhr = (): ChatUploadXhrLike => {
+        const xhr: ChatUploadXhrLike = {
+          upload: { onprogress: null },
+          onload: null,
+          onabort: null,
+          onerror: null,
+          ontimeout: null,
+          status: 200,
+          responseText: JSON.stringify({
+            files: [
+              {
+                name: 'keep-me.txt',
+                relativePath: 'keep-me.txt',
+                path: '/api/files/keep-me.txt',
+                size: 4,
+              },
+            ],
+          }),
+          open() {},
+          setRequestHeader() {},
+          send(body) {
+            sentFormData = body instanceof FormData ? body : null;
+            queueMicrotask(() => {
+              xhr.onload?.();
+            });
+          },
+          abort() {
+            xhr.onabort?.();
+          },
+        };
+        return xhr;
+      };
+
+      const result = await chatUploadMod.uploadChatAttachmentsWithPreflight({
+        items: [
+          { file: new File(['skip'], 'skip-me.txt'), relativePath: 'skip-me.txt' },
+          { file: new File(['keep'], 'keep-me.txt'), relativePath: 'keep-me.txt' },
+        ],
+        sender: 'MacBook Pro',
+        uploadUrl: 'http://192.168.1.50:3000/api/upload',
+        fetchImpl: mockFetch,
+        createXhr: createMockXhr,
+      });
+
+      assert.equal(fetchUrls[0], 'http://192.168.1.50:3000/api/upload-preflight');
+      assert.equal(
+        fetchUrls[1],
+        'http://192.168.1.50:3000/api/upload-preflight/sess%201/status?waitMs=5000'
+      );
+      assert.equal(result.status, 'uploaded');
+      assert.ok(sentFormData);
+      assert.equal((sentFormData as FormData).get('paths'), JSON.stringify(['keep-me.txt']));
+    } finally {
+      (globalThis as Record<string, unknown>).window = originalWindow;
+      (globalThis as Record<string, unknown>).localStorage = originalLocalStorage;
+    }
+  });
+
+  it('returns discriminated outcomes from runUploadPreflight for declined, expired, and 404/501 bypass', async () => {
+    const pendingSessions: string[] = [];
+
+    const declinedFetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === '/api/upload-preflight') {
+        return new Response(JSON.stringify({ status: 'pending', sessionId: 'dec-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ status: 'declined', error: 'Host said no' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const declinedOutcome = await preflightMod.runUploadPreflight({
+      sender: 'Peer',
+      files: [{ relativePath: 'a.txt', name: 'a.txt', size: 1 }],
+      preflightUrl: '/api/upload-preflight',
+      preflightStatusUrl: (id) => `/api/upload-preflight/${id}/status?waitMs=5000`,
+      getAuthHeaders: (extra) => extra ?? {},
+      translateError: (code, fallback) => `${code ?? 'NONE'}:${fallback}`,
+      fetchImpl: declinedFetch,
+      onPending: (id) => pendingSessions.push(id),
+    });
+
+    assert.deepEqual(pendingSessions, ['dec-1']);
+    assert.deepEqual(declinedOutcome, {
+      status: 'declined',
+      error: 'PREFLIGHT_TRANSFER_DECLINED:Host said no',
+    });
+
+    const expiredFetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === '/api/upload-preflight') {
+        return new Response(JSON.stringify({ status: 'pending', sessionId: 'exp-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ status: 'expired' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const expiredOutcome = await preflightMod.runUploadPreflight({
+      sender: 'Peer',
+      files: [{ relativePath: 'a.txt', name: 'a.txt', size: 1 }],
+      preflightUrl: '/api/upload-preflight',
+      preflightStatusUrl: (id) => `/api/upload-preflight/${id}/status?waitMs=5000`,
+      getAuthHeaders: (extra) => extra ?? {},
+      translateError: (code, fallback) => `${code ?? 'NONE'}:${fallback}`,
+      fetchImpl: expiredFetch,
+    });
+
+    assert.deepEqual(expiredOutcome, {
+      status: 'expired',
+      error: 'PREFLIGHT_TRANSFER_TIMED_OUT:Host did not respond before the transfer review timed out',
+    });
+
+    for (const bypassStatus of [404, 501]) {
+      const bypassOutcome = await preflightMod.runUploadPreflight({
+        sender: 'Peer',
+        files: [{ relativePath: 'a.txt', name: 'a.txt', size: 1 }],
+        preflightUrl: '/api/upload-preflight',
+        preflightStatusUrl: (id) => `/api/upload-preflight/${id}/status?waitMs=5000`,
+        getAuthHeaders: (extra) => extra ?? {},
+        fetchImpl: (async () => new Response('', { status: bypassStatus })) as typeof fetch,
+      });
+      assert.equal(bypassOutcome.status, 'approved');
+      if (bypassOutcome.status === 'approved') {
+        assert.equal(bypassOutcome.skippedPaths.size, 0);
+      }
+    }
   });
 });

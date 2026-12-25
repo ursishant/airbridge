@@ -69,7 +69,6 @@ const DragDropPortal = LazyDragDropPortal.Component;
 import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
-import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites, resolvePeerLabel } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
@@ -90,7 +89,7 @@ import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
-import { useTranslation, normalizeLanguagePreference, translatePreflightError } from './i18n/index.ts';
+import { useTranslation, normalizeLanguagePreference } from './i18n/index.ts';
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -206,7 +205,7 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
 
 const RoomDashboardContent: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
-  const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
+  const { t, languagePreference, setLanguagePreference } = useTranslation();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
@@ -959,13 +958,7 @@ const RoomDashboardContent: React.FC = () => {
       items: shareable,
       sender: deviceName || 'Unknown Device',
       recipients: cleanTargetId ? [cleanTargetId] : null,
-      preflightUrl: serverUrl('/api/upload-preflight'),
-      preflightStatusUrl: (sessionId) =>
-        serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/status?waitMs=5000`),
       uploadUrl: serverUrl('/api/upload'),
-      getAuthHeaders,
-      translatePreflightError: (errorCode, fallback) =>
-        translatePreflightError(locale, errorCode, fallback),
       signal: options?.signal,
       onProgress: options?.onProgress,
     });
@@ -986,7 +979,6 @@ const RoomDashboardContent: React.FC = () => {
     roomSettings.allowUploads,
     roomSettings.allowChat,
     deviceName,
-    locale,
     refreshInfo,
     showToast,
   ]);
