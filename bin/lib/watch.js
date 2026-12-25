@@ -78,6 +78,12 @@ function isFatalWsErrorEvent(errEvent) {
   return /\b401\b/.test(rawMessage) || /\b403\b/.test(rawMessage);
 }
 
+function isAbortError(err) {
+  return Boolean(
+    err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'),
+  );
+}
+
 function watchFiles(options) {
   const {
     baseUrl,
@@ -231,6 +237,9 @@ function watchFiles(options) {
         rawPaths,
         concurrency,
         async (rawPath) => {
+          if (stopping || settled || (signal && signal.aborted)) {
+            return;
+          }
           try {
             const safeRel = normalizeSafeRelativePath(rawPath);
             const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
@@ -244,6 +253,7 @@ function watchFiles(options) {
               createdDirs,
               inFlightDirs,
               fetchImpl,
+              signal,
             });
             downloadsCompleted += 1;
             if (typeof onFileReceived === 'function') {
@@ -257,6 +267,9 @@ function watchFiles(options) {
               });
             }
           } catch (err) {
+            if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+              return;
+            }
             if (typeof onFileError === 'function') {
               onFileError({
                 remotePath: rawPath,
