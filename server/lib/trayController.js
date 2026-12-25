@@ -421,6 +421,9 @@ function createTrayController(options = {}) {
     execFileImpl = defaultExecFile,
     requestLocalApi = defaultRequestLocalApi,
     readHostTokenImpl = readHostRuntimeToken,
+    getTrayInfo = null,
+    getAutostartStatus = null,
+    getHostToken = null,
     writeClipboardImpl = defaultWriteClipboard,
     openUrlImpl = defaultOpenUrl,
     logger = console,
@@ -435,6 +438,8 @@ function createTrayController(options = {}) {
   let currentPort = normalizePort(getPort()) || 5050;
   let lastInfo = null;
   let autostartEnabled = false;
+  let autostartLoaded = false;
+  let refreshInFlight = null;
   let stdoutBuffer = '';
   let lastSentPayload = '';
 
@@ -457,6 +462,14 @@ function createTrayController(options = {}) {
   }
 
   function readTokenForPort(port) {
+    if (typeof getHostToken === 'function') {
+      try {
+        const token = getHostToken(port);
+        return typeof token === 'string' && token.length > 0 ? token : null;
+      } catch {
+        return null;
+      }
+    }
     if (!appDataDir) return null;
     try {
       const record = readHostTokenImpl({ appDataDir, port });
@@ -464,6 +477,60 @@ function createTrayController(options = {}) {
     } catch {
       return null;
     }
+  }
+
+  function sanitizeTrayInfo(info) {
+    if (!info || typeof info !== 'object') return null;
+    if (
+      info.officeSecurity &&
+      typeof info.officeSecurity === 'object' &&
+      'pin' in info.officeSecurity
+    ) {
+      const { pin: _omittedPin, ...safeOfficeSecurity } = info.officeSecurity;
+      return {
+        ...info,
+        officeSecurity: safeOfficeSecurity,
+      };
+    }
+    return info;
+  }
+
+  async function fetchTrayInfo({ port, token = null, includePin = false }) {
+    if (typeof getTrayInfo === 'function') {
+      const info = await getTrayInfo({ includePin });
+      return info && typeof info === 'object' ? info : null;
+    }
+    const infoRes = await requestLocalApi({
+      port,
+      method: 'GET',
+      pathname: '/api/info',
+      token,
+    });
+    return infoRes && infoRes.ok && infoRes.data ? infoRes.data : null;
+  }
+
+  async function fetchAutostartStatus({ port, token = null }) {
+    if (typeof getAutostartStatus === 'function') {
+      const status = await getAutostartStatus();
+      if (typeof status === 'boolean') {
+        return status;
+      }
+      if (status && typeof status === 'object' && 'enabled' in status) {
+        return Boolean(status.enabled);
+      }
+      return null;
+    }
+    if (!token) return null;
+    const autoRes = await requestLocalApi({
+      port,
+      method: 'GET',
+      pathname: '/api/network-settings/autostart',
+      token,
+    });
+    if (autoRes && autoRes.ok && autoRes.data) {
+      return Boolean(autoRes.data.enabled);
+    }
+    return null;
   }
 
   function sendCommand(payload) {
@@ -499,52 +566,70 @@ function createTrayController(options = {}) {
     });
   }
 
-  async function refresh() {
-    if (stopped) return;
-    const port = getActivePort();
-    const token = readTokenForPort(port);
-
-    try {
-      const infoRes = await requestLocalApi({
-        port,
-        method: 'GET',
-        pathname: '/api/info',
-        token,
-      });
-      if (infoRes && infoRes.ok && infoRes.data) {
-        lastInfo = infoRes.data;
-        if (normalizePort(infoRes.data.port)) {
-          currentPort = normalizePort(infoRes.data.port);
-        }
-        restarting = false;
-      }
-    } catch {
-      // Server may be temporarily rebinding; keep last known state.
-    }
-
-    if (token) {
-      try {
-        const autoRes = await requestLocalApi({
-          port: getActivePort(),
-          method: 'GET',
-          pathname: '/api/network-settings/autostart',
-          token,
-        });
-        if (autoRes && autoRes.ok && autoRes.data) {
-          autostartEnabled = Boolean(autoRes.data.enabled);
-        }
-      } catch {}
-    }
-
-    if (!stopped) {
+  function setAutostartEnabled(enabled) {
+    autostartEnabled = Boolean(enabled);
+    autostartLoaded = true;
+    if (!stopped && child) {
       pushMenuUpdate();
     }
+  }
+
+  function refresh({ forceAutostart = false } = {}) {
+    if (stopped) return Promise.resolve();
+    if (refreshInFlight) return refreshInFlight;
+
+    const run = (async () => {
+      const port = getActivePort();
+      const shouldLoadAutostart = !autostartLoaded || forceAutostart;
+      const needsHttpInfo = typeof getTrayInfo !== 'function';
+      const needsHttpAutostart =
+        shouldLoadAutostart && typeof getAutostartStatus !== 'function';
+      const token =
+        needsHttpInfo || needsHttpAutostart ? readTokenForPort(port) : null;
+
+      try {
+        const info = await fetchTrayInfo({ port, token, includePin: false });
+        if (info) {
+          lastInfo = sanitizeTrayInfo(info);
+          if (normalizePort(info.port)) {
+            currentPort = normalizePort(info.port);
+          }
+          restarting = false;
+        }
+      } catch {
+        // Server may be temporarily rebinding; keep last known state.
+      }
+
+      if (shouldLoadAutostart) {
+        try {
+          const nextAutostart = await fetchAutostartStatus({
+            port: getActivePort(),
+            token,
+          });
+          if (typeof nextAutostart === 'boolean') {
+            autostartEnabled = nextAutostart;
+            autostartLoaded = true;
+          }
+        } catch {}
+      }
+
+      if (!stopped) {
+        pushMenuUpdate();
+      }
+    })();
+
+    refreshInFlight = run;
+    run.finally(() => {
+      if (refreshInFlight === run) {
+        refreshInFlight = null;
+      }
+    });
+    return run;
   }
 
   async function handleAction(actionId) {
     if (stopped || typeof actionId !== 'string') return;
     const port = getActivePort();
-    const token = readTokenForPort(port);
 
     try {
       if (actionId === 'open_dashboard') {
@@ -556,45 +641,33 @@ function createTrayController(options = {}) {
       }
 
       if (actionId === 'copy_lan_url') {
-        const infoRes = await requestLocalApi({
-          port,
-          method: 'GET',
-          pathname: '/api/info',
-          token,
-        });
+        const token =
+          typeof getTrayInfo === 'function' ? null : readTokenForPort(port);
+        const info = await fetchTrayInfo({ port, token, includePin: false });
         const verifiedUrl =
-          infoRes &&
-          infoRes.ok &&
-          infoRes.data &&
-          typeof infoRes.data.url === 'string' &&
-          infoRes.data.url.trim()
-            ? infoRes.data.url.trim()
+          info && typeof info.url === 'string' && info.url.trim()
+            ? info.url.trim()
             : `http://localhost:${port}`;
-        if (infoRes && infoRes.ok && infoRes.data) {
-          lastInfo = infoRes.data;
+        if (info) {
+          lastInfo = sanitizeTrayInfo(info);
         }
         writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl });
         return;
       }
 
       if (actionId === 'copy_room_pin') {
-        const infoRes = await requestLocalApi({
-          port,
-          method: 'GET',
-          pathname: '/api/info',
-          token,
-        });
+        const token =
+          typeof getTrayInfo === 'function' ? null : readTokenForPort(port);
+        const info = await fetchTrayInfo({ port, token, includePin: true });
         if (
-          infoRes &&
-          infoRes.ok &&
-          infoRes.data &&
-          infoRes.data.officeSecurity &&
-          infoRes.data.officeSecurity.enabled &&
-          typeof infoRes.data.officeSecurity.pin === 'string' &&
-          infoRes.data.officeSecurity.pin.length > 0
+          info &&
+          info.officeSecurity &&
+          info.officeSecurity.enabled &&
+          typeof info.officeSecurity.pin === 'string' &&
+          info.officeSecurity.pin.length > 0
         ) {
-          lastInfo = infoRes.data;
-          writeClipboardImpl(infoRes.data.officeSecurity.pin, {
+          lastInfo = sanitizeTrayInfo(info);
+          writeClipboardImpl(info.officeSecurity.pin, {
             platform,
             env,
             spawn: spawnImpl,
@@ -603,18 +676,15 @@ function createTrayController(options = {}) {
         return;
       }
 
+      const token = readTokenForPort(port);
+
       if (actionId === 'toggle_autostart') {
         if (!token) return;
         let currentEnabled = autostartEnabled;
         try {
-          const statusRes = await requestLocalApi({
-            port,
-            method: 'GET',
-            pathname: '/api/network-settings/autostart',
-            token,
-          });
-          if (statusRes && statusRes.ok && statusRes.data) {
-            currentEnabled = Boolean(statusRes.data.enabled);
+          const status = await fetchAutostartStatus({ port, token });
+          if (typeof status === 'boolean') {
+            currentEnabled = status;
           }
         } catch {}
 
@@ -626,8 +696,7 @@ function createTrayController(options = {}) {
           body: { enabled: !currentEnabled },
         });
         if (toggleRes && toggleRes.ok && toggleRes.data) {
-          autostartEnabled = Boolean(toggleRes.data.enabled);
-          pushMenuUpdate();
+          setAutostartEnabled(Boolean(toggleRes.data.enabled));
         }
         return;
       }
@@ -824,6 +893,7 @@ function createTrayController(options = {}) {
     stop,
     refresh,
     updatePort,
+    setAutostartEnabled,
     handleAction,
     isRunning: () => Boolean(child && !stopped),
     isReady: () => ready,

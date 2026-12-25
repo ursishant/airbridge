@@ -22,6 +22,7 @@ function createNetworkSettingsRouter(options) {
     serverLifecycle,
     bandwidthLimiter = null,
     autostart = defaultAutostart,
+    onAutostartChanged = null,
   } = options;
 
   function getActiveRuntime(req) {
@@ -355,6 +356,12 @@ function createNetworkSettingsRouter(options) {
         ip: getNormalizedRemoteAddress(req),
         detail: `${enable ? 'Enabled' : 'Disabled'} launch at startup (${result.platform}/${result.method})`,
       });
+
+      if (typeof onAutostartChanged === 'function') {
+        try {
+          onAutostartChanged(Boolean(result.enabled));
+        } catch {}
+      }
 
       return res.json({
         success: true,

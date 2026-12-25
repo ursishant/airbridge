@@ -66,6 +66,7 @@ const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
+const autostart = require('../bin/lib/autostart');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -2603,11 +2604,42 @@ app.use(
 
 let writtenRuntimeTokenPort = null;
 const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
+
+function getTrayInfoSnapshot({ includePin = false } = {}) {
+  const net = getNetworkIps();
+  const state = stateStore.getState();
+  const officeSecurityEnabled = Boolean(state.officeSecurity?.enabled);
+  const officeSecurity = {
+    enabled: officeSecurityEnabled,
+  };
+  if (
+    includePin &&
+    officeSecurityEnabled &&
+    typeof state.officeSecurity?.pin === 'string' &&
+    state.officeSecurity.pin.length > 0
+  ) {
+    officeSecurity.pin = state.officeSecurity.pin;
+  }
+
+  return {
+    port: activeHttpPort,
+    url: `http://${net.primaryIp}:${activeHttpPort}`,
+    httpsUrl: activeHttpsPort
+      ? `https://${net.primaryIp}:${activeHttpsPort}`
+      : null,
+    connectedCount: getUniqueDevices().length,
+    officeSecurity,
+  };
+}
+
 const trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
   env: process.env,
   argv: process.argv.slice(2),
+  getTrayInfo: getTrayInfoSnapshot,
+  getAutostartStatus: () => autostart.getAutostartStatus(),
+  getHostToken: () => BOOT_HOST_SECRET,
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -2687,6 +2719,11 @@ app.use(
     broadcast,
     serverLifecycle,
     bandwidthLimiter: transferBandwidthLimiter,
+    onAutostartChanged: (enabled) => {
+      try {
+        trayController.setAutostartEnabled(enabled);
+      } catch {}
+    },
   }),
 );
 

@@ -428,6 +428,301 @@ describe('createTrayController IPC and authenticated local API actions', () => {
     assert.equal(warnings2.length, 1);
     assert.equal(crashCtrl.isRunning(), false);
   });
+
+  it('uses in-process getters with zero HTTP polls or disk token reads on idle ticks and caches autostart', async () => {
+    let requestCalls = 0;
+    let diskTokenReads = 0;
+    let autostartReads = 0;
+    const trayInfoCalls = [];
+    let autostartState = false;
+    let postedAutostartPayload = null;
+    const copiedTexts = [];
+
+    const fakeProc = createFakeTrayProcess();
+    const controller = createTrayController({
+      getPort: () => 5050,
+      appDataDir: path.join(TMP_ROOT, 'in-process-unused-dir'),
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      readHostTokenImpl: () => {
+        diskTokenReads += 1;
+        return { token: 'should-not-be-read-from-disk' };
+      },
+      getHostToken: () => 'in-memory-host-secret',
+      getTrayInfo: ({ includePin = false } = {}) => {
+        trayInfoCalls.push({ includePin });
+        return {
+          port: 5050,
+          url: 'http://192.168.1.99:5050',
+          httpsUrl: 'https://192.168.1.99:5443',
+          connectedCount: 4,
+          officeSecurity: {
+            enabled: true,
+            ...(includePin ? { pin: '918273' } : {}),
+          },
+        };
+      },
+      getAutostartStatus: async () => {
+        autostartReads += 1;
+        return { enabled: autostartState, supported: true };
+      },
+      requestLocalApi: async (req) => {
+        requestCalls += 1;
+        if (
+          req.method === 'POST' &&
+          req.pathname === '/api/network-settings/autostart'
+        ) {
+          assert.equal(req.token, 'in-memory-host-secret');
+          postedAutostartPayload = req.body;
+          autostartState = Boolean(req.body.enabled);
+          return {
+            ok: true,
+            status: 200,
+            data: { success: true, enabled: autostartState },
+          };
+        }
+        throw new Error(
+          `Unexpected local API call: ${req.method} ${req.pathname}`,
+        );
+      },
+      writeClipboardImpl: (text) => {
+        copiedTexts.push(text);
+        return true;
+      },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      fakeProc.emitEvent({ type: 'ready', backend: 'nsstatusbar' });
+      await controller.refresh();
+
+      // Run multiple idle refresh ticks
+      await controller.refresh();
+      await controller.refresh();
+      await controller.refresh();
+
+      assert.equal(requestCalls, 0, 'Idle ticks must not issue HTTP requests');
+      assert.equal(
+        diskTokenReads,
+        0,
+        'Idle ticks must not read host token from disk',
+      );
+      assert.equal(
+        autostartReads,
+        1,
+        'Autostart status must be loaded once and cached across idle ticks',
+      );
+
+      // Copy LAN URL and Room PIN via in-process getter
+      await controller.handleAction('copy_lan_url');
+      await controller.handleAction('copy_room_pin');
+      assert.deepEqual(copiedTexts, ['http://192.168.1.99:5050', '918273']);
+      assert.equal(requestCalls, 0);
+      assert.equal(diskTokenReads, 0);
+      assert.equal(
+        trayInfoCalls.filter((c) => c.includePin).length,
+        1,
+        'PIN should only be requested during copy_room_pin',
+      );
+
+      // Ensure PIN never leaked to tray helper commands
+      for (const cmd of fakeProc.receivedCommands) {
+        assert.equal(JSON.stringify(cmd).includes('918273'), false);
+      }
+
+      // Toggling autostart via tray menu uses in-memory token and updates checkbox
+      await controller.handleAction('toggle_autostart');
+      assert.deepEqual(postedAutostartPayload, { enabled: true });
+      assert.equal(diskTokenReads, 0);
+      let latestUpdate =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      let autostartItem = latestUpdate.items.find(
+        (i) => i.id === 'toggle_autostart',
+      );
+      assert.equal(autostartItem.checked, true);
+
+      // Updating autostart externally via setAutostartEnabled updates checkbox without re-polling
+      const readsBeforeExternalUpdate = autostartReads;
+      controller.setAutostartEnabled(false);
+      await controller.refresh();
+      assert.equal(autostartReads, readsBeforeExternalUpdate);
+      latestUpdate =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      autostartItem = latestUpdate.items.find(
+        (i) => i.id === 'toggle_autostart',
+      );
+      assert.equal(autostartItem.checked, false);
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('prevents overlapping refreshes when poll interval (20 ms) is shorter than refresh latency (75 ms)', async () => {
+    let activeRefreshes = 0;
+    let maxConcurrentRefreshes = 0;
+    let totalRefreshes = 0;
+
+    const fakeProc = createFakeTrayProcess();
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 20,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getTrayInfo: async () => {
+        activeRefreshes += 1;
+        totalRefreshes += 1;
+        if (activeRefreshes > maxConcurrentRefreshes) {
+          maxConcurrentRefreshes = activeRefreshes;
+        }
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 75));
+          return {
+            port: 5050,
+            url: 'http://192.168.1.50:5050',
+            httpsUrl: null,
+            connectedCount: 1,
+            officeSecurity: { enabled: false },
+          };
+        } finally {
+          activeRefreshes -= 1;
+        }
+      },
+      getAutostartStatus: async () => ({ enabled: false }),
+      getHostToken: () => 'in-memory-token',
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      assert.equal(
+        maxConcurrentRefreshes,
+        1,
+        `Expected at most 1 concurrent refresh, observed ${maxConcurrentRefreshes}`,
+      );
+      assert.ok(
+        totalRefreshes >= 2 && totalRefreshes <= 5,
+        `Expected sequential non-overlapping refreshes, observed ${totalRefreshes}`,
+      );
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('updates tray autostart checkbox when POST /api/network-settings/autostart notifies onAutostartChanged', async () => {
+    const express = require('express');
+    const {
+      createNetworkSettingsRouter,
+    } = require('../routes/networkSettings');
+    const { BOOT_HOST_SECRET } = require('../middleware/auth');
+
+    let persistedAutostart = false;
+    let autostartStatusCalls = 0;
+    const fakeProc = createFakeTrayProcess();
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getTrayInfo: () => ({
+        port: 5050,
+        url: 'http://192.168.1.55:5050',
+        httpsUrl: null,
+        connectedCount: 0,
+        officeSecurity: { enabled: false },
+      }),
+      getAutostartStatus: async () => {
+        autostartStatusCalls += 1;
+        return { enabled: persistedAutostart, supported: true };
+      },
+      getHostToken: () => BOOT_HOST_SECRET,
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api',
+      createNetworkSettingsRouter({
+        stateStore: { getState: () => ({ networkSettings: {} }) },
+        getNetworkIps: () => ({
+          primaryIp: '127.0.0.1',
+          allIps: ['127.0.0.1'],
+        }),
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        broadcast: () => {},
+        serverLifecycle: { isTransitioning: () => false },
+        autostart: {
+          getAutostartStatus: async () => ({
+            enabled: persistedAutostart,
+            supported: true,
+          }),
+          enableAutostart: async () => {
+            persistedAutostart = true;
+            return { enabled: true, platform: 'linux', method: 'systemd' };
+          },
+          disableAutostart: async () => {
+            persistedAutostart = false;
+            return { enabled: false, platform: 'linux', method: 'systemd' };
+          },
+        },
+        onAutostartChanged: (enabled) => {
+          controller.setAutostartEnabled(enabled);
+        },
+      }),
+    );
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    try {
+      assert.equal(controller.start().started, true);
+      fakeProc.emitEvent({ type: 'ready', backend: 'nsstatusbar' });
+      await controller.refresh();
+      assert.equal(autostartStatusCalls, 1);
+
+      const res = await fetch(
+        `http://127.0.0.1:${port}/api/network-settings/autostart`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.enabled, true);
+
+      const latestUpdate =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      const autostartItem = latestUpdate.items.find(
+        (i) => i.id === 'toggle_autostart',
+      );
+      assert.equal(autostartItem.checked, true);
+
+      // Subsequent idle ticks do not poll autostart status
+      await controller.refresh();
+      assert.equal(autostartStatusCalls, 1);
+    } finally {
+      controller.stop();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
 
 describe('native Linux tray helper build and headless smoke test', () => {
