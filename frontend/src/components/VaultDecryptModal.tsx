@@ -1,5 +1,5 @@
 import React from 'react';
-import { Lock, Loader2, X } from 'lucide-react';
+import { Lock, Loader2, Shield, X } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PassphraseInput } from './PassphraseInput';
@@ -121,7 +121,7 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               data-testid="vault-decrypt-stage-status"
             >
               {isDecrypting
-                ? decryptStage === 'decrypting'
+                ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
                   ? 'Decrypting file...'
                   : 'Downloading encrypted file...'
                 : null}
@@ -131,13 +131,17 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                   <span>
-                    {decryptStage === 'decrypting'
-                      ? 'Decrypting file...'
-                      : decryptProgress && decryptProgress.percent !== null
-                        ? `Downloading ${decryptProgress.percent}%`
-                        : 'Downloading...'}
+                    {decryptStage === 'streaming_decrypt'
+                      ? decryptProgress && decryptProgress.percent !== null
+                        ? `Decrypting & saving ${decryptProgress.percent}%`
+                        : 'Decrypting & saving...'
+                      : decryptStage === 'decrypting'
+                        ? 'Decrypting file...'
+                        : decryptProgress && decryptProgress.percent !== null
+                          ? `Downloading ${decryptProgress.percent}%`
+                          : 'Downloading...'}
                   </span>
-                  {decryptStage === 'downloading' && decryptProgress && (
+                  {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') && decryptProgress && (
                     <span>
                       {decryptProgress.total > 0
                         ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
@@ -147,13 +151,21 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                 </div>
                 <ProgressBar
                   value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                  label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
+                  label={
+                    decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
+                      ? 'Decrypting file progress'
+                      : 'Encrypted file download progress'
+                  }
                   valueText={
-                    decryptStage === 'decrypting'
-                      ? 'Decrypting file'
-                      : decryptProgress && decryptProgress.percent !== null
-                        ? `Downloading ${decryptProgress.percent}%`
-                        : 'Downloading'
+                    decryptStage === 'streaming_decrypt'
+                      ? decryptProgress && decryptProgress.percent !== null
+                        ? `Decrypting & saving ${decryptProgress.percent}%`
+                        : 'Decrypting & saving'
+                      : decryptStage === 'decrypting'
+                        ? 'Decrypting file'
+                        : decryptProgress && decryptProgress.percent !== null
+                          ? `Downloading ${decryptProgress.percent}%`
+                          : 'Downloading'
                   }
                   trackStyle={{ background: 'var(--surface-alt)' }}
                   fillStyle={{ background: 'var(--success)' }}
@@ -176,7 +188,6 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                disabled={isDecrypting}
                 className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
               >
                 {t('common.cancel')}
@@ -189,13 +200,21 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                 {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
                 <span>
                   {isDecrypting
-                    ? decryptStage === 'decrypting'
+                    ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
                       ? t('shareDownload.decrypting')
                       : t('shareDownload.downloadingEncrypted')
                     : t('encryptedMenu.decryptDownload')}
                 </span>
               </button>
             </div>
+
+            <p
+              className="flex items-center justify-center gap-1.5 pt-2 text-[11px]"
+              style={{ color: 'var(--text-secondary)', borderTop: '1px solid var(--border)' }}
+            >
+              <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+              <span>Decrypted locally in your browser</span>
+            </p>
           </form>
         )}
       </div>

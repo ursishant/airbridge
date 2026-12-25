@@ -182,6 +182,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
+    cancelDecrypt,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
     httpsPort: meta?.httpsPort,
@@ -764,9 +765,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         emptyPassphraseError: 'Enter the passphrase to unlock this file.',
         fallbackDecryptError: 'Incorrect passphrase. Please try again.',
         revokeAfterMs: 60_000,
-        fetchCiphertext: async () => {
+        fetchCiphertext: async (signal) => {
           const res = await fetch(buildDownloadUrl(null, approvalToken), {
             credentials: 'same-origin',
+            signal,
           });
 
           if (res.status === 401) {
@@ -2170,7 +2172,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       active={decryptStage !== 'idle'}
                       data-testid="share-decrypt-stage-status"
                     >
-                      {decryptStage === 'decrypting'
+                      {decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
                         ? 'Decrypting file...'
                         : decryptStage === 'downloading'
                           ? 'Downloading encrypted file...'
@@ -2184,13 +2186,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           <span>
-                            {decryptStage === 'decrypting'
-                              ? 'Decrypting file...'
-                              : decryptProgress && decryptProgress.percent !== null
-                                ? `Downloading ${decryptProgress.percent}%`
-                                : 'Downloading...'}
+                            {decryptStage === 'streaming_decrypt'
+                              ? decryptProgress && decryptProgress.percent !== null
+                                ? `Decrypting & saving ${decryptProgress.percent}%`
+                                : 'Decrypting & saving...'
+                              : decryptStage === 'decrypting'
+                                ? 'Decrypting file...'
+                                : decryptProgress && decryptProgress.percent !== null
+                                  ? `Downloading ${decryptProgress.percent}%`
+                                  : 'Downloading...'}
                           </span>
-                          {decryptStage === 'downloading' && decryptProgress && (
+                          {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') && decryptProgress && (
                             <span>
                               {decryptProgress.total > 0
                                 ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
@@ -2200,13 +2206,21 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         </div>
                         <ProgressBar
                           value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                          label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
+                          label={
+                            decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
+                              ? 'Decrypting file progress'
+                              : 'Encrypted file download progress'
+                          }
                           valueText={
-                            decryptStage === 'decrypting'
-                              ? 'Decrypting file'
-                              : decryptProgress && decryptProgress.percent !== null
-                                ? `Downloading ${decryptProgress.percent}%`
-                                : 'Downloading'
+                            decryptStage === 'streaming_decrypt'
+                              ? decryptProgress && decryptProgress.percent !== null
+                                ? `Decrypting & saving ${decryptProgress.percent}%`
+                                : 'Decrypting & saving'
+                              : decryptStage === 'decrypting'
+                                ? 'Decrypting file'
+                                : decryptProgress && decryptProgress.percent !== null
+                                  ? `Downloading ${decryptProgress.percent}%`
+                                  : 'Downloading'
                           }
                           trackStyle={{ background: 'var(--surface)' }}
                           fillStyle={{ background: 'var(--success)' }}
@@ -2225,26 +2239,38 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       {decryptError || approvalFeedback}
                     </LiveStatusRegion>
 
-                    <button
-                      type="submit"
-                      disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase}
-                      className="ab-btn ab-btn-success w-full h-11 text-sm"
-                    >
-                      {decryptStage !== 'idle' || isRequestingAccess ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <LockOpen className="w-4 h-4" />
+                    <div className={decryptStage !== 'idle' ? 'flex items-center gap-2' : undefined}>
+                      {decryptStage !== 'idle' && (
+                        <button
+                          type="button"
+                          onClick={cancelDecrypt}
+                          className="ab-btn ab-btn-ghost h-11 px-4 text-sm shrink-0"
+                          data-testid="share-decrypt-cancel"
+                        >
+                          {t('common.cancel')}
+                        </button>
                       )}
-                      <span>
-                        {decryptStage === 'decrypting'
-                          ? t('shareDownload.decrypting')
-                          : decryptStage === 'downloading'
-                            ? t('shareDownload.downloadingEncrypted')
-                            : isRequestingAccess
-                              ? t('shareDownload.waitingApproval')
-                              : t('shareDownload.decryptAndDownload')}
-                      </span>
-                    </button>
+                      <button
+                        type="submit"
+                        disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase}
+                        className="ab-btn ab-btn-success w-full h-11 text-sm"
+                      >
+                        {decryptStage !== 'idle' || isRequestingAccess ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <LockOpen className="w-4 h-4" />
+                        )}
+                        <span>
+                          {decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
+                            ? t('shareDownload.decrypting')
+                            : decryptStage === 'downloading'
+                              ? t('shareDownload.downloadingEncrypted')
+                              : isRequestingAccess
+                                ? t('shareDownload.waitingApproval')
+                                : t('shareDownload.decryptAndDownload')}
+                        </span>
+                      </button>
+                    </div>
 
                     <p
                       className="flex items-center justify-center gap-1.5 text-xs"
