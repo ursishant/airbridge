@@ -123,6 +123,14 @@ interface SharePreviewTarget {
   itemIndex: number | null;
 }
 
+interface SseExhaustedPayload {
+  mode?: ShareLinkMode;
+  maxDownloads?: number | null;
+  singleUse?: boolean;
+  downloadCount?: number;
+  uploadCount?: number;
+}
+
 const loadMotionFeatures = () => import('../motionFeatures').then((mod) => mod.default);
 
 function getFileExtensionLabel(name: string, isDirectory: boolean): string {
@@ -179,14 +187,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     decryptProgress,
     decryptError,
     setDecryptError,
+    storageWarning,
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
+    reset: resetDecrypt,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
     httpsPort: meta?.httpsPort,
     resetKey: token,
   });
+
+  const [activeBundleDecryptItem, setActiveBundleDecryptItem] = useState<ShareMetaItem | null>(null);
+  const activeUnlockSessionRef = useRef(false);
+  const deferredExhaustedPayloadRef = useRef<SseExhaustedPayload | null>(null);
 
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState('');
@@ -249,6 +263,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isEncrypted = Boolean(
     meta && meta.mode !== 'receive' && !meta.isBundle && !meta.isDirectory && isEncryptedPayloadFilename(meta.name)
   );
+  const hasEncryptedBundleItems = Boolean(
+    meta &&
+      meta.mode !== 'receive' &&
+      meta.isBundle &&
+      meta.items.some((item) => !item.isDirectory && isEncryptedPayloadFilename(item.name))
+  );
 
   const downloadStartedRef = useRef(false);
   useEffect(() => {
@@ -262,6 +282,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setErrorState(null);
     setDownloadStarted(null);
     setUnlockedFilename('');
+    setActiveBundleDecryptItem(null);
     setDownloadError('');
     setPinError('');
     setAccessToken('');
@@ -286,7 +307,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   }
 
   useEffect(() => {
+    activeUnlockSessionRef.current = false;
+    deferredExhaustedPayloadRef.current = null;
     return () => {
+      activeUnlockSessionRef.current = false;
+      deferredExhaustedPayloadRef.current = null;
       activeUploadAbortRef.current?.();
       activeUploadAbortRef.current = null;
     };
@@ -415,6 +440,61 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     });
   }, [expiresAt, errorState]);
 
+  const applyExhaustedState = useCallback(
+    (payload: SseExhaustedPayload, modeFallback: ShareLinkMode | null) => {
+      if (downloadStartedRef.current) {
+        setDownloadStarted((prev) => prev || 'completed');
+        setMeta((prev) =>
+          prev
+            ? {
+                ...prev,
+                maxDownloads:
+                  payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
+                downloadCount:
+                  typeof payload.downloadCount === 'number'
+                    ? payload.downloadCount
+                    : Math.max(prev.maxDownloads ?? 1, prev.downloadCount),
+                uploadCount:
+                  typeof payload.uploadCount === 'number' ? payload.uploadCount : prev.uploadCount,
+              }
+            : prev
+        );
+      } else {
+        const resolvedMode = resolveShareErrorMode(payload.mode, modeFallback) ?? 'send';
+        const isSingleUseExhausted =
+          payload.maxDownloads === 1 ||
+          (payload.maxDownloads === undefined && payload.singleUse === true);
+        const message =
+          resolvedMode === 'receive'
+            ? isSingleUseExhausted
+              ? t('shareDownload.uploadExhaustedSingleUse')
+              : t('shareDownload.uploadExhaustedLimit')
+            : isSingleUseExhausted
+              ? t('shareDownload.statusSingleUseExhausted')
+              : t('shareDownload.statusDownloadLimitReached');
+        setMeta(null);
+        setErrorState({
+          status: 'exhausted',
+          message,
+          mode: resolvedMode,
+        });
+      }
+    },
+    [t]
+  );
+
+  const flushDeferredExhaustedIfInactive = useCallback(
+    (modeFallback: ShareLinkMode | null) => {
+      if (activeUnlockSessionRef.current || !deferredExhaustedPayloadRef.current) {
+        return;
+      }
+      const deferred = deferredExhaustedPayloadRef.current;
+      deferredExhaustedPayloadRef.current = null;
+      applyExhaustedState(deferred, modeFallback);
+    },
+    [applyExhaustedState]
+  );
+
   // Subscribe to public SSE status events for immediate revocation, expiry, exhaustion, or PIN changes
   const isActiveMeta = Boolean(meta) && !errorState;
   const activeMetaMode: ShareLinkMode | null = meta?.mode ?? null;
@@ -467,41 +547,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           es.close();
           setPreviewTarget(null);
           if (downloadStartedRef.current) {
-            setDownloadStarted((prev) => prev || 'completed');
-            setMeta((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    maxDownloads:
-                      payload.maxDownloads !== undefined ? payload.maxDownloads : prev.maxDownloads,
-                    downloadCount:
-                      typeof payload.downloadCount === 'number'
-                        ? payload.downloadCount
-                        : Math.max(prev.maxDownloads ?? 1, prev.downloadCount),
-                    uploadCount:
-                      typeof payload.uploadCount === 'number' ? payload.uploadCount : prev.uploadCount,
-                  }
-                : prev
-            );
+            applyExhaustedState(payload, activeMetaMode);
+          } else if (activeUnlockSessionRef.current) {
+            deferredExhaustedPayloadRef.current = payload;
           } else {
-            const resolvedMode = resolveShareErrorMode(payload.mode, activeMetaMode) ?? 'send';
-            const isSingleUseExhausted =
-              payload.maxDownloads === 1 ||
-              (payload.maxDownloads === undefined && payload.singleUse === true);
-            const message =
-              resolvedMode === 'receive'
-                ? isSingleUseExhausted
-                  ? t('shareDownload.uploadExhaustedSingleUse')
-                  : t('shareDownload.uploadExhaustedLimit')
-                : isSingleUseExhausted
-                  ? t('shareDownload.statusSingleUseExhausted')
-                  : t('shareDownload.statusDownloadLimitReached');
-            setMeta(null);
-            setErrorState({
-              status: 'exhausted',
-              message,
-              mode: resolvedMode,
-            });
+            applyExhaustedState(payload, activeMetaMode);
           }
         } else if (status === 'pin_updated') {
           const nextRequirePin = Boolean(payload.requirePin);
@@ -571,7 +621,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta, activeMetaMode, t]);
+  }, [token, isActiveMeta, activeMetaMode, applyExhaustedState, t]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -753,19 +803,30 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   );
 
   const decryptAndSaveWithUrl = useCallback(
-    async (activePassphrase: string, approvalToken?: string) => {
+    async (activePassphrase: string, approvalToken?: string, targetItemIndex: number | null = null) => {
       if (!meta) return;
 
-      await decryptAndSave({
-        cacheKey: token,
-        fallbackName: meta.name,
-        fallbackTotalBytes: meta.size,
+      const targetItem =
+        targetItemIndex !== null
+          ? (meta.items.find((it) => it.index === targetItemIndex) ?? meta.items[targetItemIndex] ?? null)
+          : null;
+      const cacheKey = targetItem ? `${token}:item:${targetItem.index}` : token;
+      const fallbackName = targetItem ? targetItem.name : meta.name;
+      const fallbackTotalBytes = targetItem ? targetItem.size : meta.size;
+      const shouldCacheAbenc2 = Boolean(meta.singleUse || typeof meta.maxDownloads === 'number');
+
+      activeUnlockSessionRef.current = true;
+      const result = await decryptAndSave({
+        cacheKey,
+        fallbackName,
+        fallbackTotalBytes,
         passphrase: activePassphrase,
+        cacheAbenc2Ciphertext: shouldCacheAbenc2,
         emptyPassphraseError: 'Enter the passphrase to unlock this file.',
         fallbackDecryptError: 'Incorrect passphrase. Please try again.',
         revokeAfterMs: 60_000,
         fetchCiphertext: async () => {
-          const res = await fetch(buildDownloadUrl(null, approvalToken), {
+          const res = await fetch(buildDownloadUrl(targetItem ? targetItem.index : null, approvalToken), {
             credentials: 'same-origin',
           });
 
@@ -799,17 +860,32 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           return res;
         },
         onSuccess: ({ decrypted }) => {
+          downloadStartedRef.current = true;
           setUnlockedFilename(decrypted.name);
           setDownloadStarted(decrypted.name);
+          if (targetItem) {
+            setActiveBundleDecryptItem(null);
+          }
         },
       });
+
+      if (result.status === 'success') {
+        activeUnlockSessionRef.current = false;
+        flushDeferredExhaustedIfInactive(meta.mode);
+      } else if (!hasCachedCiphertext(cacheKey)) {
+        activeUnlockSessionRef.current = false;
+        flushDeferredExhaustedIfInactive(meta.mode);
+      }
     },
-    [buildDownloadUrl, decryptAndSave, meta, token]
+    [buildDownloadUrl, decryptAndSave, flushDeferredExhaustedIfInactive, hasCachedCiphertext, meta, token]
   );
 
   const pendingDecryptPassphraseRef = useRef('');
 
-  const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
+  const handleDecryptAndSave = async (
+    e: React.SubmitEvent<HTMLFormElement>,
+    targetItem: ShareMetaItem | null = null
+  ) => {
     e.preventDefault();
     if (!meta) return;
     if (!webCryptoReady) {
@@ -820,16 +896,34 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setDecryptError('Enter the passphrase to unlock this file.');
       return;
     }
-    if (!meta.autoAccept && !hasCachedCiphertext(token)) {
+    const cacheKey = targetItem ? `${token}:item:${targetItem.index}` : token;
+    if (!meta.autoAccept && !hasCachedCiphertext(cacheKey)) {
       pendingDecryptPassphraseRef.current = passphrase;
       await requestHostApproval({
         action: 'download',
-        itemIndex: null,
-        label: stripEncryptedExtension(meta.name),
+        itemIndex: targetItem ? targetItem.index : null,
+        label: stripEncryptedExtension(targetItem ? targetItem.name : meta.name),
       });
       return;
     }
-    await decryptAndSaveWithUrl(passphrase);
+    await decryptAndSaveWithUrl(passphrase, undefined, targetItem ? targetItem.index : null);
+  };
+
+  const handleSelectBundleDecryptItem = (item: ShareMetaItem) => {
+    if (activeBundleDecryptItem?.index === item.index) return;
+    resetDecrypt();
+    activeUnlockSessionRef.current = false;
+    flushDeferredExhaustedIfInactive(meta?.mode ?? null);
+    setApprovalFeedback('');
+    setDownloadError('');
+    setActiveBundleDecryptItem(item);
+  };
+
+  const handleCancelBundleDecrypt = () => {
+    setActiveBundleDecryptItem(null);
+    resetDecrypt();
+    activeUnlockSessionRef.current = false;
+    flushDeferredExhaustedIfInactive(meta?.mode ?? null);
   };
 
   const executeGuestUpload = useCallback(
@@ -967,7 +1061,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         } else if (pendingDecryptPassphraseRef.current) {
           const activePass = pendingDecryptPassphraseRef.current;
           pendingDecryptPassphraseRef.current = '';
-          void decryptAndSaveWithUrl(activePass, data.approvalToken);
+          void decryptAndSaveWithUrl(activePass, data.approvalToken, itemIdx);
         } else {
           void triggerBrowserDownload(itemIdx, data.approvalToken);
         }
@@ -1107,7 +1201,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         } else if (pendingDecryptPassphraseRef.current) {
           const activePass = pendingDecryptPassphraseRef.current;
           pendingDecryptPassphraseRef.current = '';
-          await decryptAndSaveWithUrl(activePass, data.approvalToken);
+          await decryptAndSaveWithUrl(activePass, data.approvalToken, opts.itemIndex);
         } else {
           await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
         }
@@ -2160,7 +2254,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                         }}
                         placeholder={t('shareDownload.passphrasePlaceholder')}
                         autoFocus
-                        disabled={decryptStage !== 'idle' || isRequestingAccess}
+                        disabled={decryptStage !== 'idle' || isRequestingAccess || isSingleUseCompleted}
                       />
                     </div>
 
@@ -2216,6 +2310,21 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     )}
 
                     <LiveStatusRegion
+                      politeness="polite"
+                      active={Boolean(storageWarning)}
+                      data-testid="share-decrypt-storage-warning"
+                      className="rounded-lg px-3 py-2 text-xs flex items-start gap-2"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" aria-hidden="true" />
+                      <span>{storageWarning}</span>
+                    </LiveStatusRegion>
+
+                    <LiveStatusRegion
                       politeness="assertive"
                       active={Boolean(decryptError || approvalFeedback)}
                       data-testid="share-decrypt-error"
@@ -2227,7 +2336,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
                     <button
                       type="submit"
-                      disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase}
+                      disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase || isSingleUseCompleted}
                       className="ab-btn ab-btn-success w-full h-11 text-sm"
                     >
                       {decryptStage !== 'idle' || isRequestingAccess ? (
@@ -2508,6 +2617,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       }}
                     >
                       {meta.items.map((item) => {
+                        const itemIsEncrypted = !item.isDirectory && isEncryptedPayloadFilename(item.name);
+                        const displayItemName = itemIsEncrypted ? stripEncryptedExtension(item.name) : item.name;
                         const itemCanPreview = canPreviewSharedItem({
                           mode: meta.mode,
                           verified,
@@ -2526,12 +2637,37 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                             <div className="min-w-0 flex items-center gap-2.5">
                               {item.isDirectory ? (
                                 <FolderArchive className="w-4 h-4 text-amber-500 shrink-0" />
+                              ) : itemIsEncrypted ? (
+                                <Lock
+                                  className="w-4 h-4 shrink-0"
+                                  style={{ color: 'var(--success)' }}
+                                  aria-hidden="true"
+                                />
                               ) : (
                                 renderGuestFileIcon(item.name)
                               )}
                               <div className="min-w-0">
-                                <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                                  {item.name}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="text-xs font-medium truncate"
+                                    style={{ color: 'var(--text-primary)' }}
+                                  >
+                                    {displayItemName}
+                                  </span>
+                                  {itemIsEncrypted && (
+                                    <span
+                                      data-testid={`share-bundle-encrypted-badge-${item.index}`}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+                                      style={{
+                                        background: 'var(--surface-alt)',
+                                        border: '1px solid var(--border)',
+                                        color: 'var(--success)',
+                                      }}
+                                    >
+                                      <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                      <span>E2EE</span>
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
                                   {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
@@ -2558,20 +2694,197 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   <span>{t('common.preview')}</span>
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
-                                onClick={() => handleDownloadAction(item.index)}
-                                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-                                aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>{t('shareDownload.downloadNow')}</span>
-                              </button>
+                              {itemIsEncrypted ? (
+                                <button
+                                  type="button"
+                                  disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                                  onClick={() => handleSelectBundleDecryptItem(item)}
+                                  className="ab-btn ab-btn-success h-7 px-2.5 text-[11px] shrink-0"
+                                  aria-label={`${t('common.unlock')} ${displayItemName}`}
+                                  data-testid={`share-bundle-unlock-${item.index}`}
+                                >
+                                  <LockOpen className="w-3 h-3" aria-hidden="true" />
+                                  <span>{t('common.unlock')}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                                  onClick={() => handleDownloadAction(item.index)}
+                                  className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                  aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>{t('shareDownload.downloadNow')}</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {isBundle && hasEncryptedBundleItems && activeBundleDecryptItem && (
+                    <div
+                      data-testid="share-bundle-decrypt-panel"
+                      className="rounded-xl p-3.5 flex flex-col gap-3"
+                      style={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} aria-hidden="true" />
+                          <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {stripEncryptedExtension(activeBundleDecryptItem.name)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={decryptStage !== 'idle'}
+                          onClick={handleCancelBundleDecrypt}
+                          aria-label={t('common.close')}
+                          className="ab-btn ab-btn-ghost h-6 w-6 p-0 justify-center shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      {!webCryptoReady ? (
+                        <div className="flex flex-col gap-2 text-xs">
+                          <p style={{ color: 'var(--text-secondary)' }}>
+                            {t('shareDownload.webCryptoRequired')}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            {httpsSwitchUrl && (
+                              <a
+                                href={httpsSwitchUrl}
+                                className="ab-btn ab-btn-success h-8 px-3 text-xs"
+                              >
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{t('shareDownload.switchToHttps')}</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                              onClick={() => handleDownloadAction(activeBundleDecryptItem.index)}
+                              className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                            >
+                              Download encrypted file
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <form
+                          onSubmit={(e) => void handleDecryptAndSave(e, activeBundleDecryptItem)}
+                          className="flex flex-col gap-2.5"
+                        >
+                          <PassphraseInput
+                            id="share-bundle-passphrase"
+                            size="lg"
+                            value={passphrase}
+                            onChange={(e) => {
+                              setPassphrase(e.target.value);
+                              if (decryptError) setDecryptError('');
+                            }}
+                            placeholder={t('shareDownload.passphrasePlaceholder')}
+                            autoFocus
+                            disabled={decryptStage !== 'idle' || isRequestingAccess || isSingleUseCompleted}
+                          />
+
+                          {decryptStage !== 'idle' && (
+                            <div className="space-y-1.5">
+                              <div
+                                className="flex items-center justify-between text-[11px] font-mono tabular-nums"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                <span>
+                                  {decryptStage === 'decrypting'
+                                    ? 'Decrypting file...'
+                                    : decryptProgress && decryptProgress.percent !== null
+                                      ? `Downloading ${decryptProgress.percent}%`
+                                      : 'Downloading...'}
+                                </span>
+                                {decryptStage === 'downloading' && decryptProgress && (
+                                  <span>
+                                    {decryptProgress.total > 0
+                                      ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                                      : formatByteCount(decryptProgress.loaded)}
+                                  </span>
+                                )}
+                              </div>
+                              <ProgressBar
+                                value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+                                label={
+                                  decryptStage === 'decrypting'
+                                    ? 'Decrypting file progress'
+                                    : 'Encrypted file download progress'
+                                }
+                                valueText={
+                                  decryptStage === 'decrypting'
+                                    ? 'Decrypting file'
+                                    : decryptProgress && decryptProgress.percent !== null
+                                      ? `Downloading ${decryptProgress.percent}%`
+                                      : 'Downloading'
+                                }
+                                trackStyle={{ background: 'var(--surface-alt)' }}
+                                fillStyle={{ background: 'var(--success)' }}
+                                data-testid="share-bundle-decrypt-progressbar"
+                              />
+                            </div>
+                          )}
+
+                          <LiveStatusRegion
+                            politeness="polite"
+                            active={Boolean(storageWarning)}
+                            data-testid="share-bundle-storage-warning"
+                            className="rounded-lg px-2.5 py-1.5 text-xs flex items-start gap-2"
+                            style={{
+                              background: 'var(--surface-alt)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" aria-hidden="true" />
+                            <span>{storageWarning}</span>
+                          </LiveStatusRegion>
+
+                          <LiveStatusRegion
+                            politeness="assertive"
+                            active={Boolean(decryptError)}
+                            data-testid="share-bundle-decrypt-error"
+                            className="text-xs font-medium"
+                            style={{ color: 'var(--status-danger-text)' }}
+                          >
+                            {decryptError}
+                          </LiveStatusRegion>
+
+                          <button
+                            type="submit"
+                            disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase || isSingleUseCompleted}
+                            data-testid="share-bundle-decrypt-submit"
+                            className="ab-btn ab-btn-success w-full h-9 text-xs"
+                          >
+                            {decryptStage !== 'idle' || isRequestingAccess ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <LockOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {decryptStage === 'decrypting'
+                                ? t('shareDownload.decrypting')
+                                : decryptStage === 'downloading'
+                                  ? t('shareDownload.downloadingEncrypted')
+                                  : isRequestingAccess
+                                    ? t('shareDownload.waitingApproval')
+                                    : t('shareDownload.decryptAndDownload')}
+                            </span>
+                          </button>
+                        </form>
+                      )}
                     </div>
                   )}
 

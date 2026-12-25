@@ -97,11 +97,12 @@ describe('useEncryptedFileDecrypt pipeline', () => {
   });
 
   function createHarness() {
-    let cache: { key: string; bytes: Uint8Array<ArrayBuffer> } | null = null;
+    let cache: import('../src/hooks/useEncryptedFileDecrypt.ts').DecryptCacheEntry | null = null;
     const isDecryptingHistory: boolean[] = [];
     const stageHistory: string[] = [];
     const progressHistory: Array<{ loaded: number; total: number; percent: number | null } | null> = [];
     const errorHistory: string[] = [];
+    const storageWarningHistory: string[] = [];
     let passphraseCleared = 0;
 
     return {
@@ -112,12 +113,13 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       stageHistory,
       progressHistory,
       errorHistory,
+      storageWarningHistory,
       get passphraseCleared() {
         return passphraseCleared;
       },
       callbacks: {
         getCache: () => cache,
-        setCache: (entry: { key: string; bytes: Uint8Array<ArrayBuffer> } | null) => {
+        setCache: (entry: import('../src/hooks/useEncryptedFileDecrypt.ts').DecryptCacheEntry | null) => {
           cache = entry;
         },
         setIsDecrypting: (val: boolean) => {
@@ -131,6 +133,9 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         },
         setDecryptError: (err: string) => {
           errorHistory.push(err);
+        },
+        setStorageWarning: (warning: string) => {
+          storageWarningHistory.push(warning);
         },
         clearPassphrase: () => {
           passphraseCleared++;
@@ -626,6 +631,286 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         });
       }
       (globalThis as any).document = originalDoc;
+    }
+  });
+
+  it('persists ABENC2 ciphertext to OPFS on single-use links, retries without re-fetching, and deletes OPFS file on success', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 3 + 123);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 19 + 3) & 0xff;
+    const originalFile = new File([payload], 'single-use-secret.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'opfs-right-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const opfsFiles = new Map<string, Uint8Array>();
+    const removedOpfsFiles: string[] = [];
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const mockStagingDir = {
+      async getFileHandle(name: string, opts?: { create?: boolean }) {
+        if (!opfsFiles.has(name)) {
+          if (!opts?.create) {
+            const err = new Error(`Not found: ${name}`);
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          opfsFiles.set(name, new Uint8Array(0));
+        }
+        return {
+          name,
+          async getFile() {
+            return new Blob([(opfsFiles.get(name) ?? new Uint8Array(0)).slice()]);
+          },
+          async createWritable(wOpts?: { keepExistingData?: boolean }) {
+            if (!wOpts?.keepExistingData) {
+              opfsFiles.set(name, new Uint8Array(0));
+            }
+            return {
+              async write(chunk: { type: 'write'; position: number; data: Uint8Array }) {
+                const current = opfsFiles.get(name) ?? new Uint8Array(0);
+                const end = chunk.position + chunk.data.byteLength;
+                const next = end > current.byteLength ? new Uint8Array(end) : current.slice();
+                if (end > current.byteLength) next.set(current, 0);
+                next.set(chunk.data, chunk.position);
+                opfsFiles.set(name, next);
+              },
+              async close() {},
+              async abort() {},
+            };
+          },
+        };
+      },
+      async removeEntry(name: string) {
+        opfsFiles.delete(name);
+        removedOpfsFiles.push(name);
+      },
+    };
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        storage: {
+          async estimate() {
+            return { quota: 512 * 1024 * 1024, usage: 0 };
+          },
+          async getDirectory() {
+            return {
+              async getDirectoryHandle() {
+                return mockStagingDir;
+              },
+            };
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      let fetchCalls = 0;
+
+      // 1. First attempt with wrong passphrase downloads into OPFS and fails locally
+      const wrongRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-tok-opfs',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'wrong-passphrase',
+          cacheAbenc2Ciphertext: true,
+          fetchCiphertext: async () => {
+            fetchCalls++;
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            });
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(wrongRes.status, 'error');
+      assert.equal(fetchCalls, 1);
+      assert.equal(harness.cache?.key, 'single-use-tok-opfs');
+      assert.equal(harness.cache?.format, 'ABENC2');
+      assert.ok(harness.cache?.opfsFileName, 'Expected ABENC2 ciphertext to be cached in OPFS');
+      assert.equal(opfsFiles.size, 1, 'Temporary OPFS file must remain until retry succeeds');
+      assert.equal(createdAnchors.length, 0);
+
+      // 2. Retry with right passphrase reopens OPFS stream without calling fetchCiphertext again
+      const okRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-tok-opfs',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'opfs-right-pass',
+          cacheAbenc2Ciphertext: true,
+          fetchCiphertext: async () => {
+            fetchCalls++;
+            throw new Error('fetchCiphertext must not be called on cached retry');
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(okRes.status, 'success');
+      if (okRes.status === 'success') {
+        assert.equal(okRes.decrypted.name, 'single-use-secret.bin');
+        assert.deepEqual(okRes.decrypted.bytes, payload);
+      }
+      assert.equal(fetchCalls, 1, 'Retry must reuse OPFS-cached ABENC2 ciphertext without re-fetching');
+      assert.equal(harness.cache, null, 'Cache entry must be cleared immediately after success');
+      assert.equal(opfsFiles.size, 0, 'Temporary OPFS file must be deleted immediately after success');
+      assert.equal(removedOpfsFiles.length, 1);
+      assert.equal(createdAnchors.length, 1);
+      assert.equal(createdAnchors[0].download, 'single-use-secret.bin');
+    } finally {
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigator);
+      } else {
+        delete (globalThis as any).navigator;
+      }
+    }
+  });
+
+  it('falls back to bounded in-memory cache when OPFS is unavailable and clears it after successful retry', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 55);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 11) & 0xff;
+    const originalFile = new File([payload], 'private-mode.txt', { type: 'text/plain' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'mem-right-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    // Simulate private browsing where OPFS getDirectory rejects with SecurityError
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        storage: {
+          async estimate() {
+            return { quota: 512 * 1024 * 1024, usage: 0 };
+          },
+          async getDirectory() {
+            const err = new Error('OPFS unavailable in private browsing');
+            err.name = 'SecurityError';
+            throw err;
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      let fetchCalls = 0;
+
+      const wrongRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-tok-mem',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'wrong-pass',
+          cacheAbenc2Ciphertext: true,
+          maxMemoryCacheBytes: encryptedBytes.byteLength + 1024,
+          fetchCiphertext: async () => {
+            fetchCalls++;
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            });
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(wrongRes.status, 'error');
+      assert.equal(fetchCalls, 1);
+      assert.equal(harness.cache?.key, 'single-use-tok-mem');
+      assert.equal(harness.cache?.format, 'ABENC2');
+      assert.equal(harness.cache?.opfsFileName, undefined);
+      assert.equal(harness.cache?.bytes.byteLength, encryptedBytes.byteLength);
+
+      const okRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-tok-mem',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'mem-right-pass',
+          cacheAbenc2Ciphertext: true,
+          maxMemoryCacheBytes: encryptedBytes.byteLength + 1024,
+          fetchCiphertext: async () => {
+            fetchCalls++;
+            throw new Error('fetchCiphertext must not be called on memory-cached retry');
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(okRes.status, 'success');
+      if (okRes.status === 'success') {
+        assert.equal(okRes.decrypted.name, 'private-mode.txt');
+        assert.deepEqual(okRes.decrypted.bytes, payload);
+      }
+      assert.equal(fetchCalls, 1);
+      assert.equal(harness.cache, null, 'In-memory ABENC2 buffer must be cleared after success');
+    } finally {
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigator);
+      } else {
+        delete (globalThis as any).navigator;
+      }
+    }
+  });
+
+  it('surfaces a storage warning and falls back to direct streaming when OPFS is unavailable and file exceeds memory cap', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 100);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 5) & 0xff;
+    const originalFile = new File([payload], 'oversized.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'direct-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-oversized',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'direct-pass',
+          cacheAbenc2Ciphertext: true,
+          maxMemoryCacheBytes: 1024, // smaller than encryptedBytes
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'success');
+      if (res.status === 'success') {
+        assert.equal(res.decrypted.name, 'oversized.bin');
+        assert.deepEqual(res.decrypted.bytes, payload);
+      }
+      assert.equal(harness.cache, null, 'Oversized file must not be retained in RAM');
+      assert.ok(
+        harness.storageWarningHistory.some((msg) => msg === hookMod.ABENC2_STORAGE_FALLBACK_WARNING),
+        'Expected clear storage fallback warning notice'
+      );
+    } finally {
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigator);
+      } else {
+        delete (globalThis as any).navigator;
+      }
     }
   });
 });
