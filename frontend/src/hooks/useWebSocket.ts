@@ -47,7 +47,6 @@ import {
 import {
   ROOM_DIRECTORY_UNDO_WINDOW_MS,
   createDeferredRemovalQueue,
-  getResolvedDeviceName,
   markRoomDirectoryOffline,
   restoreRemovedRoomDirectoryEntry,
   type DeferredRemovalQueue,
@@ -3226,7 +3225,6 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Remove device from room directory with 5-second undo window (Host-only)
   const removeRoomDirectoryEntry = useCallback(
     async (deviceId: string): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
       const existingEntry = roomDirectoryRef.current.find((item) => item.deviceId === deviceId);
       if (!existingEntry) {
         return commitRoomDirectoryRemoval(deviceId);
@@ -3243,22 +3241,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return next;
       });
 
-      const resolvedName = getResolvedDeviceName(existingEntry);
-      showToast(
-        translate(activeLocale, 'roomDirectory.toastRemovedWithUndo', { name: resolvedName }),
-        'info',
-        {
-          actionLabel: translate(activeLocale, 'common.undo'),
-          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
-          onAction: () => {
-            undoRoomDirectoryRemoval(deviceId);
-          },
-        }
-      );
-
       return true;
     },
-    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast, undoRoomDirectoryRemoval]
+    [commitRoomDirectoryRemoval, getDeferredRemovalQueue]
   );
 
   const markServerStopped = useCallback((reason?: string) => {

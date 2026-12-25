@@ -16,6 +16,10 @@ export interface RoomDirectoryEntry {
   ip?: string;
 }
 
+export interface PendingRoomDirectoryRemoval extends RoomDirectoryEntry {
+  removalKind?: 'room' | 'offline-favorite';
+}
+
 export const MAX_ROOM_ALIAS_LENGTH = 40;
 export const ROOM_DIRECTORY_UNDO_WINDOW_MS = 5000;
 

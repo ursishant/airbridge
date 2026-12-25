@@ -1156,16 +1156,55 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname, clearFavoritePeer } =
-    usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
+  const {
+    peerPreferences,
+    pendingFavoriteRemovals,
+    toggleFavoritePeer,
+    setPeerNickname,
+    clearFavoritePeer,
+    undoFavoriteRemoval,
+    undoAllFavoriteRemovals,
+  } = usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
   useEffect(() => {
     clearFavoritePeerRef.current = clearFavoritePeer;
   }, [clearFavoritePeer]);
+
+  const combinedPendingDirectoryRemovals = useMemo(() => {
+    const seen = new Set(pendingRoomDirectoryRemovals.map((entry) => entry.deviceId));
+    const localEntries = pendingFavoriteRemovals
+      .filter((pref) => !seen.has(pref.deviceId))
+      .map((pref) => ({
+        deviceId: pref.deviceId,
+        roomAlias: null,
+        isPinned: false,
+        lastKnownName: pref.lastKnownName,
+        os: pref.lastKnownOs,
+        lastSeenAt: pref.lastSeenAt,
+        isOnline: false,
+        battery: null,
+        removalKind: 'offline-favorite' as const,
+      }));
+    return [...pendingRoomDirectoryRemovals, ...localEntries];
+  }, [pendingRoomDirectoryRemovals, pendingFavoriteRemovals]);
+
+  const handleUndoDirectoryRemoval = useCallback(
+    (deviceId: string) => {
+      const restoredServer = undoRoomDirectoryRemoval(deviceId);
+      const restoredLocal = undoFavoriteRemoval(deviceId);
+      return restoredServer || restoredLocal;
+    },
+    [undoFavoriteRemoval, undoRoomDirectoryRemoval]
+  );
+
+  const handleUndoAllDirectoryRemovals = useCallback(() => {
+    return undoAllRoomDirectoryRemovals() + undoAllFavoriteRemovals();
+  }, [undoAllFavoriteRemovals, undoAllRoomDirectoryRemovals]);
+
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set([
       ...remoteDevices.map((d) => d.id),
-      ...pendingRoomDirectoryRemovals.map((entry) => entry.deviceId),
+      ...combinedPendingDirectoryRemovals.map((entry) => entry.deviceId),
     ]),
     peerPreferences,
     myDeviceId
@@ -1176,7 +1215,7 @@ const RoomDashboardContent: React.FC = () => {
   const showFirstRunPairingStage =
     remoteDevices.length === 0 &&
     offlineFavorites.length === 0 &&
-    pendingRoomDirectoryRemovals.length === 0 &&
+    combinedPendingDirectoryRemovals.length === 0 &&
     !pairingStageDismissed &&
     !isUploading &&
     stagedItems.length === 0;
@@ -1759,9 +1798,9 @@ const RoomDashboardContent: React.FC = () => {
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
-                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
-                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
-                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
+                pendingRoomDirectoryRemovals={combinedPendingDirectoryRemovals}
+                onUndoRoomDirectoryRemoval={handleUndoDirectoryRemoval}
+                onUndoAllRoomDirectoryRemovals={handleUndoAllDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
                 onSetPeerNickname={setPeerNickname}
@@ -2117,9 +2156,9 @@ const RoomDashboardContent: React.FC = () => {
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
-                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
-                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
-                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
+                pendingRoomDirectoryRemovals={combinedPendingDirectoryRemovals}
+                onUndoRoomDirectoryRemoval={handleUndoDirectoryRemoval}
+                onUndoAllRoomDirectoryRemovals={handleUndoAllDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
                 onSetPeerNickname={setPeerNickname}

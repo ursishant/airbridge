@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useId, useMemo, useRef, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   ExternalLink,
@@ -539,6 +539,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [clearClipboardError, setClearClipboardError] = useState<string | null>(null);
+  const clearDisabledHintId = useId();
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
   const [qrItem, setQrItem] = useState<ClipboardItem | null>(null);
   const [editRequest, setEditRequest] = useState<{ text: string; nonce: number } | null>(null);
@@ -810,15 +812,42 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
               </div>
 
               {canClearClipboard && onClearClipboard && totalUnpinnedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setIsConfirmOpen(true)}
-                  className="apple-press inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
-                  title={t('common.clearAll')}
-                  aria-label={t('common.clearAll')}
+                <span
+                  className="inline-flex shrink-0"
+                  title={
+                    isSearching
+                      ? t('clipboard.clearDisabledWhileSearching')
+                      : t('common.clearAll')
+                  }
                 >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                  <button
+                    type="button"
+                    disabled={isSearching}
+                    onClick={() => {
+                      setClearClipboardError(null);
+                      setIsConfirmOpen(true);
+                    }}
+                    className="apple-press inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-current"
+                    title={
+                      isSearching
+                        ? t('clipboard.clearDisabledWhileSearching')
+                        : t('common.clearAll')
+                    }
+                    aria-label={
+                      isSearching
+                        ? t('clipboard.clearDisabledWhileSearching')
+                        : t('common.clearAll')
+                    }
+                    aria-describedby={isSearching ? clearDisabledHintId : undefined}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                  {isSearching && (
+                    <span id={clearDisabledHintId} className="sr-only">
+                      {t('clipboard.clearDisabledWhileSearching')}
+                    </span>
+                  )}
+                </span>
               )}
             </div>
           )}
@@ -883,15 +912,28 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       </div>
 
       <ConfirmModal
-        isOpen={canClearClipboard && isConfirmOpen}
+        isOpen={canClearClipboard && isConfirmOpen && !isSearching}
         title={t('common.clearAll')}
-        message={t('clipboard.clearConfirmUnpinned')}
+        message={t('clipboard.clearConfirmUnpinned', { count: totalUnpinnedCount })}
+        scopeNote={t('clipboard.clearUnpinnedScope', { count: totalUnpinnedCount })}
+        itemType="history"
         confirmLabel={t('common.clearAll')}
-        onConfirm={() => {
-          setIsConfirmOpen(false);
-          if (canClearClipboard && onClearClipboard) void onClearClipboard();
+        pendingConfirmLabel={t('confirmModal.clearing')}
+        errorMessage={clearClipboardError}
+        onConfirm={async () => {
+          if (!canClearClipboard || !onClearClipboard) return false;
+          setClearClipboardError(null);
+          const ok = await onClearClipboard();
+          if (ok === false) {
+            setClearClipboardError(t('clipboard.clearFailed'));
+            return false;
+          }
+          return true;
         }}
-        onClose={() => setIsConfirmOpen(false)}
+        onClose={() => {
+          setIsConfirmOpen(false);
+          setClearClipboardError(null);
+        }}
       />
 
       {qrItem && (

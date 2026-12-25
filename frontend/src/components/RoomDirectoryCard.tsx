@@ -12,7 +12,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+import type { PendingRoomDirectoryRemoval, RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
   ROOM_DIRECTORY_UNDO_WINDOW_MS,
@@ -27,7 +27,7 @@ import {
   sortPeersWithFavorites,
   type PeerPreference,
 } from '../utils/peerPreferences';
-import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
+import type { PeerIdentityInput, ToggleFavoritePeerOptions } from '../hooks/usePeerPreferences';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { CompactButton } from './CompactButton';
@@ -67,11 +67,14 @@ export interface RoomDirectoryCardProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
-  pendingRemovals?: RoomDirectoryEntry[];
+  pendingRemovals?: PendingRoomDirectoryRemoval[];
   onUndoRemoveEntry?: (deviceId: string) => boolean | void;
   onUndoAllRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
-  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onToggleFavoritePeer?: (
+    peer: PeerIdentityInput,
+    options?: ToggleFavoritePeerOptions
+  ) => Promise<boolean> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   onOpenDiagnostics?: () => void;
   className?: string;
@@ -465,14 +468,21 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {isRemotePeer && onToggleFavoritePeer && (
               <button
                 type="button"
-                onClick={() =>
-                  void onToggleFavoritePeer({
-                    deviceId: entry.deviceId,
-                    name: entry.lastKnownName,
-                    os: entry.os,
-                    lastSeenAt: entry.lastSeenAt || Date.now(),
-                  })
-                }
+                onClick={() => {
+                  const shouldDeferRemoval = !isServerBacked && isFavorite;
+                  if (shouldDeferRemoval && activeEditor?.deviceId === entry.deviceId) {
+                    cancelEditing();
+                  }
+                  void onToggleFavoritePeer(
+                    {
+                      deviceId: entry.deviceId,
+                      name: entry.lastKnownName,
+                      os: entry.os,
+                      lastSeenAt: entry.lastSeenAt || Date.now(),
+                    },
+                    shouldDeferRemoval ? { deferRemoval: true } : undefined
+                  );
+                }}
                 aria-pressed={isFavorite}
                 title={
                   isFavorite
@@ -591,12 +601,15 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       if (activeEditor?.deviceId === entry.deviceId) {
                         cancelEditing();
                       }
-                      void onToggleFavoritePeer({
-                        deviceId: entry.deviceId,
-                        name: entry.lastKnownName,
-                        os: entry.os,
-                        lastSeenAt: entry.lastSeenAt || Date.now(),
-                      });
+                      void onToggleFavoritePeer(
+                        {
+                          deviceId: entry.deviceId,
+                          name: entry.lastKnownName,
+                          os: entry.os,
+                          lastSeenAt: entry.lastSeenAt || Date.now(),
+                        },
+                        !isServerBacked && isFavorite ? { deferRemoval: true } : undefined
+                      );
                     }}
                     className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                     style={{ color: 'var(--text-primary)' }}
@@ -916,7 +929,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       aria-hidden="true"
                     />
                     <span className="text-xs truncate" style={{ color: 'var(--text-primary)' }}>
-                      {t('roomDirectory.toastRemovedWithUndo', { name: pendingName })}
+                      {pendingEntry.removalKind === 'offline-favorite'
+                        ? t('roomDirectory.pendingRemovedOfflineFavorite', { name: pendingName })
+                        : t('roomDirectory.toastRemovedWithUndo', { name: pendingName })}
                     </span>
                   </div>
                   {onUndoRemoveEntry && (

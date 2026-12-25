@@ -201,6 +201,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [editingOutboxText, setEditingOutboxText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [clearChatError, setClearChatError] = useState<string | null>(null);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
   const [editingOutboxId, setEditingOutboxId] = useState<string | null>(null);
@@ -2084,13 +2085,28 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       <ConfirmModal
         isOpen={canClearChat && isClearConfirmOpen}
         title={t('chat.clearConfirm')}
-        message={t('chat.clearConfirm')}
+        message={t('chat.clearBroadcastMessage')}
+        scopeNote={t('chat.clearBroadcastScope', {
+          count: chatMessages.filter((m) => !m.targetId).length,
+        })}
+        itemType="history"
         confirmLabel={t('common.clearAll')}
-        onConfirm={() => {
-          setIsClearConfirmOpen(false);
-          if (canClearChat && onClearChat) void onClearChat();
+        pendingConfirmLabel={t('confirmModal.clearing')}
+        errorMessage={clearChatError}
+        onConfirm={async () => {
+          if (!canClearChat || !onClearChat) return false;
+          setClearChatError(null);
+          const ok = await onClearChat();
+          if (!ok) {
+            setClearChatError(t('chat.clearBroadcastError'));
+            return false;
+          }
+          return true;
         }}
-        onClose={() => setIsClearConfirmOpen(false)}
+        onClose={() => {
+          setIsClearConfirmOpen(false);
+          setClearChatError(null);
+        }}
       />
 
       {previewAttachment && (

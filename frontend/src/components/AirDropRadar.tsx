@@ -13,7 +13,8 @@ import {
   resolvePeerLabel,
   type PeerPreference,
 } from '../utils/peerPreferences';
-import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
+import type { PeerIdentityInput, ToggleFavoritePeerOptions } from '../hooks/usePeerPreferences';
+import type { PendingRoomDirectoryRemoval } from '../utils/roomDirectory';
 import { InlineLoadingShell } from './LoadingShells';
 import {
   LazyCameraRapidSnap,
@@ -53,11 +54,14 @@ interface AirDropRadarProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
-  pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
+  pendingRoomDirectoryRemovals?: PendingRoomDirectoryRemoval[];
   onUndoRoomDirectoryRemoval?: (deviceId: string) => boolean | void;
   onUndoAllRoomDirectoryRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
-  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onToggleFavoritePeer?: (
+    peer: PeerIdentityInput,
+    options?: ToggleFavoritePeerOptions
+  ) => Promise<boolean> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
