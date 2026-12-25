@@ -107,7 +107,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="group apple-press absolute top-5 end-5 w-8 h-8 rounded-full bg-[#F3F4F6] dark:bg-white/[0.08] hover:bg-[#E5E7EB] dark:hover:bg-white/[0.14] text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+        className="group apple-press absolute top-5 end-5 w-8 h-8 rounded-full bg-[#F3F4F6] dark:bg-white/[0.08] hover:bg-[#E5E7EB] dark:hover:bg-white/[0.14] text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] flex items-center justify-center transition-colors"
         aria-label={t('common.close')}
       >
         <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
@@ -179,7 +179,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
       </div>
 
       {/* Wizard Step Content */}
-      <div className="relative overflow-hidden">
+      <div className="relative ab-overflow-focus-safe">
         <AnimatePresence mode="wait" initial={false} custom={{ dir: stepDirection, reduced: shouldReduceMotion }}>
           {state.step === 1 ? (
             <m.div
@@ -217,7 +217,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setDesktopOs(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
                             : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
@@ -255,7 +255,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setMobileOs(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
                             : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
@@ -293,7 +293,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setMode(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA]'
                             : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
@@ -446,7 +446,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => toggleStep(step.id)}
                         aria-pressed={isChecked}
-                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg"
+                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors rounded-lg"
                       >
                         <span
                           className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold transition-colors ${

@@ -286,6 +286,30 @@ button, [role="button"], a {
     box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
   }
 
+  /* Wrapper two-color focus indicator for composite controls whose inner input/select suppresses outline (WCAG 2.2 C40) */
+  .ab-focus-within:has(:focus-visible) {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+
+  .ab-focus-within :focus-visible {
+    box-shadow: none;
+  }
+
+  @supports not selector(:has(*)) {
+    .ab-focus-within:focus-within {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 2px var(--focus-ring-offset);
+    }
+  }
+
+  /* Overflow-hidden wrapper with balanced 6px bleed to clear 2px outline + 2px offset without shifting layout */
+  .ab-overflow-focus-safe {
+    @apply overflow-hidden -m-1.5 p-1.5;
+  }
+
   /* ── Minimum Pointer Target Utilities (WCAG 2.2 SC 2.5.8 / Technique C42) ── */
   .ab-target-min {
     @apply inline-flex items-center justify-center min-w-6 min-h-6;
