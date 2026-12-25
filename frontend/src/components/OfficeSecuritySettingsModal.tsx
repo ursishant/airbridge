@@ -15,6 +15,7 @@ import { SystemAboutTabPanel } from './SystemAboutTabPanel';
 import { useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import {
   BYTES_PER_MB,
   evaluateAdapterPreview,
@@ -46,10 +47,16 @@ import {
 import {
   formatLastCheckedLabel,
   formatVersionTag,
+  getRemainingCooldownSecondsFromDeadline,
   getSafeReleaseNotesUrl,
   getUpdateStatusSummary,
+  isUpdateStatusActive,
+  shouldStopUpdateStatusPoll,
   type UpdateStatusInfo,
 } from '../utils/updateStatus';
+
+const UPDATE_STATUS_POLL_INTERVAL_MS = 2000;
+const MAX_CONSECUTIVE_UPDATE_POLL_FAILURES = 3;
 
 type HostSettingsTabId = 'security' | 'network' | 'system';
 const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network', 'system'];
@@ -155,9 +162,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusInfo | null>(null);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState<boolean>(false);
   const [updateCheckError, setUpdateCheckError] = useState<string>('');
+  const [updateCooldownDeadlineMs, setUpdateCooldownDeadlineMs] = useState<number | null>(null);
+  const [updateCooldownNowMs, setUpdateCooldownNowMs] = useState<number>(() => Date.now());
+  const [isApplyingUpdateRestart, setIsApplyingUpdateRestart] = useState<boolean>(false);
   const networkAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
   const updateStatusAbortRef = useRef<AbortController | null>(null);
+  const updatePollFailureCountRef = useRef<number>(0);
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -555,6 +566,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
+    updatePollFailureCountRef.current = 0;
     const controller = new AbortController();
     updateStatusAbortRef.current = controller;
     fetch(buildServerUrl('/api/update/status'), {
@@ -563,6 +575,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     })
       .then(async (res) => {
         if (cancelled) return;
+        setUpdateCooldownNowMs(Date.now());
         if (!res.ok) {
           if (isHost) {
             setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
@@ -586,6 +599,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
     return () => {
       cancelled = true;
+      updatePollFailureCountRef.current = 0;
       controller.abort();
       if (updateStatusAbortRef.current === controller) {
         updateStatusAbortRef.current = null;
@@ -593,10 +607,71 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     };
   }, [isOpen, isHost]);
 
+  const pollUpdateStatus = useCallback(
+    async (signal: AbortSignal): Promise<boolean> => {
+      try {
+        const res = await fetch(buildServerUrl('/api/update/status'), {
+          headers: getAuthHeaders(),
+          signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json().catch(() => null);
+        if (!data || typeof data !== 'object') {
+          throw new Error('Invalid update status payload');
+        }
+        const nextStatus = data as UpdateStatusInfo;
+        updatePollFailureCountRef.current = 0;
+        setUpdateStatus(nextStatus);
+        setUpdateCheckError('');
+        return shouldStopUpdateStatusPoll(nextStatus.status);
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) {
+          return false;
+        }
+        updatePollFailureCountRef.current += 1;
+        if (updatePollFailureCountRef.current >= MAX_CONSECUTIVE_UPDATE_POLL_FAILURES) {
+          updatePollFailureCountRef.current = 0;
+          if (isHost) {
+            setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+          }
+          setUpdateStatus((prev) =>
+            prev && isUpdateStatusActive(prev.status) ? { ...prev, status: 'error' } : prev
+          );
+          return true;
+        }
+        return false;
+      }
+    },
+    [isHost]
+  );
+
+  useVisibilityAwarePoll({
+    enabled: Boolean(isOpen && isUpdateStatusActive(updateStatus?.status)),
+    intervalMs: UPDATE_STATUS_POLL_INTERVAL_MS,
+    poll: pollUpdateStatus,
+  });
+
+  useEffect(() => {
+    if (!isOpen || updateCooldownDeadlineMs === null) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setUpdateCooldownNowMs(now);
+      if (now >= updateCooldownDeadlineMs) {
+        setUpdateCooldownDeadlineMs(null);
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isOpen, updateCooldownDeadlineMs]);
+
   const handleCheckForUpdates = useCallback(async () => {
-    if (!isHost || isCheckingUpdates) return;
+    if (!isHost || isCheckingUpdates || isApplyingUpdateRestart) return;
     setIsCheckingUpdates(true);
     setUpdateCheckError('');
+    updatePollFailureCountRef.current = 0;
     try {
       const res = await fetch(buildServerUrl('/api/update/check'), {
         method: 'POST',
@@ -616,14 +691,73 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
       if (data && typeof data === 'object') {
-        setUpdateStatus(data as UpdateStatusInfo);
+        const nextStatus = data as UpdateStatusInfo;
+        setUpdateStatus(nextStatus);
+        if (
+          typeof nextStatus.cooldownRemainingMs === 'number' &&
+          Number.isFinite(nextStatus.cooldownRemainingMs) &&
+          nextStatus.cooldownRemainingMs > 0
+        ) {
+          const now = Date.now();
+          setUpdateCooldownNowMs(now);
+          setUpdateCooldownDeadlineMs(now + nextStatus.cooldownRemainingMs);
+        } else {
+          setUpdateCooldownDeadlineMs(null);
+        }
       }
     } catch {
       setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
     } finally {
       setIsCheckingUpdates(false);
     }
-  }, [isHost, isCheckingUpdates]);
+  }, [isHost, isCheckingUpdates, isApplyingUpdateRestart]);
+
+  const handleApplyUpdateRestart = useCallback(async () => {
+    if (!isHost || isApplyingUpdateRestart || isRestartingServer || isStoppingServer) return;
+    setIsApplyingUpdateRestart(true);
+    setUpdateCheckError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/update/apply-restart'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const serverError =
+          data && typeof data === 'object' && typeof data.error === 'string'
+            ? data.error
+            : '';
+        setUpdateCheckError(serverError || tRef.current('aboutUpdates.restartFailed'));
+        setIsApplyingUpdateRestart(false);
+        return;
+      }
+
+      showToast(tRef.current('aboutUpdates.restartReconnecting'));
+
+      if (typeof window !== 'undefined') {
+        const reachable = await probeTargetOriginReachable(window.location.origin, {
+          timeoutMs: 15000,
+          intervalMs: 300,
+          initialDelayMs: 600,
+        });
+        if (!reachable) {
+          setUpdateCheckError(tRef.current('aboutUpdates.restartTimeout'));
+          setIsApplyingUpdateRestart(false);
+          return;
+        }
+        window.location.reload();
+        return;
+      }
+      setIsApplyingUpdateRestart(false);
+    } catch {
+      setUpdateCheckError(tRef.current('aboutUpdates.restartFailed'));
+      setIsApplyingUpdateRestart(false);
+    }
+  }, [isHost, isApplyingUpdateRestart, isRestartingServer, isStoppingServer, showToast]);
 
   const installedVersionTag = formatVersionTag(updateStatus?.currentVersion);
   const readyVersionTag = formatVersionTag(
@@ -631,12 +765,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   );
   const releaseNotesUrl = getSafeReleaseNotesUrl(updateStatus);
   const updateStatusBusy =
-    isCheckingUpdates ||
-    updateStatus?.status === 'checking' ||
-    updateStatus?.status === 'downloading';
+    isCheckingUpdates || isUpdateStatusActive(updateStatus?.status);
+  const updateCooldownSeconds = getRemainingCooldownSecondsFromDeadline(
+    updateCooldownDeadlineMs,
+    updateCooldownNowMs
+  );
   const updateStatusSummary = getUpdateStatusSummary(updateStatus, isCheckingUpdates, t);
   const lastCheckedLabel = formatLastCheckedLabel(updateStatus?.checkedAt, locale, t);
   const isUpdateReady = updateStatus?.status === 'ready';
+  const isStandaloneUpdate = Boolean(updateStatus?.isStandalone);
 
   const serverAllIps = serverInfo?.allIps;
   const effectiveAdapters = useMemo<NetworkAdapterEntry[]>(() => {
@@ -1350,12 +1487,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               updateStatusSummary={updateStatusSummary}
               lastCheckedLabel={lastCheckedLabel}
               isUpdateReady={isUpdateReady}
+              isStandaloneUpdate={isStandaloneUpdate}
+              updateCooldownSeconds={updateCooldownSeconds}
+              isApplyingUpdateRestart={isApplyingUpdateRestart}
               updateCheckError={updateCheckError}
               onToggleAutostart={(nextEnabled) => void handleToggleAutostart(nextEnabled)}
               onStartStopConfirm={() => setConfirmingStop(true)}
               onCancelStopConfirm={() => setConfirmingStop(false)}
               onConfirmStopServer={() => void handleConfirmStopServer()}
               onCheckForUpdates={() => void handleCheckForUpdates()}
+              onApplyUpdateRestart={() => void handleApplyUpdateRestart()}
             />
           ) : (
             <SecurityTabPanel

@@ -1,6 +1,6 @@
 const express = require('express');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const {
   isHostRequest,
   isHostAddress,
@@ -286,10 +286,15 @@ function createInfoRouter(options) {
     now = () => Date.now(),
     getDiskSpaceInfo,
     execFileImpl = execFile,
+    serverLifecycle,
+    spawnImpl = spawn,
+    execPath = process.execPath,
+    relaunchArgs = process.argv.slice(2),
   } = options;
 
   let updateCheckInFlight = null;
   let lastUpdateCheckAt = 0;
+  let updateRestartScheduled = false;
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
@@ -573,6 +578,97 @@ function createInfoRouter(options) {
     } catch {
       return res.status(500).json({ error: 'Failed to check for updates' });
     }
+  });
+
+  router.post('/update/apply-restart', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({
+        error: 'Only the host machine can restart AirBridge to apply updates',
+      });
+    }
+
+    if (!serverLifecycle || typeof serverLifecycle.stop !== 'function') {
+      return res
+        .status(503)
+        .json({ error: 'Server lifecycle manager is unavailable' });
+    }
+
+    if (
+      updateRestartScheduled ||
+      (typeof serverLifecycle.isRebinding === 'function' &&
+        serverLifecycle.isRebinding()) ||
+      (typeof serverLifecycle.isStopping === 'function' &&
+        serverLifecycle.isStopping())
+    ) {
+      return res.status(409).json({
+        error: 'Server is already restarting or stopping',
+      });
+    }
+
+    const currentStatus =
+      typeof getUpdateStatus === 'function'
+        ? getUpdateStatus()
+        : { status: 'disabled', enabled: false, isStandalone: false };
+
+    if (!currentStatus || currentStatus.isStandalone !== true) {
+      return res.status(400).json({
+        error:
+          'In-app update restart is only available for standalone AirBridge builds',
+      });
+    }
+
+    if (currentStatus.status !== 'ready') {
+      return res.status(409).json({
+        error: 'No downloaded update is ready to apply',
+      });
+    }
+
+    updateRestartScheduled = true;
+    const safeArgs = Array.isArray(relaunchArgs)
+      ? relaunchArgs.filter(
+          (arg) =>
+            typeof arg === 'string' &&
+            arg !== '--airbridge-internal-auto-update-worker',
+        )
+      : [];
+
+    let triggered = false;
+    const triggerRestart = () => {
+      if (triggered) return;
+      triggered = true;
+      const timer = setTimeout(() => {
+        Promise.resolve(serverLifecycle.stop())
+          .then((stopResult) => {
+            if (stopResult && stopResult.ok === false) {
+              updateRestartScheduled = false;
+              return;
+            }
+            const child = spawnImpl(execPath, safeArgs, {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+              env: {
+                ...process.env,
+                AUTO_OPEN: 'false',
+                AIRBRIDGE_NO_AUTO_OPEN: '1',
+              },
+            });
+            child?.unref?.();
+          })
+          .catch(() => {
+            updateRestartScheduled = false;
+          });
+      }, 25);
+      timer.unref?.();
+    };
+
+    res.once('finish', triggerRestart);
+    res.once('close', triggerRestart);
+
+    return res.json({
+      success: true,
+      restarting: true,
+    });
   });
 
   return router;
