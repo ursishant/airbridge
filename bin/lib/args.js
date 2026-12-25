@@ -214,11 +214,18 @@ const CLI_SPEC = Object.freeze({
       description: 'Disable streaming ZIP extraction for folder/--all pulls',
     }),
     Object.freeze({
+      flags: Object.freeze(['--encrypt']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Encrypt files, folders, or stdin with ABENC2 AES-256-GCM before uploading (with "send")',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--decrypt']),
       valueType: 'boolean',
       repeatable: false,
       description:
-        'Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+        'Decrypt downloaded ABENC1/ABENC2 payloads (auto-enabled for .abenc files)',
     }),
     Object.freeze({
       flags: Object.freeze(['--keep-encrypted']),
@@ -233,7 +240,7 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<passphrase>',
       repeatable: false,
       description:
-        'Passphrase for decrypting .abenc files (prefer --passphrase-env or --passphrase-file)',
+        'Passphrase for encrypting ("send --encrypt") or decrypting .abenc files (prefer --passphrase-env or --passphrase-file)',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase-env']),
@@ -241,14 +248,14 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<var>',
       repeatable: false,
       description:
-        'Environment variable name containing the .abenc decryption passphrase',
+        'Environment variable name containing the E2EE encryption/decryption passphrase',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase-file']),
       valueType: 'file',
       valueHint: '<path>',
       repeatable: false,
-      description: 'Read .abenc decryption passphrase from a file',
+      description: 'Read E2EE encryption/decryption passphrase from a file',
     }),
     Object.freeze({
       flags: Object.freeze(['--to', '--target', '--device']),
@@ -618,11 +625,12 @@ function getHelpText() {
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
-    '  --decrypt                   Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+    '  --encrypt                   Encrypt files, folders, or stdin with ABENC2 AES-256-GCM before uploading (with "send")',
+    '  --decrypt                   Decrypt downloaded ABENC1/ABENC2 payloads (auto-enabled for .abenc files)',
     '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them',
-    '  --passphrase <passphrase>   Passphrase for decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
-    '  --passphrase-env <var>      Environment variable name containing the .abenc decryption passphrase',
-    '  --passphrase-file <path>    Read .abenc decryption passphrase from a file',
+    '  --passphrase <passphrase>   Passphrase for encrypting ("send --encrypt") or decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
+    '  --passphrase-env <var>      Environment variable name containing the E2EE encryption/decryption passphrase',
+    '  --passphrase-file <path>    Read E2EE encryption/decryption passphrase from a file',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
@@ -738,6 +746,7 @@ function parseArgs(argv, env = process.env) {
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
     archiveStream: true,
+    encrypt: false,
     decrypt: false,
     keepEncrypted: false,
     passphrase: null,
@@ -858,6 +867,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      continue;
+    }
+
+    if (arg === '--encrypt') {
+      parsed.encrypt = true;
       continue;
     }
 
@@ -1598,6 +1612,22 @@ function parseArgs(argv, env = process.env) {
     throw new Error('Cannot combine --decrypt with --keep-encrypted.');
   }
 
+  if (parsed.encrypt && (parsed.decrypt || parsed.keepEncrypted)) {
+    throw new Error(
+      'Cannot combine --encrypt with --decrypt or --keep-encrypted.',
+    );
+  }
+
+  if (
+    parsed.encrypt &&
+    !parsed.help &&
+    !parsed.version &&
+    parsed.command &&
+    parsed.command !== 'send'
+  ) {
+    throw new Error('--encrypt is only valid with the "send" command.');
+  }
+
   const passphraseSourceCount =
     (parsed.passphrase !== null ? 1 : 0) +
     (parsed.passphraseEnv !== null ? 1 : 0) +
@@ -1643,7 +1673,7 @@ function parseArgs(argv, env = process.env) {
     (parsed.decrypt || passphraseSourceCount > 0)
   ) {
     throw new Error(
-      'Cannot combine --resume with decryption (ABENC1 authentication requires the complete ciphertext and trailing GCM tag). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
+      'Cannot combine --resume with decryption (resumable ABENC1/ABENC2 decryption is not supported; complete ciphertext must be authenticated before committing plaintext). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
     );
   }
 

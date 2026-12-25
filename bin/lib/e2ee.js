@@ -17,6 +17,7 @@ const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
 const AES_KEY_BYTES = 32;
 const MAX_METADATA_BYTES = 64 * 1024;
+const ABENC2_DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per AEAD frame
 const ABENC2_MIN_CHUNK_SIZE = 1024;
 const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = 64 * 1024;
@@ -83,6 +84,115 @@ function buildAbenc2Aad(header, chunkIndex, isFinal) {
   aad.writeBigUInt64BE(BigInt(chunkIndex), ABENC2_HEADER_BYTES);
   aad[ABENC2_HEADER_BYTES + 8] = isFinal ? 1 : 0;
   return aad;
+}
+
+function encodeMetadataJson(originalName, mimeType) {
+  const name = String(originalName || '').trim() || 'file';
+  const mime = String(mimeType || '').trim() || 'application/octet-stream';
+  const metaBuf = Buffer.from(JSON.stringify({ name, mimeType: mime }), 'utf8');
+  if (metaBuf.length > MAX_METADATA_BYTES) {
+    throw new Error('Encrypted file metadata exceeds maximum allowed size');
+  }
+  return { metaBuf, name, mimeType: mime };
+}
+
+function encryptAbenc2Frame(
+  key,
+  baseNonce,
+  header,
+  chunkIndex,
+  isFinal,
+  plainBuf,
+) {
+  const cipher = crypto.createCipheriv(
+    'aes-256-gcm',
+    key,
+    deriveAbenc2ChunkNonce(baseNonce, chunkIndex),
+  );
+  cipher.setAAD(buildAbenc2Aad(header, chunkIndex, isFinal));
+  const first = cipher.update(plainBuf);
+  const final = cipher.final();
+  const authTag = cipher.getAuthTag();
+  return final.length > 0
+    ? Buffer.concat([first, final, authTag])
+    : Buffer.concat([first, authTag]);
+}
+
+async function buildAbenc2Prefix({
+  passphrase,
+  originalName,
+  mimeType,
+  plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+  signal = null,
+}) {
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new Error('Passphrase is required to encrypt');
+  }
+  const chunkSize = validateAbenc2ChunkSize(plaintextChunkSize);
+  const {
+    metaBuf,
+    name,
+    mimeType: resolvedMime,
+  } = encodeMetadataJson(originalName, mimeType);
+
+  const salt = crypto.randomBytes(SALT_BYTES);
+  const baseNonce = crypto.randomBytes(IV_BYTES);
+  const header = Buffer.allocUnsafe(ABENC2_HEADER_BYTES);
+  ABENC2_MAGIC.copy(header, 0);
+  salt.copy(header, ABENC2_MAGIC.length);
+  baseNonce.copy(header, ABENC2_MAGIC.length + SALT_BYTES);
+  header.writeUInt32BE(chunkSize, ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES);
+
+  const key = await deriveAesGcmKey(passphrase, salt);
+  if (signal && signal.aborted) {
+    const abortErr = new Error('Encryption cancelled.');
+    abortErr.name = 'AbortError';
+    abortErr.code = 'ABORT_ERR';
+    throw abortErr;
+  }
+
+  const metaCipherBytes = encryptAbenc2Frame(
+    key,
+    baseNonce,
+    header,
+    0,
+    false,
+    metaBuf,
+  );
+  const prefixBytes = Buffer.allocUnsafe(
+    ABENC2_HEADER_BYTES + 4 + metaCipherBytes.length,
+  );
+  header.copy(prefixBytes, 0);
+  prefixBytes.writeUInt32BE(metaCipherBytes.length, ABENC2_HEADER_BYTES);
+  metaCipherBytes.copy(prefixBytes, ABENC2_HEADER_BYTES + 4);
+
+  const encryptedName = isEncryptedPayloadFilename(name)
+    ? name
+    : `${name}.abenc`;
+
+  return {
+    key,
+    header,
+    baseNonce,
+    chunkSize,
+    prefixBytes,
+    originalName: name,
+    mimeType: resolvedMime,
+    encryptedName,
+  };
+}
+
+function createDiskSpaceError(err, label) {
+  const code = err && err.code;
+  if (code !== 'ENOSPC' && code !== 'EDQUOT') {
+    return err;
+  }
+  const wrapped = new Error(
+    `Insufficient disk space in temporary storage while encrypting "${label}" (${code}). Free disk space or set TMPDIR to a volume with more available space.`,
+  );
+  wrapped.code = code;
+  wrapped.cause = err;
+  return wrapped;
 }
 
 function decryptAbenc2Frame(
@@ -304,19 +414,344 @@ async function decryptBufferAesGcm(
   };
 }
 
-async function writeAll(handle, chunk) {
+async function writeAll(handle, chunk, contextLabel = null) {
   if (!chunk || chunk.length === 0) return;
   let offset = 0;
   while (offset < chunk.length) {
-    const { bytesWritten } = await handle.write(
-      chunk,
-      offset,
-      chunk.length - offset,
-    );
+    let bytesWritten;
+    try {
+      ({ bytesWritten } = await handle.write(
+        chunk,
+        offset,
+        chunk.length - offset,
+      ));
+    } catch (err) {
+      if (contextLabel) {
+        throw createDiskSpaceError(err, contextLabel);
+      }
+      throw err;
+    }
     if (bytesWritten <= 0) {
-      throw new Error('Failed to write decrypted bytes to disk');
+      throw new Error(
+        contextLabel
+          ? `Failed to write encrypted bytes for "${contextLabel}" to disk`
+          : 'Failed to write decrypted bytes to disk',
+      );
     }
     offset += bytesWritten;
+  }
+}
+
+function createEncryptionAbortError() {
+  const abortErr = new Error('Encryption cancelled.');
+  abortErr.name = 'AbortError';
+  abortErr.code = 'ABORT_ERR';
+  return abortErr;
+}
+
+/**
+ * Encrypts a local file on disk into an ABENC2 chunked AES-256-GCM `.abenc` file at outputPath.
+ * Byte-compatible with frontend/src/utils/e2ee.ts and decryptFileAesGcm().
+ * Creates outputPath with 0o600 permissions and unlinks it on any failure or abort.
+ */
+async function encryptFileAesGcm(options) {
+  const {
+    inputPath,
+    outputPath,
+    passphrase,
+    originalName = null,
+    mimeType = 'application/octet-stream',
+    plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    signal = null,
+  } = options || {};
+
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new Error('Passphrase is required to encrypt');
+  }
+  if (!inputPath || !outputPath) {
+    throw new Error('inputPath and outputPath are required to encrypt');
+  }
+  if (signal && signal.aborted) {
+    throw createEncryptionAbortError();
+  }
+
+  const effectiveName = originalName || path.basename(inputPath) || 'file';
+  let inputHandle = null;
+  let outputHandle = null;
+  let succeeded = false;
+
+  try {
+    inputHandle = await fs.promises.open(inputPath, 'r');
+    const st = await inputHandle.stat();
+    if (!st.isFile()) {
+      throw new Error(`Cannot encrypt non-file path: ${inputPath}`);
+    }
+
+    const session = await buildAbenc2Prefix({
+      passphrase,
+      originalName: effectiveName,
+      mimeType,
+      plaintextChunkSize,
+      signal,
+    });
+
+    outputHandle = await fs.promises.open(outputPath, 'wx', 0o600);
+    try {
+      await outputHandle.chmod(0o600);
+    } catch {
+      // Ignore chmod failures on filesystems without POSIX permissions
+    }
+
+    await writeAll(outputHandle, session.prefixBytes, session.originalName);
+    let bytesWritten = session.prefixBytes.length;
+
+    if (st.size === 0) {
+      if (signal && signal.aborted) {
+        throw createEncryptionAbortError();
+      }
+      const emptyFrame = encryptAbenc2Frame(
+        session.key,
+        session.baseNonce,
+        session.header,
+        1,
+        true,
+        Buffer.alloc(0),
+      );
+      await writeAll(outputHandle, emptyFrame, session.originalName);
+      bytesWritten += emptyFrame.length;
+    } else {
+      const readBuf = Buffer.allocUnsafe(Math.min(session.chunkSize, st.size));
+      let offset = 0;
+      let chunkIndex = 1;
+
+      while (offset < st.size) {
+        if (signal && signal.aborted) {
+          throw createEncryptionAbortError();
+        }
+        const toRead = Math.min(session.chunkSize, st.size - offset);
+        let filled = 0;
+        while (filled < toRead) {
+          const { bytesRead } = await inputHandle.read(
+            readBuf,
+            filled,
+            toRead - filled,
+            offset + filled,
+          );
+          if (bytesRead <= 0) {
+            throw new Error(
+              `Unexpected end of file while encrypting "${session.originalName}"`,
+            );
+          }
+          filled += bytesRead;
+        }
+        offset += filled;
+        const isFinal = offset === st.size;
+        const encryptedFrame = encryptAbenc2Frame(
+          session.key,
+          session.baseNonce,
+          session.header,
+          chunkIndex,
+          isFinal,
+          readBuf.subarray(0, filled),
+        );
+        await writeAll(outputHandle, encryptedFrame, session.originalName);
+        bytesWritten += encryptedFrame.length;
+        chunkIndex += 1;
+      }
+    }
+
+    await outputHandle.close();
+    outputHandle = null;
+    succeeded = true;
+
+    return {
+      outputPath,
+      encryptedName: session.encryptedName,
+      originalName: session.originalName,
+      mimeType: session.mimeType,
+      plaintextBytes: st.size,
+      bytesWritten,
+    };
+  } finally {
+    if (inputHandle) {
+      try {
+        await inputHandle.close();
+      } catch {
+        // Ignore close failures
+      }
+    }
+    if (outputHandle) {
+      try {
+        await outputHandle.close();
+      } catch {
+        // Ignore close failures
+      }
+    }
+    if (!succeeded) {
+      await unlinkQuietly(outputPath);
+    }
+  }
+}
+
+/**
+ * Encrypts a readable stream (such as piped stdin) into an ABENC2 `.abenc` file at outputPath.
+ * Byte-compatible with frontend/src/utils/e2ee.ts and decryptFileAesGcm().
+ * Creates outputPath with 0o600 permissions and unlinks it on any failure or abort.
+ */
+async function encryptStreamAesGcm(options) {
+  const {
+    inputStream,
+    outputPath,
+    passphrase,
+    originalName = 'file',
+    mimeType = 'application/octet-stream',
+    plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    signal = null,
+  } = options || {};
+
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new Error('Passphrase is required to encrypt');
+  }
+  if (!inputStream || typeof inputStream[Symbol.asyncIterator] !== 'function') {
+    throw new Error('A readable inputStream is required to encrypt');
+  }
+  if (!outputPath) {
+    throw new Error('outputPath is required to encrypt');
+  }
+  if (signal && signal.aborted) {
+    throw createEncryptionAbortError();
+  }
+
+  let outputHandle = null;
+  let succeeded = false;
+  const onAbort = () => {
+    if (typeof inputStream.destroy === 'function') {
+      inputStream.destroy(createEncryptionAbortError());
+    }
+  };
+  if (signal) {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    const session = await buildAbenc2Prefix({
+      passphrase,
+      originalName,
+      mimeType,
+      plaintextChunkSize,
+      signal,
+    });
+
+    outputHandle = await fs.promises.open(outputPath, 'wx', 0o600);
+    try {
+      await outputHandle.chmod(0o600);
+    } catch {
+      // Ignore chmod failures on filesystems without POSIX permissions
+    }
+
+    await writeAll(outputHandle, session.prefixBytes, session.originalName);
+    let bytesWritten = session.prefixBytes.length;
+    let plaintextBytes = 0;
+
+    let pendingChunks = [];
+    let pendingLen = 0;
+    let chunkIndex = 1;
+
+    const takeChunkSize = () => {
+      const merged =
+        pendingChunks.length === 1
+          ? pendingChunks[0]
+          : Buffer.concat(pendingChunks, pendingLen);
+      const framePlain = merged.subarray(0, session.chunkSize);
+      const remainder = merged.subarray(session.chunkSize);
+      pendingChunks = remainder.length > 0 ? [remainder] : [];
+      pendingLen = remainder.length;
+      return framePlain;
+    };
+
+    for await (const rawChunk of inputStream) {
+      if (signal && signal.aborted) {
+        throw createEncryptionAbortError();
+      }
+      const chunkBuf = Buffer.isBuffer(rawChunk)
+        ? rawChunk
+        : Buffer.from(rawChunk);
+      if (chunkBuf.length === 0) continue;
+
+      plaintextBytes += chunkBuf.length;
+      pendingChunks.push(chunkBuf);
+      pendingLen += chunkBuf.length;
+
+      // Flush full non-final frames only when strictly more than chunkSize bytes are buffered,
+      // guaranteeing the final frame carries isFinal=true even on exact chunkSize multiples.
+      while (pendingLen > session.chunkSize) {
+        const framePlain = takeChunkSize();
+        const encryptedFrame = encryptAbenc2Frame(
+          session.key,
+          session.baseNonce,
+          session.header,
+          chunkIndex,
+          false,
+          framePlain,
+        );
+        await writeAll(outputHandle, encryptedFrame, session.originalName);
+        bytesWritten += encryptedFrame.length;
+        chunkIndex += 1;
+      }
+    }
+
+    if (signal && signal.aborted) {
+      throw createEncryptionAbortError();
+    }
+
+    const finalPlain =
+      pendingLen === 0
+        ? Buffer.alloc(0)
+        : pendingChunks.length === 1
+          ? pendingChunks[0]
+          : Buffer.concat(pendingChunks, pendingLen);
+    const finalFrame = encryptAbenc2Frame(
+      session.key,
+      session.baseNonce,
+      session.header,
+      chunkIndex,
+      true,
+      finalPlain,
+    );
+    await writeAll(outputHandle, finalFrame, session.originalName);
+    bytesWritten += finalFrame.length;
+
+    await outputHandle.close();
+    outputHandle = null;
+    succeeded = true;
+
+    return {
+      outputPath,
+      encryptedName: session.encryptedName,
+      originalName: session.originalName,
+      mimeType: session.mimeType,
+      plaintextBytes,
+      bytesWritten,
+    };
+  } catch (err) {
+    if (signal && signal.aborted) {
+      throw createEncryptionAbortError();
+    }
+    throw err;
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
+    if (outputHandle) {
+      try {
+        await outputHandle.close();
+      } catch {
+        // Ignore close failures
+      }
+    }
+    if (!succeeded) {
+      await unlinkQuietly(outputPath);
+    }
   }
 }
 
@@ -766,6 +1201,8 @@ async function resolvePassphrase(options = {}) {
     stderr = process.stderr,
     signal = null,
     promptLabel = 'Enter decryption passphrase: ',
+    nonInteractiveError = 'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
+    emptyPassphraseError = 'Passphrase is required to decrypt',
   } = options;
 
   if (typeof passphrase === 'string' && passphrase.length > 0) {
@@ -808,13 +1245,12 @@ async function resolvePassphrase(options = {}) {
       stdin,
       stderr,
       signal,
-      nonInteractiveError:
-        'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
+      nonInteractiveError,
     });
   }
 
   if (typeof entered !== 'string' || entered.length === 0) {
-    throw new Error('Passphrase is required to decrypt');
+    throw new Error(emptyPassphraseError);
   }
   return entered;
 }
@@ -829,9 +1265,14 @@ module.exports = {
   GCM_TAG_BYTES,
   PBKDF2_ITERATIONS,
   MAX_METADATA_BYTES,
+  ABENC2_DEFAULT_CHUNK_SIZE,
+  ABENC2_MIN_CHUNK_SIZE,
+  ABENC2_MAX_CHUNK_SIZE,
   detectAbencFormat,
   isEncryptedPayloadFilename,
   stripEncryptedExtension,
+  encryptFileAesGcm,
+  encryptStreamAesGcm,
   decryptBufferAesGcm,
   decryptFileAesGcm,
   promptHiddenInput,

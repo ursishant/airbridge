@@ -205,11 +205,14 @@ async function runWithTransferAbortSignal(externalSignal, fn) {
   const onSigInt = () => {
     abortController.abort();
   };
+  const onSigTerm = () => {
+    abortController.abort();
+  };
   const onExternalAbort = () => {
     abortController.abort();
   };
   let attachedExternalAbort = false;
-  let attachedSigInt = false;
+  let attachedSignals = false;
 
   if (externalSignal) {
     if (externalSignal.aborted) {
@@ -222,14 +225,16 @@ async function runWithTransferAbortSignal(externalSignal, fn) {
 
   if (!abortController.signal.aborted) {
     process.on('SIGINT', onSigInt);
-    attachedSigInt = true;
+    process.on('SIGTERM', onSigTerm);
+    attachedSignals = true;
   }
 
   try {
     return await fn(abortController.signal);
   } finally {
-    if (attachedSigInt) {
+    if (attachedSignals) {
       process.off('SIGINT', onSigInt);
+      process.off('SIGTERM', onSigTerm);
     }
     if (attachedExternalAbort) {
       externalSignal.removeEventListener('abort', onExternalAbort);
@@ -1349,6 +1354,16 @@ async function runCli(argv, io = {}) {
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
+          decrypt: parsed.decrypt,
+          keepEncrypted: parsed.keepEncrypted,
+          passphrase: parsed.passphrase,
+          passphraseEnv: parsed.passphraseEnv,
+          passphraseFile: parsed.passphraseFile,
+          env,
+          cwd,
+          stdin,
+          stderr,
+          promptPassphrase: io.promptPassphrase || undefined,
           fetchImpl: effectiveFetchImpl,
           WebSocketImpl: io.WebSocketImpl || undefined,
           tlsOptions: wsTlsOptions,
@@ -1380,6 +1395,7 @@ async function runCli(argv, io = {}) {
             localPath,
             size,
             renamed,
+            decrypted,
             sender,
             senderDeviceId,
           }) => {
@@ -1394,24 +1410,27 @@ async function runCli(argv, io = {}) {
                   localPath,
                   size,
                   renamed,
+                  ...(decrypted ? { decrypted: true } : {}),
                   sender,
                   senderDeviceId,
                 })}\n`,
               );
             } else {
-              const namePart = renamed
-                ? `${remotePath} -> ${relLocal}`
-                : remotePath;
+              const namePart =
+                renamed || decrypted
+                  ? `${remotePath} -> ${relLocal}`
+                  : remotePath;
+              const statusSuffix = decrypted ? ', decrypted' : '';
               const fromPart = sender ? ` from ${sender}` : '';
               stdout.write(
-                `Received ${namePart} (${formatBytes(size)})${fromPart}\n`,
+                `Received ${namePart} (${formatBytes(size)}${statusSuffix})${fromPart}\n`,
               );
             }
             if (parsed.notify) {
               const { sendDesktopNotification } = require('./lib/notify');
               sendDesktopNotification(
                 'AirBridge',
-                `Received ${renamed ? relLocal : remotePath} (${formatBytes(size)})`,
+                `Received ${renamed || decrypted ? relLocal : remotePath} (${formatBytes(size)})`,
               ).catch(() => {});
             }
           },
@@ -1665,7 +1684,12 @@ async function runCli(argv, io = {}) {
         loadExcludePatternsFromFile,
       } = require('../server/lib/excludePatterns');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
-      const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
+      const {
+        sanitizeStdinFilename,
+        walkUploadItems,
+        uploadPathsStreaming,
+        uploadStdin,
+      } = require('./lib/upload');
       const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
       const target = resolveCommandTarget(parsed, profileOptions);
       const hasDashTarget =
@@ -1725,6 +1749,174 @@ async function runCli(argv, io = {}) {
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
+          if (parsed.encrypt) {
+            const fs = require('node:fs');
+            const os = require('node:os');
+            const {
+              isEncryptedPayloadFilename,
+              encryptFileAesGcm,
+              encryptStreamAesGcm,
+              resolvePassphrase,
+            } = require('./lib/e2ee');
+
+            const passphrase = await resolvePassphrase({
+              passphrase: parsed.passphrase,
+              passphraseEnv: parsed.passphraseEnv,
+              passphraseFile: parsed.passphraseFile,
+              env,
+              cwd,
+              promptPassphrase: io.promptPassphrase || undefined,
+              stdin,
+              stderr,
+              signal,
+              promptLabel: 'Enter encryption passphrase: ',
+              nonInteractiveError:
+                'Passphrase required to encrypt in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase.',
+              emptyPassphraseError: 'Passphrase is required to encrypt',
+            });
+
+            const tempBaseDir = io.tmpDir || os.tmpdir();
+            const tempRoot = await fs.promises.mkdtemp(
+              path.join(tempBaseDir, 'airbridge-enc-'),
+            );
+            try {
+              await fs.promises.chmod(tempRoot, 0o700);
+            } catch {
+              // Ignore chmod failures on filesystems without POSIX permissions
+            }
+            if (typeof io.onTempEncryptDirCreated === 'function') {
+              io.onTempEncryptDirCreated(tempRoot);
+            }
+
+            try {
+              let encryptedInputPaths = [];
+              let encryptedSkippedHidden = [];
+
+              if (isStdinMode) {
+                const originalName = sanitizeStdinFilename(parsed.name);
+                const encryptedName = isEncryptedPayloadFilename(originalName)
+                  ? originalName
+                  : `${originalName}.abenc`;
+                const tempEncFilePath = path.join(tempRoot, encryptedName);
+
+                await encryptStreamAesGcm({
+                  inputStream: stdin,
+                  outputPath: tempEncFilePath,
+                  passphrase,
+                  originalName,
+                  mimeType: 'application/octet-stream',
+                  ...(io.e2eeChunkSize !== undefined
+                    ? { plaintextChunkSize: io.e2eeChunkSize }
+                    : {}),
+                  signal,
+                });
+                encryptedInputPaths = [encryptedName];
+              } else {
+                const walkState = {
+                  skippedHidden: [],
+                  excludedCount: 0,
+                  discoveredFiles: 0,
+                  discoveredBytes: 0,
+                };
+                const topLevelInputs = [];
+                const topLevelSeen = new Set();
+                const writtenOutputPaths = new Set();
+                let dupCounter = 0;
+
+                for await (const item of walkUploadItems(parsed.paths, cwd, {
+                  excludePatterns,
+                  signal,
+                  state: walkState,
+                })) {
+                  const encFilename = isEncryptedPayloadFilename(item.filename)
+                    ? item.filename
+                    : `${item.filename}.abenc`;
+                  const relParts = item.relativePath.split('/');
+                  relParts[relParts.length - 1] = encFilename;
+
+                  let destPath = path.join(tempRoot, ...relParts);
+                  let topLevelEntry = relParts[0];
+
+                  if (writtenOutputPaths.has(destPath)) {
+                    dupCounter += 1;
+                    const dupDir = path.join(tempRoot, `_dup_${dupCounter}`);
+                    await fs.promises.mkdir(dupDir, {
+                      recursive: true,
+                      mode: 0o700,
+                    });
+                    destPath = path.join(dupDir, encFilename);
+                    topLevelEntry = path.join(
+                      `_dup_${dupCounter}`,
+                      encFilename,
+                    );
+                  } else {
+                    const parentDir = path.dirname(destPath);
+                    if (parentDir !== tempRoot) {
+                      await fs.promises.mkdir(parentDir, {
+                        recursive: true,
+                        mode: 0o700,
+                      });
+                    }
+                  }
+
+                  writtenOutputPaths.add(destPath);
+                  await encryptFileAesGcm({
+                    inputPath: item.fullPath,
+                    outputPath: destPath,
+                    passphrase,
+                    originalName: item.filename,
+                    mimeType: 'application/octet-stream',
+                    ...(io.e2eeChunkSize !== undefined
+                      ? { plaintextChunkSize: io.e2eeChunkSize }
+                      : {}),
+                    signal,
+                  });
+
+                  if (!topLevelSeen.has(topLevelEntry)) {
+                    topLevelSeen.add(topLevelEntry);
+                    topLevelInputs.push(topLevelEntry);
+                  }
+                }
+
+                if (topLevelInputs.length === 0) {
+                  throw new Error(
+                    'No transferable files found in the specified path(s).',
+                  );
+                }
+
+                encryptedInputPaths = topLevelInputs;
+                encryptedSkippedHidden = walkState.skippedHidden;
+              }
+
+              response = await uploadPathsStreaming({
+                baseUrl: target.baseUrl,
+                inputPaths: encryptedInputPaths,
+                cwd: tempRoot,
+                excludePatterns: [],
+                recipients: parsed.recipients,
+                sender: parsed.sender || undefined,
+                pin: target.pin,
+                fetchImpl: effectiveFetchImpl,
+                signal,
+                progress,
+                parallelThresholdBytes: io.parallelThresholdBytes,
+                chunkSizeBytes: io.chunkSizeBytes,
+                concurrency: parsed.concurrency,
+                throttleBytesPerSec: parsed.throttleBytesPerSec,
+                smallBatchMaxFiles: io.smallBatchMaxFiles,
+                smallBatchMaxBytes: io.smallBatchMaxBytes,
+                maxInflightSmallBatches: io.maxInflightSmallBatches,
+                highWaterMark: io.highWaterMark,
+              });
+              skippedHidden = encryptedSkippedHidden;
+            } finally {
+              await fs.promises
+                .rm(tempRoot, { recursive: true, force: true })
+                .catch(() => {});
+            }
+            return;
+          }
+
           if (isStdinMode) {
             response = await uploadStdin({
               baseUrl: target.baseUrl,

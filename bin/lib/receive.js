@@ -27,7 +27,7 @@ const DEFAULT_CONCURRENCY = 6;
 const DEFAULT_APPROVAL_POLL_INTERVAL_MS = 1000;
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 const RESUME_DECRYPT_ERROR_MESSAGE =
-  'Cannot combine --resume with decryption (ABENC1 authentication requires the complete ciphertext and trailing GCM tag). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.';
+  'Cannot combine --resume with decryption (resumable ABENC1/ABENC2 decryption is not supported; complete ciphertext must be authenticated before committing plaintext). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
 const CHECKPOINT_VERSION = 1;
