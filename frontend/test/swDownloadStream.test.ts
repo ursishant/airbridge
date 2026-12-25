@@ -500,4 +500,89 @@ describe('Service Worker parallel range download streaming', () => {
       env.closePort();
     }
   });
+
+  it('throws AbortError without posting error to SW when streamReadableViaServiceWorker is cancelled by SW', async () => {
+    const receivedErrorMessages: string[] = [];
+    let swPort: MessagePort | null = null;
+
+    const controllerStub = {
+      postMessage(msg: any, transfer?: Transferable[]) {
+        assert.equal(msg.type, 'AIRBRIDGE_SW_DOWNLOAD_REGISTER');
+        swPort = transfer?.[0] as MessagePort;
+        assert.ok(swPort);
+        swPort.onmessage = (ev: MessageEvent) => {
+          const item = ev.data;
+          if (item.type === 'error') {
+            receivedErrorMessages.push(String(item.message));
+          }
+        };
+        queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+      },
+    };
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+        serviceWorker: { controller: controllerStub },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    (globalThis as any).document = {
+      createElement(tag: string) {
+        return {
+          tagName: tag.toUpperCase(),
+          src: '',
+          tabIndex: 0,
+          style: {},
+          setAttribute() {},
+          remove() {},
+        };
+      },
+      body: {
+        appendChild(el: { src?: string }) {
+          if (el.src && el.src.startsWith('/sw-download/')) {
+            queueMicrotask(() => {
+              swPort?.postMessage({ type: 'start' });
+              setTimeout(() => {
+                swPort?.postMessage({ type: 'cancel' });
+              }, 15);
+            });
+          }
+        },
+        removeChild() {},
+      },
+    };
+
+    let readerCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await delay(30);
+        controller.enqueue(new Uint8Array(16));
+      },
+      cancel() {
+        readerCancelled = true;
+      },
+    });
+
+    try {
+      await assert.rejects(
+        () => downloadMod.streamReadableViaServiceWorker(stream, 'cancelled.bin', 'application/octet-stream', 1024),
+        (err: unknown) => Boolean(err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError')
+      );
+      await delay(20);
+      assert.equal(receivedErrorMessages.length, 0, 'SW-cancelled stream must not post error back to SW');
+      assert.equal(readerCancelled, true, 'ReadableStream reader must be cancelled on SW cancel');
+    } finally {
+      try {
+        if (swPort) {
+          (swPort as MessagePort).onmessage = null;
+          (swPort as MessagePort).close();
+        }
+      } catch {}
+    }
+  });
 });

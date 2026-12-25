@@ -270,6 +270,7 @@ const DIRECT_FOLDER_PARALLEL_MIN_SIZE = 32 * 1024 * 1024; // Use single GET when
 const DESKTOP_MAX_BLOB_SIZE = 1280 * 1024 * 1024;     // 1.25 GiB Blob cap so 1GB HTTP transfers run 6x parallel
 const SW_STREAM_REGISTER_TIMEOUT_MS = 500;
 const SW_STREAM_START_TIMEOUT_MS = 6000;
+const OPFS_EXPORT_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB bounded slices when streaming staged OPFS file to SW
 
 export function canDownloadUseParallelRanges(
   path: string,
@@ -1359,6 +1360,229 @@ function generateStreamId(): string {
   return `sw_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
+interface ServiceWorkerStreamContext {
+  signal: AbortSignal;
+  waitUntil: (predicate: () => boolean, timeoutMs?: number) => Promise<void>;
+  notifyWaiters: () => void;
+  waitForCredit: () => Promise<void>;
+  sendChunk: (data: ArrayBuffer) => Promise<void>;
+}
+
+/**
+ * Owns the Service Worker MessageChannel download stream protocol: registration,
+ * credit backpressure, waiter wakeups, hidden iframe trigger, end handshake,
+ * standardized cancellation/error propagation, and port/iframe teardown.
+ */
+async function runServiceWorkerDownloadStream<T>(options: {
+  filename: string;
+  mimeType: string;
+  size?: number | null;
+  signal?: AbortSignal;
+  produce: (ctx: ServiceWorkerStreamContext) => Promise<T>;
+}): Promise<{ ok: true; result: T } | { ok: false }> {
+  const { filename, mimeType, size, signal, produce } = options;
+  if (signal?.aborted) throw createAbortError();
+  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
+  if (!controller || typeof MessageChannel === 'undefined') {
+    return { ok: false };
+  }
+
+  const streamId = generateStreamId();
+  const channel = new MessageChannel();
+  const port = channel.port1;
+
+  const internalAbort = new AbortController();
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const combinedSignal = internalAbort.signal;
+
+  let readyReceived = false;
+  let swStarted = false;
+  let swCancelled = false;
+  let swDone = false;
+  let swCredits = 0;
+  let cleanupStreamFrame: (() => void) | null = null;
+  const waiters = new Set<() => void>();
+
+  const notifyWaiters = () => {
+    for (const wake of Array.from(waiters)) {
+      wake();
+    }
+  };
+
+  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    if (combinedSignal.aborted) return Promise.reject(createAbortError());
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        combinedSignal.removeEventListener('abort', onAbort);
+        waiters.delete(check);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createAbortError());
+      };
+      const check = () => {
+        if (settled) return;
+        if (combinedSignal.aborted) {
+          onAbort();
+          return;
+        }
+        if (predicate()) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      if (timeoutMs) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Service worker download stream timed out'));
+        }, timeoutMs);
+      }
+      combinedSignal.addEventListener('abort', onAbort, { once: true });
+      waiters.add(check);
+    });
+  };
+
+  port.onmessage = (msgEvent) => {
+    const msg = msgEvent.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ready') {
+      readyReceived = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'start') {
+      swStarted = true;
+      swCredits += 2;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'pull') {
+      swCredits = Math.min(2, swCredits + 1);
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'done') {
+      swDone = true;
+      notifyWaiters();
+      return;
+    }
+    if (msg.type === 'cancel') {
+      swCancelled = true;
+      internalAbort.abort();
+      notifyWaiters();
+    }
+  };
+
+  const waitForCredit = () => waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+
+  const sendChunk = async (data: ArrayBuffer): Promise<void> => {
+    await waitForCredit();
+    if (combinedSignal.aborted) throw createAbortError();
+    swCredits--;
+    port.postMessage({ type: 'chunk', data }, [data]);
+    notifyWaiters();
+  };
+
+  try {
+    controller.postMessage(
+      {
+        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
+        id: streamId,
+        filename,
+        size: typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : null,
+        mimeType,
+      },
+      [channel.port2]
+    );
+
+    try {
+      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
+    } catch {
+      return { ok: false };
+    }
+
+    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
+    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
+
+    const result = await produce({
+      signal: combinedSignal,
+      waitUntil,
+      notifyWaiters,
+      waitForCredit,
+      sendChunk,
+    });
+
+    if (combinedSignal.aborted) throw createAbortError();
+    port.postMessage({ type: 'end' });
+    await waitUntil(() => swDone, 3000).catch(() => {});
+    return { ok: true, result };
+  } catch (err) {
+    if (swCancelled || signal?.aborted || isAbortError(err)) {
+      throw createAbortError();
+    }
+    if (swStarted) {
+      try {
+        port.postMessage({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Download failed',
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } catch {}
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
+    waiters.clear();
+    try { cleanupStreamFrame?.(); } catch {}
+    try { port.onmessage = null; } catch {}
+    try { port.close(); } catch {}
+  }
+}
+
+/**
+ * Streams a finished OPFS-backed File/Blob once through the local Service Worker
+ * `/sw-download/` endpoint in bounded chunks so peak JS heap stays low.
+ */
+async function streamBlobToServiceWorker(
+  blob: Blob,
+  filename: string,
+  fileSize: number,
+  mimeType: string,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; mimeType?: string }> {
+  const outcome = await runServiceWorkerDownloadStream({
+    filename,
+    mimeType,
+    size: fileSize,
+    signal,
+    produce: async (ctx) => {
+      for (let offset = 0; offset < fileSize; offset += OPFS_EXPORT_CHUNK_SIZE) {
+        await ctx.waitForCredit();
+        if (ctx.signal.aborted) throw createAbortError();
+        const end = Math.min(fileSize, offset + OPFS_EXPORT_CHUNK_SIZE);
+        const chunkBuf = await blob.slice(offset, end).arrayBuffer();
+        await ctx.sendChunk(chunkBuf);
+      }
+    },
+  });
+  return outcome.ok ? { ok: true, mimeType } : { ok: false };
+}
+
 /**
  * Stages parallel HTTP Range slices into Origin Private File System (OPFS) by byte offset
  * so pauses and offline drops preserve completed ranges with bounded RAM, then verifies
@@ -1389,7 +1613,7 @@ export async function downloadParallelViaOpfsServiceWorker(
     (msg, expected, actual) => new DownloadChecksumError(msg, expected, actual),
     (err) => err instanceof DownloadChecksumError || (err instanceof DownloadHttpError && isTerminalDownloadHttpStatus(err.status)),
     () => clearDownloadCheckpoint(checkpoint),
-    triggerServiceWorkerDownload,
+    streamBlobToServiceWorker,
     computeFileSha256
   );
 }
@@ -1406,231 +1630,96 @@ export async function downloadParallelViaServiceWorker(
   signal?: AbortSignal,
   socketSemaphore?: AsyncSemaphore
 ): Promise<{ ok: boolean; mimeType?: string }> {
-  if (signal?.aborted) throw createAbortError();
-  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
-  if (!controller || typeof MessageChannel === 'undefined') {
-    return { ok: false };
-  }
-
-  const streamId = generateStreamId();
   const mimeType = getMimeTypeForFilename(filename);
-  const channel = new MessageChannel();
-  const port = channel.port1;
-
-  const internalAbort = new AbortController();
-  const onExternalAbort = () => {
-    internalAbort.abort();
-  };
-  signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-  const combinedSignal = internalAbort.signal;
   const maxReorderWindow = isMobile ? MOBILE_PARALLEL_RANGES : MAX_PARALLEL_RANGES + 2;
 
-  let swStarted = false;
-  let swCancelled = false;
-  let swCredits = 0;
-  let nextFlushIdx = 0;
-  const completedSlices = new Map<number, ArrayBuffer>();
-  const waiters = new Set<() => void>();
+  const outcome = await runServiceWorkerDownloadStream({
+    filename,
+    mimeType,
+    size: fileSize,
+    signal,
+    produce: async (ctx) => {
+      let nextFlushIdx = 0;
+      const completedSlices = new Map<number, ArrayBuffer>();
+      let activeFlush: Promise<void> | null = null;
+      let activeFlushToken = 0;
+      let streamExpectedSha256: string | null = null;
+      let streamHashSession: StreamingSha256Session | null = null;
 
-  const notifyWaiters = () => {
-    for (const wake of Array.from(waiters)) {
-      wake();
-    }
-  };
-
-  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
-    if (predicate()) return Promise.resolve();
-    if (combinedSignal.aborted) return Promise.reject(createAbortError());
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const cleanup = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
+      const flushContiguous = async (): Promise<void> => {
+        while (activeFlush) {
+          await activeFlush;
         }
-        combinedSignal.removeEventListener('abort', onAbort);
-        waiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (predicate()) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      if (timeoutMs) {
-        timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('Service worker download stream timed out'));
-        }, timeoutMs);
-      }
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      waiters.add(check);
-    });
-  };
-
-  let readyReceived = false;
-  let swDone = false;
-  let activeFlush: Promise<void> | null = null;
-  let activeFlushToken = 0;
-  let cleanupStreamFrame: (() => void) | null = null;
-  let streamExpectedSha256: string | null = null;
-  let streamHashSession: StreamingSha256Session | null = null;
-
-  const flushContiguous = async (): Promise<void> => {
-    while (activeFlush) {
-      await activeFlush;
-    }
-    if (!completedSlices.has(nextFlushIdx) || combinedSignal.aborted) return;
-    const myToken = ++activeFlushToken;
-    activeFlush = (async () => {
-      try {
-        while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
-          await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
-          if (combinedSignal.aborted) break;
-          const buf = completedSlices.get(nextFlushIdx)!;
-          completedSlices.delete(nextFlushIdx);
-          if (streamHashSession) {
-            await streamHashSession.update(buf);
-            if (combinedSignal.aborted) break;
+        if (!completedSlices.has(nextFlushIdx) || ctx.signal.aborted) return;
+        const myToken = ++activeFlushToken;
+        activeFlush = (async () => {
+          try {
+            while (!ctx.signal.aborted && completedSlices.has(nextFlushIdx)) {
+              await ctx.waitForCredit();
+              if (ctx.signal.aborted) break;
+              const buf = completedSlices.get(nextFlushIdx)!;
+              completedSlices.delete(nextFlushIdx);
+              if (streamHashSession) {
+                await streamHashSession.update(buf);
+                if (ctx.signal.aborted) break;
+              }
+              nextFlushIdx++;
+              await ctx.sendChunk(buf);
+            }
+          } finally {
+            if (activeFlushToken === myToken) activeFlush = null;
           }
-          swCredits--;
-          nextFlushIdx++;
-          port.postMessage({ type: 'chunk', data: buf }, [buf]);
-          notifyWaiters();
+        })();
+        await activeFlush;
+      };
+
+      try {
+        await runParallelRangeDownloads(
+          url,
+          fileSize,
+          async (range, parts, totalLength, expectedSha256) => {
+            if (expectedSha256 && !streamHashSession) {
+              streamExpectedSha256 = expectedSha256;
+              streamHashSession = createStreamingSha256Session({ signal: ctx.signal });
+            }
+            const buf = concatUint8Arrays(parts, totalLength);
+            completedSlices.set(range.index, buf);
+            await flushContiguous();
+          },
+          onProgress,
+          socketSemaphore,
+          ctx.signal,
+          (range) => ctx.waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
+        );
+
+        while (!ctx.signal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
+          await flushContiguous();
+        }
+        if (ctx.signal.aborted) throw createAbortError();
+        const activeSession = streamHashSession as StreamingSha256Session | null;
+        if (streamExpectedSha256 && activeSession) {
+          const actualSha256 = await activeSession.digest();
+          if (ctx.signal.aborted) throw createAbortError();
+          if (actualSha256 !== streamExpectedSha256) {
+            throw new DownloadChecksumError(
+              `Download integrity check failed for ${filename}: checksum mismatch`,
+              streamExpectedSha256,
+              actualSha256
+            );
+          }
         }
       } finally {
-        if (activeFlushToken === myToken) activeFlush = null;
+        (streamHashSession as StreamingSha256Session | null)?.abort();
+        completedSlices.clear();
       }
-    })();
-    await activeFlush;
-  };
+    },
+  });
 
-  port.onmessage = (msgEvent) => {
-    const msg = msgEvent.data;
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'ready') {
-      readyReceived = true;
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'start') {
-      swStarted = true;
-      swCredits += 2;
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'pull') {
-      swCredits = Math.min(2, swCredits + 1);
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'done') {
-      swDone = true;
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'cancel') {
-      swCancelled = true;
-      internalAbort.abort();
-      notifyWaiters();
-    }
-  };
-
-  try {
-    controller.postMessage(
-      {
-        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
-        id: streamId,
-        filename,
-        size: fileSize,
-        mimeType,
-      },
-      [channel.port2]
-    );
-
-    try {
-      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
-    } catch {
-      return { ok: false };
-    }
-
-    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
-    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
-
-    await runParallelRangeDownloads(
-      url,
-      fileSize,
-      async (range, parts, totalLength, expectedSha256) => {
-        if (expectedSha256 && !streamHashSession) {
-          streamExpectedSha256 = expectedSha256;
-          streamHashSession = createStreamingSha256Session({ signal: combinedSignal });
-        }
-        const buf = concatUint8Arrays(parts, totalLength);
-        completedSlices.set(range.index, buf);
-        await flushContiguous();
-      },
-      onProgress,
-      socketSemaphore,
-      combinedSignal,
-      (range) => waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
-    );
-
-    while (!combinedSignal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
-      await flushContiguous();
-    }
-    if (combinedSignal.aborted) throw createAbortError();
-    const activeSession = streamHashSession as StreamingSha256Session | null;
-    if (streamExpectedSha256 && activeSession) {
-      const actualSha256 = await activeSession.digest();
-      if (combinedSignal.aborted) throw createAbortError();
-      if (actualSha256 !== streamExpectedSha256) {
-        throw new DownloadChecksumError(
-          `Download integrity check failed for ${filename}: checksum mismatch`,
-          streamExpectedSha256,
-          actualSha256
-        );
-      }
-    }
-    port.postMessage({ type: 'end' });
-    await waitUntil(() => swDone, 3000).catch(() => {});
-    if (onProgress) onProgress({ percent: 100 });
-    return { ok: true, mimeType };
-  } catch (err) {
-    (streamHashSession as StreamingSha256Session | null)?.abort();
-    if (swCancelled || signal?.aborted || isAbortError(err)) {
-      throw createAbortError();
-    }
-    if (swStarted) {
-      try {
-        port.postMessage({ type: 'error', message: err instanceof Error ? err.message : 'Download failed' });
-      } catch {}
-    }
-    throw err;
-  } finally {
-    signal?.removeEventListener('abort', onExternalAbort);
-    (streamHashSession as StreamingSha256Session | null)?.abort();
-    waiters.clear();
-    completedSlices.clear();
-    try { cleanupStreamFrame?.(); } catch {}
-    try { port.onmessage = null; } catch {}
-    try { port.close(); } catch {}
+  if (!outcome.ok) {
+    return { ok: false };
   }
+  if (onProgress) onProgress({ percent: 100 });
+  return { ok: true, mimeType };
 }
 
 /**
@@ -1646,189 +1735,51 @@ export async function streamReadableViaServiceWorker(
   expectedSize?: number | null,
   signal?: AbortSignal
 ): Promise<{ ok: boolean; bytesWritten: number }> {
-  if (signal?.aborted) throw createAbortError();
-  const controller = typeof navigator !== 'undefined' ? navigator.serviceWorker?.controller : null;
-  if (!controller || typeof MessageChannel === 'undefined') {
+  const resolvedMime = mimeType || getMimeTypeForFilename(filename);
+
+  const outcome = await runServiceWorkerDownloadStream({
+    filename,
+    mimeType: resolvedMime,
+    size: expectedSize,
+    signal,
+    produce: async (ctx) => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+      let bytesWritten = 0;
+
+      try {
+        await ctx.waitForCredit();
+
+        reader = stream.getReader();
+        while (true) {
+          if (ctx.signal.aborted) throw createAbortError();
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          const chunkLen = value.byteLength;
+          const transferable: ArrayBuffer =
+            value.buffer instanceof ArrayBuffer &&
+            value.byteOffset === 0 &&
+            value.byteLength === value.buffer.byteLength
+              ? value.buffer
+              : value.slice().buffer;
+          await ctx.sendChunk(transferable);
+          bytesWritten += chunkLen;
+        }
+        return bytesWritten;
+      } catch (err) {
+        if (reader) {
+          await reader.cancel().catch(() => {});
+        }
+        throw err;
+      }
+    },
+  });
+
+  if (!outcome.ok) {
     return { ok: false, bytesWritten: 0 };
   }
-
-  const streamId = generateStreamId();
-  const resolvedMime = mimeType || getMimeTypeForFilename(filename);
-  const channel = new MessageChannel();
-  const port = channel.port1;
-
-  const internalAbort = new AbortController();
-  const onExternalAbort = () => {
-    internalAbort.abort();
-  };
-  signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-  const combinedSignal = internalAbort.signal;
-  let readyReceived = false;
-  let swStarted = false;
-  let swCancelled = false;
-  let swDone = false;
-  let swCredits = 0;
-  const waiters = new Set<() => void>();
-
-  const notifyWaiters = () => {
-    for (const wake of Array.from(waiters)) {
-      wake();
-    }
-  };
-
-  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
-    if (predicate()) return Promise.resolve();
-    if (combinedSignal.aborted) return Promise.reject(createAbortError());
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const cleanup = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        combinedSignal.removeEventListener('abort', onAbort);
-        waiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (predicate()) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      if (timeoutMs) {
-        timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('Service worker download stream timed out'));
-        }, timeoutMs);
-      }
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      waiters.add(check);
-    });
-  };
-
-  let cleanupStreamFrame: (() => void) | null = null;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  let bytesWritten = 0;
-
-  port.onmessage = (msgEvent) => {
-    const msg = msgEvent.data;
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'ready') {
-      readyReceived = true;
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'start') {
-      swStarted = true;
-      swCredits += 2;
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'pull') {
-      swCredits = Math.min(2, swCredits + 1);
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'done') {
-      swDone = true;
-      notifyWaiters();
-      return;
-    }
-    if (msg.type === 'cancel') {
-      swCancelled = true;
-      internalAbort.abort();
-      notifyWaiters();
-    }
-  };
-
-  try {
-    controller.postMessage(
-      {
-        type: 'AIRBRIDGE_SW_DOWNLOAD_REGISTER',
-        id: streamId,
-        filename,
-        size: typeof expectedSize === 'number' && Number.isFinite(expectedSize) && expectedSize > 0
-          ? expectedSize
-          : null,
-        mimeType: resolvedMime,
-      },
-      [channel.port2]
-    );
-
-    try {
-      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
-    } catch {
-      return { ok: false, bytesWritten: 0 };
-    }
-
-    const swStreamUrl = `/sw-download/${streamId}/${encodeURIComponent(filename)}`;
-    cleanupStreamFrame = triggerServiceWorkerDownload(swStreamUrl);
-
-    await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
-
-    reader = stream.getReader();
-    while (true) {
-      if (combinedSignal.aborted) throw createAbortError();
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-
-      await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
-      if (combinedSignal.aborted) throw createAbortError();
-
-      const transferable =
-        value.byteOffset === 0 && value.byteLength === value.buffer.byteLength
-          ? value.buffer
-          : value.slice().buffer;
-      bytesWritten += value.byteLength;
-      swCredits--;
-      port.postMessage({ type: 'chunk', data: transferable }, [transferable]);
-    }
-
-    if (combinedSignal.aborted) throw createAbortError();
-    port.postMessage({ type: 'end' });
-    await waitUntil(() => swDone, 3000).catch(() => {});
-    return { ok: true, bytesWritten };
-  } catch (err) {
-    if (reader) {
-      await reader.cancel().catch(() => {});
-    }
-    if (swStarted) {
-      try {
-        port.postMessage({
-          type: 'error',
-          message: err instanceof Error ? err.message : 'Download failed',
-        });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      } catch {}
-    }
-    if (swCancelled || signal?.aborted || isAbortError(err)) {
-      throw createAbortError();
-    }
-    throw err;
-  } finally {
-    signal?.removeEventListener('abort', onExternalAbort);
-    waiters.clear();
-    try { cleanupStreamFrame?.(); } catch {}
-    try { port.onmessage = null; } catch {}
-    try { port.close(); } catch {}
-  }
+  return { ok: true, bytesWritten: outcome.result };
 }
 
 /**
