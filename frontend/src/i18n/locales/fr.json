@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "Maximum {max} pièces jointes par message. {skipped} ignorées.",
   "chat.attachmentsLimitReached": "Limite de {max} pièces jointes atteinte. {skipped} ignorées.",
   "chat.disabledByHost": "Le chat pair-à-pair est désactivé par l'hôte",
+  "chat.backgroundUploadSent": "Pièces jointes envoyées à {target}",
+  "chat.backgroundSendFailed": "Pièces jointes importées pour {target}, mais le message n’a pas pu être envoyé. Ouvrez le chat pour réessayer.",
   "joinRoom.loading": "Chargement de la page d'appairage...",
   "joinRoom.title": "Saisir le code d'appairage à 6 chiffres",
   "joinRoom.subtitle": "Tapez le code à 6 chiffres affiché sur l'appareil hôte pour rejoindre cette salle locale.",

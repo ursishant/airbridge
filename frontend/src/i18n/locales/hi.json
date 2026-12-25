@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "प्रति संदेश अधिकतम {max} अटैचमेंट। {skipped} छोड़े गए।",
   "chat.attachmentsLimitReached": "{max} अटैचमेंट की सीमा पूरी हो गई। {skipped} छोड़े गए।",
   "chat.disabledByHost": "होस्ट द्वारा पीयर चैट अक्षम है",
+  "chat.backgroundUploadSent": "चैट अटैचमेंट {target} को भेजे गए",
+  "chat.backgroundSendFailed": "{target} के लिए अटैचमेंट अपलोड हो गए, लेकिन संदेश भेजा नहीं जा सका। पुनः प्रयास करने के लिए चैट खोलें।",
   "joinRoom.loading": "पेयरिंग पेज लोड हो रहा है...",
   "joinRoom.title": "6-अंकों का पेयरिंग कोड दर्ज करें",
   "joinRoom.subtitle": "इस लोकल रूम से जुड़ने के लिए होस्ट डिवाइस पर दिखाया गया 6-अंकों का कोड टाइप करें।",

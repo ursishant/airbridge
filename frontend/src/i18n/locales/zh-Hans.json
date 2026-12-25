@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "每条消息最多 {max} 个附件，已跳过 {skipped} 个。",
   "chat.attachmentsLimitReached": "已达到 {max} 个附件上限，已跳过 {skipped} 个。",
   "chat.disabledByHost": "房间主持人已禁用聊天",
+  "chat.backgroundUploadSent": "聊天附件已发送至 {target}",
+  "chat.backgroundSendFailed": "已为 {target} 上传附件，但消息发送失败。请打开聊天重试。",
   "joinRoom.loading": "正在加载配对页面...",
   "joinRoom.title": "输入 6 位配对码",
   "joinRoom.subtitle": "输入主机设备上显示的 6 位配对码以加入此本地房间。",

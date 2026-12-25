@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "Maximum {max} attachments per message. {skipped} skipped.",
   "chat.attachmentsLimitReached": "Maximum {max} attachments reached. {skipped} skipped.",
   "chat.disabledByHost": "Peer chat is disabled by the room host",
+  "chat.backgroundUploadSent": "Chat attachments sent to {target}",
+  "chat.backgroundSendFailed": "Attachments uploaded for {target}, but message failed to send. Open Chat to retry.",
   "joinRoom.loading": "Loading pairing page...",
   "joinRoom.title": "Enter 6-digit pairing code",
   "joinRoom.subtitle": "Type the 6-digit code shown on the host device to join this local room.",

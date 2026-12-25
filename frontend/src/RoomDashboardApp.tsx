@@ -66,8 +66,9 @@ const CommandPaletteModal = LazyCommandPaletteModal.Component;
 const StageTextModal = LazyStageTextModal.Component;
 const TransferTray = LazyTransferTray.Component;
 const DragDropPortal = LazyDragDropPortal.Component;
-import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
-import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
+import { useWebSocket, deduplicateDevices } from './hooks/useWebSocket';
+import type { ChatAttachmentUploadOptions, ChatAttachmentUploadResult } from './utils/chatAttachments';
+import { useChatDraftsStore } from './hooks/useChatDraftsStore';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
@@ -913,24 +914,22 @@ const RoomDashboardContent: React.FC = () => {
     files: File[],
     targetId?: string | null,
     options?: ChatAttachmentUploadOptions
-  ): Promise<ChatAttachment[] | null> => {
-    if (!files || files.length === 0) return null;
+  ): Promise<ChatAttachmentUploadResult> => {
+    if (!files || files.length === 0) {
+      return { status: 'failed', error: 'No files were uploaded' };
+    }
 
     if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to stage files for upload.', 'error');
-      return null;
+      return { status: 'failed', error: 'Room is locked. Unlock to stage files for upload.' };
     }
     if (!isConnected) {
-      showToast('Not connected to the room', 'error');
-      return null;
+      return { status: 'failed', error: 'Not connected to the room' };
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showToast('File uploads are disabled by the room host', 'error');
-      return null;
+      return { status: 'failed', error: 'File uploads are disabled by the room host' };
     }
     if (!serverInfo?.isHost && roomSettings.allowChat === false) {
-      showToast('Peer chat is disabled by the room host', 'error');
-      return null;
+      return { status: 'failed', error: 'Peer chat is disabled by the room host' };
     }
 
     const normalized: TraversedFile[] = files.map((file) => ({
@@ -939,8 +938,10 @@ const RoomDashboardContent: React.FC = () => {
     }));
     const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
     if (shareable.length === 0) {
-      showToast('Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.', 'error');
-      return null;
+      return {
+        status: 'failed',
+        error: 'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.',
+      };
     }
     if (skippedHidden.length > 0) {
       showToast(
@@ -970,15 +971,10 @@ const RoomDashboardContent: React.FC = () => {
       onProgress: options?.onProgress,
     });
 
-    if (result.status === 'cancelled') {
-      return null;
+    if (result.status === 'uploaded') {
+      void refreshInfo();
     }
-    if (result.status === 'failed') {
-      showToast(result.error, 'error');
-      return null;
-    }
-    void refreshInfo();
-    return result.attachments;
+    return result;
   }, [
     isOfficeLocked,
     isConnected,
@@ -990,6 +986,35 @@ const RoomDashboardContent: React.FC = () => {
     refreshInfo,
     showToast,
   ]);
+
+  const isChatTabActive = useCallback(() => activeTabRef.current === 'chat', []);
+  const handleBackgroundChatUploadSent = useCallback(
+    ({ targetLabel }: { targetLabel: string }) => {
+      showToast(t('chat.backgroundUploadSent', { target: targetLabel }), 'success');
+    },
+    [showToast, t]
+  );
+  const handleBackgroundChatSendFailed = useCallback(
+    ({ targetLabel }: { targetLabel: string }) => {
+      showToast(t('chat.backgroundSendFailed', { target: targetLabel }), 'error');
+    },
+    [showToast, t]
+  );
+  const handleChatUploadFailed = useCallback(
+    ({ error }: { error: string }) => {
+      showToast(error, 'error');
+    },
+    [showToast]
+  );
+
+  const chatDraftsStore = useChatDraftsStore({
+    uploadAttachments: handleUploadChatAttachments,
+    sendMessage: sendChatMessage,
+    isChatTabActive,
+    onBackgroundUploadSent: handleBackgroundChatUploadSent,
+    onBackgroundSendFailed: handleBackgroundChatSendFailed,
+    onUploadFailed: handleChatUploadFailed,
+  });
 
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
     const pastedFiles = extractFilesFromClipboardData(clipboardData);
@@ -2067,7 +2092,7 @@ const RoomDashboardContent: React.FC = () => {
                 onUpdateOutboxMessage={updateOutboxMessage}
                 onCancelOutboxMessage={cancelOutboxMessage}
                 onRetryOutboxMessage={retryOutboxMessage}
-                onUploadChatAttachments={handleUploadChatAttachments}
+                chatDraftsStore={chatDraftsStore}
                 onRegisterPasteHandler={registerChatPasteHandler}
                 allowUploads={Boolean(serverInfo?.isHost) || roomSettings.allowUploads !== false}
                 allowChat={Boolean(serverInfo?.isHost) || roomSettings.allowChat !== false}

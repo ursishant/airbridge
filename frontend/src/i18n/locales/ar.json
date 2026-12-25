@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "الحد الأقصى {max} مرفقاً لكل رسالة. تم تخطي {skipped}.",
   "chat.attachmentsLimitReached": "تم الوصول إلى الحد الأقصى ({max}) للمرفقات. تم تخطي {skipped}.",
   "chat.disabledByHost": "تم تعطيل الدردشة بواسطة المضيف",
+  "chat.backgroundUploadSent": "تم إرسال مرفقات الدردشة إلى {target}",
+  "chat.backgroundSendFailed": "تم رفع المرفقات إلى {target}، لكن تعذّر إرسال الرسالة. افتح الدردشة لإعادة المحاولة.",
   "joinRoom.loading": "جاري تحميل صفحة الإقران...",
   "joinRoom.title": "أدخل رمز الإقران المكون من 6 أرقام",
   "joinRoom.subtitle": "اكتب الرمز المكون من 6 أرقام الظاهر على الجهاز المضيف للانضمام إلى هذه الغرفة المحلية.",

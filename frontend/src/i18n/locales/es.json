@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "Máximo {max} adjuntos por mensaje. {skipped} omitidos.",
   "chat.attachmentsLimitReached": "Límite de {max} adjuntos alcanzado. {skipped} omitidos.",
   "chat.disabledByHost": "El chat entre pares está desactivado por el anfitrión",
+  "chat.backgroundUploadSent": "Archivos adjuntos del chat enviados a {target}",
+  "chat.backgroundSendFailed": "Archivos subidos para {target}, pero el mensaje no se pudo enviar. Abre el chat para reintentar.",
   "joinRoom.loading": "Cargando página de emparejamiento...",
   "joinRoom.title": "Introduce el código de emparejamiento de 6 dígitos",
   "joinRoom.subtitle": "Escribe el código de 6 dígitos mostrado en el dispositivo anfitrión para unirte a esta sala local.",

@@ -1004,6 +1004,8 @@
   "chat.attachmentsLimitSkipped": "Maximal {max} Anhänge pro Nachricht. {skipped} übersprungen.",
   "chat.attachmentsLimitReached": "Limit von {max} Anhängen erreicht. {skipped} übersprungen.",
   "chat.disabledByHost": "Peer-Chat wurde vom Host deaktiviert",
+  "chat.backgroundUploadSent": "Chat-Anhänge an {target} gesendet",
+  "chat.backgroundSendFailed": "Anhänge für {target} hochgeladen, aber die Nachricht konnte nicht gesendet werden. Öffne den Chat zum Wiederholen.",
   "joinRoom.loading": "Kopplungsseite wird geladen...",
   "joinRoom.title": "6-stelligen Kopplungscode eingeben",
   "joinRoom.subtitle": "Gib den 6-stelligen Code ein, der auf dem Host-Gerät angezeigt wird, um diesem lokalen Raum beizutreten.",
