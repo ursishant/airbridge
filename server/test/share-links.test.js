@@ -6159,4 +6159,512 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       shareLinksModule.clearShareLinks();
     }
   });
+
+  it('rejects stale-generation download leases immediately after revocation or path invalidation', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const makeReq = (ip) => ({
+      method: 'GET',
+      socket: { remoteAddress: ip },
+      headers: {},
+    });
+
+    shareLinksModule.clearShareLinks();
+    try {
+      // 1. Revocation bumps leaseGeneration and resets latestLeaseExpiresAt
+      const revokedLink = shareLinksModule.createShareLink({
+        relPath: 'leases/revoke-target.bin',
+        name: 'revoke-target.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      assert.equal(revokedLink.leaseGeneration, 0);
+      assert.equal(revokedLink.latestLeaseExpiresAt, 0);
+
+      const reqA = makeReq('10.1.0.1');
+      assert.equal(
+        shareLinksModule.consumeShareDownload(reqA, revokedLink, {
+          start: 0,
+          end: 99,
+        }),
+        true,
+      );
+      assert.equal(revokedLink.downloadCount, 1);
+      assert.ok(revokedLink.latestLeaseExpiresAt > Date.now());
+      assert.equal(
+        shareLinksModule.resolveShareToken(revokedLink.token, {
+          allowExhaustedWithLease: true,
+          req: reqA,
+        }).ok,
+        true,
+      );
+
+      const revokeRes = shareLinksModule.revokeShareLink(revokedLink.id, {
+        isHost: true,
+      });
+      assert.equal(revokeRes.ok, true);
+      assert.equal(revokedLink.leaseGeneration, 1);
+      assert.equal(revokedLink.latestLeaseExpiresAt, 0);
+
+      // consumeShareDownload must reject the stale-generation lease immediately
+      assert.equal(
+        shareLinksModule.consumeShareDownload(reqA, revokedLink, {
+          start: 100,
+          end: 199,
+        }),
+        false,
+      );
+      // Even if revoked were cleared, hasActiveShareDownloadLease (via resolveShareToken)
+      // must reject the prior leaseGeneration
+      revokedLink.revoked = false;
+      const staleResolve = shareLinksModule.resolveShareToken(
+        revokedLink.token,
+        {
+          allowExhaustedWithLease: true,
+          req: reqA,
+        },
+      );
+      assert.equal(staleResolve.ok, false);
+      assert.equal(staleResolve.status, 'exhausted');
+
+      // 2. Path invalidation bumps leaseGeneration and resets latestLeaseExpiresAt
+      const invalidatedLink = shareLinksModule.createShareLink({
+        relPath: 'leases/dir/invalidate-target.bin',
+        name: 'invalidate-target.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      const reqB = makeReq('10.1.0.2');
+      assert.equal(
+        shareLinksModule.consumeShareDownload(reqB, invalidatedLink, {
+          start: 0,
+          end: 49,
+        }),
+        true,
+      );
+      assert.ok(invalidatedLink.latestLeaseExpiresAt > Date.now());
+
+      const invalidatedCount = shareLinksModule.invalidateShareLinksForPaths([
+        'leases/dir',
+      ]);
+      assert.equal(invalidatedCount, 1);
+      assert.equal(invalidatedLink.leaseGeneration, 1);
+      assert.equal(invalidatedLink.latestLeaseExpiresAt, 0);
+      assert.equal(
+        shareLinksModule.consumeShareDownload(reqB, invalidatedLink, {
+          start: 50,
+          end: 99,
+        }),
+        false,
+      );
+      invalidatedLink.revoked = false;
+      const staleInvalidatedResolve = shareLinksModule.resolveShareToken(
+        invalidatedLink.token,
+        {
+          allowExhaustedWithLease: true,
+          req: reqB,
+        },
+      );
+      assert.equal(staleInvalidatedResolve.ok, false);
+      assert.equal(staleInvalidatedResolve.status, 'exhausted');
+    } finally {
+      shareLinksModule.clearShareLinks();
+    }
+  });
+
+  it('reclaims expired and orphaned download leases on the 30-second cleanup sweep', () => {
+    const shareLinksPath = require.resolve('../security/shareLinks');
+    const cachedEntry = require.cache[shareLinksPath];
+    const originalSetInterval = global.setInterval;
+    const originalDateNow = Date.now;
+    let capturedCleanup = null;
+    let capturedTimer = null;
+    let fakeNow = originalDateNow();
+
+    const makeReq = (ip) => ({
+      method: 'GET',
+      socket: { remoteAddress: ip },
+      headers: {},
+    });
+
+    try {
+      Date.now = () => fakeNow;
+      global.setInterval = (fn, delay, ...rest) => {
+        if (delay === 30 * 1000) {
+          capturedCleanup = fn;
+          capturedTimer = { unref() {} };
+          return capturedTimer;
+        }
+        return originalSetInterval.call(global, fn, delay, ...rest);
+      };
+
+      delete require.cache[shareLinksPath];
+      const isolatedShareLinks = require('../security/shareLinks');
+      assert.equal(typeof capturedCleanup, 'function');
+
+      const activeLink = isolatedShareLinks.createShareLink({
+        relPath: 'sweep/active.bin',
+        name: 'active.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      const expiringLink = isolatedShareLinks.createShareLink({
+        relPath: 'sweep/expiring.bin',
+        name: 'expiring.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      const revokedLink = isolatedShareLinks.createShareLink({
+        relPath: 'sweep/revoked.bin',
+        name: 'revoked.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      const invalidatedLink = isolatedShareLinks.createShareLink({
+        relPath: 'sweep/inv/file.bin',
+        name: 'file.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      const prunedLink = isolatedShareLinks.createShareLink({
+        relPath: 'sweep/pruned.bin',
+        name: 'pruned.bin',
+        size: 4096,
+        maxDownloads: 1,
+        createdBy: { deviceId: 'peer-evict', isHost: false },
+      });
+
+      // Seed expiring lease first at t0
+      assert.equal(
+        isolatedShareLinks.consumeShareDownload(
+          makeReq('10.2.0.1'),
+          expiringLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // Advance 2 minutes and seed the remaining leases so they stay within 5m TTL
+      fakeNow += 2 * 60 * 1000;
+      const activeReq = makeReq('10.2.0.2');
+      assert.equal(
+        isolatedShareLinks.consumeShareDownload(activeReq, activeLink, {
+          start: 0,
+          end: 9,
+        }),
+        true,
+      );
+      assert.equal(
+        isolatedShareLinks.consumeShareDownload(
+          makeReq('10.2.0.3'),
+          revokedLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+      assert.equal(
+        isolatedShareLinks.consumeShareDownload(
+          makeReq('10.2.0.4'),
+          invalidatedLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+      assert.equal(
+        isolatedShareLinks.consumeShareDownload(
+          makeReq('10.2.0.5'),
+          prunedLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // Revoke and invalidate two links
+      isolatedShareLinks.revokeShareLink(revokedLink.id, { isHost: true });
+      isolatedShareLinks.invalidateShareLinksForPaths(['sweep/inv']);
+
+      // Fill to MAX_ACTIVE_LINKS and trigger host eviction of non-host prunedLink
+      for (let i = 5; i < isolatedShareLinks.MAX_ACTIVE_LINKS; i++) {
+        isolatedShareLinks.createShareLink({
+          relPath: `sweep/filler-${i}.bin`,
+          name: `filler-${i}.bin`,
+          size: 100,
+          createdBy: { deviceId: 'host-dev', isHost: true },
+        });
+      }
+      // Mark prunedLink expired so pruneStaleLinks deletes it from shareLinksById
+      prunedLink.expiresAt = fakeNow - 1;
+      isolatedShareLinks.createShareLink({
+        relPath: 'sweep/trigger.bin',
+        name: 'trigger.bin',
+        size: 100,
+        createdBy: { deviceId: 'host-dev', isHost: true },
+      });
+      assert.equal(isolatedShareLinks.getShareLinkById(prunedLink.id), null);
+
+      // Advance past expiringLink's 5m TTL (total 5m + 1s), while activeLink still has ~2m left
+      fakeNow += 3 * 60 * 1000 + 1000;
+
+      const deletedKeys = [];
+      const originalMapDelete = Map.prototype.delete;
+      Map.prototype.delete = function patchedMapDelete(key) {
+        if (typeof key === 'string' && key.includes('|')) {
+          deletedKeys.push(key);
+        }
+        return originalMapDelete.call(this, key);
+      };
+      try {
+        capturedCleanup();
+      } finally {
+        Map.prototype.delete = originalMapDelete;
+      }
+
+      assert.ok(deletedKeys.includes(`10.2.0.1|${expiringLink.id}`));
+      assert.ok(deletedKeys.includes(`10.2.0.3|${revokedLink.id}`));
+      assert.ok(deletedKeys.includes(`10.2.0.4|${invalidatedLink.id}`));
+      assert.ok(deletedKeys.includes(`10.2.0.5|${prunedLink.id}`));
+      assert.ok(!deletedKeys.includes(`10.2.0.2|${activeLink.id}`));
+
+      // Active lease remains usable after sweep
+      assert.equal(
+        isolatedShareLinks.resolveShareToken(activeLink.token, {
+          allowExhaustedWithLease: true,
+          req: activeReq,
+        }).ok,
+        true,
+      );
+      assert.equal(
+        isolatedShareLinks.consumeShareDownload(activeReq, activeLink, {
+          start: 10,
+          end: 19,
+        }),
+        true,
+      );
+
+      isolatedShareLinks.clearShareLinks();
+    } finally {
+      global.setInterval = originalSetInterval;
+      Date.now = originalDateNow;
+      if (cachedEntry) {
+        require.cache[shareLinksPath] = cachedEntry;
+      } else {
+        delete require.cache[shareLinksPath];
+      }
+    }
+  });
+
+  it('evicts least-recently-used download leases cleanly when activeShareDownloadGrants reaches its cap', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const makeReq = (ip) => ({
+      method: 'GET',
+      socket: { remoteAddress: ip },
+      headers: {},
+    });
+
+    shareLinksModule.clearShareLinks();
+    try {
+      // Create 10 links x 1000 unique IPs = 10,000 leases (exact cap)
+      const links = [];
+      for (let i = 0; i < 11; i++) {
+        links.push(
+          shareLinksModule.createShareLink({
+            relPath: `lru/file-${i}.bin`,
+            name: `file-${i}.bin`,
+            size: 1024 * 1024,
+            maxDownloads: 1000,
+            createdBy: { deviceId: 'host-dev', isHost: true },
+          }),
+        );
+      }
+
+      const oldestReq = makeReq('10.3.0.0');
+      const secondOldestReq = makeReq('10.3.0.1');
+
+      for (let l = 0; l < 10; l++) {
+        for (let c = 0; c < 1000; c++) {
+          const ip = `10.3.${(c >> 8) & 255}.${c & 255}`;
+          const ok = shareLinksModule.consumeShareDownload(
+            makeReq(ip),
+            links[l],
+            { start: 0, end: 9 },
+          );
+          assert.equal(ok, true);
+        }
+      }
+
+      // Touch the oldest lease so it becomes most-recently-used; secondOldestReq is now LRU
+      assert.equal(
+        shareLinksModule.consumeShareDownload(oldestReq, links[0], {
+          start: 10,
+          end: 19,
+        }),
+        true,
+      );
+
+      // Insert 10,001st lease -> evicts secondOldestReq on links[0], preserves oldestReq
+      assert.equal(
+        shareLinksModule.consumeShareDownload(makeReq('10.4.0.1'), links[10], {
+          start: 0,
+          end: 9,
+        }),
+        true,
+      );
+
+      assert.equal(
+        shareLinksModule.resolveShareToken(links[0].token, {
+          allowExhaustedWithLease: true,
+          req: oldestReq,
+        }).ok,
+        true,
+      );
+      const evictedResolve = shareLinksModule.resolveShareToken(
+        links[0].token,
+        {
+          allowExhaustedWithLease: true,
+          req: secondOldestReq,
+        },
+      );
+      assert.equal(evictedResolve.ok, false);
+      assert.equal(evictedResolve.status, 'exhausted');
+      assert.equal(
+        shareLinksModule.consumeShareDownload(secondOldestReq, links[0], {
+          start: 10,
+          end: 19,
+        }),
+        false,
+      );
+      assert.equal(
+        shareLinksModule.consumeShareDownload(oldestReq, links[0], {
+          start: 20,
+          end: 29,
+        }),
+        true,
+      );
+    } finally {
+      shareLinksModule.clearShareLinks();
+    }
+  });
+
+  it('never iterates activeShareDownloadGrants during createShareLink pruning or invalidateShareLinksForPaths', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const makeReq = (ip) => ({
+      method: 'GET',
+      socket: { remoteAddress: ip },
+      headers: {},
+    });
+
+    shareLinksModule.clearShareLinks();
+    try {
+      const activeLinks = [];
+      let protectedExhaustedLink = null;
+      for (let i = 0; i < shareLinksModule.MAX_ACTIVE_LINKS; i++) {
+        const isStale = i < 1800;
+        const link = shareLinksModule.createShareLink({
+          relPath: isStale
+            ? `reg/stale-${i}.bin`
+            : i < 1900
+              ? `reg/invalidate-dir/file-${i}.bin`
+              : `reg/keep-${i}.bin`,
+          name: `file-${i}.bin`,
+          size: 4096,
+          maxDownloads: isStale || i === 1999 ? 1 : 1000,
+          createdBy: { deviceId: 'host-dev', isHost: true },
+        });
+        if (isStale) {
+          link.downloadCount = 1;
+        } else if (i === 1999) {
+          protectedExhaustedLink = link;
+        } else {
+          activeLinks.push(link);
+        }
+      }
+
+      // Seed an active lease on the exhausted link so it must NOT be pruned
+      const sentinelIp = '10.9.9.9';
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq(sentinelIp),
+          protectedExhaustedLink,
+          { start: 0, end: 99 },
+        ),
+        true,
+      );
+      const sentinelKey = `${sentinelIp}|${protectedExhaustedLink.id}`;
+
+      // Seed additional leases across active links
+      for (let i = 0; i < 2000; i++) {
+        const link = activeLinks[i % activeLinks.length];
+        shareLinksModule.consumeShareDownload(
+          makeReq(`10.8.${(i >> 8) & 255}.${i & 255}`),
+          link,
+          { start: 0, end: 99 },
+        );
+      }
+
+      let leaseMapIterations = 0;
+      const origEntries = Map.prototype.entries;
+      const origKeys = Map.prototype.keys;
+      const origValues = Map.prototype.values;
+      const origForEach = Map.prototype.forEach;
+      const origIterator = Map.prototype[Symbol.iterator];
+
+      const guard = (origFn) =>
+        function guardedMapMethod(...args) {
+          if (this instanceof Map && this.has(sentinelKey)) {
+            leaseMapIterations += 1;
+          }
+          return origFn.apply(this, args);
+        };
+
+      Map.prototype.entries = guard(origEntries);
+      Map.prototype.keys = guard(origKeys);
+      Map.prototype.values = guard(origValues);
+      Map.prototype.forEach = guard(origForEach);
+      Map.prototype[Symbol.iterator] = guard(origIterator);
+
+      try {
+        // Trigger pruneStaleLinks inside createShareLink
+        shareLinksModule.createShareLink({
+          relPath: 'reg/after-prune.bin',
+          name: 'after-prune.bin',
+          size: 128,
+          createdBy: { deviceId: 'host-dev', isHost: true },
+        });
+        assert.equal(
+          leaseMapIterations,
+          0,
+          'createShareLink pruning must not iterate activeShareDownloadGrants',
+        );
+        // Exhausted link with active lease must still exist
+        assert.ok(
+          shareLinksModule.getShareLinkById(protectedExhaustedLink.id),
+          'Exhausted link with active lease must not be pruned',
+        );
+
+        // Trigger invalidateShareLinksForPaths for 100 matching links
+        const invalidated = shareLinksModule.invalidateShareLinksForPaths([
+          'reg/invalidate-dir',
+        ]);
+        assert.equal(invalidated, 100);
+        assert.equal(
+          leaseMapIterations,
+          0,
+          'invalidateShareLinksForPaths must not iterate activeShareDownloadGrants',
+        );
+      } finally {
+        Map.prototype.entries = origEntries;
+        Map.prototype.keys = origKeys;
+        Map.prototype.values = origValues;
+        Map.prototype.forEach = origForEach;
+        Map.prototype[Symbol.iterator] = origIterator;
+      }
+    } finally {
+      shareLinksModule.clearShareLinks();
+    }
+  });
 });

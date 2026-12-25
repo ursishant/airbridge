@@ -24,6 +24,7 @@ const MIN_EXPIRY_MS = 60 * 1000;
 const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DOWNLOAD_LIMIT = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
+const MAX_ACTIVE_DOWNLOAD_LEASES = 10000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
 const PENDING_REQUEST_TTL_MS = 2 * 60 * 1000;
@@ -39,7 +40,7 @@ const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
 
-/** @type {Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>} */
+/** @type {Map<string, { linkId: string, leaseGeneration: number, expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>} */
 const activeShareDownloadGrants = new Map();
 
 /** @type {Map<string, Set<object>>} */
@@ -347,14 +348,30 @@ function closeAllSseSubscribers() {
   totalSseConnections = 0;
 }
 
-// Periodic cleanup of expired download leases and pending approval requests
-setInterval(() => {
-  const now = Date.now();
+function sweepExpiredShareDownloadGrants(now = Date.now()) {
   for (const [key, grant] of activeShareDownloadGrants.entries()) {
-    if (grant.expiresAt <= now) {
+    if (!grant || grant.expiresAt <= now) {
+      activeShareDownloadGrants.delete(key);
+      continue;
+    }
+    const link =
+      typeof grant.linkId === 'string'
+        ? shareLinksById.get(grant.linkId)
+        : null;
+    if (
+      !link ||
+      link.revoked ||
+      grant.leaseGeneration !== (link.leaseGeneration || 0)
+    ) {
       activeShareDownloadGrants.delete(key);
     }
   }
+}
+
+// Periodic cleanup of expired or orphaned download leases and pending approval requests
+setInterval(() => {
+  const now = Date.now();
+  sweepExpiredShareDownloadGrants(now);
   for (const link of shareLinksById.values()) {
     prunePendingRequestsForLink(link, now);
   }
@@ -414,14 +431,10 @@ function verifyLinkSignature(id, sig) {
   );
 }
 
-function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
-  const suffix = `|${linkId}`;
-  for (const [key, grant] of activeShareDownloadGrants.entries()) {
-    if (key.endsWith(suffix) && grant.expiresAt > now) {
-      return true;
-    }
-  }
-  return false;
+function hasAnyActiveDownloadLeaseForLink(linkOrId, now = Date.now()) {
+  const link =
+    typeof linkOrId === 'string' ? shareLinksById.get(linkOrId) : linkOrId;
+  return Boolean(link && (link.latestLeaseExpiresAt || 0) > now);
 }
 
 function normalizeMaxDownloads(maxDownloads, singleUse) {
@@ -479,7 +492,7 @@ function isLinkStaleForPruning(rec, now = Date.now()) {
   if (!rec) return true;
   if (rec.revoked) return true;
   if (rec.expiresAt <= now) return true;
-  if (isLinkExhausted(rec) && !hasAnyActiveDownloadLeaseForLink(rec.id, now)) {
+  if (isLinkExhausted(rec) && !hasAnyActiveDownloadLeaseForLink(rec, now)) {
     return true;
   }
   return false;
@@ -509,8 +522,8 @@ function pruneStaleLinks(now = Date.now()) {
   if (shareLinksById.size < MAX_ACTIVE_LINKS) return;
   for (const [id, rec] of shareLinksById.entries()) {
     if (isLinkStaleForPruning(rec, now)) {
+      clearLeasesForLink(rec);
       shareLinksById.delete(id);
-      clearLeasesForLink(id);
     }
   }
 }
@@ -619,8 +632,8 @@ function createShareLink({
       for (const [existingId, existingRec] of shareLinksById.entries()) {
         if (shareLinksById.size < MAX_ACTIVE_LINKS) break;
         if (!existingRec.createdBy || !existingRec.createdBy.isHost) {
+          clearLeasesForLink(existingRec);
           shareLinksById.delete(existingId);
-          clearLeasesForLink(existingId);
         }
       }
     }
@@ -714,6 +727,8 @@ function createShareLink({
     singleUse: resolvedMaxDownloads === 1,
     autoAccept: autoAccept === undefined ? true : Boolean(autoAccept),
     downloadCount: 0,
+    latestLeaseExpiresAt: 0,
+    leaseGeneration: 0,
     uploadCount: 0,
     uploadedNames: new Set(),
     pendingRequests: new Map(),
@@ -1099,10 +1114,28 @@ function getShareDownloadLeaseKey(req, linkId) {
   return `${ip}|${linkId}`;
 }
 
+function setActiveShareDownloadGrant(leaseKey, grant) {
+  if (activeShareDownloadGrants.has(leaseKey)) {
+    activeShareDownloadGrants.delete(leaseKey);
+  }
+  while (activeShareDownloadGrants.size >= MAX_ACTIVE_DOWNLOAD_LEASES) {
+    const oldestKey = activeShareDownloadGrants.keys().next().value;
+    if (oldestKey === undefined) break;
+    activeShareDownloadGrants.delete(oldestKey);
+  }
+  activeShareDownloadGrants.set(leaseKey, grant);
+}
+
 function hasActiveShareDownloadLease(req, linkId) {
+  const link = shareLinksById.get(linkId);
+  if (!link) return false;
   const key = getShareDownloadLeaseKey(req, linkId);
   const grant = activeShareDownloadGrants.get(key);
-  return Boolean(grant && grant.expiresAt > Date.now());
+  return Boolean(
+    grant &&
+    grant.expiresAt > Date.now() &&
+    grant.leaseGeneration === (link.leaseGeneration || 0),
+  );
 }
 
 /**
@@ -1124,13 +1157,24 @@ function consumeShareDownload(req, link, range = null) {
   }
 
   const now = Date.now();
+  const linkGeneration = link.leaseGeneration || 0;
   const leaseKey = getShareDownloadLeaseKey(req, link.id);
   const grant = activeShareDownloadGrants.get(leaseKey);
 
-  if (range && grant && grant.expiresAt > now) {
+  if (
+    range &&
+    grant &&
+    grant.expiresAt > now &&
+    grant.leaseGeneration === linkGeneration
+  ) {
     const committed = insertCommittedRange(grant, range.start, range.end);
     if (committed.ok) {
-      grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      const nextExpiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      grant.expiresAt = nextExpiresAt;
+      if (nextExpiresAt > (link.latestLeaseExpiresAt || 0)) {
+        link.latestLeaseExpiresAt = nextExpiresAt;
+      }
+      setActiveShareDownloadGrant(leaseKey, grant);
       return true;
     }
     if (committed.reason !== 'overlap') {
@@ -1144,11 +1188,17 @@ function consumeShareDownload(req, link, range = null) {
 
   link.downloadCount = (link.downloadCount || 0) + 1;
   if (range) {
+    const nextExpiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
     const nextGrant = createRangeGrant({
-      expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
+      linkId: link.id,
+      leaseGeneration: linkGeneration,
+      expiresAt: nextExpiresAt,
     });
     insertCommittedRange(nextGrant, range.start, range.end);
-    activeShareDownloadGrants.set(leaseKey, nextGrant);
+    setActiveShareDownloadGrant(leaseKey, nextGrant);
+    if (nextExpiresAt > (link.latestLeaseExpiresAt || 0)) {
+      link.latestLeaseExpiresAt = nextExpiresAt;
+    }
   }
   return true;
 }
@@ -1638,13 +1688,12 @@ function decideShareAccessRequest(
   };
 }
 
-function clearLeasesForLink(linkId) {
-  const suffix = `|${linkId}`;
-  for (const key of activeShareDownloadGrants.keys()) {
-    if (key.endsWith(suffix)) {
-      activeShareDownloadGrants.delete(key);
-    }
-  }
+function clearLeasesForLink(linkOrId) {
+  const link =
+    typeof linkOrId === 'string' ? shareLinksById.get(linkOrId) : linkOrId;
+  if (!link) return;
+  link.leaseGeneration = (link.leaseGeneration || 0) + 1;
+  link.latestLeaseExpiresAt = 0;
 }
 
 function revokeShareLink(
@@ -1666,7 +1715,7 @@ function revokeShareLink(
   }
   link.revoked = true;
   link.revokedReason = reason;
-  clearLeasesForLink(link.id);
+  clearLeasesForLink(link);
   const status = reason === 'target_removed' ? 'unavailable' : 'revoked';
   notifyShareLinkSubscribers(link.id, { status }, { close: true });
   return { ok: true, link };
@@ -1723,7 +1772,7 @@ function invalidateShareLinksForPaths(relPaths, options = {}) {
     if (matchesItem) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
-      clearLeasesForLink(link.id);
+      clearLeasesForLink(link);
       notifyShareLinkSubscribers(
         link.id,
         { status: 'unavailable' },
