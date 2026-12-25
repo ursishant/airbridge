@@ -14,6 +14,8 @@ const {
   normalizeSha256Fingerprint,
   loadCaCertPem,
   isTlsCertificateError,
+  AirBridgeTlsAgent,
+  createTlsFetch,
   createTlsClient,
 } = require('../lib/tlsClient');
 const { probeAirBridge } = require('../lib/serverControl');
@@ -619,14 +621,22 @@ describe('End-to-end self-signed HTTPS and WSS CLI workflows', () => {
   it('succeeds across status, send, ls, get, peers, clipboard, and paste with --ca-cert matching GET /api/tls-cert', async () => {
     // Download PEM via /api/tls-cert using insecure client to mirror user scenario
     const downloader = createTlsClient({ insecure: true });
-    const certRes = await downloader.fetchImpl(`${httpsBaseUrl}/api/tls-cert`);
-    assert.equal(certRes.ok, true);
-    assert.equal(
-      certRes.headers.get('x-certificate-sha256'),
-      certBundle.fingerprint256,
-    );
+    let downloadedPemText;
+    try {
+      const certRes = await downloader.fetchImpl(
+        `${httpsBaseUrl}/api/tls-cert`,
+      );
+      assert.equal(certRes.ok, true);
+      assert.equal(
+        certRes.headers.get('x-certificate-sha256'),
+        certBundle.fingerprint256,
+      );
+      downloadedPemText = await certRes.text();
+    } finally {
+      downloader.destroy();
+    }
     const downloadedPemPath = path.join(tmpDir, 'airbridge-local-cert.pem');
-    fs.writeFileSync(downloadedPemPath, await certRes.text(), 'utf8');
+    fs.writeFileSync(downloadedPemPath, downloadedPemText, 'utf8');
 
     const sampleFile = path.join(tmpDir, 'report.txt');
     fs.writeFileSync(sampleFile, 'Confidential HTTPS payload\n', 'utf8');
@@ -874,5 +884,437 @@ describe('End-to-end self-signed HTTPS and WSS CLI workflows', () => {
     );
 
     assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, prevEnvVal);
+  });
+});
+
+describe('Pooled HTTP transfer agent isolation, retry, and teardown', () => {
+  let tmpDir;
+  let certBundle;
+  let wrongCertBundle;
+
+  before(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-tls-pool-'));
+    const certDir = path.join(tmpDir, 'cert');
+    const wrongDir = path.join(tmpDir, 'wrong-cert');
+    fs.mkdirSync(certDir);
+    fs.mkdirSync(wrongDir);
+    certBundle = generateSelfSignedCert(certDir, 'IP:127.0.0.1,DNS:localhost');
+    wrongCertBundle = generateSelfSignedCert(wrongDir, 'DNS:other.local');
+  });
+
+  after(() => {
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults AirBridgeTlsAgent keepAlive to false, supports keepAlive: true, and always enforces maxCachedSessions: 0 with expectedFingerprint', () => {
+    const defaultAgent = new AirBridgeTlsAgent();
+    assert.equal(defaultAgent.keepAlive, false);
+    defaultAgent.destroy();
+
+    const pooledAgent = new AirBridgeTlsAgent({
+      keepAlive: true,
+      expectedFingerprint: certBundle.fingerprint256,
+      maxCachedSessions: 100,
+    });
+    assert.equal(pooledAgent.keepAlive, true);
+    assert.equal(pooledAgent.maxCachedSessions, 0);
+    assert.equal(pooledAgent.expectedFingerprint, certBundle.fingerprint256);
+    pooledAgent.destroy();
+  });
+
+  it('creates isolated pooled httpAgent and non-keep-alive controlAgent in createTlsClient and destroys both via destroy()', () => {
+    const noopClient = createTlsClient({});
+    assert.equal(noopClient.hasCustomTls, false);
+    assert.equal(noopClient.httpAgent, null);
+    assert.equal(noopClient.httpsAgent, null);
+    assert.equal(typeof noopClient.destroy, 'function');
+    assert.doesNotThrow(() => noopClient.destroy());
+
+    const client = createTlsClient({
+      fingerprint: certBundle.fingerprint256,
+    });
+    try {
+      assert.equal(client.hasCustomTls, true);
+      assert.ok(client.httpAgent instanceof AirBridgeTlsAgent);
+      assert.ok(client.httpsAgent instanceof AirBridgeTlsAgent);
+      assert.notEqual(client.httpAgent, client.httpsAgent);
+      assert.equal(client.wsTlsOptions.agent, client.httpsAgent);
+
+      assert.equal(client.httpAgent.keepAlive, true);
+      assert.equal(client.httpAgent.options.scheduling, 'lifo');
+      assert.ok(
+        Number.isFinite(client.httpAgent.maxSockets) &&
+          client.httpAgent.maxSockets > 0,
+      );
+      assert.ok(
+        Number.isFinite(client.httpAgent.maxFreeSockets) &&
+          client.httpAgent.maxFreeSockets > 0,
+      );
+      assert.equal(client.httpAgent.maxCachedSessions, 0);
+
+      assert.equal(client.httpsAgent.keepAlive, false);
+      assert.equal(client.httpsAgent.maxCachedSessions, 0);
+
+      let httpDestroyed = 0;
+      let controlDestroyed = 0;
+      const origHttpDestroy = client.httpAgent.destroy.bind(client.httpAgent);
+      const origControlDestroy = client.httpsAgent.destroy.bind(
+        client.httpsAgent,
+      );
+      client.httpAgent.destroy = () => {
+        httpDestroyed += 1;
+        return origHttpDestroy();
+      };
+      client.httpsAgent.destroy = () => {
+        controlDestroyed += 1;
+        return origControlDestroy();
+      };
+
+      client.destroy();
+      assert.equal(httpDestroyed, 1);
+      assert.equal(controlDestroyed, 1);
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it('isolates probeAirBridge and WebSocket peer discovery from the pooled HTTP transfer agent', async () => {
+    const mock = createMockHttpsAirBridgeServer(certBundle);
+    await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
+    const { port } = mock.server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    const client = createTlsClient({
+      fingerprint: certBundle.fingerprint256,
+    });
+    try {
+      const probe = await probeAirBridge(baseUrl, 2000, {
+        agent: client.httpsAgent,
+      });
+      assert.equal(probe.status, 'ready');
+
+      const peersResult = await fetchPeers({
+        baseUrl,
+        tlsOptions: client.wsTlsOptions,
+      });
+      assert.equal(peersResult.peers.length, 1);
+
+      assert.equal(Object.keys(client.httpAgent.freeSockets).length, 0);
+      assert.equal(Object.keys(client.httpAgent.sockets).length, 0);
+      assert.equal(Object.keys(client.httpsAgent.freeSockets).length, 0);
+    } finally {
+      client.destroy();
+      await new Promise((resolve) => mock.wss.close(resolve));
+      await new Promise((resolve) => mock.server.close(resolve));
+    }
+  });
+
+  it('reuses pooled TLS connections across 100 concurrent HTTPS requests with at most 4 handshakes', async () => {
+    let handshakes = 0;
+    const server = https.createServer(
+      {
+        key: certBundle.keyPem,
+        cert: certBundle.certPem,
+      },
+      (req, res) => {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        });
+      },
+    );
+    server.keepAliveTimeout = 60_000;
+    server.on('secureConnection', () => {
+      handshakes += 1;
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    const client = createTlsClient({
+      fingerprint: certBundle.fingerprint256,
+    });
+    try {
+      const totalRequests = 100;
+      const concurrency = 4;
+      let nextIdx = 0;
+      const payload = Buffer.alloc(16 * 1024, 0x61);
+
+      const worker = async () => {
+        while (true) {
+          const idx = nextIdx++;
+          if (idx >= totalRequests) return;
+          const res = await client.fetchImpl(`${baseUrl}/chunk/${idx}`, {
+            method: 'POST',
+            body: payload,
+          });
+          assert.equal(res.status, 200);
+          await res.text();
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      assert.ok(
+        handshakes >= 1 && handshakes <= concurrency,
+        `expected <= ${concurrency} TLS handshakes, got ${handshakes}`,
+      );
+    } finally {
+      client.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('retries once on reused-socket reset for idempotent GET requests and never retries POST requests', async () => {
+    let handshakes = 0;
+    let dropNextRequest = false;
+    const trackedSockets = new Set();
+
+    const server = https.createServer(
+      {
+        key: certBundle.keyPem,
+        cert: certBundle.certPem,
+      },
+      (req, res) => {
+        const socket = req.socket;
+        trackedSockets.add(socket);
+        if (dropNextRequest) {
+          dropNextRequest = false;
+          socket.destroy();
+          return;
+        }
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ method: req.method, ok: true }));
+        });
+      },
+    );
+    server.keepAliveTimeout = 60_000;
+    server.on('secureConnection', () => {
+      handshakes += 1;
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    // 1. GET on a server-closed reused socket retries once cleanly on a fresh TLS connection
+    const getClient = createTlsClient({
+      fingerprint: certBundle.fingerprint256,
+    });
+    try {
+      const warmRes = await getClient.fetchImpl(`${baseUrl}/warm`, {
+        method: 'GET',
+      });
+      assert.equal(warmRes.status, 200);
+      await warmRes.text();
+      assert.equal(handshakes, 1);
+
+      dropNextRequest = true;
+      const retriedRes = await getClient.fetchImpl(`${baseUrl}/after-reset`, {
+        method: 'GET',
+      });
+      assert.equal(retriedRes.status, 200);
+      const body = await retriedRes.json();
+      assert.equal(body.method, 'GET');
+      assert.equal(handshakes, 2);
+    } finally {
+      getClient.destroy();
+    }
+
+    // 2. POST on a server-closed reused socket MUST NOT retry
+    handshakes = 0;
+    const postClient = createTlsClient({
+      fingerprint: certBundle.fingerprint256,
+    });
+    try {
+      const warmRes = await postClient.fetchImpl(`${baseUrl}/warm`, {
+        method: 'GET',
+      });
+      assert.equal(warmRes.status, 200);
+      await warmRes.text();
+      assert.equal(handshakes, 1);
+
+      dropNextRequest = true;
+      await assert.rejects(
+        () =>
+          postClient.fetchImpl(`${baseUrl}/upload-chunk`, {
+            method: 'POST',
+            body: Buffer.from('chunk-bytes'),
+          }),
+        (err) => err && err.code === 'ECONNRESET',
+      );
+      assert.equal(handshakes, 1);
+    } finally {
+      postClient.destroy();
+      for (const s of trackedSockets) {
+        s.destroy();
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('fails closed with ERR_TLS_FINGERPRINT_MISMATCH on both pooled httpAgent and non-keep-alive controlAgent', async () => {
+    const mock = createMockHttpsAirBridgeServer(certBundle);
+    await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
+    const { port } = mock.server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    const badClient = createTlsClient({
+      fingerprint: wrongCertBundle.fingerprint256,
+    });
+    try {
+      // Pooled HTTP transfer agent (fetchImpl)
+      await assert.rejects(
+        () => badClient.fetchImpl(`${baseUrl}/api/info`),
+        (err) => err && err.code === 'ERR_TLS_FINGERPRINT_MISMATCH',
+      );
+
+      // Non-keep-alive control agent (probeAirBridge)
+      const probe = await probeAirBridge(baseUrl, 2000, {
+        agent: badClient.httpsAgent,
+      });
+      assert.equal(probe.status, 'tls_error');
+      assert.equal(probe.code, 'ERR_TLS_FINGERPRINT_MISMATCH');
+
+      // Non-keep-alive control agent (WebSocket upgrade)
+      await assert.rejects(
+        () =>
+          fetchPeers({
+            baseUrl,
+            tlsOptions: badClient.wsTlsOptions,
+          }),
+        /fingerprint mismatch|ERR_TLS_FINGERPRINT_MISMATCH/i,
+      );
+
+      assert.equal(mock.getRequestCount(), 0);
+    } finally {
+      badClient.destroy();
+      await new Promise((resolve) => mock.wss.close(resolve));
+      await new Promise((resolve) => mock.server.close(resolve));
+    }
+  });
+
+  it('tears down pooled TLS sockets in runCli finally block on both success and error paths', async () => {
+    const mock = createMockHttpsAirBridgeServer(certBundle);
+    const openSockets = new Set();
+    mock.server.on('connection', (socket) => {
+      openSockets.add(socket);
+      socket.once('close', () => openSockets.delete(socket));
+    });
+
+    await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
+    const { port } = mock.server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    const waitForSocketsClosed = async (timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (openSockets.size > 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return openSockets.size;
+    };
+
+    try {
+      // Success path (ls uses fetchImpl -> pooled httpAgent)
+      const okIo = createCaptureIo({ env: {} });
+      const okCode = await runCli(
+        ['ls', '--url', baseUrl, '--fingerprint', certBundle.fingerprint256],
+        okIo,
+      );
+      assert.equal(okCode, 0);
+      assert.equal(await waitForSocketsClosed(), 0);
+
+      // Error path (get missing file uses fetchImpl -> pooled httpAgent, returns 1)
+      const errIo = createCaptureIo({ env: {} });
+      const errCode = await runCli(
+        [
+          'get',
+          'does-not-exist.txt',
+          '--url',
+          baseUrl,
+          '--fingerprint',
+          certBundle.fingerprint256,
+          '--no-progress',
+        ],
+        errIo,
+      );
+      assert.equal(errCode, 1);
+      assert.equal(await waitForSocketsClosed(), 0);
+    } finally {
+      await new Promise((resolve) => mock.wss.close(resolve));
+      await new Promise((resolve) => mock.server.close(resolve));
+    }
+  });
+
+  it('does not retry createTlsFetch when request body is a stream', async () => {
+    const { Readable } = require('node:stream');
+    let handshakes = 0;
+    let dropNextRequest = false;
+    const trackedSockets = new Set();
+
+    const server = https.createServer(
+      {
+        key: certBundle.keyPem,
+        cert: certBundle.certPem,
+      },
+      (req, res) => {
+        const socket = req.socket;
+        trackedSockets.add(socket);
+        if (dropNextRequest) {
+          dropNextRequest = false;
+          socket.destroy();
+          return;
+        }
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('ok');
+        });
+      },
+    );
+    server.keepAliveTimeout = 60_000;
+    server.on('secureConnection', () => {
+      handshakes += 1;
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    const agent = new AirBridgeTlsAgent({
+      rejectUnauthorized: false,
+      expectedFingerprint: certBundle.fingerprint256,
+      keepAlive: true,
+    });
+    const fetchImpl = createTlsFetch(agent);
+    try {
+      const warm = await fetchImpl(`${baseUrl}/warm`, { method: 'GET' });
+      assert.equal(warm.status, 200);
+      await warm.text();
+      assert.equal(handshakes, 1);
+
+      dropNextRequest = true;
+      const streamBody = Readable.from([Buffer.from('streamed-body')]);
+      await assert.rejects(
+        () =>
+          fetchImpl(`${baseUrl}/stream`, {
+            method: 'GET',
+            body: streamBody,
+          }),
+        (err) => err && err.code === 'ECONNRESET',
+      );
+      assert.equal(handshakes, 1);
+    } finally {
+      agent.destroy();
+      for (const s of trackedSockets) {
+        s.destroy();
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

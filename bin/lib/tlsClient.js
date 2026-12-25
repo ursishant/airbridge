@@ -29,6 +29,16 @@ const INSECURE_WARNING_MESSAGE =
 const PEM_CERT_BLOCK_RE =
   /-----BEGIN CERTIFICATE-----[\r\n]+[\s\S]+?[\r\n]+-----END CERTIFICATE-----/g;
 
+const DEFAULT_HTTP_MAX_SOCKETS = 16;
+const DEFAULT_HTTP_MAX_FREE_SOCKETS = 8;
+
+const IDEMPOTENT_RETRY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const TRANSIENT_REUSED_SOCKET_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ERR_SOCKET_CLOSED',
+]);
+
 function normalizeSha256Fingerprint(rawValue, label = '--fingerprint') {
   if (typeof rawValue !== 'string' && typeof rawValue !== 'number') {
     throw new Error(
@@ -212,11 +222,15 @@ function verifyPeerCertificateFingerprint(peerCert, expectedFingerprint) {
 
 class AirBridgeTlsAgent extends https.Agent {
   constructor(options = {}) {
-    const { expectedFingerprint = null, ...agentOptions } = options;
+    const {
+      expectedFingerprint = null,
+      keepAlive = false,
+      ...agentOptions
+    } = options;
     super({
-      keepAlive: false,
-      ...(expectedFingerprint ? { maxCachedSessions: 0 } : {}),
       ...agentOptions,
+      keepAlive: Boolean(keepAlive),
+      ...(expectedFingerprint ? { maxCachedSessions: 0 } : {}),
     });
     this.expectedFingerprint = expectedFingerprint;
   }
@@ -311,6 +325,12 @@ function isBlobBody(body) {
   return typeof Blob !== 'undefined' && body instanceof Blob;
 }
 
+function isTransientReusedSocketError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const code = typeof err.code === 'string' ? err.code : '';
+  return TRANSIENT_REUSED_SOCKET_ERROR_CODES.has(code);
+}
+
 function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
   return async function tlsFetch(input, init = {}) {
     const rawUrl =
@@ -390,6 +410,22 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let currentReq = null;
+
+      const onAbort = () => {
+        const abortErr = createAbortError();
+        settleReject(abortErr);
+        if (currentReq && !currentReq.destroyed) {
+          currentReq.destroy(abortErr);
+        }
+      };
+
+      const cleanupAbort = () => {
+        if (signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+
       const settleResolve = (val) => {
         if (settled) return;
         settled = true;
@@ -406,64 +442,6 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
         reject(err);
       };
 
-      const req = https.request(
-        {
-          protocol: urlObj.protocol,
-          hostname: urlObj.hostname,
-          port: urlObj.port || 443,
-          path: `${urlObj.pathname}${urlObj.search}`,
-          method,
-          headers,
-          agent: httpsAgent,
-        },
-        (res) => {
-          const status = res.statusCode || 200;
-          const statusText = res.statusMessage || '';
-          const resHeaders = buildFetchHeaders(res.headers);
-          const isNullBody =
-            status === 204 ||
-            status === 205 ||
-            status === 304 ||
-            method === 'HEAD';
-
-          if (isNullBody) {
-            res.resume();
-            settleResolve(
-              new Response(null, {
-                status,
-                statusText,
-                headers: resHeaders,
-              }),
-            );
-            return;
-          }
-
-          const webBody = Readable.toWeb(res);
-          settleResolve(
-            new Response(webBody, {
-              status,
-              statusText,
-              headers: resHeaders,
-            }),
-          );
-        },
-      );
-
-      const onAbort = () => {
-        const abortErr = createAbortError();
-        if (streamBody && !streamBody.destroyed) {
-          streamBody.destroy(abortErr);
-        }
-        req.destroy(abortErr);
-        settleReject(abortErr);
-      };
-
-      const cleanupAbort = () => {
-        if (signal) {
-          signal.removeEventListener('abort', onAbort);
-        }
-      };
-
       if (signal) {
         if (signal.aborted) {
           onAbort();
@@ -472,21 +450,86 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      req.on('error', (err) => {
-        settleReject(err);
-      });
+      const dispatchAttempt = (attempt) => {
+        let responseReceived = false;
+        const req = https.request(
+          {
+            protocol: urlObj.protocol,
+            hostname: urlObj.hostname,
+            port: urlObj.port || 443,
+            path: `${urlObj.pathname}${urlObj.search}`,
+            method,
+            headers: { ...headers },
+            agent: httpsAgent,
+          },
+          (res) => {
+            responseReceived = true;
+            const status = res.statusCode || 200;
+            const statusText = res.statusMessage || '';
+            const resHeaders = buildFetchHeaders(res.headers);
+            const isNullBody =
+              status === 204 ||
+              status === 205 ||
+              status === 304 ||
+              method === 'HEAD';
 
-      if (bodyMode === 'buffer' && bufferBody !== null) {
-        req.end(bufferBody);
-      } else if (bodyMode === 'stream' && streamBody) {
-        streamBody.on('error', (err) => {
-          req.destroy(err);
+            if (isNullBody) {
+              res.resume();
+              settleResolve(
+                new Response(null, {
+                  status,
+                  statusText,
+                  headers: resHeaders,
+                }),
+              );
+              return;
+            }
+
+            const webBody = Readable.toWeb(res);
+            settleResolve(
+              new Response(webBody, {
+                status,
+                statusText,
+                headers: resHeaders,
+              }),
+            );
+          },
+        );
+
+        currentReq = req;
+
+        req.on('error', (err) => {
+          if (settled) return;
+          const canRetryReusedSocket =
+            attempt === 0 &&
+            !responseReceived &&
+            req.reusedSocket === true &&
+            IDEMPOTENT_RETRY_METHODS.has(method) &&
+            bodyMode !== 'stream' &&
+            !(signal && signal.aborted) &&
+            isTransientReusedSocketError(err);
+
+          if (canRetryReusedSocket) {
+            dispatchAttempt(1);
+            return;
+          }
           settleReject(err);
         });
-        streamBody.pipe(req);
-      } else {
-        req.end();
-      }
+
+        if (bodyMode === 'buffer' && bufferBody !== null) {
+          req.end(bufferBody);
+        } else if (bodyMode === 'stream' && streamBody) {
+          streamBody.on('error', (err) => {
+            req.destroy(err);
+            settleReject(err);
+          });
+          streamBody.pipe(req);
+        } else {
+          req.end();
+        }
+      };
+
+      dispatchAttempt(0);
     });
   };
 }
@@ -512,9 +555,11 @@ function createTlsClient(options = {}) {
       fingerprint: null,
       insecure: false,
       httpsAgent: null,
+      httpAgent: null,
       fetchImpl: null,
       wsTlsOptions: null,
       insecureWarning: null,
+      destroy() {},
     };
   }
 
@@ -556,11 +601,21 @@ function createTlsClient(options = {}) {
     agentOptions.checkServerIdentity = checkServerIdentity;
   }
 
-  const httpsAgent = new AirBridgeTlsAgent(agentOptions);
-  const fetchImpl = createTlsFetch(httpsAgent, fallbackFetch);
+  const httpAgent = new AirBridgeTlsAgent({
+    ...agentOptions,
+    keepAlive: true,
+    scheduling: 'lifo',
+    maxSockets: DEFAULT_HTTP_MAX_SOCKETS,
+    maxFreeSockets: DEFAULT_HTTP_MAX_FREE_SOCKETS,
+  });
+  const controlAgent = new AirBridgeTlsAgent({
+    ...agentOptions,
+    keepAlive: false,
+  });
+  const fetchImpl = createTlsFetch(httpAgent, fallbackFetch);
 
   const wsTlsOptions = {
-    agent: httpsAgent,
+    agent: controlAgent,
     rejectUnauthorized,
   };
   if (loadedCa) {
@@ -570,15 +625,22 @@ function createTlsClient(options = {}) {
     wsTlsOptions.checkServerIdentity = checkServerIdentity;
   }
 
+  const destroy = () => {
+    httpAgent.destroy();
+    controlAgent.destroy();
+  };
+
   return {
     hasCustomTls: true,
     caCertPath: loadedCa ? loadedCa.path : null,
     fingerprint: normalizedFingerprint,
     insecure: isInsecure,
-    httpsAgent,
+    httpsAgent: controlAgent,
+    httpAgent,
     fetchImpl,
     wsTlsOptions,
     insecureWarning: isInsecure ? INSECURE_WARNING_MESSAGE : null,
+    destroy,
   };
 }
 
