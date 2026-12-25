@@ -216,6 +216,14 @@ async function peekStreamMagicPrefix(
   return { prefix, eof };
 }
 
+function hasInactiveUserActivation(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const activation = (
+    navigator as Navigator & { userActivation?: { isActive?: boolean } }
+  ).userActivation;
+  return activation?.isActive === false;
+}
+
 function getShowSaveFilePicker():
   | ((options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>)
   | null {
@@ -517,31 +525,34 @@ export async function executeEncryptedFileDecrypt(
             streamController.signal
           );
 
-          // Frame 0 authenticated and CryptoKey derived — clear plaintext passphrase immediately
-          callbacks.clearPassphrase();
-
           if (streamController.signal.aborted) {
             await opened.cancel().catch(() => {});
             return { status: 'aborted' };
           }
 
           let fileHandle: FileSystemFileHandle | null = null;
-          const saveFilePicker = getShowSaveFilePicker();
+          const saveFilePicker = hasInactiveUserActivation() ? null : getShowSaveFilePicker();
           if (saveFilePicker) {
             try {
               fileHandle = await saveFilePicker({ suggestedName: opened.name });
             } catch (pickerErr) {
-              await opened.cancel().catch(() => {});
               if (isAbortError(pickerErr) || streamController.signal.aborted) {
+                await opened.cancel().catch(() => {});
                 return { status: 'aborted' };
               }
-              throw pickerErr;
+              console.warn(
+                'Save file picker unavailable, falling back to streaming delivery:',
+                pickerErr
+              );
             }
             if (streamController.signal.aborted) {
               await opened.cancel().catch(() => {});
               return { status: 'aborted' };
             }
           }
+
+          // Frame 0 authenticated and delivery target resolved — clear plaintext passphrase immediately
+          callbacks.clearPassphrase();
 
           if (onAbenc2Handoff) {
             handedOff = true;

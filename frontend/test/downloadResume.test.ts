@@ -822,6 +822,7 @@ describe('Web download in-session range checkpoints, disk resume, and transferMa
           clearCompleted: () => {},
           setCallbacks: () => {},
           getActiveDownloadForKey: () => undefined,
+          getActiveEncryptedDownloadForPath: () => undefined,
         };
         return renderToStaticMarkup(
           React.createElement(
