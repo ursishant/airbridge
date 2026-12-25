@@ -805,6 +805,7 @@
   "networkSettings.applyAndRestart": "Apply & Restart",
   "networkSettings.restarting": "Restarting...",
   "networkSettings.restartRedirecting": "Server restarted on HTTP {httpPort}. Redirecting...",
+  "networkSettings.restartRedirectingHttps": "Server restarted on HTTPS {httpsPort}. Redirecting...",
   "networkSettings.restartFailed": "Failed to restart server",
   "networkSettings.serverStartupTitle": "Server & Startup",
   "networkSettings.launchAtStartup": "Launch at Startup",

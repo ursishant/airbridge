@@ -805,6 +805,7 @@
   "networkSettings.applyAndRestart": "適用して再起動",
   "networkSettings.restarting": "再起動中...",
   "networkSettings.restartRedirecting": "サーバーを HTTP {httpPort} で再起動しました。リダイレクト中...",
+  "networkSettings.restartRedirectingHttps": "サーバーを HTTPS {httpsPort} で再起動しました。リダイレクト中...",
   "networkSettings.restartFailed": "サーバーの再起動に失敗しました",
   "networkSettings.serverStartupTitle": "サーバーと起動",
   "networkSettings.launchAtStartup": "ログイン時に起動",

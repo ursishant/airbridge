@@ -805,6 +805,7 @@
   "networkSettings.applyAndRestart": "应用并重启",
   "networkSettings.restarting": "正在重启...",
   "networkSettings.restartRedirecting": "服务器已在 HTTP {httpPort} 重启，正在跳转...",
+  "networkSettings.restartRedirectingHttps": "服务器已在 HTTPS {httpsPort} 重启，正在跳转...",
   "networkSettings.restartFailed": "重启服务器失败",
   "networkSettings.serverStartupTitle": "服务器与启动",
   "networkSettings.launchAtStartup": "开机自启动",

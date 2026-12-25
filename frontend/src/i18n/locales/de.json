@@ -805,6 +805,7 @@
   "networkSettings.applyAndRestart": "Anwenden & Neustarten",
   "networkSettings.restarting": "Wird neu gestartet...",
   "networkSettings.restartRedirecting": "Server auf HTTP {httpPort} neu gestartet. Weiterleitung...",
+  "networkSettings.restartRedirectingHttps": "Server auf HTTPS {httpsPort} neu gestartet. Weiterleitung...",
   "networkSettings.restartFailed": "Server konnte nicht neu gestartet werden",
   "networkSettings.serverStartupTitle": "Server & Autostart",
   "networkSettings.launchAtStartup": "Bei Anmeldung starten",
