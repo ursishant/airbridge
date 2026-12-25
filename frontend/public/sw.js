@@ -1,5 +1,7 @@
 // AirBridge Service Worker for PWA, Offline Support & Zero-RAM Parallel Download Streaming
-const CACHE_NAME = 'airbridge-cache-v5';
+const BUILD_HASH = '__AIRBRIDGE_BUILD_HASH__';
+const BUILD_MANIFEST_URL = '/build-manifest.json';
+const CACHE_NAME = 'airbridge-cache-v6';
 const SHARE_DB_NAME = 'airbridge-share-target';
 const SHARE_DB_VERSION = 1;
 const SHARE_STORE_NAME = 'pending-shares';
@@ -240,12 +242,61 @@ self.addEventListener('message', (event) => {
   registerDownloadStream(data.id, data, port);
 });
 
+function isValidBuildManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object') return false;
+  if (typeof manifest.buildHash !== 'string' || !manifest.buildHash) return false;
+  if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) return false;
+  return manifest.assets.every(
+    (assetPath) => typeof assetPath === 'string' && assetPath.startsWith('/assets/')
+  );
+}
+
+async function pruneOrphanedAssets() {
+  if (!/^[a-f0-9]{8,}$/i.test(BUILD_HASH)) {
+    return;
+  }
+  try {
+    const response = await fetch(BUILD_MANIFEST_URL, { cache: 'no-store' });
+    if (!response || !response.ok) {
+      return;
+    }
+    const manifest = await response.json();
+    if (!isValidBuildManifest(manifest)) {
+      return;
+    }
+    const activeAssets = new Set(manifest.assets);
+    const cache = await caches.open(CACHE_NAME);
+    const cachedRequests = await cache.keys();
+    await Promise.all(
+      cachedRequests.map((request) => {
+        let reqUrl;
+        try {
+          reqUrl = new URL(request.url);
+        } catch {
+          return Promise.resolve();
+        }
+        if (
+          reqUrl.origin === self.location.origin &&
+          reqUrl.pathname.startsWith('/assets/') &&
+          !activeAssets.has(reqUrl.pathname)
+        ) {
+          return cache.delete(request);
+        }
+        return Promise.resolve();
+      })
+    );
+  } catch {
+    // Offline or unreadable manifest: abort pruning safely without deleting active cache entries
+  }
+}
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     Promise.all([
       caches.keys().then((keys) =>
         Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
       ),
+      pruneOrphanedAssets(),
       openShareDb()
         .then((db) => pruneExpiredShares(db).finally(() => db.close()))
         .catch(() => {}),
@@ -283,8 +334,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Skip other POST requests
-  if (event.request.method === 'POST') {
+  // Skip other non-GET requests
+  if (event.request.method !== 'GET') {
+    return;
+  }
+
+  // Always fetch the build manifest from network so activation pruning sees the latest release
+  if (
+    parsedUrl.origin === self.location.origin &&
+    parsedUrl.pathname === BUILD_MANIFEST_URL
+  ) {
     return;
   }
 
@@ -304,7 +363,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for fingerprinted JS/CSS assets
+  // Cache-first for immutable content-hashed Vite bundles under /assets/
+  if (
+    parsedUrl.origin === self.location.origin &&
+    parsedUrl.pathname.startsWith('/assets/')
+  ) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(event.request).then((cachedResponse) => {
+          if (cachedResponse) {
+            return cachedResponse;
+          }
+          return fetch(event.request).then((networkResponse) => {
+            if (
+              networkResponse &&
+              networkResponse.status === 200 &&
+              networkResponse.type === 'basic'
+            ) {
+              const responseToCache = networkResponse.clone();
+              cache.put(event.request, responseToCache).catch(() => {});
+            }
+            return networkResponse;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for non-hashed static assets (/boot.js, /manifest.webmanifest, icons)
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request).then((networkResponse) => {

@@ -3583,6 +3583,25 @@ app.get('/join.js', (_req, res) => {
   res.type('application/javascript; charset=utf-8').send(JOIN_PAGE_SCRIPT);
 });
 
+const IMMUTABLE_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const NO_CACHE_CONTROL = 'no-cache';
+const NO_CACHE_STATIC_FILES = new Set([
+  'index.html',
+  'sw.js',
+  'boot.js',
+  'manifest.webmanifest',
+  'build-manifest.json',
+]);
+
+function setStaticAssetCacheHeaders(res, filePath) {
+  const relPath = path.relative(publicDir, filePath).split(path.sep).join('/');
+  if (relPath.startsWith('assets/')) {
+    res.setHeader('Cache-Control', IMMUTABLE_ASSET_CACHE_CONTROL);
+  } else if (NO_CACHE_STATIC_FILES.has(relPath)) {
+    res.setHeader('Cache-Control', NO_CACHE_CONTROL);
+  }
+}
+
 // Serve frontend in production (static build)
 if (fs.existsSync(publicDir)) {
   app.use((req, res, next) => {
@@ -3596,7 +3615,9 @@ if (fs.existsSync(publicDir)) {
     }
     next();
   });
-  app.use(express.static(publicDir));
+  app.use(
+    express.static(publicDir, { setHeaders: setStaticAssetCacheHeaders }),
+  );
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
       if (req.path.startsWith('/sw-download/')) {
@@ -3605,7 +3626,10 @@ if (fs.existsSync(publicDir)) {
           .type('text/plain')
           .send('Service worker download stream unavailable');
       }
-      return res.sendFile(path.join(publicDir, 'index.html'));
+      return res.sendFile(path.join(publicDir, 'index.html'), {
+        cacheControl: false,
+        headers: { 'Cache-Control': NO_CACHE_CONTROL },
+      });
     }
     next();
   });
