@@ -15,6 +15,22 @@ export interface VaultDecryptProgressState {
   loaded: number;
   total: number;
   percent: number | null;
+  speedMBs?: number;
+  etaSecs?: number;
+}
+
+export interface VaultEncryptedJobSnapshot {
+  loadedBytes?: number;
+  totalBytes?: number;
+  percent: number;
+  speedMBs?: number;
+  etaSecs?: number;
+}
+
+export interface ResolvedVaultDecryptState {
+  isDecrypting: boolean;
+  decryptStage: VaultDecryptStage;
+  decryptProgress: VaultDecryptProgressState | null;
 }
 
 export interface VaultDownloadLabelOptions {
@@ -147,6 +163,55 @@ export function formatDecryptButtonLabel({
     return `Downloading ${decryptProgress.percent}% · ${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`;
   }
   return `Downloading ${formatByteCount(decryptProgress?.loaded || 0)}`;
+}
+
+/**
+ * Resolves effective decrypt stage and progress by preferring an active TransferManager
+ * encrypted download job over local modal decrypt state.
+ */
+export function resolveVaultDecryptState(
+  activeEncryptedJob: VaultEncryptedJobSnapshot | null | undefined,
+  isDecrypting: boolean,
+  decryptStage: VaultDecryptStage = 'idle',
+  decryptProgress: VaultDecryptProgressState | null = null
+): ResolvedVaultDecryptState {
+  if (activeEncryptedJob) {
+    const total = activeEncryptedJob.totalBytes ?? 0;
+    return {
+      isDecrypting: true,
+      decryptStage: 'decrypting',
+      decryptProgress: {
+        loaded: activeEncryptedJob.loadedBytes ?? 0,
+        total,
+        percent: total > 0 ? activeEncryptedJob.percent : null,
+        speedMBs: activeEncryptedJob.speedMBs,
+        etaSecs: activeEncryptedJob.etaSecs,
+      },
+    };
+  }
+  return {
+    isDecrypting,
+    decryptStage: isDecrypting ? decryptStage : 'idle',
+    decryptProgress: isDecrypting ? decryptProgress : null,
+  };
+}
+
+/**
+ * Formats the inline subtitle shown below encrypted vault rows during download/decrypt.
+ */
+export function formatVaultDecryptSubtitle(
+  decryptStage: VaultDecryptStage,
+  decryptProgress: VaultDecryptProgressState
+): string {
+  const prefix = decryptStage === 'decrypting' ? 'Decrypting' : 'Downloading';
+  const pctPart = decryptProgress.percent !== null ? `${prefix} ${decryptProgress.percent}%` : prefix;
+  const bytePart =
+    decryptProgress.total > 0
+      ? ` · ${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+      : decryptProgress.loaded > 0
+        ? ` · ${formatByteCount(decryptProgress.loaded)}`
+        : '';
+  return `${pctPart}${bytePart}`;
 }
 
 /**

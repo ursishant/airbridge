@@ -302,5 +302,32 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
   );
 };
 
+export interface VaultDecryptProgressBarProps {
+  decryptStage?: VaultDecryptStage;
+  decryptProgress?: VaultDecryptProgressState | null;
+  trackBackground?: string;
+  className?: string;
+}
+
+export const VaultDecryptProgressBar: React.FC<VaultDecryptProgressBarProps> = ({
+  decryptStage = 'idle',
+  decryptProgress = null,
+  trackBackground = 'var(--surface-alt)',
+  className = '',
+}) => (
+  <div
+    className={`w-full h-1.5 rounded-full overflow-hidden${className ? ` ${className}` : ''}`}
+    style={{ background: trackBackground }}
+  >
+    <div
+      className="h-full rounded-full transition-all duration-200"
+      style={{
+        background: 'var(--success)',
+        width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
+      }}
+    />
+  </div>
+);
+
 export const VaultItemActionBar = React.memo(VaultItemActionBarComponent);
 VaultItemActionBar.displayName = 'VaultItemActionBar';

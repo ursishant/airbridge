@@ -12,8 +12,11 @@ import {
   type OpenedAbenc2DecryptStream,
 } from '../utils/e2ee';
 import type {
+  TransferCompletedDownloadInput,
+  TransferEncryptedDownloadInput,
   TransferEncryptedDownloadProgress,
   TransferEncryptedDownloadResult,
+  TransferEncryptedSource,
 } from '../utils/transferManager';
 
 export type DecryptStage = 'idle' | 'downloading' | 'decrypting';
@@ -930,5 +933,85 @@ export function useEncryptedFileDecrypt({
     cancelDecrypt,
     reset,
     decryptAndSave,
+  };
+}
+
+export interface CreateVaultDecryptArgsParams {
+  target: TransferEncryptedSource;
+  saveHintForBrowser: string;
+  ensureDownloadToken: () => Promise<string>;
+  serverUrl: (path: string) => string;
+  getAuthHeaders: () => Record<string, string>;
+  enqueueEncryptedDownload: (options: TransferEncryptedDownloadInput) => unknown;
+  recordCompletedDownload: (options: TransferCompletedDownloadInput) => unknown;
+  showToast: (message: string) => void;
+  onFinished: () => void;
+}
+
+export function createVaultDecryptArgs({
+  target,
+  saveHintForBrowser,
+  ensureDownloadToken,
+  serverUrl,
+  getAuthHeaders,
+  enqueueEncryptedDownload,
+  recordCompletedDownload,
+  showToast,
+  onFinished,
+}: CreateVaultDecryptArgsParams): DecryptAndSaveOptions {
+  const encryptedSource: TransferEncryptedSource = {
+    path: target.path,
+    name: target.name,
+    size: target.size,
+  };
+  return {
+    cacheKey: target.path,
+    fallbackName: target.name,
+    fallbackTotalBytes: target.size,
+    emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
+    fallbackDecryptError: 'Decryption failed',
+    saveHintForBrowser,
+    fetchCiphertext: async (signal) => {
+      const dlToken = await ensureDownloadToken().catch(() => '');
+      const separator = target.path.includes('?') ? '&' : '?';
+      const fetchPath = dlToken
+        ? `${target.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
+        : target.path;
+      const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders(), signal });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch encrypted file (${res.status})`);
+      }
+      return res;
+    },
+    onAbenc2Handoff: (handoff) => {
+      enqueueEncryptedDownload({
+        filename: handoff.name,
+        label: target.name,
+        trackingKey: target.path,
+        totalBytes: handoff.totalBytes,
+        encryptedSource,
+        initialProgress: {
+          loadedBytes: handoff.initialProgress.loaded,
+          percent: handoff.initialProgress.percent ?? 0,
+        },
+        run: handoff.run,
+      });
+      onFinished();
+    },
+    onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, deliveryMode }) => {
+      recordCompletedDownload({
+        filename: decrypted.name,
+        totalBytes: totalBytes ?? decrypted.bytes.byteLength,
+        durationMs,
+        mode: deliveryMode === 'direct_disk' ? 'disk' : 'parallel',
+        blobUrl: blobUrl || undefined,
+        mimeType: decrypted.mimeType,
+        saveHint: deliveryMode === 'direct_disk' ? 'Saved to chosen location' : saveHintForBrowser,
+        isEncryptedSource: true,
+        encryptedSource,
+      });
+      showToast(`Unlocked & saved ${decrypted.name}`);
+      onFinished();
+    },
   };
 }

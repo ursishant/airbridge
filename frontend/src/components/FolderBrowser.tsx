@@ -14,13 +14,13 @@ import type { ShareLinkTarget } from './ShareLinkModal';
 import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
-import { VaultItemActionBar } from './VaultItemActionBar';
+import { VaultDecryptProgressBar, VaultItemActionBar } from './VaultItemActionBar';
 import {
   buildVaultItemInteractiveSurfaceProps,
-  getDecryptProgressBarWidth,
+  formatVaultDecryptSubtitle,
   normalizeVaultShareRelPath,
+  resolveVaultDecryptState,
 } from '../utils/vaultItemActions';
-import type { DecryptProgress, DecryptStage } from '../hooks/useEncryptedFileDecrypt';
 import { isPreviewableFile } from '../utils/filePreview';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
@@ -208,20 +208,11 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
     isEncrypted ? entry.path : null,
     getActiveEncryptedDownload
   );
-  const isEntryDecrypting = Boolean(activeEncryptedEntry);
-  const entryDecryptStage: DecryptStage = activeEncryptedEntry ? 'decrypting' : 'idle';
-  const entryDecryptProgress: DecryptProgress | null = activeEncryptedEntry
-    ? {
-        loaded: activeEncryptedEntry.loadedBytes ?? 0,
-        total: activeEncryptedEntry.totalBytes ?? 0,
-        percent:
-          (activeEncryptedEntry.totalBytes ?? 0) > 0
-            ? activeEncryptedEntry.percent
-            : null,
-        speedMBs: activeEncryptedEntry.speedMBs,
-        etaSecs: activeEncryptedEntry.etaSecs,
-      }
-    : null;
+  const {
+    isDecrypting: isEntryDecrypting,
+    decryptStage: entryDecryptStage,
+    decryptProgress: entryDecryptProgress,
+  } = resolveVaultDecryptState(activeEncryptedEntry, false);
 
   const handleStartRename = useCallback(() => {
     onStartRename(entry.name);
@@ -328,14 +319,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               {isEncrypted ? (
                 isEntryDecrypting && entryDecryptProgress ? (
                   <span style={{ color: 'var(--success)', fontWeight: 600 }}>
-                    {entryDecryptProgress.percent !== null
-                      ? `Decrypting ${entryDecryptProgress.percent}%`
-                      : 'Decrypting'}
-                    {entryDecryptProgress.total > 0
-                      ? ` · ${formatByteCount(entryDecryptProgress.loaded)} / ${formatByteCount(entryDecryptProgress.total)}`
-                      : entryDecryptProgress.loaded > 0
-                        ? ` · ${formatByteCount(entryDecryptProgress.loaded)}`
-                        : ''}
+                    {formatVaultDecryptSubtitle(entryDecryptStage, entryDecryptProgress)}
                   </span>
                 ) : (
                   <>
@@ -388,15 +372,10 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
       />
       </div>
       {isEntryDecrypting && (
-        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
-          <div
-            className="h-full rounded-full transition-all duration-200"
-            style={{
-              background: 'var(--success)',
-              width: getDecryptProgressBarWidth(entryDecryptStage, entryDecryptProgress),
-            }}
-          />
-        </div>
+        <VaultDecryptProgressBar
+          decryptStage={entryDecryptStage}
+          decryptProgress={entryDecryptProgress}
+        />
       )}
     </div>
   );
