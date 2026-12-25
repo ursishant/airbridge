@@ -12,6 +12,7 @@ const {
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
+const { createAbortError } = require('./transferHelpers');
 const {
   computeFileFingerprint,
   isFingerprintMatch,
@@ -49,13 +50,6 @@ function resolveThrottledSmallBatchMaxBytes(baseMaxBytes, limiter) {
       Math.floor(limiter.getRate() * 2),
     ),
   );
-}
-
-function createAbortError(message = 'Upload cancelled.') {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  err.code = 'ABORT_ERR';
-  return err;
 }
 
 function isAbortError(err, signal) {
