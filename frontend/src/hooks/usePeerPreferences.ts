@@ -297,10 +297,39 @@ export function usePeerPreferences(
     }
   }, []);
 
+  const restorePeerPreference = useCallback(async (snapshot: PeerPreference): Promise<void> => {
+    const deviceId = snapshot.deviceId.trim();
+    if (!deviceId) return;
+
+    const controller = controllerRef.current;
+    controller?.consumePendingPatch(deviceId);
+
+    const restored: PeerPreference = {
+      ...snapshot,
+      deviceId,
+    };
+
+    prefsRef.current = {
+      ...prefsRef.current,
+      [deviceId]: restored,
+    };
+    setOverrides((prev) => ({
+      ...prev,
+      [deviceId]: restored,
+    }));
+
+    if (controller) {
+      await controller.persistImmediatePut(restored);
+    } else {
+      await putPeerPreference(restored);
+    }
+  }, []);
+
   return {
     peerPreferences,
     toggleFavoritePeer,
     setPeerNickname,
     clearFavoritePeer,
+    restorePeerPreference,
   };
 }

@@ -297,7 +297,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     onRefreshFiles();
   };
 
-  const executeDelete = async (filename: string) => {
+  const executeDelete = async (filename: string): Promise<boolean> => {
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       let res = await fetch(serverUrl('/api/files/delete'), {
@@ -317,12 +317,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(`Removed ${filename}`);
         onOptimisticRemove(filename);
         onRefreshFiles();
+        return true;
       } else {
         const data = await res.json().catch(() => ({}));
-        showToast(data.error || 'Failed to delete file');
+        const errorMsg = data.error || 'Failed to delete file';
+        showToast(errorMsg);
+        throw new Error(errorMsg);
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        throw err;
+      }
       showToast('Failed to delete file');
+      throw new Error('Failed to delete file');
     }
   };
 
@@ -343,8 +350,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const executeBulkDelete = async () => {
-    if (selectedFiles.size === 0) return;
+  const executeBulkDelete = async (): Promise<boolean> => {
+    if (selectedFiles.size === 0) return true;
     setIsBulkDeleting(true);
     const toDelete = Array.from(selectedFiles);
     let totalDeleted = 0;
@@ -386,17 +393,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (failedError) {
-        showToast(
+        const errorMessage =
           totalDeleted > 0
             ? `Deleted ${totalDeleted} item(s), then failed: ${failedError}`
-            : failedError
-        );
-      } else {
-        showToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
-        setSelectedFiles(new Set());
+            : failedError;
+        showToast(errorMessage);
+        throw new Error(errorMessage);
       }
-    } catch {
-      if (deletedNames.length > 0) {
+
+      showToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
+      setSelectedFiles(new Set());
+      return true;
+    } catch (err) {
+      if (deletedNames.length > 0 && !failedError) {
         onOptimisticRemove(deletedNames);
         setSelectedFiles((prev) => {
           const next = new Set(prev);
@@ -405,10 +414,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         });
         onRefreshFiles();
       }
-      showToast('Error during bulk deletion');
+      if (failedError && err instanceof Error) {
+        throw err;
+      }
+      const fallbackError = 'Error during bulk deletion';
+      showToast(fallbackError);
+      throw new Error(fallbackError);
     } finally {
       setIsBulkDeleting(false);
-      setShowBulkConfirm(false);
     }
   };
 
@@ -1666,8 +1679,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         itemName={deleteTarget?.name}
         itemType={deleteTarget?.isDirectory ? 'folder' : 'file'}
         confirmLabel={deleteTarget?.isDirectory ? 'Delete Folder' : 'Delete File'}
-        onConfirm={() => {
-          if (deleteTarget) executeDelete(deleteTarget.name);
+        pendingLabel={t('confirmModal.deleting')}
+        onConfirm={async () => {
+          if (!deleteTarget) return true;
+          return executeDelete(deleteTarget.name);
         }}
         onClose={() => setDeleteTarget(null)}
       />
@@ -1678,7 +1693,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         message={`Permanently delete ${selectedFiles.size} selected item(s) from AirBridge storage?`}
         itemName={`${selectedFiles.size} selected items`}
         itemType="file"
-        confirmLabel={isBulkDeleting ? 'Deleting...' : `Delete ${selectedFiles.size}`}
+        confirmLabel={`Delete ${selectedFiles.size}`}
+        pendingLabel={t('confirmModal.deleting')}
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
       />

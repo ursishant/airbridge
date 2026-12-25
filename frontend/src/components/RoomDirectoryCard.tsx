@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Check,
-  History,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -12,6 +11,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import type { ShowToastOptions } from '../hooks/useWebSocket';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
@@ -68,11 +68,15 @@ export interface RoomDirectoryCardProps {
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
   pendingRemovals?: RoomDirectoryEntry[];
-  onUndoRemoveEntry?: (deviceId: string) => boolean | void;
-  onUndoAllRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onRestorePeerPreference?: (snapshot: PeerPreference) => Promise<void> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
+  showToast?: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
   onOpenDiagnostics?: () => void;
   className?: string;
 }
@@ -95,11 +99,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onUpdateEntry,
   onRemoveEntry,
   pendingRemovals = [],
-  onUndoRemoveEntry,
-  onUndoAllRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
+  onRestorePeerPreference,
   onSetPeerNickname,
+  showToast,
   onOpenDiagnostics,
   className = '',
 }) => {
@@ -196,9 +200,37 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     peerPreferences
   ) as DirectoryRowEntry[];
 
-  if (totalCount === 0 && pendingRemovals.length === 0) {
+  if (totalCount === 0) {
     return null;
   }
+
+  const handleToggleFavorite = async (entry: DirectoryRowEntry, resolvedName: string) => {
+    if (!onToggleFavoritePeer) return;
+    const existingPref = peerPreferences[entry.deviceId];
+    const isUnfavoritingLocalOnly = !entry.isServerBacked && Boolean(existingPref?.isFavorite);
+    const snapshot = isUnfavoritingLocalOnly && existingPref ? { ...existingPref } : null;
+
+    await onToggleFavoritePeer({
+      deviceId: entry.deviceId,
+      name: entry.lastKnownName,
+      os: entry.os,
+      lastSeenAt: entry.lastSeenAt || Date.now(),
+    });
+
+    if (snapshot && onRestorePeerPreference && showToast) {
+      showToast(
+        t('roomDirectory.toastRemovedFavoriteWithUndo', { name: resolvedName }),
+        'info',
+        {
+          actionLabel: t('common.undo'),
+          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+          onAction: () => {
+            void onRestorePeerPreference(snapshot);
+          },
+        }
+      );
+    }
+  };
 
   const startSharedEditing = (entry: DirectoryRowEntry) => {
     if (!isConnected || !entry.isServerBacked) return;
@@ -465,14 +497,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {isRemotePeer && onToggleFavoritePeer && (
               <button
                 type="button"
-                onClick={() =>
-                  void onToggleFavoritePeer({
-                    deviceId: entry.deviceId,
-                    name: entry.lastKnownName,
-                    os: entry.os,
-                    lastSeenAt: entry.lastSeenAt || Date.now(),
-                  })
-                }
+                onClick={() => void handleToggleFavorite(entry, resolvedName)}
                 aria-pressed={isFavorite}
                 title={
                   isFavorite
@@ -591,12 +616,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       if (activeEditor?.deviceId === entry.deviceId) {
                         cancelEditing();
                       }
-                      void onToggleFavoritePeer({
-                        deviceId: entry.deviceId,
-                        name: entry.lastKnownName,
-                        os: entry.os,
-                        lastSeenAt: entry.lastSeenAt || Date.now(),
-                      });
+                      void handleToggleFavorite(entry, resolvedName);
                     }}
                     className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                     style={{ color: 'var(--text-primary)' }}
@@ -767,7 +787,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     );
   };
 
-  const undoSeconds = Math.max(1, Math.round(ROOM_DIRECTORY_UNDO_WINDOW_MS / 1000));
   const sections: Array<{ key: string; title: string; items: DirectoryRowEntry[] }> = [
     { key: 'pinned', title: t('roomDirectory.pinnedSection'), items: pinnedInRoom },
     { key: 'favorites', title: t('roomDirectory.favoritesSection'), items: myFavorites },
@@ -864,80 +883,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               {t('header.diagnostics')}
             </button>
           )}
-        </div>
-      )}
-
-      {/* Inline Pending Removals Undo Strip */}
-      {pendingRemovals.length > 0 && (
-        <div
-          role="region"
-          aria-live="polite"
-          aria-label={t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
-          className="mb-4 rounded-xl p-3.5"
-          style={{
-            background: 'var(--accent-soft)',
-            border: '1px solid rgba(37, 99, 235, 0.28)',
-          }}
-        >
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
-              {t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
-            </span>
-            {pendingRemovals.length >= 2 && onUndoAllRemovals && (
-              <button
-                type="button"
-                onClick={() => onUndoAllRemovals()}
-                className={`apple-press text-xs font-semibold hover:underline underline-offset-2 min-h-[28px] px-2 rounded-md ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={{ color: 'var(--accent)' }}
-              >
-                {t('roomDirectory.undoAll')}
-              </button>
-            )}
-          </div>
-          <div className="space-y-2">
-            {pendingRemovals.map((pendingEntry) => {
-              const pendingName = resolvePeerLabel(
-                pendingEntry,
-                peerPreferences[pendingEntry.deviceId]
-              ).displayName;
-              return (
-                <div
-                  key={pendingEntry.deviceId}
-                  className="flex items-center justify-between gap-3 rounded-lg px-3 py-2"
-                  style={{
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <History
-                      className="w-4 h-4 shrink-0"
-                      style={{ color: 'var(--accent)' }}
-                      aria-hidden="true"
-                    />
-                    <span className="text-xs truncate" style={{ color: 'var(--text-primary)' }}>
-                      {t('roomDirectory.toastRemovedWithUndo', { name: pendingName })}
-                    </span>
-                  </div>
-                  {onUndoRemoveEntry && (
-                    <button
-                      type="button"
-                      onClick={() => onUndoRemoveEntry(pendingEntry.deviceId)}
-                      aria-label={t('roomDirectory.undoRemovalAria', { name: pendingName })}
-                      className={`apple-press shrink-0 rounded-full px-3 py-1 min-h-[28px] text-xs font-semibold border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                      style={{
-                        background: 'var(--surface)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--accent)',
-                      }}
-                    >
-                      {t('common.undo')}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
         </div>
       )}
 

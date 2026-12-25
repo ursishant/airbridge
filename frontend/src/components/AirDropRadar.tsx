@@ -1,6 +1,6 @@
 import React, { useState, useRef, Suspense } from 'react';
 import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
@@ -54,16 +54,19 @@ interface AirDropRadarProps {
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
-  onUndoRoomDirectoryRemoval?: (deviceId: string) => boolean | void;
-  onUndoAllRoomDirectoryRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onRestorePeerPreference?: (snapshot: PeerPreference) => Promise<void> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
   onRingDevice: (target: 'mobile' | 'android' | 'ios' | 'mac' | 'all', targetDeviceId?: string, targetLabel?: string) => void;
   onDropFiles: (files: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void;
-  showToast: (message: string) => void;
+  showToast: (
+    message: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
   onOpenCameraSnap?: () => void;
   compactStage?: boolean;
   uploadsDisabled?: boolean;
@@ -97,10 +100,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
   pendingRoomDirectoryRemovals = [],
-  onUndoRoomDirectoryRemoval,
-  onUndoAllRoomDirectoryRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
+  onRestorePeerPreference,
   onSetPeerNickname,
   onOpenQR,
   onOpenDiagnostics,
@@ -182,7 +184,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false, [targetDeviceId]);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the dropped files. Select them again using Files or Folder.',
+        'error'
+      );
     }
   };
 
@@ -200,7 +207,12 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false);
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.');
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not read the dropped files. Select them again using Files or Folder.',
+        'error'
+      );
     }
   };
 
@@ -472,11 +484,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
           pendingRemovals={pendingRoomDirectoryRemovals}
-          onUndoRemoveEntry={onUndoRoomDirectoryRemoval}
-          onUndoAllRemovals={onUndoAllRoomDirectoryRemovals}
           peerPreferences={peerPreferences}
           onToggleFavoritePeer={onToggleFavoritePeer}
+          onRestorePeerPreference={onRestorePeerPreference}
           onSetPeerNickname={onSetPeerNickname}
+          showToast={showToast}
           onOpenDiagnostics={onOpenDiagnostics}
         />
       )}

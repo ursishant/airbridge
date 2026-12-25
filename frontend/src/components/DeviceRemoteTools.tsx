@@ -1,7 +1,7 @@
 import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
@@ -25,12 +25,15 @@ interface DeviceRemoteToolsProps {
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
   pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
-  onUndoRoomDirectoryRemoval?: (deviceId: string) => boolean | void;
-  onUndoAllRoomDirectoryRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onRestorePeerPreference?: (snapshot: PeerPreference) => Promise<void> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
-  showToast: (msg: string) => void;
+  showToast: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
 }
@@ -46,10 +49,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
   pendingRoomDirectoryRemovals = [],
-  onUndoRoomDirectoryRemoval,
-  onUndoAllRoomDirectoryRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
+  onRestorePeerPreference,
   onSetPeerNickname,
   showToast,
   onOpenPairing,
@@ -179,12 +181,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
           pendingRemovals={pendingRoomDirectoryRemovals}
-          onUndoRemoveEntry={onUndoRoomDirectoryRemoval}
-          onUndoAllRemovals={onUndoAllRoomDirectoryRemovals}
           onOpenDiagnostics={onOpenDiagnostics}
           peerPreferences={peerPreferences}
           onToggleFavoritePeer={onToggleFavoritePeer}
+          onRestorePeerPreference={onRestorePeerPreference}
           onSetPeerNickname={onSetPeerNickname}
+          showToast={showToast}
         />
       ) : (
         <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
