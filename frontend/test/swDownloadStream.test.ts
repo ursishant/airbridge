@@ -501,3 +501,371 @@ describe('Service Worker parallel range download streaming', () => {
     }
   });
 });
+
+describe('runServiceWorkerDownloadStream session runner', () => {
+  let vite: ViteDevServer;
+  let swStreamMod: typeof import('../src/utils/swDownloadStream.ts');
+  let opfsMod: typeof import('../src/utils/opfsStaging.ts');
+
+  const originalDocument = globalThis.document;
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  before(async () => {
+    vite = await createServer({
+      root: new URL('..', import.meta.url).pathname,
+      server: { middlewareMode: true, hmr: false },
+      appType: 'custom',
+      logLevel: 'silent',
+    });
+    swStreamMod = (await vite.ssrLoadModule(
+      '/src/utils/swDownloadStream.ts'
+    )) as typeof import('../src/utils/swDownloadStream.ts');
+    opfsMod = (await vite.ssrLoadModule(
+      '/src/utils/opfsStaging.ts'
+    )) as typeof import('../src/utils/opfsStaging.ts');
+  });
+
+  after(async () => {
+    await vite?.close();
+  });
+
+  afterEach(() => {
+    (globalThis as any).document = originalDocument;
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  });
+
+  function installController(
+    postMessage: (msg: any, transfer?: Transferable[]) => void
+  ) {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        serviceWorker: {
+          controller: { postMessage },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  it('returns { ok: false } on registration timeout without triggering download or invoking run', async () => {
+    let swPort = null as MessagePort | null;
+    let triggerCalled = false;
+    let runCalled = false;
+
+    installController((msg, transfer) => {
+      assert.equal(msg.type, 'AIRBRIDGE_SW_DOWNLOAD_REGISTER');
+      swPort = transfer?.[0] as MessagePort;
+      // Intentionally never send { type: 'ready' }
+    });
+
+    try {
+      const result = await swStreamMod.runServiceWorkerDownloadStream(
+        {
+          filename: 'timeout.bin',
+          mimeType: 'application/octet-stream',
+          size: 1024,
+          registerTimeoutMs: 40,
+          triggerDownload: () => {
+            triggerCalled = true;
+            return () => {};
+          },
+        },
+        async () => {
+          runCalled = true;
+          return 'should-not-run';
+        }
+      );
+
+      assert.deepEqual(result, { ok: false });
+      assert.equal(triggerCalled, false);
+      assert.equal(runCalled, false);
+    } finally {
+      try { swPort?.close(); } catch {}
+    }
+  });
+
+  it('enforces credit backpressure until pull arrives and completes end handshake', async () => {
+    let swPort = null as MessagePort | null;
+    const receivedChunks: Uint8Array[] = [];
+    let endReceived = false;
+    let iframeCleaned = false;
+    let triggeredUrl = '';
+
+    installController((msg, transfer) => {
+      assert.equal(msg.type, 'AIRBRIDGE_SW_DOWNLOAD_REGISTER');
+      assert.equal(msg.filename, 'backpressure.bin');
+      assert.equal(msg.size, 12);
+      swPort = transfer?.[0] as MessagePort;
+      swPort.onmessage = (ev: MessageEvent) => {
+        const item = ev.data;
+        if (item.type === 'chunk') {
+          receivedChunks.push(new Uint8Array(item.data));
+        } else if (item.type === 'end') {
+          endReceived = true;
+          swPort?.postMessage({ type: 'done' });
+          swPort?.close();
+        }
+      };
+      queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+    });
+
+    try {
+      let thirdChunkResolved = false;
+
+      const result = await swStreamMod.runServiceWorkerDownloadStream(
+        {
+          filename: 'backpressure.bin',
+          mimeType: 'application/octet-stream',
+          size: 12,
+          triggerDownload: (url) => {
+            triggeredUrl = url;
+            queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+            return () => {
+              iframeCleaned = true;
+            };
+          },
+        },
+        async (session) => {
+          // Initial start grants 2 credits: first two chunks send immediately
+          await session.sendChunk(new Uint8Array([1, 2, 3, 4]).buffer);
+          await session.sendChunk(new Uint8Array([5, 6, 7, 8]).buffer);
+
+          // Third chunk must wait for a 'pull' credit
+          const thirdPromise = session.sendChunk(new Uint8Array([9, 10, 11, 12]).buffer).then(() => {
+            thirdChunkResolved = true;
+          });
+
+          await delay(25);
+          assert.equal(thirdChunkResolved, false, 'Third chunk must block while credits are exhausted');
+
+          swPort?.postMessage({ type: 'pull' });
+          await thirdPromise;
+          assert.equal(thirdChunkResolved, true);
+          return receivedChunks.length;
+        }
+      );
+
+      assert.equal(result.ok, true);
+      assert.match(triggeredUrl, /^\/sw-download\/[^/]+\/backpressure\.bin$/);
+      assert.equal(endReceived, true);
+      assert.equal(iframeCleaned, true);
+      assert.equal(receivedChunks.length, 3);
+      assert.deepEqual([...receivedChunks[0]], [1, 2, 3, 4]);
+      assert.deepEqual([...receivedChunks[1]], [5, 6, 7, 8]);
+      assert.deepEqual([...receivedChunks[2]], [9, 10, 11, 12]);
+    } finally {
+      try { swPort?.close(); } catch {}
+    }
+  });
+
+  it('aborts cleanly on Service Worker cancel without posting an error message', async () => {
+    let swPort = null as MessagePort | null;
+    const swMessages: any[] = [];
+    let sessionAborted = false;
+
+    installController((msg, transfer) => {
+      swPort = transfer?.[0] as MessagePort;
+      swPort.onmessage = (ev: MessageEvent) => {
+        swMessages.push(ev.data);
+      };
+      queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+    });
+
+    try {
+      await assert.rejects(
+        swStreamMod.runServiceWorkerDownloadStream(
+          {
+            filename: 'cancelled.bin',
+            mimeType: 'application/octet-stream',
+            size: 1024,
+            triggerDownload: () => {
+              queueMicrotask(() => {
+                swPort?.postMessage({ type: 'start' });
+                setTimeout(() => {
+                  swPort?.postMessage({ type: 'cancel' });
+                }, 15);
+              });
+              return () => {};
+            },
+          },
+          async (session) => {
+            await session.waitForCredit();
+            try {
+              await session.waitUntil(() => false);
+            } catch (err) {
+              sessionAborted = session.signal.aborted;
+              throw err;
+            }
+          }
+        ),
+        (err: unknown) => swStreamMod.isAbortError(err)
+      );
+
+      await delay(15);
+      assert.equal(sessionAborted, true);
+      assert.equal(swMessages.some((m) => m?.type === 'error'), false);
+      assert.equal(swMessages.some((m) => m?.type === 'end'), false);
+    } finally {
+      try { swPort?.close(); } catch {}
+    }
+  });
+
+  it('aborts cleanly on external AbortSignal without posting an error message', async () => {
+    let swPort = null as MessagePort | null;
+    const swMessages: any[] = [];
+    const externalAbort = new AbortController();
+    let sessionAborted = false;
+
+    installController((msg, transfer) => {
+      swPort = transfer?.[0] as MessagePort;
+      swPort.onmessage = (ev: MessageEvent) => {
+        swMessages.push(ev.data);
+      };
+      queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+    });
+
+    try {
+      await assert.rejects(
+        swStreamMod.runServiceWorkerDownloadStream(
+          {
+            filename: 'external-abort.bin',
+            mimeType: 'application/octet-stream',
+            size: 1024,
+            signal: externalAbort.signal,
+            triggerDownload: () => {
+              queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+              return () => {};
+            },
+          },
+          async (session) => {
+            await session.waitForCredit();
+            setTimeout(() => externalAbort.abort(), 15);
+            try {
+              await session.waitUntil(() => false);
+            } catch (err) {
+              sessionAborted = session.signal.aborted;
+              throw err;
+            }
+          }
+        ),
+        (err: unknown) => swStreamMod.isAbortError(err)
+      );
+
+      await delay(15);
+      assert.equal(sessionAborted, true);
+      assert.equal(swMessages.some((m) => m?.type === 'error'), false);
+      assert.equal(swMessages.some((m) => m?.type === 'end'), false);
+    } finally {
+      try { swPort?.close(); } catch {}
+    }
+  });
+
+  it('delivers error message to Service Worker before closing port on non-abort failure', async () => {
+    let swPort = null as MessagePort | null;
+    const swMessages: any[] = [];
+    const expectedError = new Error('Checksum verification failed');
+
+    installController((msg, transfer) => {
+      swPort = transfer?.[0] as MessagePort;
+      swPort.onmessage = (ev: MessageEvent) => {
+        swMessages.push(ev.data);
+        if (ev.data?.type === 'error') {
+          swPort?.close();
+        }
+      };
+      queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+    });
+
+    try {
+      await assert.rejects(
+        swStreamMod.runServiceWorkerDownloadStream(
+          {
+            filename: 'corrupt.bin',
+            mimeType: 'application/octet-stream',
+            size: 1024,
+            triggerDownload: () => {
+              queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+              return () => {};
+            },
+          },
+          async (session) => {
+            await session.waitForCredit();
+            throw expectedError;
+          }
+        ),
+        (err: unknown) => err === expectedError
+      );
+
+      const errorMsg = swMessages.find((m) => m?.type === 'error');
+      assert.ok(errorMsg, 'Expected SW port to receive { type: "error" } before port close');
+      assert.equal(errorMsg.message, 'Checksum verification failed');
+      assert.equal(swMessages.some((m) => m?.type === 'end'), false);
+    } finally {
+      try { swPort?.close(); } catch {}
+    }
+  });
+
+  it('defaults triggerDownload in streamBlobViaServiceWorker to triggerServiceWorkerDownload', async () => {
+    let swPort = null as MessagePort | null;
+    const receivedChunks: Uint8Array[] = [];
+    let iframeSrc = '';
+    let iframeRemoved = false;
+
+    installController((msg, transfer) => {
+      swPort = transfer?.[0] as MessagePort;
+      swPort.onmessage = (ev: MessageEvent) => {
+        if (ev.data?.type === 'chunk') {
+          receivedChunks.push(new Uint8Array(ev.data.data));
+          swPort?.postMessage({ type: 'pull' });
+        } else if (ev.data?.type === 'end') {
+          swPort?.postMessage({ type: 'done' });
+          swPort?.close();
+        }
+      };
+      queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+    });
+
+    (globalThis as any).document = {
+      createElement(tag: string) {
+        assert.equal(tag, 'iframe');
+        return {
+          style: {},
+          src: '',
+          tabIndex: 0,
+          setAttribute() {},
+          remove() {
+            iframeRemoved = true;
+          },
+        };
+      },
+      body: {
+        appendChild(el: { src: string }) {
+          iframeSrc = el.src;
+          queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+        },
+        removeChild() {},
+      },
+    };
+
+    try {
+      const bytes = new Uint8Array([10, 20, 30, 40]);
+      const result = await opfsMod.streamBlobViaServiceWorker(
+        new Blob([bytes]),
+        'staged.bin',
+        bytes.byteLength,
+        'application/octet-stream'
+      );
+
+      assert.deepEqual(result, { ok: true, mimeType: 'application/octet-stream' });
+      assert.match(iframeSrc, /^\/sw-download\/[^/]+\/staged\.bin$/);
+      assert.equal(iframeRemoved, true);
+      assert.equal(receivedChunks.length, 1);
+      assert.deepEqual([...receivedChunks[0]], [10, 20, 30, 40]);
+    } finally {
+      try { swPort?.close(); } catch {}
+    }
+  });
+});
