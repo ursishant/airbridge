@@ -52,7 +52,7 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
         <div className="flex items-center justify-between">
           <h3 id="decrypt-modal-title" className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
             <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
-            <span>Unlock &amp; Save</span>
+            <span>{t('vaultDecrypt.title')}</span>
           </h3>
           <button
             type="button"
@@ -122,8 +122,8 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
             >
               {isDecrypting
                 ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
-                  ? 'Decrypting file...'
-                  : 'Downloading encrypted file...'
+                  ? t('vaultDecrypt.decryptingFile')
+                  : t('shareDownload.downloadingEncrypted')
                 : null}
             </LiveStatusRegion>
 
@@ -133,13 +133,13 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                   <span>
                     {decryptStage === 'streaming_decrypt'
                       ? decryptProgress && decryptProgress.percent !== null
-                        ? `Decrypting & saving ${decryptProgress.percent}%`
-                        : 'Decrypting & saving...'
+                        ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
+                        : t('vaultDecrypt.decryptingAndSaving')
                       : decryptStage === 'decrypting'
-                        ? 'Decrypting file...'
+                        ? t('vaultDecrypt.decryptingFile')
                         : decryptProgress && decryptProgress.percent !== null
-                          ? `Downloading ${decryptProgress.percent}%`
-                          : 'Downloading...'}
+                          ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                          : t('vaultDecrypt.downloading')}
                   </span>
                   {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') && decryptProgress && (
                     <span>
@@ -153,19 +153,19 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                   value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
                   label={
                     decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
-                      ? 'Decrypting file progress'
-                      : 'Encrypted file download progress'
+                      ? t('vaultDecrypt.decryptingProgressAria')
+                      : t('vaultDecrypt.downloadingProgressAria')
                   }
                   valueText={
                     decryptStage === 'streaming_decrypt'
                       ? decryptProgress && decryptProgress.percent !== null
-                        ? `Decrypting & saving ${decryptProgress.percent}%`
-                        : 'Decrypting & saving'
+                        ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
+                        : t('vaultDecrypt.decryptingAndSavingValueText')
                       : decryptStage === 'decrypting'
-                        ? 'Decrypting file'
+                        ? t('vaultDecrypt.decryptingValueText')
                         : decryptProgress && decryptProgress.percent !== null
-                          ? `Downloading ${decryptProgress.percent}%`
-                          : 'Downloading'
+                          ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                          : t('vaultDecrypt.downloadingValueText')
                   }
                   trackStyle={{ background: 'var(--surface-alt)' }}
                   fillStyle={{ background: 'var(--success)' }}
@@ -213,7 +213,7 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               style={{ color: 'var(--text-secondary)', borderTop: '1px solid var(--border)' }}
             >
               <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-              <span>Decrypted locally in your browser</span>
+              <span>{t('shareDownload.decryptedLocally')}</span>
             </p>
           </form>
         )}
