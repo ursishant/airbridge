@@ -7,6 +7,7 @@ import {
   openAbenc2DecryptStream,
   readResponseWithProgress,
   readStreamWithProgress,
+  stripEncryptedExtension,
   type DecryptedPayload,
   type DownloadProgress,
 } from '../utils/e2ee';
@@ -36,6 +37,7 @@ export interface DecryptAndSaveOptions {
   fallbackTotalBytes?: number;
   passphrase?: string;
   fileHandle?: FileSystemFileHandle | null;
+  acquireSaveHandleInGesture?: boolean;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
@@ -201,6 +203,7 @@ export async function executeEncryptedFileDecrypt(
     fallbackTotalBytes,
     passphrase,
     fileHandle: preAcquiredFileHandle,
+    acquireSaveHandleInGesture,
     fetchCiphertext,
     revokeAfterMs,
     onSuccess,
@@ -217,11 +220,37 @@ export async function executeEncryptedFileDecrypt(
     return { status: 'error', error: emptyPassphraseError };
   }
 
+  let effectivePreAcquiredHandle = preAcquiredFileHandle;
+  if (acquireSaveHandleInGesture && effectivePreAcquiredHandle === undefined) {
+    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(fallbackName));
+    if (pickerResult.status === 'aborted') {
+      return { status: 'aborted' };
+    }
+    effectivePreAcquiredHandle = pickerResult.handle;
+  }
+
   callbacks.setIsDecrypting(true);
   callbacks.setDecryptError('');
 
   try {
     const startedAt = getNowMs();
+    const finishSuccess = (
+      decrypted: DecryptedPayload,
+      blobUrl: string,
+      totalBytes: number,
+      deliveryMode: DecryptDeliveryMode
+    ): DecryptAndSaveResult => {
+      const result: DecryptAndSaveSuccess = {
+        decrypted,
+        blobUrl,
+        durationMs: Math.max(1, Math.round(getNowMs() - startedAt)),
+        totalBytes,
+        deliveryMode,
+      };
+      callbacks.clearPassphrase();
+      onSuccess?.(result);
+      return { status: 'success', ...result };
+    };
     const cached = callbacks.getCache();
     let cipherBytes = cached && cached.key === cacheKey ? cached.bytes : null;
 
@@ -264,8 +293,8 @@ export async function executeEncryptedFileDecrypt(
             }
           );
 
-          let resolvedFileHandle: FileSystemFileHandle | null = preAcquiredFileHandle ?? null;
-          if (preAcquiredFileHandle === undefined) {
+          let resolvedFileHandle: FileSystemFileHandle | null = effectivePreAcquiredHandle ?? null;
+          if (effectivePreAcquiredHandle === undefined) {
             const saveFilePicker = hasInactiveUserActivation() ? null : getShowSaveFilePicker();
             if (saveFilePicker) {
               try {
@@ -313,28 +342,12 @@ export async function executeEncryptedFileDecrypt(
               throw streamErr;
             }
 
-            const decrypted: DecryptedPayload = {
-              name: opened.name,
-              mimeType: opened.mimeType,
-              bytes: new Uint8Array(0),
-            };
-            const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
-            onSuccess?.({
-              decrypted,
-              blobUrl: '',
-              durationMs,
-              totalBytes: writtenBytes,
-              deliveryMode: 'direct_disk',
-            });
-            return {
-              status: 'success',
-              decrypted,
-              blobUrl: '',
-              durationMs,
-              totalBytes: writtenBytes,
-              deliveryMode: 'direct_disk',
-            };
+            return finishSuccess(
+              { name: opened.name, mimeType: opened.mimeType, bytes: new Uint8Array(0) },
+              '',
+              writtenBytes,
+              'direct_disk'
+            );
           }
 
           const { streamReadableViaServiceWorker } = await import('../utils/download');
@@ -345,28 +358,12 @@ export async function executeEncryptedFileDecrypt(
             opened.expectedPlaintextSize
           );
           if (swResult.ok) {
-            const decrypted: DecryptedPayload = {
-              name: opened.name,
-              mimeType: opened.mimeType,
-              bytes: new Uint8Array(0),
-            };
-            const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
-            onSuccess?.({
-              decrypted,
-              blobUrl: '',
-              durationMs,
-              totalBytes: swResult.bytesWritten,
-              deliveryMode: 'service_worker',
-            });
-            return {
-              status: 'success',
-              decrypted,
-              blobUrl: '',
-              durationMs,
-              totalBytes: swResult.bytesWritten,
-              deliveryMode: 'service_worker',
-            };
+            return finishSuccess(
+              { name: opened.name, mimeType: opened.mimeType, bytes: new Uint8Array(0) },
+              '',
+              swResult.bytesWritten,
+              'service_worker'
+            );
           }
 
           // Fallback when neither File System Access API nor Service Worker is active
@@ -401,34 +398,18 @@ export async function executeEncryptedFileDecrypt(
                   return out;
                 })();
 
-          const decrypted: DecryptedPayload = {
-            name: opened.name,
-            mimeType: opened.mimeType,
-            bytes: mergedPlain,
-          };
           const blobUrl = triggerBlobAnchorDownload(
             plainChunks,
             opened.name,
             opened.mimeType,
             revokeAfterMs
           );
-          const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-          callbacks.clearPassphrase();
-          onSuccess?.({
-            decrypted,
+          return finishSuccess(
+            { name: opened.name, mimeType: opened.mimeType, bytes: mergedPlain },
             blobUrl,
-            durationMs,
-            totalBytes: totalPlainBytes,
-            deliveryMode: 'blob',
-          });
-          return {
-            status: 'success',
-            decrypted,
-            blobUrl,
-            durationMs,
-            totalBytes: totalPlainBytes,
-            deliveryMode: 'blob',
-          };
+            totalPlainBytes,
+            'blob'
+          );
         }
 
         // Legacy ABENC1 (or unknown format): collect full buffer and cache for passphrase retry
@@ -466,8 +447,8 @@ export async function executeEncryptedFileDecrypt(
 
     const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, fallbackName);
 
-    if (preAcquiredFileHandle) {
-      const writable = await preAcquiredFileHandle.createWritable();
+    if (effectivePreAcquiredHandle) {
+      const writable = await effectivePreAcquiredHandle.createWritable();
       try {
         if (decrypted.bytes.byteLength > 0) {
           await writable.write(decrypted.bytes);
@@ -480,25 +461,7 @@ export async function executeEncryptedFileDecrypt(
         throw writeErr;
       }
 
-      const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-      const totalBytes = decrypted.bytes.byteLength;
-      callbacks.clearPassphrase();
-      onSuccess?.({
-        decrypted,
-        blobUrl: '',
-        durationMs,
-        totalBytes,
-        deliveryMode: 'direct_disk',
-      });
-
-      return {
-        status: 'success',
-        decrypted,
-        blobUrl: '',
-        durationMs,
-        totalBytes,
-        deliveryMode: 'direct_disk',
-      };
+      return finishSuccess(decrypted, '', decrypted.bytes.byteLength, 'direct_disk');
     }
 
     const blobUrl = triggerBlobAnchorDownload(
@@ -508,25 +471,7 @@ export async function executeEncryptedFileDecrypt(
       revokeAfterMs
     );
 
-    const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-    const totalBytes = decrypted.bytes.byteLength;
-    callbacks.clearPassphrase();
-    onSuccess?.({
-      decrypted,
-      blobUrl,
-      durationMs,
-      totalBytes,
-      deliveryMode: 'blob',
-    });
-
-    return {
-      status: 'success',
-      decrypted,
-      blobUrl,
-      durationMs,
-      totalBytes,
-      deliveryMode: 'blob',
-    };
+    return finishSuccess(decrypted, blobUrl, decrypted.bytes.byteLength, 'blob');
   } catch (err) {
     const message =
       err instanceof Error && err.message ? err.message : fallbackDecryptError;

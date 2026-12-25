@@ -1389,4 +1389,85 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.deepEqual(writtenChunks[0], plaintext);
     assert.equal(createdAnchors.length, 0);
   });
+
+  it('acquireSaveHandleInGesture invokes showSaveFilePicker before fetchCiphertext and aborts on cancel', async () => {
+    const events: string[] = [];
+    const mockHandle = {
+      async createWritable() {
+        return {
+          async write() {},
+          async close() {},
+          async abort() {},
+        };
+      },
+    } as unknown as FileSystemFileHandle;
+
+    let pickerShouldAbort = true;
+    let suggestedNameSeen = '';
+    const originalWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      ...(originalWindow || {}),
+      showSaveFilePicker: async (opts?: { suggestedName?: string }) => {
+        suggestedNameSeen = opts?.suggestedName ?? '';
+        events.push('picker');
+        if (pickerShouldAbort) {
+          const err = new Error('User cancelled');
+          err.name = 'AbortError';
+          throw err;
+        }
+        return mockHandle;
+      },
+    };
+
+    try {
+      const harness = createHarness();
+      const aborted = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'gesture-opt-abort',
+          fallbackName: 'report.pdf.abenc',
+          passphrase: 'secret',
+          acquireSaveHandleInGesture: true,
+          fetchCiphertext: async () => {
+            events.push('fetch');
+            return new Response(new Uint8Array(0));
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(aborted.status, 'aborted');
+      assert.equal(suggestedNameSeen, 'report.pdf');
+      assert.deepEqual(events, ['picker']);
+
+      // When picker succeeds, picker runs before fetchCiphertext
+      pickerShouldAbort = false;
+      events.length = 0;
+      const originalFile = new File([new TextEncoder().encode('hello gesture')], 'report.pdf', {
+        type: 'application/pdf',
+      });
+      const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'secret', 4096);
+      const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+      const ok = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'gesture-opt-ok',
+          fallbackName: 'report.pdf.abenc',
+          passphrase: 'secret',
+          acquireSaveHandleInGesture: true,
+          fetchCiphertext: async () => {
+            events.push('fetch');
+            return new Response(encryptedBytes);
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(ok.status, 'success');
+      if (ok.status === 'success') {
+        assert.equal(ok.deliveryMode, 'direct_disk');
+      }
+      assert.deepEqual(events, ['picker', 'fetch']);
+    } finally {
+      (globalThis as any).window = originalWindow;
+    }
+  });
 });
