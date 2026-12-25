@@ -17,6 +17,7 @@ const GCM_TAG_BYTES = 16;
 const PBKDF2_ITERATIONS = 310000;
 const AES_KEY_BYTES = 32;
 const MAX_METADATA_BYTES = 64 * 1024;
+const ABENC2_DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per AEAD frame
 const ABENC2_MIN_CHUNK_SIZE = 1024;
 const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = 64 * 1024;
@@ -34,6 +35,21 @@ function stripEncryptedExtension(filename) {
     return trimmed.slice(0, -6);
   }
   return trimmed;
+}
+
+function appendEncryptedExtension(filename) {
+  const trimmed = String(filename || '').trim() || 'file';
+  return isEncryptedPayloadFilename(trimmed) ? trimmed : `${trimmed}.abenc`;
+}
+
+function encodeFileMetadata(filename, mimeType = 'application/octet-stream') {
+  return Buffer.from(
+    JSON.stringify({
+      name: String(filename || '').trim() || 'file',
+      mimeType: String(mimeType || '').trim() || 'application/octet-stream',
+    }),
+    'utf8',
+  );
 }
 
 function deriveAesGcmKey(passphrase, salt) {
@@ -83,6 +99,303 @@ function buildAbenc2Aad(header, chunkIndex, isFinal) {
   aad.writeBigUInt64BE(BigInt(chunkIndex), ABENC2_HEADER_BYTES);
   aad[ABENC2_HEADER_BYTES + 8] = isFinal ? 1 : 0;
   return aad;
+}
+
+function encryptAbenc2Frame(
+  key,
+  baseNonce,
+  header,
+  chunkIndex,
+  isFinal,
+  plainBuf,
+) {
+  const cipher = crypto.createCipheriv(
+    'aes-256-gcm',
+    key,
+    deriveAbenc2ChunkNonce(baseNonce, chunkIndex),
+  );
+  cipher.setAAD(buildAbenc2Aad(header, chunkIndex, isFinal));
+  const encrypted = cipher.update(plainBuf);
+  const final = cipher.final();
+  const authTag = cipher.getAuthTag();
+  return final.length > 0
+    ? Buffer.concat([encrypted, final, authTag])
+    : Buffer.concat([encrypted, authTag]);
+}
+
+/**
+ * Initializes a lightweight ABENC2 encryption session (fresh salt + base nonce,
+ * derived 256-bit key, and authenticated metadata Frame 0) without reading file contents.
+ * Matches frontend/src/utils/e2ee.ts createAbenc2EncryptionSession() byte-for-byte.
+ */
+async function createAbenc2EncryptionSession(options) {
+  const {
+    name = 'file',
+    mimeType = 'application/octet-stream',
+    plainFileSize = 0,
+    passphrase,
+    plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+  } = options || {};
+
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new Error('Passphrase is required to encrypt');
+  }
+
+  const chunkSize = validateAbenc2ChunkSize(plaintextChunkSize);
+  const normalizedPlainSize = Math.max(0, Number(plainFileSize) || 0);
+  const salt = crypto.randomBytes(SALT_BYTES);
+  const baseNonce = crypto.randomBytes(IV_BYTES);
+
+  const header = Buffer.allocUnsafe(ABENC2_HEADER_BYTES);
+  ABENC2_MAGIC.copy(header, 0);
+  salt.copy(header, ABENC2_MAGIC.length);
+  baseNonce.copy(header, ABENC2_MAGIC.length + SALT_BYTES);
+  header.writeUInt32BE(chunkSize, ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES);
+
+  const key = await deriveAesGcmKey(passphrase, salt);
+  const metaBytes = encodeFileMetadata(name, mimeType);
+  if (metaBytes.length > MAX_METADATA_BYTES) {
+    throw new Error('Encrypted metadata exceeds maximum allowed size');
+  }
+  const metaCipherBytes = encryptAbenc2Frame(
+    key,
+    baseNonce,
+    header,
+    0,
+    false,
+    metaBytes,
+  );
+
+  const prefixBytes = Buffer.allocUnsafe(
+    ABENC2_HEADER_BYTES + 4 + metaCipherBytes.length,
+  );
+  header.copy(prefixBytes, 0);
+  prefixBytes.writeUInt32BE(metaCipherBytes.length, ABENC2_HEADER_BYTES);
+  metaCipherBytes.copy(prefixBytes, ABENC2_HEADER_BYTES + 4);
+
+  const numDataChunks = Math.max(1, Math.ceil(normalizedPlainSize / chunkSize));
+  const encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
+  const totalEncryptedSize =
+    prefixBytes.length + normalizedPlainSize + numDataChunks * GCM_TAG_BYTES;
+  const encryptedName = appendEncryptedExtension(name);
+
+  return {
+    header,
+    prefixBytes,
+    baseNonce,
+    plaintextChunkSize: chunkSize,
+    encryptedFrameSize,
+    plainFileSize: normalizedPlainSize,
+    totalEncryptedSize,
+    numDataChunks,
+    encryptedName,
+    key,
+  };
+}
+
+/**
+ * Encrypts the exact ABENC2 ciphertext bytes corresponding to virtual byte range [start, end)
+ * of the encrypted output, reading only overlapping plaintext chunks from fileHandle.
+ * Matches frontend/src/utils/e2ee.ts encryptAbenc2Range() byte-for-byte.
+ */
+async function encryptAbenc2FileRange(fileHandle, session, start, end) {
+  const clampedStart = Math.max(0, Math.min(session.totalEncryptedSize, start));
+  const clampedEnd = Math.max(
+    clampedStart,
+    Math.min(session.totalEncryptedSize, end),
+  );
+  if (clampedEnd <= clampedStart) {
+    return Buffer.alloc(0);
+  }
+
+  const parts = [];
+  const prefixLen = session.prefixBytes.length;
+  if (clampedStart < prefixLen) {
+    const prefixEnd = Math.min(clampedEnd, prefixLen);
+    parts.push(session.prefixBytes.subarray(clampedStart, prefixEnd));
+  }
+
+  if (clampedEnd > prefixLen) {
+    const dataStart = Math.max(clampedStart, prefixLen) - prefixLen;
+    const dataEnd = clampedEnd - prefixLen;
+    const firstFrame = Math.floor(dataStart / session.encryptedFrameSize);
+    const lastFrame = Math.min(
+      session.numDataChunks - 1,
+      Math.floor((dataEnd - 1) / session.encryptedFrameSize),
+    );
+
+    for (let frameIdx = firstFrame; frameIdx <= lastFrame; frameIdx += 1) {
+      const plainStart = frameIdx * session.plaintextChunkSize;
+      const plainEnd = Math.min(
+        session.plainFileSize,
+        plainStart + session.plaintextChunkSize,
+      );
+      const plainLen = Math.max(0, plainEnd - plainStart);
+      const plainBuf =
+        plainLen > 0
+          ? await readExact(fileHandle, plainLen, plainStart)
+          : Buffer.alloc(0);
+      const isFinal = frameIdx === session.numDataChunks - 1;
+      const cipherBytes = encryptAbenc2Frame(
+        session.key,
+        session.baseNonce,
+        session.header,
+        frameIdx + 1,
+        isFinal,
+        plainBuf,
+      );
+      const frameGlobalStart = frameIdx * session.encryptedFrameSize;
+      const sliceStart = Math.max(0, dataStart - frameGlobalStart);
+      const sliceEnd = Math.min(cipherBytes.length, dataEnd - frameGlobalStart);
+      parts.push(
+        sliceStart === 0 && sliceEnd === cipherBytes.length
+          ? cipherBytes
+          : cipherBytes.subarray(sliceStart, sliceEnd),
+      );
+    }
+  }
+
+  return parts.length === 1 ? parts[0] : Buffer.concat(parts);
+}
+
+/**
+ * Encrypts an in-memory buffer using ABENC2 chunked PBKDF2-SHA256 + AES-256-GCM.
+ */
+async function encryptBufferAesGcm(plainInput, passphrase, options = {}) {
+  const {
+    name = 'file',
+    mimeType = 'application/octet-stream',
+    plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+  } = options;
+  const raw = toBuffer(plainInput);
+  const session = await createAbenc2EncryptionSession({
+    name,
+    mimeType,
+    plainFileSize: raw.length,
+    passphrase,
+    plaintextChunkSize,
+  });
+
+  const parts = [session.prefixBytes];
+  for (let frameIdx = 0; frameIdx < session.numDataChunks; frameIdx += 1) {
+    const plainStart = frameIdx * session.plaintextChunkSize;
+    const plainEnd = Math.min(
+      raw.length,
+      plainStart + session.plaintextChunkSize,
+    );
+    const plainSlice =
+      plainEnd > plainStart
+        ? raw.subarray(plainStart, plainEnd)
+        : Buffer.alloc(0);
+    const isFinal = frameIdx === session.numDataChunks - 1;
+    parts.push(
+      encryptAbenc2Frame(
+        session.key,
+        session.baseNonce,
+        session.header,
+        frameIdx + 1,
+        isFinal,
+        plainSlice,
+      ),
+    );
+  }
+
+  return {
+    encryptedName: session.encryptedName,
+    bytes: Buffer.concat(parts),
+  };
+}
+
+/**
+ * Creates a streaming ABENC2 encryptor for unknown-length inputs (such as piped stdin).
+ * Buffers at most one active plaintext chunk so memory stays bounded while ensuring
+ * the final frame is authenticated with isFinal=true (including 0-byte inputs).
+ */
+async function createAbenc2StreamEncryptor(options) {
+  const session = await createAbenc2EncryptionSession({
+    ...options,
+    plainFileSize: 0,
+  });
+
+  const chunkSize = session.plaintextChunkSize;
+  let pendingChunks = [];
+  let pendingLen = 0;
+  let nextChunkIndex = 1;
+  let finished = false;
+
+  const takePending = (count) => {
+    if (count <= 0) return Buffer.alloc(0);
+    if (pendingChunks.length === 1 && pendingChunks[0].length === count) {
+      const only = pendingChunks[0];
+      pendingChunks = [];
+      pendingLen = 0;
+      return only;
+    }
+    const merged =
+      pendingChunks.length === 1
+        ? pendingChunks[0]
+        : Buffer.concat(pendingChunks, pendingLen);
+    if (count >= merged.length) {
+      pendingChunks = [];
+      pendingLen = 0;
+      return merged;
+    }
+    const head = merged.subarray(0, count);
+    const tail = merged.subarray(count);
+    pendingChunks = [tail];
+    pendingLen = tail.length;
+    return head;
+  };
+
+  return {
+    encryptedName: session.encryptedName,
+    prefixBytes: session.prefixBytes,
+    plaintextChunkSize: chunkSize,
+    pushPlaintext(rawChunk) {
+      if (finished) {
+        throw new Error(
+          'Cannot push plaintext after stream encryptor finished',
+        );
+      }
+      const buf = toBuffer(rawChunk);
+      if (buf.length === 0) return [];
+      pendingChunks.push(buf);
+      pendingLen += buf.length;
+
+      const outFrames = [];
+      // Keep at least 1 byte buffered until finish() so we know whether the frame is final.
+      while (pendingLen > chunkSize) {
+        const plainFrame = takePending(chunkSize);
+        outFrames.push(
+          encryptAbenc2Frame(
+            session.key,
+            session.baseNonce,
+            session.header,
+            nextChunkIndex,
+            false,
+            plainFrame,
+          ),
+        );
+        nextChunkIndex += 1;
+      }
+      return outFrames;
+    },
+    finish() {
+      if (finished) {
+        throw new Error('Stream encryptor already finished');
+      }
+      finished = true;
+      const finalPlain = takePending(pendingLen);
+      return encryptAbenc2Frame(
+        session.key,
+        session.baseNonce,
+        session.header,
+        nextChunkIndex,
+        true,
+        finalPlain,
+      );
+    },
+  };
 }
 
 function decryptAbenc2Frame(
@@ -766,6 +1079,8 @@ async function resolvePassphrase(options = {}) {
     stderr = process.stderr,
     signal = null,
     promptLabel = 'Enter decryption passphrase: ',
+    nonInteractiveError = 'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
+    emptyPassphraseError = 'Passphrase is required to decrypt',
   } = options;
 
   if (typeof passphrase === 'string' && passphrase.length > 0) {
@@ -808,13 +1123,12 @@ async function resolvePassphrase(options = {}) {
       stdin,
       stderr,
       signal,
-      nonInteractiveError:
-        'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
+      nonInteractiveError,
     });
   }
 
   if (typeof entered !== 'string' || entered.length === 0) {
-    throw new Error('Passphrase is required to decrypt');
+    throw new Error(emptyPassphraseError);
   }
   return entered;
 }
@@ -826,12 +1140,21 @@ module.exports = {
   IV_BYTES,
   HEADER_BYTES,
   ABENC2_HEADER_BYTES,
+  ABENC2_DEFAULT_CHUNK_SIZE,
+  ABENC2_MIN_CHUNK_SIZE,
+  ABENC2_MAX_CHUNK_SIZE,
   GCM_TAG_BYTES,
   PBKDF2_ITERATIONS,
   MAX_METADATA_BYTES,
   detectAbencFormat,
   isEncryptedPayloadFilename,
   stripEncryptedExtension,
+  appendEncryptedExtension,
+  encryptAbenc2Frame,
+  createAbenc2EncryptionSession,
+  encryptAbenc2FileRange,
+  encryptBufferAesGcm,
+  createAbenc2StreamEncryptor,
   decryptBufferAesGcm,
   decryptFileAesGcm,
   promptHiddenInput,

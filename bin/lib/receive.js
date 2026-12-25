@@ -8,6 +8,8 @@ const { Readable } = require('node:stream');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const { mapWithConcurrency } = require('../../server/lib/concurrency');
 const {
+  DEFAULT_MAX_RENAME_ATTEMPTS,
+  buildRenamedCandidatePath,
   writeChunkWithBackpressure,
   openOutputFileStream,
   closeOutputFileStream,
@@ -27,7 +29,7 @@ const DEFAULT_CONCURRENCY = 6;
 const DEFAULT_APPROVAL_POLL_INTERVAL_MS = 1000;
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 const RESUME_DECRYPT_ERROR_MESSAGE =
-  'Cannot combine --resume with decryption (ABENC1 authentication requires the complete ciphertext and trailing GCM tag). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.';
+  'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
 const CHECKPOINT_VERSION = 1;
@@ -404,24 +406,41 @@ async function unlinkQuietly(filePath) {
   }
 }
 
-async function commitTempFile(tempPath, destPath, overwrite) {
+async function commitTempFile(
+  tempPath,
+  destPath,
+  overwrite,
+  { rename = false } = {},
+) {
   if (overwrite) {
     await fs.promises.rename(tempPath, destPath);
-    return;
+    return { path: destPath, renamed: false };
   }
-  try {
-    await fs.promises.link(tempPath, destPath);
-  } catch (err) {
-    if (err && err.code === 'EEXIST') {
-      const existsErr = new Error(
-        `File already exists: ${destPath} (pass --overwrite to replace)`,
-      );
-      existsErr.code = 'EEXIST';
-      throw existsErr;
+  const maxAttempts = rename ? DEFAULT_MAX_RENAME_ATTEMPTS : 0;
+  for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
+    const candidatePath =
+      attempt === 0 ? destPath : buildRenamedCandidatePath(destPath, attempt);
+    try {
+      await fs.promises.link(tempPath, candidatePath);
+      await unlinkQuietly(tempPath);
+      return { path: candidatePath, renamed: attempt > 0 };
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        if (rename && attempt < maxAttempts) {
+          continue;
+        }
+        const existsErr = new Error(
+          rename
+            ? `Unable to allocate unique filename for ${destPath} after ${maxAttempts} rename attempts.`
+            : `File already exists: ${destPath} (pass --overwrite to replace or --rename to save with a numbered suffix)`,
+        );
+        existsErr.code = 'EEXIST';
+        throw existsErr;
+      }
+      throw err;
     }
-    throw err;
   }
-  await unlinkQuietly(tempPath);
+  throw new Error(`Failed to commit decrypted file to ${destPath}`);
 }
 
 function sleepAbortable(ms, signal) {
@@ -1425,6 +1444,7 @@ async function decryptDownloadedFile(options) {
     outDir,
     fallbackName,
     overwrite = false,
+    rename = false,
     passphrase,
     createdDirs = null,
     inFlightDirs = null,
@@ -1466,18 +1486,29 @@ async function decryptDownloadedFile(options) {
       createdDirs,
       inFlightDirs,
     );
-    await commitTempFile(tempDecryptedPath, finalDestPath, overwrite);
+    const committed = await commitTempFile(
+      tempDecryptedPath,
+      finalDestPath,
+      overwrite,
+      { rename },
+    );
 
     if (removeEncryptedSource) {
       await unlinkQuietly(encryptedPath);
     }
 
+    const committedRelativeFromOut = path.relative(
+      resolvedOutDir,
+      committed.path,
+    );
+
     return {
-      remotePath: relativeFromOut.split(path.sep).join('/'),
-      localPath: finalDestPath,
+      remotePath: committedRelativeFromOut.split(path.sep).join('/'),
+      localPath: committed.path,
       size: decrypted.bytesWritten,
       mimeType: decrypted.mimeType,
       decrypted: true,
+      renamed: committed.renamed,
     };
   } catch (err) {
     await unlinkQuietly(tempDecryptedPath);
@@ -1654,6 +1685,7 @@ async function downloadAndMaybeDecryptFile(options) {
       outDir,
       fallbackName: path.basename(destPath),
       overwrite,
+      rename,
       passphrase,
       createdDirs,
       inFlightDirs,
@@ -1665,6 +1697,7 @@ async function downloadAndMaybeDecryptFile(options) {
       localPath: decrypted.localPath,
       size: decrypted.size,
       decrypted: true,
+      ...(decrypted.renamed ? { renamed: true } : {}),
     };
   } catch (err) {
     await unlinkQuietly(tempEncPath);
@@ -2858,6 +2891,7 @@ module.exports = {
   listRemoteFiles,
   statRemoteTargets,
   downloadUrlToFile,
+  downloadAndMaybeDecryptFile,
   downloadShareLink,
   downloadTargets,
 };

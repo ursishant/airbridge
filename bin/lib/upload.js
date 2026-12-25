@@ -12,6 +12,15 @@ const {
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
+const {
+  ABENC2_DEFAULT_CHUNK_SIZE,
+  isEncryptedPayloadFilename,
+  appendEncryptedExtension,
+  createAbenc2EncryptionSession,
+  encryptAbenc2FileRange,
+  encryptBufferAesGcm,
+  createAbenc2StreamEncryptor,
+} = require('./e2ee');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -572,6 +581,56 @@ async function abortParallelUpload({
   }
 }
 
+async function encryptFileToBlob(fullPath, options) {
+  const {
+    name,
+    plainFileSize,
+    passphrase,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    signal = null,
+  } = options;
+
+  const session = await createAbenc2EncryptionSession({
+    name,
+    plainFileSize: Math.max(0, Number(plainFileSize) || 0),
+    passphrase,
+    plaintextChunkSize: abencChunkSize,
+  });
+
+  let fh = null;
+  try {
+    fh = await fs.promises.open(fullPath, 'r');
+    const parts = [session.prefixBytes];
+    const prefixLen = session.prefixBytes.length;
+    for (let frameIdx = 0; frameIdx < session.numDataChunks; frameIdx += 1) {
+      if (signal && signal.aborted) {
+        throw createAbortError('Upload cancelled.');
+      }
+      const rangeStart = prefixLen + frameIdx * session.encryptedFrameSize;
+      const rangeEnd = Math.min(
+        session.totalEncryptedSize,
+        rangeStart + session.encryptedFrameSize,
+      );
+      const frameBuf = await encryptAbenc2FileRange(
+        fh,
+        session,
+        rangeStart,
+        rangeEnd,
+      );
+      parts.push(frameBuf);
+    }
+    return {
+      blob: new Blob(parts, { type: 'application/octet-stream' }),
+      size: session.totalEncryptedSize,
+      filename: session.encryptedName,
+    };
+  } finally {
+    if (fh) {
+      await fh.close().catch(() => {});
+    }
+  }
+}
+
 async function uploadFileParallel(options) {
   const {
     baseUrl,
@@ -586,6 +645,9 @@ async function uploadFileParallel(options) {
     onChunkBytes = null,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    encrypt = false,
+    passphrase = null,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -606,7 +668,29 @@ async function uploadFileParallel(options) {
       Math.max(64 * 1024, Math.floor(limiter.getRate() / 2)),
     );
   }
-  const totalSize = Math.max(0, Number(item.size) || 0);
+
+  const shouldEncrypt = Boolean(
+    encrypt &&
+    !item.alreadyEncrypted &&
+    !isEncryptedPayloadFilename(item.filename),
+  );
+  const encryptionSession = shouldEncrypt
+    ? await createAbenc2EncryptionSession({
+        name: item.filename,
+        plainFileSize: Math.max(0, Number(item.size) || 0),
+        passphrase,
+        plaintextChunkSize: abencChunkSize,
+      })
+    : null;
+  const uploadFilename = encryptionSession
+    ? encryptionSession.encryptedName
+    : item.filename;
+  const uploadRelativePath = encryptionSession
+    ? appendEncryptedExtension(item.relativePath)
+    : item.relativePath;
+  const totalSize = encryptionSession
+    ? encryptionSession.totalEncryptedSize
+    : Math.max(0, Number(item.size) || 0);
   const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
   const workerCount = Math.min(
     Math.max(
@@ -662,6 +746,13 @@ async function uploadFileParallel(options) {
         let chunkBuf;
         if (expectedLen === 0) {
           chunkBuf = Buffer.alloc(0);
+        } else if (encryptionSession) {
+          chunkBuf = await encryptAbenc2FileRange(
+            fh,
+            encryptionSession,
+            offset,
+            offset + expectedLen,
+          );
         } else {
           chunkBuf = Buffer.allocUnsafe(expectedLen);
           let bytesReadTotal = 0;
@@ -708,14 +799,14 @@ async function uploadFileParallel(options) {
         form.append('chunkIndex', String(cIndex));
         form.append('totalChunks', String(totalChunks));
         form.append('chunkSize', String(chunkSize));
-        form.append('filename', item.filename);
-        form.append('relativePath', item.relativePath);
+        form.append('filename', uploadFilename);
+        form.append('relativePath', uploadRelativePath);
         form.append('fileSize', String(totalSize));
         form.append('sender', senderName);
         if (recipientsJson) {
           form.append('recipients', recipientsJson);
         }
-        form.append('chunk', new Blob([chunkBuf]), item.filename);
+        form.append('chunk', new Blob([chunkBuf]), uploadFilename);
 
         anyChunkSent = true;
         try {
@@ -744,7 +835,7 @@ async function uploadFileParallel(options) {
           }
 
           if (typeof onChunkBytes === 'function') {
-            onChunkBytes(chunkBuf.length, item.relativePath);
+            onChunkBytes(chunkBuf.length, uploadRelativePath);
           }
 
           if (payload && payload.completed && payload.file) {
@@ -778,8 +869,8 @@ async function uploadFileParallel(options) {
 
     return (
       completedFile || {
-        name: item.filename,
-        relativePath: item.relativePath,
+        name: uploadFilename,
+        relativePath: uploadRelativePath,
         size: totalSize,
       }
     );
@@ -811,6 +902,9 @@ async function uploadSmallBatch(options) {
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
+    encrypt = false,
+    passphrase = null,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -823,16 +917,55 @@ async function uploadSmallBatch(options) {
     fsConcurrency,
     DEFAULT_FS_CONCURRENCY,
   );
-  const blobs = await mapWithConcurrency(
+  const preparedItems = await mapWithConcurrency(
     items,
     blobConcurrency,
     async (item) => {
       if (signal && signal.aborted) {
         throw createAbortError('Upload cancelled.');
       }
-      return item.blob !== undefined
-        ? item.blob
-        : await fs.openAsBlob(item.fullPath);
+      const shouldEncrypt = Boolean(
+        encrypt &&
+        !item.alreadyEncrypted &&
+        !isEncryptedPayloadFilename(item.filename),
+      );
+      if (shouldEncrypt) {
+        if (item.blob !== undefined) {
+          const rawBuf = Buffer.from(await item.blob.arrayBuffer());
+          const enc = await encryptBufferAesGcm(rawBuf, passphrase, {
+            name: item.filename,
+            plaintextChunkSize: abencChunkSize,
+          });
+          return {
+            blob: new Blob([enc.bytes], { type: 'application/octet-stream' }),
+            filename: enc.encryptedName,
+            relativePath: appendEncryptedExtension(item.relativePath),
+            size: enc.bytes.length,
+          };
+        }
+        const encFile = await encryptFileToBlob(item.fullPath, {
+          name: item.filename,
+          plainFileSize: item.size,
+          passphrase,
+          abencChunkSize,
+          signal,
+        });
+        return {
+          blob: encFile.blob,
+          filename: encFile.filename,
+          relativePath: appendEncryptedExtension(item.relativePath),
+          size: encFile.size,
+        };
+      }
+      return {
+        blob:
+          item.blob !== undefined
+            ? item.blob
+            : await fs.openAsBlob(item.fullPath),
+        filename: item.filename,
+        relativePath: item.relativePath,
+        size: Number(item.size) || 0,
+      };
     },
     { abortOnError: true },
   );
@@ -842,7 +975,10 @@ async function uploadSmallBatch(options) {
   }
 
   const form = new FormData();
-  form.append('paths', JSON.stringify(items.map((item) => item.relativePath)));
+  form.append(
+    'paths',
+    JSON.stringify(preparedItems.map((item) => item.relativePath)),
+  );
   form.append('sender', sender || os.hostname());
 
   if (Array.isArray(recipients) && recipients.length > 0) {
@@ -850,16 +986,16 @@ async function uploadSmallBatch(options) {
   }
 
   let batchBytes = 0;
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
-    form.append('files', blobs[i], item.filename);
+  for (let i = 0; i < preparedItems.length; i += 1) {
+    const item = preparedItems[i];
+    form.append('files', item.blob, item.filename);
     batchBytes += Number(item.size) || 0;
   }
 
   const headers = buildAuthHeaders(pin);
 
-  if (progress && items.length > 0) {
-    progress.update({ label: items[0].relativePath }, false);
+  if (progress && preparedItems.length > 0) {
+    progress.update({ label: preparedItems[0].relativePath }, false);
   }
 
   const shouldThrottleStream = Boolean(
@@ -961,7 +1097,7 @@ async function uploadSmallBatch(options) {
     if (remainingBytes > 0) {
       progress.addBytes(remainingBytes);
     }
-    for (const item of items) {
+    for (const item of preparedItems) {
       progress.incrementFiles(item.relativePath);
     }
   }
@@ -984,6 +1120,9 @@ async function uploadItems(options) {
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    encrypt = false,
+    passphrase = null,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -1044,6 +1183,9 @@ async function uploadItems(options) {
           fetchImpl,
           signal,
           bandwidthLimiter: limiter,
+          encrypt,
+          passphrase,
+          abencChunkSize,
           onChunkBytes: progress
             ? (delta, label) => progress.addBytes(delta, label)
             : null,
@@ -1111,6 +1253,9 @@ async function uploadItems(options) {
           signal,
           progress,
           bandwidthLimiter: limiter,
+          encrypt,
+          passphrase,
+          abencChunkSize,
         });
         lastPayload = batchRes;
         if (Array.isArray(batchRes && batchRes.files)) {
@@ -1147,6 +1292,9 @@ async function uploadStdin(options) {
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    encrypt = false,
+    passphrase = null,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -1156,55 +1304,91 @@ async function uploadStdin(options) {
     1,
     Number(parallelThresholdBytes) || DEFAULT_PARALLEL_THRESHOLD_BYTES,
   );
+  const streamEncryptor = encrypt
+    ? await createAbenc2StreamEncryptor({
+        name: safeName,
+        passphrase,
+        plaintextChunkSize: abencChunkSize,
+      })
+    : null;
+  const uploadName = streamEncryptor ? streamEncryptor.encryptedName : safeName;
 
   if (progress) {
     progress.start({
       phase: 'Reading stdin',
       totalBytes: null,
       totalFiles: 1,
-      label: safeName,
+      label: uploadName,
     });
   }
 
   let bufferedChunks = [];
-  let totalRead = 0;
+  let totalOutputBytes = 0;
   let tempPath = null;
   let tempStream = null;
 
-  try {
-    for await (const rawChunk of stdin) {
-      if (signal && signal.aborted) {
-        throw createAbortError('Upload cancelled.');
-      }
-      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-      if (buf.length === 0) continue;
-      totalRead += buf.length;
-
-      if (!tempStream && totalRead <= threshold) {
-        bufferedChunks.push(buf);
-      } else {
-        if (!tempStream) {
-          tempPath = path.join(
-            os.tmpdir(),
-            `airbridge-stdin-${crypto.randomBytes(8).toString('hex')}.tmp`,
-          );
-          tempStream = fs.createWriteStream(tempPath, { mode: 0o600 });
-          for (const prev of bufferedChunks) {
-            tempStream.write(prev);
-          }
-          bufferedChunks = [];
-        }
-        if (!tempStream.write(buf)) {
+  const writeOutputChunk = async (buf) => {
+    if (!buf || buf.length === 0) return;
+    totalOutputBytes += buf.length;
+    if (!tempStream && totalOutputBytes <= threshold) {
+      bufferedChunks.push(buf);
+      return;
+    }
+    if (!tempStream) {
+      const prefix = streamEncryptor
+        ? 'airbridge-stdin-enc'
+        : 'airbridge-stdin';
+      tempPath = path.join(
+        os.tmpdir(),
+        `${prefix}-${crypto.randomBytes(8).toString('hex')}.tmp`,
+      );
+      tempStream = fs.createWriteStream(tempPath, { mode: 0o600 });
+      for (const prev of bufferedChunks) {
+        if (!tempStream.write(prev)) {
           await new Promise((resolve, reject) => {
             tempStream.once('drain', resolve);
             tempStream.once('error', reject);
           });
         }
       }
+      bufferedChunks = [];
+    }
+    if (!tempStream.write(buf)) {
+      await new Promise((resolve, reject) => {
+        tempStream.once('drain', resolve);
+        tempStream.once('error', reject);
+      });
+    }
+  };
+
+  try {
+    if (streamEncryptor) {
+      await writeOutputChunk(streamEncryptor.prefixBytes);
+    }
+
+    for await (const rawChunk of stdin) {
+      if (signal && signal.aborted) {
+        throw createAbortError('Upload cancelled.');
+      }
+      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      if (buf.length === 0) continue;
+
+      if (streamEncryptor) {
+        const frames = streamEncryptor.pushPlaintext(buf);
+        for (const frame of frames) {
+          await writeOutputChunk(frame);
+        }
+      } else {
+        await writeOutputChunk(buf);
+      }
 
       if (progress) {
-        progress.addBytes(buf.length, safeName);
+        progress.addBytes(buf.length, uploadName);
       }
+    }
+
+    if (streamEncryptor) {
+      await writeOutputChunk(streamEncryptor.finish());
     }
 
     if (tempStream) {
@@ -1219,9 +1403,10 @@ async function uploadStdin(options) {
         items: [
           {
             fullPath: tempPath,
-            relativePath: safeName,
-            filename: safeName,
-            size: totalRead,
+            relativePath: uploadName,
+            filename: uploadName,
+            size: totalOutputBytes,
+            alreadyEncrypted: Boolean(streamEncryptor),
           },
         ],
         recipients,
@@ -1237,13 +1422,13 @@ async function uploadStdin(options) {
       });
     }
 
-    const payloadBuf = Buffer.concat(bufferedChunks, totalRead);
+    const payloadBuf = Buffer.concat(bufferedChunks, totalOutputBytes);
     if (progress) {
       progress.start({
         phase: 'Uploading',
-        totalBytes: totalRead,
+        totalBytes: totalOutputBytes,
         totalFiles: 1,
-        label: safeName,
+        label: uploadName,
       });
     }
 
@@ -1251,10 +1436,13 @@ async function uploadStdin(options) {
       baseUrl,
       items: [
         {
-          blob: new Blob([payloadBuf]),
-          relativePath: safeName,
-          filename: safeName,
-          size: totalRead,
+          blob: new Blob([payloadBuf], {
+            type: streamEncryptor ? 'application/octet-stream' : undefined,
+          }),
+          relativePath: uploadName,
+          filename: uploadName,
+          size: totalOutputBytes,
+          alreadyEncrypted: Boolean(streamEncryptor),
         },
       ],
       recipients,
@@ -1320,6 +1508,9 @@ async function uploadPathsStreaming(options) {
     smallBatchMaxBytes = DEFAULT_SMALL_BATCH_MAX_BYTES,
     maxInflightSmallBatches = DEFAULT_MAX_INFLIGHT_SMALL_BATCHES,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
+    encrypt = false,
+    passphrase = null,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -1420,6 +1611,9 @@ async function uploadPathsStreaming(options) {
           progress,
           bandwidthLimiter: limiter,
           fsConcurrency: fsLimit,
+          encrypt,
+          passphrase,
+          abencChunkSize,
         });
         lastPayload = batchRes;
         if (Array.isArray(batchRes && batchRes.files)) {
@@ -1530,6 +1724,9 @@ async function uploadPathsStreaming(options) {
             bandwidthLimiter: limiter,
             fetchImpl,
             signal: coordinatorAbort.signal,
+            encrypt,
+            passphrase,
+            abencChunkSize,
             onChunkBytes: progress
               ? (delta, label) => progress.addBytes(delta, label)
               : null,
