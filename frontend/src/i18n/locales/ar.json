@@ -1323,5 +1323,21 @@
   "header.sendingFiles": "جارٍ إرسال الملفات...",
   "header.loadingPairingQr": "جارٍ تحميل رمز QR للاقتران...",
   "header.clipboardImageAlt": "صورة الحافظة",
-  "header.clipboardImageLabel": "صورة: {filename}"
+  "header.clipboardImageLabel": "صورة: {filename}",
+  "filePreview.videoPlayerRegion": "مشغّل الفيديو",
+  "filePreview.seekValueText": "{current} من {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}، سرعة التشغيل",
+  "filePreview.statusPlaying": "جارٍ التشغيل",
+  "filePreview.statusPaused": "متوقف مؤقتًا",
+  "filePreview.statusSeeked": "تم الانتقال إلى {time}",
+  "filePreview.statusMuted": "تم كتم الصوت",
+  "filePreview.statusUnmuted": "تم إلغاء كتم الصوت",
+  "filePreview.statusSpeed": "سرعة التشغيل {rate}",
+  "filePreview.statusLoopOn": "تم تفعيل التكرار",
+  "filePreview.statusLoopOff": "تم إيقاف التكرار",
+  "filePreview.statusPipEntered": "تم تفعيل وضع صورة داخل صورة",
+  "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
+  "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
+  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة"
 }

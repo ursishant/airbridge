@@ -1323,5 +1323,21 @@
   "header.sendingFiles": "ファイルを送信中...",
   "header.loadingPairingQr": "ペアリング用 QR コードを読み込み中...",
   "header.clipboardImageAlt": "クリップボード画像",
-  "header.clipboardImageLabel": "画像: {filename}"
+  "header.clipboardImageLabel": "画像: {filename}",
+  "filePreview.videoPlayerRegion": "動画プレーヤー",
+  "filePreview.seekValueText": "{current} / {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}、再生速度",
+  "filePreview.statusPlaying": "再生中",
+  "filePreview.statusPaused": "一時停止",
+  "filePreview.statusSeeked": "{time} に移動しました",
+  "filePreview.statusMuted": "ミュートにしました",
+  "filePreview.statusUnmuted": "ミュートを解除しました",
+  "filePreview.statusSpeed": "再生速度 {rate}",
+  "filePreview.statusLoopOn": "ループ再生をオンにしました",
+  "filePreview.statusLoopOff": "ループ再生をオフにしました",
+  "filePreview.statusPipEntered": "ピクチャーインピクチャーをオンにしました",
+  "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
+  "filePreview.statusFullscreenEntered": "全画面表示にしました",
+  "filePreview.statusFullscreenExited": "全画面表示を終了しました"
 }

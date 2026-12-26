@@ -1323,5 +1323,21 @@
   "header.sendingFiles": "Enviando archivos...",
   "header.loadingPairingQr": "Cargando código QR de emparejamiento...",
   "header.clipboardImageAlt": "Imagen del portapapeles",
-  "header.clipboardImageLabel": "Imagen: {filename}"
+  "header.clipboardImageLabel": "Imagen: {filename}",
+  "filePreview.videoPlayerRegion": "Reproductor de video",
+  "filePreview.seekValueText": "{current} de {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}, Velocidad de reproducción",
+  "filePreview.statusPlaying": "Reproduciendo",
+  "filePreview.statusPaused": "En pausa",
+  "filePreview.statusSeeked": "Avanzado a {time}",
+  "filePreview.statusMuted": "Silenciado",
+  "filePreview.statusUnmuted": "Sonido activado",
+  "filePreview.statusSpeed": "Velocidad de reproducción {rate}",
+  "filePreview.statusLoopOn": "Repetición activada",
+  "filePreview.statusLoopOff": "Repetición desactivada",
+  "filePreview.statusPipEntered": "Imagen en imagen activada",
+  "filePreview.statusPipExited": "Imagen en imagen desactivada",
+  "filePreview.statusFullscreenEntered": "Pantalla completa activada",
+  "filePreview.statusFullscreenExited": "Pantalla completa desactivada"
 }

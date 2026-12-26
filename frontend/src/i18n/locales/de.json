@@ -1323,5 +1323,21 @@
   "header.sendingFiles": "Dateien werden gesendet...",
   "header.loadingPairingQr": "Kopplungs-QR-Code wird geladen...",
   "header.clipboardImageAlt": "Zwischenablage-Bild",
-  "header.clipboardImageLabel": "Bild: {filename}"
+  "header.clipboardImageLabel": "Bild: {filename}",
+  "filePreview.videoPlayerRegion": "Videoplayer",
+  "filePreview.seekValueText": "{current} von {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}, Wiedergabegeschwindigkeit",
+  "filePreview.statusPlaying": "Wiedergabe gestartet",
+  "filePreview.statusPaused": "Pausiert",
+  "filePreview.statusSeeked": "Gesprungen zu {time}",
+  "filePreview.statusMuted": "Stummgeschaltet",
+  "filePreview.statusUnmuted": "Stummschaltung aufgehoben",
+  "filePreview.statusSpeed": "Wiedergabegeschwindigkeit {rate}",
+  "filePreview.statusLoopOn": "Endlosschleife aktiviert",
+  "filePreview.statusLoopOff": "Endlosschleife deaktiviert",
+  "filePreview.statusPipEntered": "Bild-in-Bild aktiviert",
+  "filePreview.statusPipExited": "Bild-in-Bild deaktiviert",
+  "filePreview.statusFullscreenEntered": "Vollbildmodus aktiviert",
+  "filePreview.statusFullscreenExited": "Vollbildmodus beendet"
 }
