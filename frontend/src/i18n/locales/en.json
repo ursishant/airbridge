@@ -1261,5 +1261,21 @@
   "filePreview.pip": "Picture in picture",
   "filePreview.fullscreen": "Fullscreen",
   "filePreview.exitFullscreen": "Exit fullscreen",
-  "fileTransfer.moreOptions": "More vault options"
+  "fileTransfer.moreOptions": "More vault options",
+  "filePreview.videoPlayerRegion": "Video player",
+  "filePreview.seekValueText": "{current} of {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}, Playback speed",
+  "filePreview.statusPlaying": "Playing",
+  "filePreview.statusPaused": "Paused",
+  "filePreview.statusSeeked": "Seeked to {time}",
+  "filePreview.statusMuted": "Muted",
+  "filePreview.statusUnmuted": "Unmuted",
+  "filePreview.statusSpeed": "Playback speed {rate}",
+  "filePreview.statusLoopOn": "Loop enabled",
+  "filePreview.statusLoopOff": "Loop disabled",
+  "filePreview.statusPipEntered": "Picture in picture enabled",
+  "filePreview.statusPipExited": "Picture in picture disabled",
+  "filePreview.statusFullscreenEntered": "Entered fullscreen",
+  "filePreview.statusFullscreenExited": "Exited fullscreen"
 }

@@ -1261,5 +1261,21 @@
   "filePreview.pip": "Image dans l'image",
   "filePreview.fullscreen": "Plein ecran",
   "filePreview.exitFullscreen": "Quitter le plein ecran",
-  "fileTransfer.moreOptions": "Plus d'options"
+  "fileTransfer.moreOptions": "Plus d'options",
+  "filePreview.videoPlayerRegion": "Lecteur vidéo",
+  "filePreview.seekValueText": "{current} sur {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}, Vitesse de lecture",
+  "filePreview.statusPlaying": "Lecture en cours",
+  "filePreview.statusPaused": "En pause",
+  "filePreview.statusSeeked": "Positionné à {time}",
+  "filePreview.statusMuted": "Son coupé",
+  "filePreview.statusUnmuted": "Son rétabli",
+  "filePreview.statusSpeed": "Vitesse de lecture {rate}",
+  "filePreview.statusLoopOn": "Lecture en boucle activée",
+  "filePreview.statusLoopOff": "Lecture en boucle désactivée",
+  "filePreview.statusPipEntered": "Image dans l’image activée",
+  "filePreview.statusPipExited": "Image dans l’image désactivée",
+  "filePreview.statusFullscreenEntered": "Mode plein écran activé",
+  "filePreview.statusFullscreenExited": "Mode plein écran désactivé"
 }

@@ -1261,5 +1261,21 @@
   "filePreview.pip": "صورة داخل صورة",
   "filePreview.fullscreen": "ملء الشاشة",
   "filePreview.exitFullscreen": "الخروج من ملء الشاشة",
-  "fileTransfer.moreOptions": "خيارات إضافية"
+  "fileTransfer.moreOptions": "خيارات إضافية",
+  "filePreview.videoPlayerRegion": "مشغّل الفيديو",
+  "filePreview.seekValueText": "{current} من {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}، سرعة التشغيل",
+  "filePreview.statusPlaying": "جارٍ التشغيل",
+  "filePreview.statusPaused": "متوقف مؤقتًا",
+  "filePreview.statusSeeked": "تم الانتقال إلى {time}",
+  "filePreview.statusMuted": "تم كتم الصوت",
+  "filePreview.statusUnmuted": "تم إلغاء كتم الصوت",
+  "filePreview.statusSpeed": "سرعة التشغيل {rate}",
+  "filePreview.statusLoopOn": "تم تفعيل التكرار",
+  "filePreview.statusLoopOff": "تم إيقاف التكرار",
+  "filePreview.statusPipEntered": "تم تفعيل وضع صورة داخل صورة",
+  "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
+  "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
+  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة"
 }

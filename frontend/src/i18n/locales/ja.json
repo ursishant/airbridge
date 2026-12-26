@@ -1261,5 +1261,21 @@
   "filePreview.pip": "ピクチャーインピクチャー",
   "filePreview.fullscreen": "全画面",
   "filePreview.exitFullscreen": "全画面を終了",
-  "fileTransfer.moreOptions": "その他のオプション"
+  "fileTransfer.moreOptions": "その他のオプション",
+  "filePreview.videoPlayerRegion": "動画プレーヤー",
+  "filePreview.seekValueText": "{current} / {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}、再生速度",
+  "filePreview.statusPlaying": "再生中",
+  "filePreview.statusPaused": "一時停止",
+  "filePreview.statusSeeked": "{time} に移動しました",
+  "filePreview.statusMuted": "ミュートにしました",
+  "filePreview.statusUnmuted": "ミュートを解除しました",
+  "filePreview.statusSpeed": "再生速度 {rate}",
+  "filePreview.statusLoopOn": "ループ再生をオンにしました",
+  "filePreview.statusLoopOff": "ループ再生をオフにしました",
+  "filePreview.statusPipEntered": "ピクチャーインピクチャーをオンにしました",
+  "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
+  "filePreview.statusFullscreenEntered": "全画面表示にしました",
+  "filePreview.statusFullscreenExited": "全画面表示を終了しました"
 }

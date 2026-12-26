@@ -1261,5 +1261,21 @@
   "filePreview.pip": "画中画",
   "filePreview.fullscreen": "全屏",
   "filePreview.exitFullscreen": "退出全屏",
-  "fileTransfer.moreOptions": "更多选项"
+  "fileTransfer.moreOptions": "更多选项",
+  "filePreview.videoPlayerRegion": "视频播放器",
+  "filePreview.seekValueText": "{current} / {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}，播放速度",
+  "filePreview.statusPlaying": "正在播放",
+  "filePreview.statusPaused": "已暂停",
+  "filePreview.statusSeeked": "已跳转至 {time}",
+  "filePreview.statusMuted": "已静音",
+  "filePreview.statusUnmuted": "已取消静音",
+  "filePreview.statusSpeed": "播放速度 {rate}",
+  "filePreview.statusLoopOn": "已开启循环播放",
+  "filePreview.statusLoopOff": "已关闭循环播放",
+  "filePreview.statusPipEntered": "已开启画中画",
+  "filePreview.statusPipExited": "已关闭画中画",
+  "filePreview.statusFullscreenEntered": "已进入全屏",
+  "filePreview.statusFullscreenExited": "已退出全屏"
 }

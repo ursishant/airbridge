@@ -1261,5 +1261,21 @@
   "filePreview.pip": "पिक्चर इन पिक्चर",
   "filePreview.fullscreen": "फुलस्क्रीन",
   "filePreview.exitFullscreen": "फुलस्क्रीन बंद करें",
-  "fileTransfer.moreOptions": "और विकल्प"
+  "fileTransfer.moreOptions": "और विकल्प",
+  "filePreview.videoPlayerRegion": "वीडियो प्लेयर",
+  "filePreview.seekValueText": "{current} / {total}",
+  "filePreview.volumeValueText": "{percent}%",
+  "filePreview.speedAriaLabel": "{rate}, प्लेबैक गति",
+  "filePreview.statusPlaying": "चल रहा है",
+  "filePreview.statusPaused": "रोका गया",
+  "filePreview.statusSeeked": "{time} पर ले जाया गया",
+  "filePreview.statusMuted": "म्यूट किया गया",
+  "filePreview.statusUnmuted": "अनम्यूट किया गया",
+  "filePreview.statusSpeed": "प्लेबैक गति {rate}",
+  "filePreview.statusLoopOn": "लूप चालू किया गया",
+  "filePreview.statusLoopOff": "लूप बंद किया गया",
+  "filePreview.statusPipEntered": "पिक्चर-इन-पिक्चर चालू किया गया",
+  "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
+  "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
+  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया"
 }
