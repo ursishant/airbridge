@@ -15,8 +15,11 @@ export interface ShareLinkRecord {
   id: string;
   token: string;
   sharePath: string;
-  mode: 'send' | 'receive';
+  mode: 'send' | 'receive' | 'text';
   path: string;
+  text?: string;
+  isUrl?: boolean;
+  hasUrl?: boolean;
   items: Array<{
     index: number;
     relPath: string;

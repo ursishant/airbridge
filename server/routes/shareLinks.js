@@ -14,6 +14,7 @@ const {
 } = require('../lib/uploadPaths');
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const { mapWithConcurrency } = require('../lib/concurrency');
+const { generateClipboardItemId } = require('../lib/clipboardMutations');
 const {
   isHostRequest,
   getNormalizedRemoteAddress,
@@ -27,6 +28,7 @@ const {
   recordSecurityEvent,
 } = require('../middleware/auth');
 const {
+  MAX_SHARE_TEXT_BYTES,
   normalizeCanonicalRelPath,
   createShareLink,
   getShareLinkById,
@@ -36,7 +38,9 @@ const {
   verifySharePinAccessToken,
   verifyShareApprovalToken,
   normalizeShareUploadManifest,
+  normalizeShareTextNoteManifest,
   claimShareUploadApproval,
+  claimShareTextApproval,
   createShareAccessRequest,
   getShareAccessRequestStatus,
   decideShareAccessRequest,
@@ -477,6 +481,7 @@ function getRoomUploadControls(stateStore) {
       : null;
   return {
     allowUploads: settings ? settings.allowUploads !== false : true,
+    allowClipboard: settings ? settings.allowClipboard !== false : true,
     requireReceiveReview: Boolean(settings && settings.requireReceiveReview),
   };
 }
@@ -517,10 +522,15 @@ function createShareLinksManagementRouter({
     },
   });
 
-  // Create a new scoped share link (send single, send bundle, or receive dropbox; requires office auth)
+  // Create a new scoped share link (send single, send bundle, text, or receive dropbox; requires office auth)
   router.post('/', createShareLinkLimiter, async (req, res) => {
     const body = req.body || {};
-    const mode = body.mode === 'receive' ? 'receive' : 'send';
+    const mode =
+      body.mode === 'receive'
+        ? 'receive'
+        : body.mode === 'text'
+          ? 'text'
+          : 'send';
 
     const requirePin = Boolean(body.requirePin);
     const customPin = typeof body.pin === 'string' ? body.pin.trim() : null;
@@ -542,6 +552,16 @@ function createShareLinksManagementRouter({
       if (err && err.code === 'INVALID_MAX_DOWNLOADS') {
         return res
           .status(400)
+          .json({ error: err.message, code: err.code, errorCode: err.code });
+      }
+      if (err && err.code === 'SHARE_TEXT_REQUIRED') {
+        return res
+          .status(400)
+          .json({ error: err.message, code: err.code, errorCode: err.code });
+      }
+      if (err && err.code === 'SHARE_TEXT_TOO_LARGE') {
+        return res
+          .status(413)
           .json({ error: err.message, code: err.code, errorCode: err.code });
       }
       if (err && err.code === 'SHARE_LINK_QUOTA_EXCEEDED') {
@@ -611,6 +631,51 @@ function createShareLinksManagementRouter({
       recordSecurityEvent('share_link_created', {
         ip: getNormalizedRemoteAddress(req),
         detail: `Created Receive-via-Link dropbox (${link.dropFolder})`,
+      });
+
+      emitShareLinksChanged({
+        type: 'share_links_updated',
+        action: 'created',
+        id: link.id,
+        path: link.relPath,
+      });
+
+      return res.status(201).json(serializeShareLinkForOwner(link));
+    }
+
+    if (mode === 'text') {
+      const rawTitle =
+        typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 80)
+          : typeof body.name === 'string' && body.name.trim()
+            ? body.name.trim().slice(0, 80)
+            : 'Shared Text';
+
+      let link;
+      try {
+        link = createShareLink({
+          mode: 'text',
+          name: rawTitle,
+          text: body.text,
+          expiresIn: body.expiresIn,
+          requirePin,
+          pin: customPin,
+          singleUse: Boolean(body.singleUse),
+          maxDownloads: body.maxDownloads,
+          autoAccept,
+          createdBy: {
+            isHost,
+            deviceId: getClientDeviceId(req),
+            ip: getNormalizedRemoteAddress(req),
+          },
+        });
+      } catch (err) {
+        return handleShareCreateError(err, 'shared-text');
+      }
+
+      recordSecurityEvent('share_link_created', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Created scoped text share link (${formatBytesCompact(link.size)})`,
       });
 
       emitShareLinksChanged({
@@ -1099,6 +1164,9 @@ function createShareLinksPublicRouter({
   hasSufficientDiskSpace,
   invalidateCache,
   broadcastFilesUploaded,
+  broadcast = null,
+  writeOsClipboard = null,
+  setLastSyncedOsClip = null,
 }) {
   const router = express.Router();
   const resolveUploadsDir =
@@ -1383,7 +1451,7 @@ function createShareLinksPublicRouter({
   }
 
   async function validateLiveTarget(link, req, { itemIndex = null } = {}) {
-    if (link.mode === 'receive') {
+    if (link.mode === 'receive' || link.mode === 'text') {
       return {
         ok: true,
         items: [],
@@ -1612,6 +1680,13 @@ function createShareLinksPublicRouter({
         .json({ error: 'This link is configured for receiving uploads only' });
       return null;
     }
+    if (link.mode === 'text') {
+      setNoStoreHeaders(res);
+      res
+        .status(400)
+        .json({ error: 'This link is configured for sharing text only' });
+      return null;
+    }
 
     const clientIp = getNormalizedRemoteAddress(req);
     if (
@@ -1710,7 +1785,8 @@ function createShareLinksPublicRouter({
         : null;
 
     if (link.mode === 'receive') {
-      const { requireReceiveReview } = getRoomUploadControls(stateStore);
+      const { allowClipboard, requireReceiveReview } =
+        getRoomUploadControls(stateStore);
       return res.json({
         mode: 'receive',
         name: link.name,
@@ -1719,6 +1795,7 @@ function createShareLinksPublicRouter({
         size: 0,
         fileCount: null,
         items: [],
+        allowClipboard,
         expiresAt: link.expiresAt,
         requirePin: link.requirePin,
         maxDownloads:
@@ -1731,6 +1808,34 @@ function createShareLinksPublicRouter({
         autoAccept: Boolean(link.autoAccept) && !requireReceiveReview,
         downloadCount: 0,
         uploadCount: link.uploadCount || 0,
+        verified,
+        ...(httpsPort ? { httpsPort } : {}),
+      });
+    }
+
+    if (link.mode === 'text') {
+      return res.json({
+        mode: 'text',
+        name: link.name,
+        isDirectory: false,
+        isBundle: false,
+        size: link.size,
+        fileCount: null,
+        items: [],
+        isUrl: Boolean(link.isUrl),
+        hasUrl: Boolean(link.hasUrl),
+        expiresAt: link.expiresAt,
+        requirePin: link.requirePin,
+        maxDownloads:
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null,
+        singleUse: link.singleUse,
+        autoAccept: Boolean(link.autoAccept),
+        downloadCount: link.downloadCount,
+        uploadCount: 0,
         verified,
         ...(httpsPort ? { httpsPort } : {}),
       });
@@ -1947,11 +2052,24 @@ function createShareLinksPublicRouter({
 
       const body = req.body || {};
       const action = link.mode === 'receive' ? 'upload' : 'download';
+      const isReceiveTextRequest =
+        link.mode === 'receive' && body.kind === 'text';
       const roomControls =
         link.mode === 'receive'
           ? getRoomUploadControls(stateStore)
-          : { allowUploads: true, requireReceiveReview: false };
-      if (link.mode === 'receive' && !roomControls.allowUploads) {
+          : {
+              allowUploads: true,
+              allowClipboard: true,
+              requireReceiveReview: false,
+            };
+      if (link.mode === 'receive' && isReceiveTextRequest) {
+        if (!roomControls.allowClipboard) {
+          return res.status(403).json({
+            error: 'Clipboard sync is disabled by the room host',
+            errorCode: 'SHARE_CLIPBOARD_DISABLED',
+          });
+        }
+      } else if (link.mode === 'receive' && !roomControls.allowUploads) {
         return res.status(403).json({
           error: 'File uploads are disabled by the room host',
           errorCode: 'SHARE_UPLOADS_DISABLED',
@@ -1960,9 +2078,12 @@ function createShareLinksPublicRouter({
       let itemIndex = null;
       let summary = '';
       let uploadManifest = null;
+      let textNoteManifest = null;
 
       if (action === 'download') {
-        if (
+        if (link.mode === 'text') {
+          summary = `${link.name} (${formatBytesCompact(link.size)})`;
+        } else if (
           body.itemIndex !== undefined &&
           body.itemIndex !== null &&
           body.itemIndex !== ''
@@ -1987,6 +2108,20 @@ function createShareLinksPublicRouter({
           const single = live.items[0];
           summary = `${single.item.name} (${formatBytesCompact(single.item.size)})`;
         }
+      } else if (isReceiveTextRequest) {
+        const manifestResult = normalizeShareTextNoteManifest({
+          byteLength: body.byteLength,
+          textDigest: body.textDigest,
+        });
+        if (!manifestResult.ok) {
+          return res.status(manifestResult.status || 400).json({
+            error: manifestResult.error,
+            errorCode:
+              manifestResult.errorCode || 'SHARE_INVALID_TEXT_MANIFEST',
+          });
+        }
+        textNoteManifest = manifestResult.manifest;
+        summary = `Send Text Note (${formatBytesCompact(textNoteManifest.byteLength)})`;
       } else {
         const manifestResult = normalizeShareUploadManifest({
           fileNames: body.fileNames,
@@ -2026,6 +2161,7 @@ function createShareLinksPublicRouter({
         itemIndex,
         summary,
         uploadManifest,
+        textNoteManifest,
         forceRequireApproval:
           link.mode === 'receive' && roomControls.requireReceiveReview,
       });
@@ -2959,6 +3095,264 @@ function createShareLinksPublicRouter({
       });
     },
   );
+
+  // Public gated text retrieval endpoint for mode: 'text' links
+  router.get('/:token/text', (req, res) => {
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
+
+    if (link.mode !== 'text') {
+      return res.status(400).json({
+        error: 'This share link does not contain shared text',
+        status: 'bad_request',
+      });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
+    }
+
+    if (!link.autoAccept) {
+      const approvalToken = extractShareApproval(req);
+      if (
+        !verifyShareApprovalToken(
+          approvalToken,
+          link.id,
+          clientIp,
+          'download',
+          null,
+        )
+      ) {
+        return sendJsonShareError(res, {
+          httpStatus: 403,
+          status: 'approval_required',
+          error: 'Host approval required before viewing text',
+          mode: 'text',
+        });
+      }
+    }
+
+    const allowed = consumeShareDownload(req, link, null);
+    if (!allowed) {
+      return sendJsonShareError(res, {
+        httpStatus: 410,
+        status: 'exhausted',
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use share link has already been viewed'
+            : 'This share link has reached its view limit',
+        mode: 'text',
+      });
+    }
+
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'consumed',
+      id: link.id,
+      path: link.relPath,
+      downloadCount: link.downloadCount,
+    });
+
+    const downloadLimit =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+    if (downloadLimit !== null && link.downloadCount >= downloadLimit) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'exhausted',
+          mode: 'text',
+          downloadCount: link.downloadCount,
+          maxDownloads: downloadLimit,
+        },
+        { close: true },
+      );
+    } else if (downloadLimit !== null) {
+      notifyShareLinkSubscribers(link.id, {
+        status: 'updated',
+        downloadCount: link.downloadCount,
+        maxDownloads: downloadLimit,
+      });
+    }
+
+    return res.json({
+      text: link.textContent,
+      name: link.name,
+      size: link.size,
+      isUrl: Boolean(link.isUrl),
+      hasUrl: Boolean(link.hasUrl),
+      downloadCount: link.downloadCount,
+      maxDownloads: downloadLimit,
+      singleUse: Boolean(link.singleUse),
+    });
+  });
+
+  // Public Receive-via-Link text note submission endpoint (delivers directly to Universal Clipboard)
+  router.post('/:token/text', async (req, res) => {
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
+
+    if (link.mode !== 'receive') {
+      return res.status(400).json({
+        error: 'This share link does not accept text notes',
+        status: 'bad_request',
+      });
+    }
+
+    const { allowClipboard, requireReceiveReview } =
+      getRoomUploadControls(stateStore);
+    if (!allowClipboard) {
+      return res.status(403).json({
+        error: 'Clipboard sync is disabled by the room host',
+        errorCode: 'SHARE_CLIPBOARD_DISABLED',
+      });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const text = body.text;
+    if (typeof text !== 'string' || text.length === 0) {
+      return res.status(400).json({
+        error: 'Text content is required',
+        errorCode: 'SHARE_TEXT_REQUIRED',
+      });
+    }
+
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SHARE_TEXT_BYTES) {
+      return res.status(413).json({
+        error: 'Text exceeds the 256 KiB limit',
+        errorCode: 'SHARE_TEXT_TOO_LARGE',
+      });
+    }
+
+    const requireApproval = !link.autoAccept || requireReceiveReview;
+    let approvalClaim = null;
+    if (requireApproval) {
+      const approvalToken = extractShareApproval(req);
+      const textDigest = crypto
+        .createHash('sha256')
+        .update(text, 'utf8')
+        .digest('hex');
+      const claimResult = claimShareTextApproval(
+        link,
+        approvalToken,
+        clientIp,
+        {
+          byteLength,
+          textDigest,
+          requireHostApproval: requireReceiveReview,
+        },
+      );
+      if (!claimResult.ok) {
+        return res.status(403).json({
+          error:
+            claimResult.error || 'Host approval required before sending text',
+          errorCode: 'SHARE_APPROVAL_REQUIRED',
+          requireApproval: true,
+        });
+      }
+      approvalClaim = claimResult;
+    }
+
+    if (!consumeShareUpload(link)) {
+      if (approvalClaim) approvalClaim.consume();
+      return sendJsonShareError(res, {
+        httpStatus: 410,
+        status: 'exhausted',
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit',
+        mode: 'receive',
+      });
+    }
+
+    if (approvalClaim) {
+      approvalClaim.consume();
+    }
+
+    const senderLabel =
+      typeof body.sender === 'string' && body.sender.trim()
+        ? body.sender.trim().slice(0, 60)
+        : `Guest (${parseDeviceLabelFromUserAgent(req.headers['user-agent'])})`;
+
+    const clipItem = {
+      id: generateClipboardItemId(),
+      kind: 'text',
+      text,
+      from: senderLabel,
+      timestamp: Date.now(),
+      isUrl: /^https?:\/\//i.test(text.trim()),
+      isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
+    };
+
+    if (stateStore && typeof stateStore.recordClipboardItem === 'function') {
+      await stateStore.recordClipboardItem(clipItem);
+    }
+
+    if (text.trim()) {
+      if (typeof setLastSyncedOsClip === 'function') {
+        setLastSyncedOsClip(text);
+      }
+      if (typeof writeOsClipboard === 'function') {
+        writeOsClipboard(text);
+      }
+    }
+
+    if (typeof broadcast === 'function') {
+      broadcast({
+        type: 'clipboard_sync',
+        payload: clipItem,
+      });
+    }
+
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'consumed',
+      id: link.id,
+      path: link.relPath,
+      uploadCount: link.uploadCount,
+    });
+
+    const uploadLimit =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+    if (uploadLimit !== null && link.uploadCount >= uploadLimit) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'exhausted',
+          mode: 'receive',
+          uploadCount: link.uploadCount,
+          maxDownloads: uploadLimit,
+        },
+        { close: true },
+      );
+    } else if (uploadLimit !== null) {
+      notifyShareLinkSubscribers(link.id, {
+        status: 'updated',
+        uploadCount: link.uploadCount,
+        maxDownloads: uploadLimit,
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      item: clipItem,
+    });
+  });
 
   return router;
 }

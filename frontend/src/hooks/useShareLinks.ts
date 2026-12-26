@@ -216,7 +216,7 @@ export function useShareLinks(enabled = true) {
       }
     };
     for (const item of links) {
-      if (item.mode === 'receive') continue;
+      if (item.mode === 'receive' || item.mode === 'text') continue;
       if (Array.isArray(item.items) && item.items.length > 0) {
         for (const entry of item.items) {
           appendKey(entry.relPath, item);

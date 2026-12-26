@@ -30,6 +30,7 @@ const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
 const PENDING_REQUEST_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING_REQUESTS_PER_LINK = 50;
 const MAX_SHARE_UPLOAD_FILES = 200;
+const MAX_SHARE_TEXT_BYTES = 256 * 1024;
 const MAX_ACTIVE_LINKS = 2000;
 const MAX_ACTIVE_LINKS_PER_CLIENT = 50;
 const MAX_SSE_PER_TOKEN = 20;
@@ -80,6 +81,110 @@ function computeUploadManifestDigest(files, fileCount, totalSize) {
     totalSize,
   });
   return crypto.createHash('sha256').update(canonical).digest('base64url');
+}
+
+function isSafeHttpUrl(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const lower = candidate.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+    return false;
+  }
+  try {
+    const parsed = new URL(candidate);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function stripUrlTokenWrappers(token) {
+  let start = 0;
+  let end = token.length;
+  const leading = '([{<"\'';
+  const trailing = '.,;:!?"\'';
+  while (start < end && leading.includes(token[start])) {
+    start += 1;
+  }
+  while (end > start) {
+    const last = token[end - 1];
+    if (trailing.includes(last)) {
+      end -= 1;
+      continue;
+    }
+    if (
+      (last === ')' && !token.slice(start, end - 1).includes('(')) ||
+      (last === ']' && !token.slice(start, end - 1).includes('[')) ||
+      (last === '}' && !token.slice(start, end - 1).includes('{')) ||
+      (last === '>' && !token.slice(start, end - 1).includes('<'))
+    ) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return token.slice(start, end);
+}
+
+function detectSafeHttpUrls(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return { isUrl: false, hasUrl: false };
+  }
+  const trimmed = text.trim();
+  const isUrl = !/\s/.test(trimmed) && isSafeHttpUrl(trimmed);
+  if (isUrl) {
+    return { isUrl: true, hasUrl: true };
+  }
+  const tokens = trimmed.split(/\s+/);
+  for (const token of tokens) {
+    const core = stripUrlTokenWrappers(token);
+    if (isSafeHttpUrl(core)) {
+      return { isUrl: false, hasUrl: true };
+    }
+  }
+  return { isUrl: false, hasUrl: false };
+}
+
+function normalizeShareTextNoteManifest({
+  byteLength,
+  textDigest = null,
+} = {}) {
+  const parsedBytes = Number(byteLength);
+  if (
+    !Number.isSafeInteger(parsedBytes) ||
+    parsedBytes < 1 ||
+    parsedBytes > MAX_SHARE_TEXT_BYTES
+  ) {
+    return {
+      ok: false,
+      error: `Text note approval request must include a valid byteLength between 1 and ${MAX_SHARE_TEXT_BYTES}`,
+    };
+  }
+  const normalizedTextDigest =
+    typeof textDigest === 'string' && textDigest.trim()
+      ? textDigest.trim().slice(0, 128)
+      : null;
+  const digest = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        kind: 'text',
+        byteLength: parsedBytes,
+        textDigest: normalizedTextDigest,
+      }),
+    )
+    .digest('base64url');
+  return {
+    ok: true,
+    manifest: {
+      kind: 'text',
+      byteLength: parsedBytes,
+      textDigest: normalizedTextDigest,
+      digest,
+    },
+  };
 }
 
 function normalizeShareUploadManifest({
@@ -631,6 +736,7 @@ function createShareLink({
   items = null,
   isDirectory = false,
   name,
+  text = null,
   size = 0,
   fileCount = null,
   expiresIn = DEFAULT_EXPIRY_KEY,
@@ -641,10 +747,33 @@ function createShareLink({
   autoAccept = true,
   createdBy = null,
 }) {
-  const normalizedMode = mode === 'receive' ? 'receive' : 'send';
+  const normalizedMode =
+    mode === 'receive' ? 'receive' : mode === 'text' ? 'text' : 'send';
   let normalizedItems = [];
+  let textContent = null;
+  let textByteLength = 0;
+  let textUrlInfo = { isUrl: false, hasUrl: false };
 
-  if (normalizedMode === 'send') {
+  if (normalizedMode === 'text') {
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      throw createShareLinkError(
+        'SHARE_TEXT_REQUIRED',
+        400,
+        'Text content is required',
+      );
+    }
+    textByteLength = Buffer.byteLength(text, 'utf8');
+    if (textByteLength > MAX_SHARE_TEXT_BYTES) {
+      throw createShareLinkError(
+        'SHARE_TEXT_TOO_LARGE',
+        413,
+        'Text exceeds the 256 KiB limit',
+        MAX_SHARE_TEXT_BYTES,
+      );
+    }
+    textContent = text;
+    textUrlInfo = detectSafeHttpUrls(text);
+  } else if (normalizedMode === 'send') {
     if (Array.isArray(items) && items.length > 0) {
       const seen = new Set();
       for (const rawItem of items) {
@@ -773,11 +902,16 @@ function createShareLink({
   const isBundle = normalizedMode === 'send' && normalizedItems.length > 1;
   const primaryItem = normalizedItems[0] || null;
   const totalSize =
-    normalizedMode === 'send'
-      ? normalizedItems.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
-      : 0;
+    normalizedMode === 'text'
+      ? textByteLength
+      : normalizedMode === 'send'
+        ? normalizedItems.reduce(
+            (sum, item) => sum + (Number(item.size) || 0),
+            0,
+          )
+        : 0;
   const resolvedFileCount =
-    normalizedMode === 'receive'
+    normalizedMode === 'receive' || normalizedMode === 'text'
       ? null
       : isBundle
         ? normalizedItems.reduce(
@@ -794,10 +928,14 @@ function createShareLink({
   const resolvedName =
     normalizedMode === 'receive'
       ? name || 'Guest Dropbox'
-      : name ||
-        (isBundle
-          ? `${normalizedItems.length} selected files`
-          : primaryItem.name);
+      : normalizedMode === 'text'
+        ? typeof name === 'string' && name.trim()
+          ? name.trim().slice(0, 80)
+          : 'Shared Text'
+        : name ||
+          (isBundle
+            ? `${normalizedItems.length} selected files`
+            : primaryItem.name);
 
   const record = {
     id,
@@ -807,6 +945,9 @@ function createShareLink({
     items: normalizedItems,
     isBundle,
     dropFolder: normalizedMode === 'receive' ? `Guest_Drop_${id}` : null,
+    textContent,
+    isUrl: textUrlInfo.isUrl,
+    hasUrl: textUrlInfo.hasUrl,
     name: resolvedName,
     isDirectory:
       normalizedMode === 'send' &&
@@ -1087,12 +1228,16 @@ function resolveShareToken(
     return {
       ok: false,
       status: 'exhausted',
-      mode: 'send',
+      mode: link.mode === 'text' ? 'text' : 'send',
       httpStatus: 410,
       error:
-        link.maxDownloads === 1
-          ? 'This single-use share link has already been downloaded'
-          : 'This share link has reached its download limit',
+        link.mode === 'text'
+          ? link.maxDownloads === 1
+            ? 'This single-use text link has already been viewed'
+            : 'This text link has reached its view limit'
+          : link.maxDownloads === 1
+            ? 'This single-use share link has already been downloaded'
+            : 'This share link has reached its download limit',
     };
   }
 
@@ -1303,7 +1448,11 @@ function issueShareApprovalToken(link, request) {
     itemIndex: Number.isInteger(request.itemIndex) ? request.itemIndex : null,
     hostApproved: Boolean(request && request.approvedByHost),
     manifestDigest:
-      request && request.uploadManifest ? request.uploadManifest.digest : null,
+      request && request.uploadManifest
+        ? request.uploadManifest.digest
+        : request && request.textNoteManifest
+          ? request.textNoteManifest.digest
+          : null,
     iat: now,
     exp,
   };
@@ -1509,6 +1658,91 @@ function claimShareUploadApproval(
   };
 }
 
+function claimShareTextApproval(
+  link,
+  approvalToken,
+  clientIp,
+  { byteLength, textDigest = null, requireHostApproval = false } = {},
+) {
+  if (!link || !(link.pendingRequests instanceof Map)) {
+    return { ok: false, error: 'Host approval required before sending text' };
+  }
+
+  const payload = parseAndVerifyShareApprovalToken(
+    approvalToken,
+    link.id,
+    clientIp,
+    'upload',
+    null,
+    { requireHostApproval },
+  );
+  if (!payload || typeof payload.requestId !== 'string' || !payload.requestId) {
+    return { ok: false, error: 'Host approval required before sending text' };
+  }
+  if (typeof payload.manifestDigest !== 'string' || !payload.manifestDigest) {
+    return { ok: false, error: 'Host approval required before sending text' };
+  }
+
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+
+  const reqRec = link.pendingRequests.get(payload.requestId);
+  if (
+    !reqRec ||
+    reqRec.status !== 'approved' ||
+    reqRec.action !== 'upload' ||
+    !reqRec.textNoteManifest ||
+    reqRec.textNoteManifest.digest !== payload.manifestDigest
+  ) {
+    return { ok: false, error: 'Host approval required before sending text' };
+  }
+  if (requireHostApproval && !reqRec.approvedByHost) {
+    return { ok: false, error: 'Host approval required before sending text' };
+  }
+  if (
+    typeof reqRec.grantExpiresAt === 'number' &&
+    now > reqRec.grantExpiresAt
+  ) {
+    return { ok: false, error: 'Host approval required before sending text' };
+  }
+  if (reqRec.consumedAt || reqRec.inUse) {
+    return { ok: false, error: 'Text approval token has already been used' };
+  }
+
+  if (reqRec.textNoteManifest.byteLength !== byteLength) {
+    return {
+      ok: false,
+      error: 'Submitted text size does not match the approved request',
+    };
+  }
+  if (
+    reqRec.textNoteManifest.textDigest &&
+    reqRec.textNoteManifest.textDigest !== textDigest
+  ) {
+    return {
+      ok: false,
+      error: 'Submitted text does not match the approved request',
+    };
+  }
+
+  reqRec.inUse = true;
+  return {
+    ok: true,
+    requestId: reqRec.id,
+    consume() {
+      if (!reqRec.consumedAt) {
+        reqRec.consumedAt = Date.now();
+      }
+      reqRec.inUse = false;
+    },
+    release() {
+      if (!reqRec.consumedAt) {
+        reqRec.inUse = false;
+      }
+    },
+  };
+}
+
 function serializeAccessRequestForOwner(reqRec) {
   return {
     id: reqRec.id,
@@ -1550,6 +1784,7 @@ function createShareAccessRequest(
     itemIndex = null,
     summary = '',
     uploadManifest = null,
+    textNoteManifest = null,
     forceRequireApproval = false,
   } = {},
 ) {
@@ -1560,22 +1795,35 @@ function createShareAccessRequest(
   const normalizedItemIndex = Number.isInteger(itemIndex) ? itemIndex : null;
 
   let validatedManifest = null;
+  let validatedTextNoteManifest = null;
   if (normalizedAction === 'upload') {
-    const manifestCheck =
-      uploadManifest && typeof uploadManifest === 'object'
-        ? normalizeShareUploadManifest({
-            fileNames: uploadManifest.files || uploadManifest.fileNames,
-            fileCount: uploadManifest.fileCount,
-            totalSize: uploadManifest.totalSize,
-          })
-        : {
-            ok: false,
-            error: 'Upload approval request must include a valid file manifest',
-          };
-    if (!manifestCheck.ok) {
-      return { ok: false, status: 400, error: manifestCheck.error };
+    if (textNoteManifest && typeof textNoteManifest === 'object') {
+      const textManifestCheck = normalizeShareTextNoteManifest({
+        byteLength: textNoteManifest.byteLength,
+        textDigest: textNoteManifest.textDigest,
+      });
+      if (!textManifestCheck.ok) {
+        return { ok: false, status: 400, error: textManifestCheck.error };
+      }
+      validatedTextNoteManifest = textManifestCheck.manifest;
+    } else {
+      const manifestCheck =
+        uploadManifest && typeof uploadManifest === 'object'
+          ? normalizeShareUploadManifest({
+              fileNames: uploadManifest.files || uploadManifest.fileNames,
+              fileCount: uploadManifest.fileCount,
+              totalSize: uploadManifest.totalSize,
+            })
+          : {
+              ok: false,
+              error:
+                'Upload approval request must include a valid file manifest',
+            };
+      if (!manifestCheck.ok) {
+        return { ok: false, status: 400, error: manifestCheck.error };
+      }
+      validatedManifest = manifestCheck.manifest;
     }
-    validatedManifest = manifestCheck.manifest;
   }
 
   const effectiveAutoAccept = Boolean(link.autoAccept) && !forceRequireApproval;
@@ -1594,6 +1842,7 @@ function createShareAccessRequest(
       .trim()
       .slice(0, 140),
     uploadManifest: validatedManifest,
+    textNoteManifest: validatedTextNoteManifest,
     status: effectiveAutoAccept ? 'approved' : 'pending',
     createdAt: now,
     expiresAt: now + PENDING_REQUEST_TTL_MS,
@@ -1826,7 +2075,8 @@ function invalidateShareLinksForPaths(relPaths, options = {}) {
 
   let invalidated = 0;
   for (const link of shareLinksById.values()) {
-    if (link.revoked || link.mode === 'receive') continue;
+    if (link.revoked || link.mode === 'receive' || link.mode === 'text')
+      continue;
     const matchesItem =
       Array.isArray(link.items) && link.items.length > 0
         ? link.items.some((item) =>
@@ -1873,7 +2123,8 @@ function listShareLinks({
 } = {}) {
   const now = Date.now();
   const filterPath = relPath ? normalizeCanonicalRelPath(relPath) : null;
-  const filterMode = mode === 'send' || mode === 'receive' ? mode : null;
+  const filterMode =
+    mode === 'send' || mode === 'receive' || mode === 'text' ? mode : null;
   const results = [];
 
   for (const link of shareLinksById.values()) {
@@ -1883,7 +2134,10 @@ function listShareLinks({
     if (filterMode && link.mode !== filterMode) continue;
     if (
       filterPath &&
-      (link.isBundle || link.mode === 'receive' || link.relPath !== filterPath)
+      (link.isBundle ||
+        link.mode === 'receive' ||
+        link.mode === 'text' ||
+        link.relPath !== filterPath)
     )
       continue;
     if (!isHost && (!deviceId || link.createdBy.deviceId !== deviceId))
@@ -1926,6 +2180,13 @@ function serializeShareLinkForOwner(link) {
       : [],
     isBundle: Boolean(link.isBundle),
     dropFolder: link.dropFolder || null,
+    ...(link.mode === 'text'
+      ? {
+          text: link.textContent,
+          isUrl: Boolean(link.isUrl),
+          hasUrl: Boolean(link.hasUrl),
+        }
+      : {}),
     name: link.name,
     isDirectory: link.isDirectory,
     size: link.size,
@@ -1961,6 +2222,7 @@ function clearShareLinks() {
 module.exports = {
   MAX_ACTIVE_LINKS,
   MAX_ACTIVE_LINKS_PER_CLIENT,
+  MAX_SHARE_TEXT_BYTES,
   MAX_SSE_PER_IP,
   normalizeCanonicalRelPath,
   createShareLink,
@@ -1972,7 +2234,9 @@ module.exports = {
   verifySharePinAccessToken,
   verifyShareApprovalToken,
   normalizeShareUploadManifest,
+  normalizeShareTextNoteManifest,
   claimShareUploadApproval,
+  claimShareTextApproval,
   createShareAccessRequest,
   getShareAccessRequestStatus,
   decideShareAccessRequest,

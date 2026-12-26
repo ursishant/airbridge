@@ -2827,6 +2827,11 @@ app.use(
     hasSufficientDiskSpace: filesRouter.hasSufficientDiskSpace,
     invalidateCache: filesRouter.invalidateCache,
     broadcastFilesUploaded,
+    broadcast,
+    writeOsClipboard,
+    setLastSyncedOsClip: (value) => {
+      lastSyncedOsClip = value;
+    },
   }),
 );
 

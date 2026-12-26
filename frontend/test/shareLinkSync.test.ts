@@ -4,6 +4,7 @@ import type { ShareLinkRecord } from '../src/hooks/useShareLinks.ts';
 import {
   DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
   MAX_CUSTOM_DOWNLOAD_LIMIT,
+  MAX_SHARE_TEXT_BYTES,
   SHARE_LINK_FALLBACK_POLL_MS,
   SHARE_LINK_UPDATED_EVENT,
   areShareLinkRecordsEqual,
@@ -13,6 +14,8 @@ import {
   countEncryptedShareTargets,
   createShareLinkSyncController,
   extractAndStripSharePinFromUrl,
+  extractFirstHttpUrl,
+  getUtf8ByteLength,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
   resolveShareErrorMode,
@@ -530,6 +533,39 @@ describe('shareLinkSync', () => {
         resolveShareErrorMode(undefined, null, 'This share link has reached its download limit'),
         undefined
       );
+      assert.equal(resolveShareErrorMode('text', 'send', 'anything'), 'text');
+      assert.equal(resolveShareErrorMode(undefined, 'text', 'This share link has expired'), 'text');
+    });
+  });
+
+  describe('text share helpers (getUtf8ByteLength & extractFirstHttpUrl)', () => {
+    it('measures UTF-8 byte lengths accurately for ASCII and multibyte text', () => {
+      assert.equal(MAX_SHARE_TEXT_BYTES, 256 * 1024);
+      assert.equal(getUtf8ByteLength(''), 0);
+      assert.equal(getUtf8ByteLength('hello'), 5);
+      assert.equal(getUtf8ByteLength('こんにちは'), 15);
+      assert.equal(getUtf8ByteLength('🚀'), 4);
+    });
+
+    it('extracts only http:// and https:// URLs and strips trailing punctuation', () => {
+      assert.equal(extractFirstHttpUrl('https://airbridge.local/docs'), 'https://airbridge.local/docs');
+      assert.equal(
+        extractFirstHttpUrl('Check http://example.com/path?a=1&b=2, then reply.'),
+        'http://example.com/path?a=1&b=2'
+      );
+      assert.equal(
+        extractFirstHttpUrl('See (https://example.org/test).'),
+        'https://example.org/test'
+      );
+    });
+
+    it('rejects non-HTTP(S) schemes and plain text without URLs', () => {
+      assert.equal(extractFirstHttpUrl('javascript:alert(1)'), null);
+      assert.equal(extractFirstHttpUrl('data:text/html,<script>alert(1)</script>'), null);
+      assert.equal(extractFirstHttpUrl('vbscript:msgbox(1)'), null);
+      assert.equal(extractFirstHttpUrl('file:///etc/passwd'), null);
+      assert.equal(extractFirstHttpUrl('just plain text with no links'), null);
+      assert.equal(extractFirstHttpUrl(''), null);
     });
   });
 

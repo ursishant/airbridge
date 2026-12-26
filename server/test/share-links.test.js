@@ -3738,6 +3738,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     const expectedPublicSymbols = [
       'MAX_ACTIVE_LINKS',
       'MAX_ACTIVE_LINKS_PER_CLIENT',
+      'MAX_SHARE_TEXT_BYTES',
       'MAX_SSE_PER_IP',
       'normalizeCanonicalRelPath',
       'createShareLink',
@@ -3749,7 +3750,9 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       'verifySharePinAccessToken',
       'verifyShareApprovalToken',
       'normalizeShareUploadManifest',
+      'normalizeShareTextNoteManifest',
       'claimShareUploadApproval',
+      'claimShareTextApproval',
       'createShareAccessRequest',
       'getShareAccessRequestStatus',
       'decideShareAccessRequest',

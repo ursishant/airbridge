@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
-import { X, Copy, Check, Info, Link2, Inbox } from 'lucide-react';
+import { X, Copy, Check, Info, Link2, Inbox, FileText } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
@@ -210,6 +210,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     const isCopied = copiedId === item.id;
                     const isRevoking = revokingId === item.id;
                     const isReceive = item.mode === 'receive';
+                    const isText = item.mode === 'text';
                     const countValue = isReceive ? item.uploadCount : item.downloadCount;
                     const countText =
                       typeof item.maxDownloads === 'number' && item.maxDownloads > 1
@@ -219,9 +220,11 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                       ? countValue === 1
                         ? t('shareLink.uploadCountOne', { count: countText })
                         : t('shareLink.uploadCountMany', { count: countText })
-                      : countValue === 1
-                        ? t('shareLink.downloadCountOne', { count: countText })
-                        : t('shareLink.downloadCountMany', { count: countText });
+                      : isText
+                        ? t('activeLinks.viewsCount', { count: countText })
+                        : countValue === 1
+                          ? t('shareLink.downloadCountOne', { count: countText })
+                          : t('shareLink.downloadCountMany', { count: countText });
                     const trailingMetadataParts = [
                       ...(item.requirePin ? [t('shareLink.pinBadge')] : []),
                       ...(item.singleUse ? [t('shareLink.singleUseBadge')] : []),
@@ -259,6 +262,12 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                           >
                             {isReceive ? (
                               <Inbox className="w-4 h-4" aria-hidden="true" />
+                            ) : isText ? (
+                              <FileText
+                                className="w-4 h-4 shrink-0"
+                                style={{ color: 'var(--accent)' }}
+                                aria-hidden="true"
+                              />
                             ) : item.isDirectory ? (
                               <M3FolderIcon className="w-4 h-4 text-amber-500 shrink-0" />
                             ) : (
@@ -273,7 +282,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                               <h3
                                 className="text-sm font-semibold truncate"
                                 style={{ color: 'var(--text-primary)' }}
-                                title={isReceive ? item.name : item.path}
+                                title={isReceive || isText ? item.name : item.path}
                               >
                                 {item.name}
                               </h3>
@@ -287,6 +296,18 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                                   }}
                                 >
                                   {t('shareLink.receiveBadge')}
+                                </span>
+                              )}
+                              {isText && (
+                                <span
+                                  className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+                                  style={{
+                                    background: 'var(--accent-soft)',
+                                    border: '1px solid var(--border)',
+                                    color: 'var(--accent)',
+                                  }}
+                                >
+                                  {t('activeLinks.textModeBadge')}
                                 </span>
                               )}
                             </div>

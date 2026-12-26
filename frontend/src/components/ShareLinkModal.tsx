@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2, AlertTriangle } from 'lucide-react';
+import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2, AlertTriangle, ClipboardPaste } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
@@ -28,9 +28,11 @@ import {
 import {
   DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
   MAX_CUSTOM_DOWNLOAD_LIMIT,
+  MAX_SHARE_TEXT_BYTES,
   buildShareQrUrl,
   countEncryptedShareTargets,
   createShareLinkSyncController,
+  getUtf8ByteLength,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
   shouldWarnEncryptedBundleDownloadLimit,
@@ -46,7 +48,8 @@ export interface ShareLinkTarget {
 
 export type ShareLinkModalConfig =
   | { mode: 'send'; items: ShareLinkTarget[] }
-  | { mode: 'receive'; linkId?: string };
+  | { mode: 'receive'; linkId?: string }
+  | { mode: 'text'; initialText?: string; linkId?: string };
 
 type ExpiryOption = '15m' | '1h' | '24h' | '3d' | '7d';
 interface ShareLinkModalProps {
@@ -88,6 +91,10 @@ function resolveRecordMaxDownloads(record: ShareLinkRecord): number | null {
 function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
   if (!cfg) return null;
   if (cfg.mode === 'receive') return cfg.linkId ? `receive:${cfg.linkId}` : 'receive';
+  if (cfg.mode === 'text') {
+    if (cfg.linkId) return `text:${cfg.linkId}`;
+    return cfg.initialText ? `text:new:${cfg.initialText.length}:${cfg.initialText.slice(0, 24)}` : 'text:new';
+  }
   if (cfg.items.length === 0) return null;
   return `send:${cfg.items.map((item) => item.relPath).sort().join('|')}`;
 }
@@ -168,6 +175,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [customLimitOpen, setCustomLimitOpen] = useState(false);
   const [customLimitInput, setCustomLimitInput] = useState(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
   const [autoAccept, setAutoAccept] = useState(false);
+  const [textDraft, setTextDraft] = useState(() =>
+    resolvedConfig?.mode === 'text' ? (resolvedConfig.initialText ?? '') : ''
+  );
+  const [textTitleDraft, setTextTitleDraft] = useState('');
   const [protocol, setProtocol] = useState<'http' | 'https'>(() =>
     isEncryptedTarget && hasHttps ? 'https' : 'http'
   );
@@ -225,6 +236,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCustomLimitOpen(false);
       setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
+      setTextDraft('');
+      setTextTitleDraft('');
       setError('');
       setErrorIsFallback(false);
       setCopied(false);
@@ -235,6 +248,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setIsUpdating(false);
       setFailedAction(null);
     } else {
+      const isNewTextComposer = resolvedConfig?.mode === 'text' && !resolvedConfig.linkId;
       setProtocol(isEncryptedTarget && hasHttps ? 'https' : 'http');
       setLink(null);
       setExpiresIn('1h');
@@ -243,7 +257,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCustomLimitOpen(false);
       setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
-      setIsLoading(true);
+      setTextDraft(resolvedConfig?.mode === 'text' ? (resolvedConfig.initialText ?? '') : '');
+      setTextTitleDraft('');
+      setIsLoading(!isNewTextComposer);
       setError('');
       setErrorIsFallback(false);
       setCopied(false);
@@ -277,12 +293,21 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         }
       }
       setAutoAccept(Boolean(record.autoAccept));
+      if (record.mode === 'text') {
+        if (typeof record.text === 'string') {
+          setTextDraft(record.text);
+        }
+        setTextTitleDraft(record.name && record.name !== 'Shared Text' ? record.name : '');
+      }
     },
     []
   );
 
   useEffect(() => {
     if (!resolvedConfig || !configKey) {
+      return;
+    }
+    if (resolvedConfig.mode === 'text' && !resolvedConfig.linkId) {
       return;
     }
 
@@ -292,7 +317,27 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     (async () => {
       try {
         let existing: ShareLinkRecord | null = null;
-        if (resolvedConfig.mode === 'receive') {
+        if (resolvedConfig.mode === 'text') {
+          const singleRes = await fetch(
+            serverUrl(`/api/share-links/${encodeURIComponent(resolvedConfig.linkId!)}`),
+            {
+              headers: getAuthHeaders({ Accept: 'application/json' }),
+              signal: controller.signal,
+            }
+          );
+          if (!singleRes.ok) {
+            const errData = await singleRes.json().catch(() => ({}));
+            const resolved = translateShareError(
+              locale,
+              errData.errorCode,
+              { waitSeconds: errData.waitSeconds ?? '' },
+              errData.error,
+              'shareLink.loadError'
+            );
+            throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
+          }
+          existing = (await singleRes.json()) as ShareLinkRecord;
+        } else if (resolvedConfig.mode === 'receive') {
           if (resolvedConfig.linkId) {
             const singleRes = await fetch(
               serverUrl(`/api/share-links/${encodeURIComponent(resolvedConfig.linkId)}`),
@@ -464,9 +509,30 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     link && parsedCustomLimit.valid && parsedCustomLimit.value !== maxDownloads
   );
 
+  const isTextMode = resolvedConfig?.mode === 'text';
+  const textByteLength = useMemo(
+    () => (isTextMode ? getUtf8ByteLength(textDraft) : 0),
+    [isTextMode, textDraft]
+  );
+  const isTextEmpty = isTextMode && textDraft.trim().length === 0;
+  const isTextTooLarge = isTextMode && textByteLength > MAX_SHARE_TEXT_BYTES;
+
+  const handlePasteFromClipboard = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+    try {
+      const pasted = await navigator.clipboard.readText();
+      if (pasted) {
+        setTextDraft(pasted);
+      }
+    } catch {
+      // Clipboard read permission denied or unsupported in this browser context
+    }
+  }, []);
+
   const handleCreateLink = useCallback(async () => {
     if (!resolvedConfig) return;
     if (customLimitOpen && !parsedCustomLimit.valid) return;
+    if (resolvedConfig.mode === 'text' && (isTextEmpty || isTextTooLarge)) return;
     const effectiveMaxDownloads = customLimitOpen && parsedCustomLimit.valid
       ? parsedCustomLimit.value
       : maxDownloads;
@@ -474,7 +540,18 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     setError('');
     setFailedAction(null);
     try {
-      const payload = resolvedConfig.mode === 'receive'
+      const payload = resolvedConfig.mode === 'text'
+        ? {
+            mode: 'text',
+            text: textDraft,
+            ...(textTitleDraft.trim() ? { title: textTitleDraft.trim() } : {}),
+            expiresIn,
+            requirePin,
+            maxDownloads: effectiveMaxDownloads,
+            singleUse: effectiveMaxDownloads === 1,
+            autoAccept,
+          }
+        : resolvedConfig.mode === 'receive'
         ? {
             mode: 'receive',
             expiresIn,
@@ -537,6 +614,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     resolvedConfig,
     customLimitOpen,
     parsedCustomLimit,
+    isTextEmpty,
+    isTextTooLarge,
+    textDraft,
+    textTitleDraft,
     expiresIn,
     requirePin,
     maxDownloads,
@@ -725,7 +806,11 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
   };
 
-  const activeModalLinkId = link?.id ?? (resolvedConfig?.mode === 'receive' ? (resolvedConfig.linkId ?? null) : null);
+  const activeModalLinkId =
+    link?.id ??
+    (resolvedConfig?.mode === 'receive' || resolvedConfig?.mode === 'text'
+      ? (resolvedConfig.linkId ?? null)
+      : null);
 
   useEffect(() => {
     const nextLinkId = resolvedConfig ? activeModalLinkId : null;
@@ -756,25 +841,33 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     [link?.pendingRequests, nowMs]
   );
 
-  const modalTitle = isReceiveMode ? t('shareLink.receiveTitle') : t('shareLink.title');
-  const modalSubtitle = isReceiveMode
-    ? t('shareLink.receiveSubtitle')
-    : sendItems.length > 1
-      ? t('shareLink.sendManySubtitle', {
-          count: sendItems.length,
-          size: formatByteCount(totalBundleSize),
-        })
-      : sendItems.length === 1
-        ? sendItems[0].isDirectory
-          ? t('shareLink.sendOneFolderSubtitle', {
-              name: sendItems[0].name,
-              size: formatByteCount(sendItems[0].size),
-            })
-          : t('shareLink.sendOneFileSubtitle', {
-              name: sendItems[0].name,
-              size: formatByteCount(sendItems[0].size),
-            })
-        : '';
+  const modalTitle = isTextMode
+    ? t('shareModal.shareTextTitle')
+    : isReceiveMode
+      ? t('shareLink.receiveTitle')
+      : t('shareLink.title');
+  const modalSubtitle = isTextMode
+    ? link
+      ? `${link.name} · ${formatByteCount(link.size)}`
+      : t('shareModal.shareTextSubtitle')
+    : isReceiveMode
+      ? t('shareLink.receiveSubtitle')
+      : sendItems.length > 1
+        ? t('shareLink.sendManySubtitle', {
+            count: sendItems.length,
+            size: formatByteCount(totalBundleSize),
+          })
+        : sendItems.length === 1
+          ? sendItems[0].isDirectory
+            ? t('shareLink.sendOneFolderSubtitle', {
+                name: sendItems[0].name,
+                size: formatByteCount(sendItems[0].size),
+              })
+            : t('shareLink.sendOneFileSubtitle', {
+                name: sendItems[0].name,
+                size: formatByteCount(sendItems[0].size),
+              })
+          : '';
 
   const qrLabel = shareUrl
     ? isReceiveMode
@@ -944,6 +1037,95 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     </button>
                   </div>
                 </>
+              ) : isTextMode ? (
+                <div className="w-full flex flex-col gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor={`${titleId}-text-label`}
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {t('shareModal.textTitleLabel')}
+                    </label>
+                    <input
+                      id={`${titleId}-text-label`}
+                      type="text"
+                      maxLength={80}
+                      value={textTitleDraft}
+                      disabled={isBusy}
+                      onChange={(e) => setTextTitleDraft(e.target.value)}
+                      placeholder={t('shareModal.textTitlePlaceholder')}
+                      data-testid="share-text-title-input"
+                      className="ab-input h-9 text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`${titleId}-text-content`}
+                        className="text-xs font-medium"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {t('shareModal.textContentLabel')}
+                      </label>
+                      {typeof navigator !== 'undefined' && Boolean(navigator.clipboard?.readText) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handlePasteFromClipboard()}
+                          className="apple-press inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <ClipboardPaste className="w-3 h-3" aria-hidden="true" />
+                          <span>{t('shareModal.pasteClipboard')}</span>
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      id={`${titleId}-text-content`}
+                      rows={5}
+                      value={textDraft}
+                      disabled={isBusy}
+                      onChange={(e) => setTextDraft(e.target.value)}
+                      placeholder={t('shareModal.textContentPlaceholder')}
+                      data-testid="share-text-content-input"
+                      className={`ab-input py-2.5 px-3 text-xs font-mono leading-relaxed resize-y min-h-[112px] ${
+                        isTextTooLarge ? 'border-rose-500 focus:border-rose-500' : ''
+                      }`}
+                    />
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span style={{ color: 'var(--text-tertiary)' }}>
+                        {t('shareModal.textMemoryNote')}
+                      </span>
+                      <span
+                        className="font-mono tabular-nums shrink-0"
+                        data-testid="share-text-byte-counter"
+                        style={{
+                          color: isTextTooLarge
+                            ? 'var(--status-danger-text)'
+                            : 'var(--text-secondary)',
+                        }}
+                      >
+                        {t('shareModal.textByteCounter', {
+                          used: formatByteCount(textByteLength),
+                        })}
+                      </span>
+                    </div>
+                    {isTextTooLarge && (
+                      <p
+                        role="alert"
+                        className="text-[11px] font-medium"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {t('shareModal.textTooLarge')}
+                      </p>
+                    )}
+                  </div>
+                </div>
               ) : (
                 <div
                   className="w-full rounded-xl p-4 flex items-start gap-3"
@@ -1064,7 +1246,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                       {resolvedConfig?.mode === 'receive'
                         ? t('shareLink.uploadLimit')
-                        : t('shareLink.downloadLimit')}
+                        : isTextMode
+                          ? t('shareModal.viewsLimit')
+                          : t('shareLink.downloadLimit')}
                     </span>
                     {maxDownloads !== null && (
                       <span
@@ -1352,8 +1536,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 {!link && (
                   <button
                     type="button"
-                    disabled={isBusy || isCustomLimitInvalid}
+                    disabled={
+                      isBusy ||
+                      isCustomLimitInvalid ||
+                      (isTextMode && (isTextEmpty || isTextTooLarge))
+                    }
                     onClick={() => void handleCreateLink()}
+                    data-testid="share-link-generate-btn"
                     className="ab-btn ab-btn-primary w-full h-10 text-xs mt-1 disabled:opacity-50"
                   >
                     {isCreating ? (
@@ -1364,7 +1553,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     ) : (
                       <>
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>{t('shareLink.generate')}</span>
+                        <span>
+                          {isTextMode ? t('shareModal.createTextLink') : t('shareLink.generate')}
+                        </span>
                       </>
                     )}
                   </button>

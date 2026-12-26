@@ -6,8 +6,51 @@ export const SHARE_LINK_UPDATED_EVENT = 'airbridge_share_links_updated';
 export const SHARE_LINK_FALLBACK_POLL_MS = 15_000;
 export const DEFAULT_CUSTOM_DOWNLOAD_LIMIT = 10;
 export const MAX_CUSTOM_DOWNLOAD_LIMIT = 1000;
+export const MAX_SHARE_TEXT_BYTES = 256 * 1024;
 
-export type ShareLinkMode = 'send' | 'receive';
+export type ShareLinkMode = 'send' | 'receive' | 'text';
+
+const utf8Encoder = new TextEncoder();
+
+export function getUtf8ByteLength(text: string): number {
+  if (!text) return 0;
+  return utf8Encoder.encode(text).length;
+}
+
+/**
+ * Extracts the first strictly validated http:// or https:// URL from plain text.
+ * Rejects javascript:, data:, vbscript:, file:, and all non-HTTP(S) schemes.
+ */
+export function extractFirstHttpUrl(rawText: string): string | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  const parseSafeHttpUrl = (candidate: string): string | null => {
+    const cleaned = candidate.replace(/^[<([{"']+/, '').replace(/[>)\]}"'.,;:!?]+$/, '');
+    if (!/^https?:\/\//i.test(cleaned)) return null;
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (!parsed.hostname) return null;
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  };
+
+  if (!/\s/.test(trimmed)) {
+    const direct = parseSafeHttpUrl(trimmed);
+    if (direct) return direct;
+  }
+
+  const tokens = trimmed.split(/\s+/);
+  for (const token of tokens) {
+    const parsed = parseSafeHttpUrl(token);
+    if (parsed) return parsed;
+  }
+  return null;
+}
 
 export type ParsedCustomDownloadLimit =
   | { valid: true; value: number }
@@ -38,10 +81,10 @@ export function resolveShareErrorMode(
   fallbackMode?: ShareLinkMode | null,
   message?: string | null
 ): ShareLinkMode | undefined {
-  if (rawMode === 'receive' || rawMode === 'send') {
+  if (rawMode === 'receive' || rawMode === 'send' || rawMode === 'text') {
     return rawMode;
   }
-  if (fallbackMode === 'receive' || fallbackMode === 'send') {
+  if (fallbackMode === 'receive' || fallbackMode === 'send' || fallbackMode === 'text') {
     return fallbackMode;
   }
   if (typeof message === 'string' && /\b(receive link|upload limit)\b/i.test(message)) {
@@ -62,7 +105,7 @@ export interface ExtractedSharePinUrl {
 }
 
 export interface ShareItemPreviewEligibility {
-  mode: 'send' | 'receive';
+  mode: ShareLinkMode;
   verified: boolean;
   autoAccept: boolean;
   singleUse: boolean;

@@ -12,14 +12,16 @@ import {
   QrCode,
   Pencil,
   Pin,
+  Link2,
 } from 'lucide-react';
-import type { ClipboardItem, RoomDirectoryEntry } from '../hooks/useWebSocket';
+import type { ClipboardItem, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { ModalLoadingShell } from './LoadingShells';
-import { LazyClipboardQrModal, createPrefetchHandlers } from '../utils/lazyRegistry';
+import { LazyClipboardQrModal, LazyShareLinkModal, createPrefetchHandlers } from '../utils/lazyRegistry';
+import type { ShareLinkModalConfig } from './ShareLinkModal';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
@@ -42,11 +44,13 @@ import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
 
 const ClipboardQrModal = LazyClipboardQrModal.Component;
+const ShareLinkModal = LazyShareLinkModal.Component;
 
 interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
   onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
+  onShareTextLink?: (initialText?: string) => void;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
@@ -57,6 +61,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   onSendClipboard,
   onSendClipboardImage,
   onPasteFiles,
+  onShareTextLink,
   showToast,
   initialDraft,
   onConsumeDraft,
@@ -226,6 +231,19 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
                 </button>
               </>
             )}
+            {onShareTextLink && (
+              <button
+                type="button"
+                onClick={() => onShareTextLink(inputText)}
+                {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+                className="ab-btn ab-btn-ghost text-xs h-9 px-3 border"
+                style={{ borderColor: 'var(--border)' }}
+                data-testid="clipboard-composer-share-link-btn"
+              >
+                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('clipboard.shareTextLink')}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isReadingClipboard}
@@ -263,6 +281,7 @@ interface ClipboardHistoryCardProps {
   resolvedHostLabel: string;
   onCopyItem: (item: ClipboardItem) => void;
   onOpenQr: (item: ClipboardItem) => void;
+  onShareTextLink?: (item: ClipboardItem) => void;
   onEditAndResend: (item: ClipboardItem) => void;
   onTogglePin?: (item: ClipboardItem) => void;
   onDeleteItem?: (id: string) => void;
@@ -282,6 +301,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   resolvedHostLabel,
   onCopyItem,
   onOpenQr,
+  onShareTextLink,
   onEditAndResend,
   onTogglePin,
   onDeleteItem,
@@ -440,6 +460,19 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
                 <span>{t('clipboard.qrButton')}</span>
               </button>
 
+              {onShareTextLink && (
+                <button
+                  type="button"
+                  onClick={() => onShareTextLink(item)}
+                  {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  data-testid="clipboard-share-link-btn"
+                >
+                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('clipboard.shareTextLink')}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => onEditAndResend(item)}
@@ -509,6 +542,7 @@ interface UniversalClipboardProps {
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
+  serverInfo?: ServerInfo | null;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
@@ -529,6 +563,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   isWindows = false,
   hostLabel,
   isHost = false,
+  serverInfo = null,
   showToast,
   initialDraft,
   onConsumeDraft,
@@ -545,7 +580,22 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   >(null);
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
   const [qrItem, setQrItem] = useState<ClipboardItem | null>(null);
+  const [shareLinkConfig, setShareLinkConfig] = useState<ShareLinkModalConfig | null>(null);
   const [editRequest, setEditRequest] = useState<{ text: string; nonce: number } | null>(null);
+
+  const handleShareComposerTextLink = useCallback((initialText?: string) => {
+    setShareLinkConfig({
+      mode: 'text',
+      initialText: typeof initialText === 'string' ? initialText : undefined,
+    });
+  }, []);
+
+  const handleShareItemTextLink = useCallback((item: ClipboardItem) => {
+    setShareLinkConfig({
+      mode: 'text',
+      initialText: item.text,
+    });
+  }, []);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
@@ -771,6 +821,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         onSendClipboard={onSendClipboard}
         onSendClipboardImage={onSendClipboardImage}
         onPasteFiles={onPasteFiles}
+        onShareTextLink={handleShareComposerTextLink}
         showToast={showToast}
         initialDraft={initialDraft}
         onConsumeDraft={onConsumeDraft}
@@ -822,6 +873,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
                   onOpenQr={setQrItem}
+                  onShareTextLink={handleShareItemTextLink}
                   onEditAndResend={handleEditAndResend}
                   onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
                   onDeleteItem={handleDeleteItem}
@@ -962,6 +1014,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
                   onOpenQr={setQrItem}
+                  onShareTextLink={handleShareItemTextLink}
                   onEditAndResend={handleEditAndResend}
                   onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
                   onDeleteItem={handleDeleteItem}
@@ -1023,6 +1076,24 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           <ClipboardQrModal
             item={qrItem}
             onClose={() => setQrItem(null)}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {shareLinkConfig && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('shareModal.shareTextTitle')}
+              onClose={() => setShareLinkConfig(null)}
+            />
+          }
+        >
+          <ShareLinkModal
+            config={shareLinkConfig}
+            onClose={() => setShareLinkConfig(null)}
+            serverInfo={serverInfo}
             showToast={showToast}
           />
         </Suspense>
