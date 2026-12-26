@@ -833,7 +833,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {aliasError && (
               <p
                 id={`${baseId}-alias-error`}
-                role="alert"
                 className="text-[11px] font-medium"
                 style={{ color: 'var(--status-danger-text)' }}
               >
