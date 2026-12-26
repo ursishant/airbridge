@@ -279,6 +279,7 @@ async function runCli(argv, io = {}) {
     return 0;
   }
 
+  let tlsClient = null;
   try {
     if (parsed.command === 'completions') {
       const { generateCompletionScript } = require('./lib/completions');
@@ -436,8 +437,6 @@ async function runCli(argv, io = {}) {
       }
       return 0;
     }
-
-    let tlsClient = null;
     if (parsed.caCert || parsed.fingerprint || parsed.insecure) {
       const { createTlsClient } = require('./lib/tlsClient');
       tlsClient = createTlsClient({
@@ -2090,6 +2089,10 @@ async function runCli(argv, io = {}) {
       await sendDesktopNotification('AirBridge Error', message);
     }
     return 1;
+  } finally {
+    if (tlsClient && typeof tlsClient.destroy === 'function') {
+      tlsClient.destroy();
+    }
   }
 }
 
