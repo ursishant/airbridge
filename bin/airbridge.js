@@ -48,6 +48,7 @@ function hasSendOnlyFlags(parsed) {
     parsed.qrPin !== null ||
     parsed.qrMaxDownloads !== null ||
     parsed.qrSingleUse ||
+    parsed.copy ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -1824,13 +1825,23 @@ async function runCli(argv, io = {}) {
     if (parsed.command === 'send') {
       const { isLoopbackHost } = require('./lib/serverControl');
       const {
+        shouldOpenSendPicker,
+        runSendTargetPicker,
+        resolveHostTargetsFromTo,
+        resolvePeerRecipients,
+      } = require('./lib/picker');
+      const {
         validateExcludePatterns,
         loadExcludePatternsFromFile,
       } = require('../server/lib/excludePatterns');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
       const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
       const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
-      const target = resolveCommandTarget(parsed, profileOptions);
+      let target = resolveCommandTarget(parsed, profileOptions);
+      let effectiveRecipients = Array.isArray(parsed.recipients)
+        ? [...parsed.recipients]
+        : [];
+      let needsPeerResolution = false;
       const hasDashTarget =
         Array.isArray(parsed.paths) && parsed.paths.includes('-');
       const isImplicitStdin =
@@ -1855,6 +1866,45 @@ async function runCli(argv, io = {}) {
         (!Array.isArray(parsed.paths) || parsed.paths.length === 0)
       ) {
         throw new Error('At least one file or folder path is required.');
+      }
+
+      if (shouldOpenSendPicker(parsed, { stdin, stderr, isStdinMode })) {
+        const pickerResult = await runSendTargetPicker({
+          parsed,
+          profileOptions,
+          defaultPort: parsed.port,
+          discoveryTimeoutMs: io.pickerDiscoveryTimeoutMs,
+          probeTimeoutMs: io.pickerProbeTimeoutMs,
+          peerTimeoutMs: io.pickerPeerTimeoutMs,
+          discoverHostsImpl: io.discoverHostsImpl || undefined,
+          fetchPeersImpl: io.fetchPeersImpl || undefined,
+          probeImpl: io.probeImpl || undefined,
+          WebSocketImpl: io.WebSocketImpl || undefined,
+          tlsOptions: wsTlsOptions,
+          stdin,
+          stderr,
+          promptLineImpl: io.promptLineImpl || undefined,
+        });
+        if (pickerResult.cancelled) {
+          stderr.write('Cancelled; no files were sent.\n');
+          return 0;
+        }
+        if (!pickerResult.skipped && pickerResult.choice) {
+          target = pickerResult.choice.target;
+          effectiveRecipients = Array.isArray(pickerResult.choice.recipients)
+            ? [...pickerResult.choice.recipients]
+            : [];
+        }
+      } else if (effectiveRecipients.length > 0) {
+        const hostResolution = resolveHostTargetsFromTo(effectiveRecipients, {
+          parsed,
+          profileOptions,
+        });
+        if (hostResolution.hostTarget) {
+          target = hostResolution.hostTarget;
+        }
+        effectiveRecipients = hostResolution.remainingRecipients;
+        needsPeerResolution = effectiveRecipients.length > 0;
       }
 
       let encryptPassphrase = null;
@@ -1911,6 +1961,51 @@ async function runCli(argv, io = {}) {
         httpsAgent,
       });
 
+      if (needsPeerResolution && effectiveRecipients.length > 0) {
+        const fetchPeersFn =
+          io.fetchPeersImpl || require('./lib/wsPeers').fetchPeers;
+        let connectedPeers = [];
+        try {
+          const peerInfo = await fetchPeersFn({
+            baseUrl: target.baseUrl,
+            pin: target.pin,
+            timeoutMs: io.wsTimeoutMs || 2500,
+            WebSocketImpl: io.WebSocketImpl || undefined,
+            tlsOptions: wsTlsOptions,
+          });
+          connectedPeers = Array.isArray(peerInfo && peerInfo.peers)
+            ? peerInfo.peers
+            : [];
+        } catch {
+          // Fall back to opaque device IDs when peer list handshake is unavailable
+          connectedPeers = [];
+        }
+
+        const peerResolution = await resolvePeerRecipients(
+          effectiveRecipients,
+          {
+            peers: connectedPeers,
+            interactive: Boolean(
+              stdin &&
+              stdin.isTTY &&
+              stderr &&
+              stderr.isTTY &&
+              !parsed.json &&
+              parsed.interactive !== false &&
+              !isStdinMode,
+            ),
+            stdin,
+            stderr,
+            promptLineImpl: io.promptLineImpl || undefined,
+          },
+        );
+        if (peerResolution.cancelled) {
+          stderr.write('Cancelled; no files were sent.\n');
+          return 0;
+        }
+        effectiveRecipients = peerResolution.recipients;
+      }
+
       const progress = createProgressReporter({
         stderr,
         enabled: parsed.progress && !parsed.json && !parsed.stdout,
@@ -1927,7 +2022,7 @@ async function runCli(argv, io = {}) {
               baseUrl: target.baseUrl,
               stdin,
               filename: parsed.name,
-              recipients: parsed.recipients,
+              recipients: effectiveRecipients,
               sender: parsed.sender || undefined,
               pin: target.pin,
               fetchImpl: effectiveFetchImpl,
@@ -1962,7 +2057,7 @@ async function runCli(argv, io = {}) {
                   baseUrl: target.baseUrl,
                   paths: resolvedPaths,
                   hostToken,
-                  recipients: parsed.recipients,
+                  recipients: effectiveRecipients,
                   excludePatterns,
                   sender: parsed.sender || undefined,
                   fetchImpl: effectiveFetchImpl,
@@ -1994,7 +2089,7 @@ async function runCli(argv, io = {}) {
                 inputPaths: parsed.paths,
                 cwd,
                 excludePatterns,
-                recipients: parsed.recipients,
+                recipients: effectiveRecipients,
                 sender: parsed.sender || undefined,
                 pin: target.pin,
                 fetchImpl: effectiveFetchImpl,
@@ -2056,8 +2151,12 @@ async function runCli(argv, io = {}) {
       );
 
       let shareLink = null;
+      let clipboardCopyResult = null;
       if (parsed.qr && uploaded.length > 0) {
-        const { createShareLinkForUpload } = require('./lib/qr');
+        const {
+          createShareLinkForUpload,
+          copyTextToOsClipboard,
+        } = require('./lib/qr');
         const qrOptions = {
           baseUrl: target.baseUrl,
           uploadedFiles: uploaded,
@@ -2072,6 +2171,13 @@ async function runCli(argv, io = {}) {
           qrOptions.qrModule = io.qrModule;
         }
         shareLink = await createShareLinkForUpload(qrOptions);
+        if (parsed.copy && shareLink && shareLink.shareUrl) {
+          clipboardCopyResult = copyTextToOsClipboard(shareLink.shareUrl, {
+            platform: io.platform || undefined,
+            env,
+            spawnSyncImpl: io.spawnSyncImpl || undefined,
+          });
+        }
       }
 
       const rememberedHost = maybeRememberTarget(
@@ -2102,6 +2208,17 @@ async function runCli(argv, io = {}) {
                       pin: shareLink.pin,
                       maxDownloads: shareLink.maxDownloads,
                       singleUse: shareLink.singleUse,
+                      ...(clipboardCopyResult
+                        ? {
+                            clipboardCopied: clipboardCopyResult.copied,
+                            ...(clipboardCopyResult.tool
+                              ? { clipboardTool: clipboardCopyResult.tool }
+                              : {}),
+                            ...(clipboardCopyResult.error
+                              ? { clipboardWarning: clipboardCopyResult.error }
+                              : {}),
+                          }
+                        : {}),
                     },
                   }
                 : {}),
@@ -2144,6 +2261,15 @@ async function runCli(argv, io = {}) {
           }
           if (shareLink.qrText) {
             stdout.write(`\n${shareLink.qrText}\n`);
+          }
+          if (clipboardCopyResult) {
+            if (clipboardCopyResult.copied) {
+              stdout.write('Copied share link to clipboard.\n');
+            } else {
+              stderr.write(
+                `Warning: Could not copy share link to clipboard (${clipboardCopyResult.error}).\n`,
+              );
+            }
           }
         }
         if (rememberedHost) {

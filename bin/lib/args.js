@@ -278,10 +278,10 @@ const CLI_SPEC = Object.freeze({
     Object.freeze({
       flags: Object.freeze(['--to', '--target', '--device']),
       valueType: 'string',
-      valueHint: '<ids>',
+      valueHint: '<target>',
       repeatable: true,
       description:
-        'Restrict upload to comma-separated device ID(s) (repeatable)',
+        'Target peer ID(s)/name(s), saved host alias, or LAN IPv4 (repeatable)',
     }),
     Object.freeze({
       flags: Object.freeze(['--name']),
@@ -337,6 +337,18 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       description: 'Limit the --qr share link to a single download',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--copy']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Copy the --qr share link URL to the OS clipboard',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-interactive']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Disable interactive target picker prompts in TTY mode',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
@@ -944,8 +956,8 @@ function getHelpText() {
     '  --passphrase <passphrase>   Passphrase for encrypting/decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
     '  --passphrase-env <var>      Environment variable name containing the .abenc encryption/decryption passphrase',
     '  --passphrase-file <path>    Read .abenc encryption/decryption passphrase from a file',
-    '  --to, --target, --device <ids>',
-    '                              Restrict upload to comma-separated device ID(s) (repeatable)',
+    '  --to, --target, --device <target>',
+    '                              Target peer ID(s)/name(s), saved host alias, or LAN IPv4 (repeatable)',
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
     '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
@@ -955,6 +967,8 @@ function getHelpText() {
     '                              Expiry preset for --qr share link (default: 1h)',
     `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
     '  --qr-single-use             Limit the --qr share link to a single download',
+    '  --copy                      Copy the --qr share link URL to the OS clipboard',
+    '  --no-interactive            Disable interactive target picker prompts in TTY mode',
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
@@ -1076,6 +1090,8 @@ function parseArgs(argv, env = process.env) {
     qrExpire: '1h',
     qrMaxDownloads: null,
     qrSingleUse: false,
+    copy: false,
+    interactive: true,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -1220,6 +1236,16 @@ function parseArgs(argv, env = process.env) {
     if (arg === '--qr-single-use') {
       parsed.qrSingleUse = true;
       parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--copy') {
+      parsed.copy = true;
+      continue;
+    }
+
+    if (arg === '--no-interactive') {
+      parsed.interactive = false;
       continue;
     }
 

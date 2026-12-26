@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 const { isLoopbackHost } = require('./serverControl');
@@ -224,6 +225,85 @@ async function createShareLinkForUpload(options = {}) {
   };
 }
 
+function getClipboardCandidates(platform, env) {
+  if (platform === 'darwin') {
+    return [{ cmd: 'pbcopy', args: [] }];
+  }
+  if (platform === 'win32') {
+    return [{ cmd: 'clip', args: [] }];
+  }
+  const hasWayland = Boolean(
+    env &&
+    typeof env.WAYLAND_DISPLAY === 'string' &&
+    env.WAYLAND_DISPLAY.trim().length > 0,
+  );
+  if (hasWayland) {
+    return [
+      { cmd: 'wl-copy', args: [] },
+      { cmd: 'xclip', args: ['-selection', 'clipboard'] },
+      { cmd: 'xsel', args: ['--clipboard', '--input'] },
+    ];
+  }
+  return [
+    { cmd: 'xclip', args: ['-selection', 'clipboard'] },
+    { cmd: 'xsel', args: ['--clipboard', '--input'] },
+    { cmd: 'wl-copy', args: [] },
+  ];
+}
+
+function copyTextToOsClipboard(text, options = {}) {
+  const value = String(text ?? '');
+  if (!value) {
+    return { copied: false, tool: null, error: 'Nothing to copy.' };
+  }
+
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
+  const candidates = getClipboardCandidates(platform, env);
+
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const result = spawnSyncImpl(candidate.cmd, candidate.args, {
+        input: value,
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true,
+      });
+
+      if (result && !result.error && result.status === 0) {
+        return { copied: true, tool: candidate.cmd, error: null };
+      }
+
+      if (result && result.error) {
+        if (result.error.code === 'ENOENT') {
+          lastError = `${candidate.cmd} not found`;
+          continue;
+        }
+        lastError = result.error.message || String(result.error);
+      } else if (result && result.status !== 0) {
+        const stderrText =
+          typeof result.stderr === 'string' ? result.stderr.trim() : '';
+        lastError =
+          stderrText || `${candidate.cmd} exited with status ${result.status}`;
+      }
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        lastError = `${candidate.cmd} not found`;
+        continue;
+      }
+      lastError = err && err.message ? err.message : String(err);
+    }
+  }
+
+  return {
+    copied: false,
+    tool: null,
+    error: lastError || 'No supported OS clipboard utility found.',
+  };
+}
+
 module.exports = {
   DEFAULT_SERVER_QR_PATH,
   resolveQrCodeTerminal,
@@ -231,4 +311,5 @@ module.exports = {
   resolveLanOrigin,
   deriveShareTargets,
   createShareLinkForUpload,
+  copyTextToOsClipboard,
 };
