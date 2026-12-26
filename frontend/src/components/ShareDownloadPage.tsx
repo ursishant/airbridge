@@ -42,6 +42,7 @@ import {
 } from '../i18n';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { AccessibleModal } from './AccessibleModal';
+import { DeferredEnglishText } from './DeferredEnglishText';
 import { ExpiryCountdown } from './ExpiryCountdown';
 import { CompactButton } from './CompactButton';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
@@ -2705,7 +2706,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   {item.name}
                                 </div>
                                 <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                                  {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
+                                  {item.isDirectory && item.fileCount !== null ? (
+                                    <DeferredEnglishText>{item.fileCount} items · </DeferredEnglishText>
+                                  ) : (
+                                    ''
+                                  )}
                                   {formatByteCount(item.size)}
                                 </div>
                               </div>

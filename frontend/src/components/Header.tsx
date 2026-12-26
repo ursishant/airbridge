@@ -27,7 +27,7 @@ import {
   Star,
   RefreshCw,
 } from 'lucide-react';
-import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
 import {
   resolvePeerLabel,
   sortPeersWithFavorites,
@@ -89,7 +89,7 @@ import {
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { formatSecondsCompact } from '../utils/formatDuration';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 interface HeaderProps {
   isConnected: boolean;
@@ -130,7 +130,7 @@ interface HeaderProps {
   onUpdateName: (name: string) => void;
   onRingPhone: () => void;
   onPingMac: () => void;
-  onShowToast?: (msg: string, type?: ToastInfo['type']) => void;
+  onShowToast?: (msg: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
 }
 
 const ISLAND_TAB_IDS = ['overview', 'room', 'customize'] as const;
@@ -189,6 +189,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const { t, dir, locale } = useTranslation();
+  const deferredEnLang = getDeferredEnglishLang(locale);
   const idPrefix = useId();
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -326,12 +327,17 @@ export const Header: React.FC<HeaderProps> = ({
       const res = await copyImageToClipboard(latestClipboard.imageUrl, latestClipboard.imageId, isHost);
       if (res.ok) {
         setCopiedClip(true);
-        onShowToast?.('Image copied to clipboard', 'success');
+        /* H58_DEFERRED_EN */
+        onShowToast?.('Image copied to clipboard', 'success', { lang: deferredEnLang });
         setTimeout(() => setCopiedClip(false), 1800);
       } else if (res.method === 'unsupported') {
-        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning');
+        /* H58_DEFERRED_EN */
+        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning', {
+          lang: deferredEnLang,
+        });
       } else {
-        onShowToast?.('Failed to copy image', 'error');
+        /* H58_DEFERRED_EN */
+        onShowToast?.('Failed to copy image', 'error', { lang: deferredEnLang });
       }
       return;
     }
@@ -680,7 +686,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <Upload className="w-2 h-2 absolute" aria-hidden="true" />
                         </div>
                         <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
-                          {transferFileName || 'Sending files...'}
+                          {transferFileName || t('header.sendingFiles')}
                         </span>
                       </div>
 
@@ -700,7 +706,7 @@ export const Header: React.FC<HeaderProps> = ({
                 ) : toast ? (
                   <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
                     {toastIcon[toast.type]}
-                    <span className="font-medium truncate">{toast.message}</span>
+                    <span className="font-medium truncate" lang={toast.lang}>{toast.message}</span>
                     {toast.actionLabel && toast.onAction && (
                       <CompactButton
                         variant="pill"
@@ -1147,7 +1153,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   }}
                                 >
                                   <LazyBoundary
-                                    label="Loading pairing QR code..."
+                                    label={t('header.loadingPairingQr')}
                                     data-testid="quick-qr-lazy-status"
                                     visualFallback={
                                       <div
@@ -1256,11 +1262,13 @@ export const Header: React.FC<HeaderProps> = ({
                               <>
                                 <img
                                   src={getClipboardImageSrc(latestClipboard.imageUrl)}
-                                  alt={latestClipboard.filename || 'Clipboard image'}
+                                  alt={latestClipboard.filename || t('header.clipboardImageAlt')}
                                   className="w-7 h-7 rounded-md object-cover border border-black/10 dark:border-white/10 shrink-0"
                                 />
                                 <span className="text-xs font-mono truncate">
-                                  Image: {latestClipboard.filename || 'clipboard.png'}
+                                  {t('header.clipboardImageLabel', {
+                                    filename: latestClipboard.filename || 'clipboard.png',
+                                  })}
                                 </span>
                               </>
                             ) : (
