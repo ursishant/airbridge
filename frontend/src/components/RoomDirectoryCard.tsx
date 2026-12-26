@@ -36,7 +36,7 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
 import { useFocusTransition } from '../hooks/useFocusTransition';
-import { useMenuButton } from '../hooks/useMenuButton';
+import { MenuButton } from './MenuButton';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { getFocusableElements } from '../utils/focusManagement';
 
@@ -58,49 +58,32 @@ const DeviceRowMenu: React.FC<DeviceRowMenuProps> = ({
   ariaLabel,
   onTriggerRef,
   children,
-}) => {
-  const { getTriggerProps, getMenuProps } = useMenuButton({
-    isOpen,
-    onOpenChange,
-    menuId,
-    omitAriaLabelledBy: true,
-  });
-
-  const triggerProps = getTriggerProps({ ref: onTriggerRef });
-  const menuProps = getMenuProps();
-
-  return (
-    <>
-      <button
-        {...triggerProps}
-        aria-label={ariaLabel}
-        title={ariaLabel}
-        className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-        style={{
-          background: isOpen ? 'var(--accent-soft)' : 'var(--surface)',
-          borderColor: isOpen ? 'var(--accent)' : 'var(--border)',
-          color: isOpen ? 'var(--accent)' : 'var(--text-secondary)',
-        }}
-      >
-        <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-      </button>
-
-      {isOpen && (
-        <div
-          {...menuProps}
-          aria-label={ariaLabel}
-          className="absolute end-3 top-12 z-30 w-56 rounded-xl shadow-lg py-1.5"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-          }}
-        >
-          {children}
-        </div>
-      )}
-    </>
-  );
-};
+}) => (
+  <MenuButton
+    isOpen={isOpen}
+    onOpenChange={onOpenChange}
+    menuId={menuId}
+    omitAriaLabelledBy
+    onTriggerRef={onTriggerRef}
+    triggerAriaLabel={ariaLabel}
+    triggerTitle={ariaLabel}
+    triggerClassName={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+    triggerStyle={{
+      background: isOpen ? 'var(--accent-soft)' : 'var(--surface)',
+      borderColor: isOpen ? 'var(--accent)' : 'var(--border)',
+      color: isOpen ? 'var(--accent)' : 'var(--text-secondary)',
+    }}
+    triggerContent={<MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />}
+    menuAriaLabel={ariaLabel}
+    menuClassName="absolute end-3 top-12 z-30 w-56 rounded-xl shadow-lg py-1.5"
+    menuStyle={{
+      background: 'var(--surface)',
+      border: '1px solid var(--border)',
+    }}
+  >
+    {children}
+  </MenuButton>
+);
 
 interface DirectoryRowEntry extends RoomDirectoryEntry {
   isServerBacked: boolean;

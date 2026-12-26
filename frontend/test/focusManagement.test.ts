@@ -104,6 +104,12 @@ describe('focusManagement utilities', () => {
       items.map((el) => el.id),
       ['a', 'e']
     );
+
+    const itemsWithAriaDisabled = getEnabledMenuItems(container, { includeAriaDisabled: true });
+    assert.deepEqual(
+      itemsWithAriaDisabled.map((el) => el.id),
+      ['a', 'c', 'e']
+    );
   });
 
   it('resolveListRemovalTarget prefers next sibling, then previous sibling, then fallback', () => {

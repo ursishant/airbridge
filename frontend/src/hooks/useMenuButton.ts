@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Ref } from 'react';
+import type {
+  FocusEvent as ReactFocusEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  Ref,
+} from 'react';
 import {
   focusElement,
   getEnabledMenuItems,
@@ -135,13 +140,84 @@ export function getMenuContainerProps({
   return props;
 }
 
+export interface MenuWrapperOverrides {
+  ref?: Ref<HTMLDivElement>;
+  onBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
+}
+
+export interface MenuWrapperProps {
+  ref: (el: HTMLDivElement | null) => void;
+  onBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
+}
+
+export interface GetMenuWrapperPropsOptions {
+  isOpen: boolean;
+  dismissOnFocusOut: boolean;
+  onCloseOnFocusOut: () => void;
+  onRef?: (el: HTMLDivElement | null) => void;
+  onBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
+}
+
+export interface MenuContainerLike {
+  contains: (node: Node | null) => boolean;
+}
+
+export function shouldCloseMenuOnFocusOut(
+  container: MenuContainerLike | null,
+  relatedTarget: EventTarget | null
+): boolean {
+  if (!container || !relatedTarget) return true;
+  if (typeof Node !== 'undefined' && !(relatedTarget instanceof Node)) {
+    return true;
+  }
+  return !container.contains(relatedTarget as Node);
+}
+
+export function getMenuWrapperProps({
+  isOpen,
+  dismissOnFocusOut,
+  onCloseOnFocusOut,
+  onRef,
+  onBlur,
+}: GetMenuWrapperPropsOptions): MenuWrapperProps {
+  const props: MenuWrapperProps = {
+    ref: (el: HTMLDivElement | null) => {
+      onRef?.(el);
+    },
+  };
+  if (dismissOnFocusOut || onBlur) {
+    props.onBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+      onBlur?.(event);
+      if (
+        dismissOnFocusOut &&
+        isOpen &&
+        !event.defaultPrevented &&
+        shouldCloseMenuOnFocusOut(event.currentTarget, event.relatedTarget)
+      ) {
+        onCloseOnFocusOut();
+      }
+    };
+  }
+  return props;
+}
+
+export interface NavigateMenuItemsOptions {
+  dismissOnTab?: boolean;
+}
+
 export function navigateMenuItems(
   key: string,
   items: readonly HTMLElement[],
-  activeElement: Element | null
+  activeElement: Element | null,
+  options: NavigateMenuItemsOptions = {}
 ): { handled: boolean; nextItem: HTMLElement | null; dismiss: boolean } {
+  const { dismissOnTab = false } = options;
+
   if (key === 'Escape') {
     return { handled: true, nextItem: null, dismiss: true };
+  }
+  if (dismissOnTab && key === 'Tab') {
+    return { handled: false, nextItem: null, dismiss: true };
   }
   if (items.length === 0) {
     return { handled: false, nextItem: null, dismiss: false };
@@ -176,6 +252,12 @@ export interface UseMenuButtonOptions {
   triggerId?: string;
   /** When true, omits aria-labelledby on the menu (use when providing aria-label directly). */
   omitAriaLabelledBy?: boolean;
+  /** When true, aria-disabled="true" menuitems remain focusable during keyboard navigation. */
+  includeAriaDisabled?: boolean;
+  /** When true, pressing Tab inside the menu dismisses it without preventing default navigation. */
+  dismissOnTab?: boolean;
+  /** When true, moving focus outside the menu wrapper container dismisses the menu. */
+  dismissOnFocusOut?: boolean;
 }
 
 export interface UseMenuButtonResult {
@@ -187,6 +269,7 @@ export interface UseMenuButtonResult {
   toggle: () => void;
   getTriggerProps: (overrides?: MenuTriggerOverrides) => MenuTriggerProps;
   getMenuProps: (overrides?: MenuContainerOverrides) => MenuContainerProps;
+  getWrapperProps: (overrides?: MenuWrapperOverrides) => MenuWrapperProps;
 }
 
 export function useMenuButton({
@@ -196,6 +279,9 @@ export function useMenuButton({
   menuId: explicitMenuId,
   triggerId: explicitTriggerId,
   omitAriaLabelledBy = false,
+  includeAriaDisabled = false,
+  dismissOnTab = false,
+  dismissOnFocusOut = false,
 }: UseMenuButtonOptions = {}): UseMenuButtonResult {
   const generatedId = useId();
   const menuId = explicitMenuId ?? `${generatedId}-menu`;
@@ -226,14 +312,14 @@ export function useMenuButton({
         () => {
           const menuEl = menuRef.current;
           if (!menuEl) return null;
-          const items = getEnabledMenuItems(menuEl);
+          const items = getEnabledMenuItems(menuEl, { includeAriaDisabled });
           if (items.length === 0) return menuEl;
           return position === 'last' ? items[items.length - 1] : items[0];
         },
         { allowProgrammaticTabIndex: true }
       );
     },
-    [scheduleFocus]
+    [includeAriaDisabled, scheduleFocus]
   );
 
   const open = useCallback(
@@ -307,25 +393,29 @@ export function useMenuButton({
 
   const handleMenuNavigateKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      const items = getEnabledMenuItems(event.currentTarget);
+      const items = getEnabledMenuItems(event.currentTarget, { includeAriaDisabled });
       const result = navigateMenuItems(
         event.key,
         items,
-        typeof document !== 'undefined' ? document.activeElement : null
+        typeof document !== 'undefined' ? document.activeElement : null,
+        { dismissOnTab }
       );
 
-      if (!result.handled) return;
-      event.preventDefault();
       if (result.dismiss) {
-        event.stopPropagation();
-        close({ restoreFocus: true });
+        if (result.handled) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        close({ restoreFocus: result.handled });
         return;
       }
+      if (!result.handled) return;
+      event.preventDefault();
       if (result.nextItem) {
         focusElement(result.nextItem);
       }
     },
-    [close]
+    [close, dismissOnTab, includeAriaDisabled]
   );
 
   const getTriggerProps = useCallback(
@@ -361,6 +451,20 @@ export function useMenuButton({
     [handleMenuNavigateKeyDown, menuId, omitAriaLabelledBy, triggerId]
   );
 
+  const getWrapperProps = useCallback(
+    (overrides?: MenuWrapperOverrides): MenuWrapperProps =>
+      getMenuWrapperProps({
+        isOpen,
+        dismissOnFocusOut,
+        onCloseOnFocusOut: () => close({ restoreFocus: false }),
+        onRef: (el) => {
+          assignRef(overrides?.ref, el);
+        },
+        onBlur: overrides?.onBlur,
+      }),
+    [close, dismissOnFocusOut, isOpen]
+  );
+
   return {
     isOpen,
     menuId,
@@ -370,5 +474,6 @@ export function useMenuButton({
     toggle,
     getTriggerProps,
     getMenuProps,
+    getWrapperProps,
   };
 }

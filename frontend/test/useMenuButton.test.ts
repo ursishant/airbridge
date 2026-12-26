@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
+import type {
+  FocusEvent as ReactFocusEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+} from 'react';
 import {
   getMenuContainerProps,
   getMenuTriggerProps,
+  getMenuWrapperProps,
   navigateMenuItems,
+  shouldCloseMenuOnFocusOut,
   type MenuInitialFocus,
 } from '../src/hooks/useMenuButton.ts';
 
@@ -139,5 +145,92 @@ describe('useMenuButton prop getters and navigation', () => {
       nextItem: null,
       dismiss: false,
     });
+  });
+
+  it('dismisses without preventing default on Tab when dismissOnTab is enabled', () => {
+    const items = [{ id: 'item-1' } as HTMLElement, { id: 'item-2' } as HTMLElement];
+
+    assert.deepEqual(navigateMenuItems('Tab', items, items[0], { dismissOnTab: true }), {
+      handled: false,
+      nextItem: null,
+      dismiss: true,
+    });
+
+    assert.deepEqual(navigateMenuItems('Tab', [], null, { dismissOnTab: true }), {
+      handled: false,
+      nextItem: null,
+      dismiss: true,
+    });
+
+    assert.deepEqual(navigateMenuItems('Escape', items, items[0], { dismissOnTab: true }), {
+      handled: true,
+      nextItem: null,
+      dismiss: true,
+    });
+  });
+
+  it('evaluates focusout dismissal via shouldCloseMenuOnFocusOut and getMenuWrapperProps', () => {
+    const inside = {} as EventTarget;
+    const outside = {} as EventTarget;
+    const container = {
+      contains: (node: Node | null) => node === (inside as unknown as Node),
+    };
+
+    assert.equal(shouldCloseMenuOnFocusOut(container, inside), false);
+    assert.equal(shouldCloseMenuOnFocusOut(container, outside), true);
+    assert.equal(shouldCloseMenuOnFocusOut(container, null), true);
+    assert.equal(shouldCloseMenuOnFocusOut(null, inside), true);
+
+    const defaultWrapperProps = getMenuWrapperProps({
+      isOpen: true,
+      dismissOnFocusOut: false,
+      onCloseOnFocusOut: () => {},
+    });
+    assert.equal(defaultWrapperProps.onBlur, undefined);
+
+    let closeCalls = 0;
+    const focusOutWrapperProps = getMenuWrapperProps({
+      isOpen: true,
+      dismissOnFocusOut: true,
+      onCloseOnFocusOut: () => {
+        closeCalls += 1;
+      },
+    });
+    assert.equal(typeof focusOutWrapperProps.onBlur, 'function');
+
+    focusOutWrapperProps.onBlur?.({
+      currentTarget: container,
+      relatedTarget: inside,
+      defaultPrevented: false,
+    } as unknown as ReactFocusEvent<HTMLDivElement>);
+    assert.equal(closeCalls, 0);
+
+    focusOutWrapperProps.onBlur?.({
+      currentTarget: container,
+      relatedTarget: outside,
+      defaultPrevented: false,
+    } as unknown as ReactFocusEvent<HTMLDivElement>);
+    assert.equal(closeCalls, 1);
+
+    focusOutWrapperProps.onBlur?.({
+      currentTarget: container,
+      relatedTarget: null,
+      defaultPrevented: true,
+    } as unknown as ReactFocusEvent<HTMLDivElement>);
+    assert.equal(closeCalls, 1);
+
+    const closedWrapperProps = getMenuWrapperProps({
+      isOpen: false,
+      dismissOnFocusOut: true,
+      onCloseOnFocusOut: () => {
+        closeCalls += 1;
+      },
+    });
+    closedWrapperProps.onBlur?.({
+      currentTarget: container,
+      relatedTarget: outside,
+      defaultPrevented: false,
+    } as unknown as ReactFocusEvent<HTMLDivElement>);
+    assert.equal(closeCalls, 1);
   });
 });
