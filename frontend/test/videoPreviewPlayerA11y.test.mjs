@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
@@ -134,10 +135,28 @@ async function waitForPoliteText(page, expectedSubstring, timeout = 3000) {
   return (await page.locator(politeSel).textContent())?.trim() || '';
 }
 
+function resolveChromiumExecutable() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  }
+  const bundled = chromium.executablePath();
+  if (bundled && fs.existsSync(bundled)) {
+    return undefined;
+  }
+  for (const candidate of ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 async function run() {
   const { server, baseUrl } = await startHarnessServer();
+  const executablePath = resolveChromiumExecutable();
   const browser = await chromium.launch({
-    executablePath: '/usr/bin/google-chrome',
+    headless: true,
+    executablePath,
     args: ['--no-sandbox', '--disable-gpu'],
   });
 
