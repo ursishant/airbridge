@@ -120,6 +120,29 @@ shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge install-s
 
 - Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for `.githooks/pre-commit`) and static analysis (`shellcheck`) across all tracked shell scripts.
 
+### Docker
+
+Run the fast static checks on every change (always executed by the `docker` CI job):
+
+```bash
+docker compose config --quiet
+docker buildx build --check .
+```
+
+When modifying `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `package.json`, `server/`, `frontend/`, `bin/lib/`, or `.github/workflows/ci.yml` (or before merging to `main`), also run the full `linux/amd64` build and `/api/info` container smoke test:
+
+```bash
+docker buildx build --platform linux/amd64 --load -t airbridge:ci-smoke .
+docker run -d --name airbridge-ci-smoke -p 127.0.0.1:5050:5050 airbridge:ci-smoke
+# Poll http://127.0.0.1:5050/api/info for HTTP 200 (runs as USER node)
+curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:5050/api/info
+docker exec airbridge-ci-smoke id -un
+docker rm -f airbridge-ci-smoke
+```
+
+- `docker compose config --quiet` and `docker buildx build --check .` run unconditionally in the `docker` CI job so branch protection always receives a check status.
+- The full `linux/amd64` build and `/api/info` smoke test run automatically on every `push` to `main` and on pull requests touching watched container paths.
+
 ### Release Checks
 
 Before tagging a `v*` release (`.github/workflows/release.yml`):
