@@ -56,6 +56,7 @@ import { formatByteCount } from '../utils/formatDuration';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { fetchBoundedTextPreview, getPreviewKind } from '../utils/filePreview';
 import {
+  buildShareDecryptCacheKey,
   canPreviewSharedItem,
   countEncryptedShareTargets,
   extractAndStripSharePinFromUrl,
@@ -83,7 +84,6 @@ import {
 import {
   acquireSaveFileHandle,
   DECRYPT_FETCH_ABORT,
-  buildShareDecryptCacheKey,
   useEncryptedFileDecrypt,
 } from '../hooks/useEncryptedFileDecrypt';
 

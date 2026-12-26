@@ -629,11 +629,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     }
   });
 
-  it('builds item-indexed share decrypt cache keys and preserves passphrase when clearPassphraseOnSuccess is false', async () => {
-    assert.equal(hookMod.buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
-    assert.equal(hookMod.buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
-    assert.equal(hookMod.buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
-
+  it('preserves passphrase when clearPassphraseOnSuccess is false', async () => {
     const payload = new TextEncoder().encode('Bundle item 1 plaintext');
     const originalFile = new File([payload], 'Q4_Financials.pdf', { type: 'application/pdf' });
     const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'bundle-pass', 4096);
@@ -642,7 +638,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     const harness = createHarness();
     const res = await hookMod.executeEncryptedFileDecrypt(
       {
-        cacheKey: hookMod.buildShareDecryptCacheKey('tok-bundle', 0),
+        cacheKey: 'tok-bundle:item:0',
         fallbackName: 'Q4_Financials.pdf.abenc',
         fallbackTotalBytes: encryptedBytes.byteLength,
         passphrase: 'bundle-pass',

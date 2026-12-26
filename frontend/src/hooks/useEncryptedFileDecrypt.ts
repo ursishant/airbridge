@@ -46,10 +46,6 @@ export interface DecryptAndSaveOptions {
   fallbackDecryptError?: string;
 }
 
-export function buildShareDecryptCacheKey(token: string, itemIndex: number | null): string {
-  return itemIndex === null ? token : `${token}:item:${itemIndex}`;
-}
-
 export type AcquireSaveFileHandleResult =
   | { status: 'acquired'; handle: FileSystemFileHandle }
   | { status: 'aborted'; handle: null }

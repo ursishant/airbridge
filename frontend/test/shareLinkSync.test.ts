@@ -7,6 +7,7 @@ import {
   SHARE_LINK_FALLBACK_POLL_MS,
   SHARE_LINK_UPDATED_EVENT,
   areShareLinkRecordsEqual,
+  buildShareDecryptCacheKey,
   buildShareQrUrl,
   canPreviewSharedItem,
   countEncryptedShareTargets,
@@ -576,6 +577,12 @@ describe('shareLinkSync', () => {
         shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 0, maxDownloads: 1 }),
         false
       );
+    });
+
+    it('builds item-indexed share decrypt cache keys', () => {
+      assert.equal(buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
+      assert.equal(buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
+      assert.equal(buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
     });
   });
 });

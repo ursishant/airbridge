@@ -193,6 +193,10 @@ export function shouldWarnEncryptedBundleDownloadLimit({
   return maxDownloads === 1 || maxDownloads < encryptedCount;
 }
 
+export function buildShareDecryptCacheKey(token: string, itemIndex: number | null): string {
+  return itemIndex === null ? token : `${token}:item:${itemIndex}`;
+}
+
 export interface ShareLinksUpdatedEventDetail {
   action?: string;
   id?: string;
