@@ -7,6 +7,14 @@ import React from 'react';
 export const INTERACTIVE_FOCUS_RING_CLASS =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)]';
 
+/**
+ * Shared inset two-color focus-visible indicator (`.ab-focus-inset` in
+ * `frontend/src/index.css`) using native CSS `outline` (`outline-offset: -2px`)
+ * plus an inset `box-shadow` so `overflow-hidden` containers do not clip focus
+ * rings and Windows Forced Colors mode preserves the outline (WCAG 2.2 SC 2.4.7).
+ */
+export const INTERACTIVE_FOCUS_RING_INSET_CLASS = 'ab-focus-inset';
+
 export interface InteractiveSurfaceProps {
   children: React.ReactNode;
   onClick?: React.MouseEventHandler<HTMLButtonElement>;
@@ -17,6 +25,12 @@ export interface InteractiveSurfaceProps {
   style?: React.CSSProperties;
   title?: string;
   disabled?: boolean;
+  /**
+   * Uses the inset two-color focus indicator (`.ab-focus-inset`) instead of an
+   * offset ring so focus outlines stay visible inside `overflow-hidden`
+   * containers.
+   */
+  insetFocus?: boolean;
   'aria-label'?: string;
   'aria-pressed'?: boolean;
   'aria-describedby'?: string;
@@ -37,11 +51,15 @@ export const InteractiveSurface: React.FC<InteractiveSurfaceProps> = ({
   style,
   title,
   disabled = false,
+  insetFocus = false,
   'aria-label': ariaLabel,
   'aria-pressed': ariaPressed,
   'aria-describedby': ariaDescribedBy,
 }) => {
   if (onClick) {
+    const focusRingClass = insetFocus
+      ? INTERACTIVE_FOCUS_RING_INSET_CLASS
+      : INTERACTIVE_FOCUS_RING_CLASS;
     return (
       <button
         type="button"
@@ -55,7 +73,7 @@ export const InteractiveSurface: React.FC<InteractiveSurfaceProps> = ({
         aria-describedby={ariaDescribedBy}
         title={title}
         style={style}
-        className={`text-left cursor-pointer ${INTERACTIVE_FOCUS_RING_CLASS} ${className}`.trim()}
+        className={`text-left cursor-pointer ${focusRingClass} ${className}`.trim()}
       >
         {children}
       </button>

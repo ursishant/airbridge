@@ -1,5 +1,8 @@
 import React from 'react';
-import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import {
+  INTERACTIVE_FOCUS_RING_CLASS,
+  INTERACTIVE_FOCUS_RING_INSET_CLASS,
+} from './InteractiveSurface';
 
 export type CompactButtonVariant = 'text' | 'icon' | 'pill';
 
@@ -53,7 +56,7 @@ export function CompactButton({
   return (
     <button
       type={type}
-      className={`${VARIANT_CLASSES[variant]} ${insetFocus ? 'ab-focus-inset' : INTERACTIVE_FOCUS_RING_CLASS} ${expandTouchTarget ? `relative ab-compact-coarse-hit${variant === 'icon' ? '' : '-y'}` : ''} ab-compact-btn ${className}`.trim()}
+      className={`${VARIANT_CLASSES[variant]} ${insetFocus ? INTERACTIVE_FOCUS_RING_INSET_CLASS : INTERACTIVE_FOCUS_RING_CLASS} ${expandTouchTarget ? `relative ab-compact-coarse-hit${variant === 'icon' ? '' : '-y'}` : ''} ab-compact-btn ${className}`.trim()}
       {...rest}
     />
   );

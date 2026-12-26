@@ -38,7 +38,10 @@ import type {
 import type { PreviewableFileItem } from './FilePreviewModal';
 import { M3AirDropIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
-import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import {
+  INTERACTIVE_FOCUS_RING_CLASS,
+  INTERACTIVE_FOCUS_RING_INSET_CLASS,
+} from './InteractiveSurface';
 import { CompactButton } from './CompactButton';
 import { getHostLabel } from '../utils/deviceOs';
 import { ConfirmModal } from './ConfirmModal';
@@ -1710,7 +1713,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     <button
                                       type="button"
                                       onClick={openPreview}
-                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${INTERACTIVE_FOCUS_RING_INSET_CLASS}`}
                                       aria-label={`${t('common.preview')}: ${att.name}`}
                                     >
                                       <img

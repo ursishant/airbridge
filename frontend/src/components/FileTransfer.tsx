@@ -71,7 +71,7 @@ const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
 const TextSnippetModal = LazyTextSnippetModal.Component;
 const VaultDecryptModal = LazyVaultDecryptModal.Component;
 const VaultFolderModal = LazyVaultFolderModal.Component;
-import { InteractiveSurface } from './InteractiveSurface';
+import { InteractiveSurface, INTERACTIVE_FOCUS_RING_INSET_CLASS } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
   GRID_THUMBNAIL_WIDTH,
@@ -1683,7 +1683,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             value={collisionPolicy}
                             disabled={isUpdatingPolicy}
                             onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                            className="appearance-none bg-transparent pe-4 font-semibold outline-none cursor-pointer text-end"
+                            className={`appearance-none bg-transparent rounded-md ps-1.5 pe-5 py-0.5 font-semibold cursor-pointer text-end ${INTERACTIVE_FOCUS_RING_INSET_CLASS}`}
                             style={{ color: 'var(--text-primary)' }}
                           >
                             <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
@@ -1691,7 +1691,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             <option value="skip">{t('fileTransfer.collisionSkip')}</option>
                           </select>
                           <ChevronDown
-                            className="pointer-events-none w-3.5 h-3.5 absolute end-0"
+                            className="pointer-events-none w-3.5 h-3.5 absolute end-1"
                             style={{ color: 'var(--text-tertiary)' }}
                           />
                         </span>
