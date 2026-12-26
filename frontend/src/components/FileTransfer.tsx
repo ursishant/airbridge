@@ -1617,6 +1617,22 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <span>{t('fileTransfer.receiveLink')}</span>
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsVaultMenuOpen(false);
+                        setShareModalConfig({ mode: 'text' });
+                      }}
+                      {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+                      data-testid="vault-quick-text-link-btn"
+                      className={VAULT_MENU_ROW_CLASS}
+                      style={{ color: 'var(--text-primary)' }}
+                      title={t('shareLink.quickTextTitle')}
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                      <span>{t('shareLink.quickTextTitle')}</span>
+                    </button>
+
                     {canRevealInFileManager && (
                       <button
                         type="button"
@@ -2084,7 +2100,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <Suspense
           fallback={
             <ModalLoadingShell
-              title={shareModalConfig.mode === 'receive' ? t('shareLink.receiveTitle') : t('shareLink.title')}
+              title={
+                shareModalConfig.mode === 'text'
+                  ? t('shareLink.quickTextTitle')
+                  : shareModalConfig.mode === 'receive'
+                    ? t('shareLink.receiveTitle')
+                    : t('shareLink.title')
+              }
               onClose={() => {
                 setShareModalConfig(null);
                 setOpenShareModalLinkId(null);
@@ -2099,6 +2121,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 setShareModalConfig(null);
                 setOpenShareModalLinkId(null);
               }}
+              onOpenTextSnippet={canCreateSnippet ? () => setShowSnippetModal(true) : undefined}
               serverInfo={serverInfo}
               showToast={showToast}
             />
@@ -2110,6 +2133,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   setShareModalConfig(null);
                   setOpenShareModalLinkId(null);
                 }}
+                onOpenTextSnippet={canCreateSnippet ? () => setShowSnippetModal(true) : undefined}
                 serverInfo={serverInfo}
                 showToast={showToast}
               />

@@ -12,14 +12,15 @@ import {
   QrCode,
   Pencil,
   Pin,
+  Link2,
 } from 'lucide-react';
-import type { ClipboardItem, RoomDirectoryEntry } from '../hooks/useWebSocket';
+import type { ClipboardItem, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
 import { AccessibleModal } from './AccessibleModal';
 import { ModalLoadingShell } from './LoadingShells';
-import { LazyClipboardQrModal, createPrefetchHandlers } from '../utils/lazyRegistry';
+import { LazyClipboardQrModal, LazyShareLinkModal, createPrefetchHandlers } from '../utils/lazyRegistry';
 import { ScrollableRegion } from './ScrollableRegion';
 import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
@@ -42,11 +43,13 @@ import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
 
 const ClipboardQrModal = LazyClipboardQrModal.Component;
+const ShareLinkModal = LazyShareLinkModal.Component;
 
 interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
   onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
+  onOpenQuickTextLink: (initialText?: string) => void;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
@@ -57,6 +60,7 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
   onSendClipboard,
   onSendClipboardImage,
   onPasteFiles,
+  onOpenQuickTextLink,
   showToast,
   initialDraft,
   onConsumeDraft,
@@ -228,6 +232,18 @@ const ClipboardComposer: React.FC<ClipboardComposerProps> = ({
             )}
             <button
               type="button"
+              onClick={() => onOpenQuickTextLink(inputText)}
+              {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+              data-testid="clipboard-quick-text-link-btn"
+              className="ab-btn ab-btn-ghost text-xs h-9 px-3 border"
+              style={{ borderColor: 'var(--border)' }}
+              aria-label={t('clipboard.quickTextLinkAria')}
+            >
+              <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('clipboard.quickTextLink')}</span>
+            </button>
+            <button
+              type="button"
               disabled={isReadingClipboard}
               onClick={() => void handlePasteAndSync()}
               className="ab-btn ab-btn-ghost text-xs h-9 px-3.5 border"
@@ -263,6 +279,7 @@ interface ClipboardHistoryCardProps {
   resolvedHostLabel: string;
   onCopyItem: (item: ClipboardItem) => void;
   onOpenQr: (item: ClipboardItem) => void;
+  onOpenQuickTextLink: (text: string) => void;
   onEditAndResend: (item: ClipboardItem) => void;
   onTogglePin?: (item: ClipboardItem) => void;
   onDeleteItem?: (id: string) => void;
@@ -282,6 +299,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   resolvedHostLabel,
   onCopyItem,
   onOpenQr,
+  onOpenQuickTextLink,
   onEditAndResend,
   onTogglePin,
   onDeleteItem,
@@ -442,6 +460,17 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
 
               <button
                 type="button"
+                onClick={() => onOpenQuickTextLink(item.text)}
+                {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                data-testid="clipboard-card-quick-text-link-btn"
+              >
+                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('clipboard.quickTextLink')}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => onEditAndResend(item)}
                 className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
                 data-testid="clipboard-edit-resend-btn"
@@ -509,6 +538,7 @@ interface UniversalClipboardProps {
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
+  serverInfo?: ServerInfo | null;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
@@ -529,6 +559,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   isWindows = false,
   hostLabel,
   isHost = false,
+  serverInfo = null,
   showToast,
   initialDraft,
   onConsumeDraft,
@@ -545,6 +576,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   >(null);
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
   const [qrItem, setQrItem] = useState<ClipboardItem | null>(null);
+  const [quickTextModalConfig, setQuickTextModalConfig] = useState<{
+    mode: 'text';
+    initialText?: string;
+  } | null>(null);
   const [editRequest, setEditRequest] = useState<{ text: string; nonce: number } | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -771,6 +806,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         onSendClipboard={onSendClipboard}
         onSendClipboardImage={onSendClipboardImage}
         onPasteFiles={onPasteFiles}
+        onOpenQuickTextLink={(initialText) => setQuickTextModalConfig({ mode: 'text', initialText })}
         showToast={showToast}
         initialDraft={initialDraft}
         onConsumeDraft={onConsumeDraft}
@@ -822,6 +858,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
                   onOpenQr={setQrItem}
+                  onOpenQuickTextLink={(text) => setQuickTextModalConfig({ mode: 'text', initialText: text })}
                   onEditAndResend={handleEditAndResend}
                   onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
                   onDeleteItem={handleDeleteItem}
@@ -962,6 +999,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   resolvedHostLabel={resolvedHostLabel}
                   onCopyItem={handleCopyItem}
                   onOpenQr={setQrItem}
+                  onOpenQuickTextLink={(text) => setQuickTextModalConfig({ mode: 'text', initialText: text })}
                   onEditAndResend={handleEditAndResend}
                   onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
                   onDeleteItem={handleDeleteItem}
@@ -1024,6 +1062,24 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             item={qrItem}
             onClose={() => setQrItem(null)}
             showToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {quickTextModalConfig && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={t('shareLink.quickTextTitle')}
+              onClose={() => setQuickTextModalConfig(null)}
+            />
+          }
+        >
+          <ShareLinkModal
+            config={quickTextModalConfig}
+            onClose={() => setQuickTextModalConfig(null)}
+            serverInfo={serverInfo}
+            showToast={(msg) => showToast(msg, 'success')}
           />
         </Suspense>
       )}

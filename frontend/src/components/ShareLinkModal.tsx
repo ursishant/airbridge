@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2, AlertTriangle } from 'lucide-react';
+import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2, AlertTriangle, Info, ClipboardPaste, FilePlus2 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
@@ -14,10 +14,15 @@ import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ShareRequestCard } from './ShareRequestCard';
 import { isAbortError } from '../utils/abortError';
-import { copyToClipboard } from '../utils/clipboard';
+import { copyToClipboard, readTextFromClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  STATELESS_TEXT_MAX_BYTES,
+  buildStatelessTextUrl,
+  getUtf8ByteLength,
+} from '../utils/statelessTextLink';
 import {
   getFallbackLang,
   translateShareError,
@@ -46,7 +51,8 @@ export interface ShareLinkTarget {
 
 export type ShareLinkModalConfig =
   | { mode: 'send'; items: ShareLinkTarget[] }
-  | { mode: 'receive'; linkId?: string };
+  | { mode: 'receive'; linkId?: string }
+  | { mode: 'text'; initialText?: string };
 
 type ExpiryOption = '15m' | '1h' | '24h' | '3d' | '7d';
 interface ShareLinkModalProps {
@@ -54,6 +60,7 @@ interface ShareLinkModalProps {
   config?: ShareLinkModalConfig | null;
   onClose: () => void;
   onActiveLinkChange?: (linkId: string | null) => void;
+  onOpenTextSnippet?: () => void;
   serverInfo?: ServerInfo | null;
   showToast?: (msg: string) => void;
 }
@@ -87,6 +94,7 @@ function resolveRecordMaxDownloads(record: ShareLinkRecord): number | null {
 
 function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
   if (!cfg) return null;
+  if (cfg.mode === 'text') return `text:${cfg.initialText ?? ''}`;
   if (cfg.mode === 'receive') return cfg.linkId ? `receive:${cfg.linkId}` : 'receive';
   if (cfg.items.length === 0) return null;
   return `send:${cfg.items.map((item) => item.relPath).sort().join('|')}`;
@@ -121,6 +129,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   config = null,
   onClose,
   onActiveLinkChange,
+  onOpenTextSnippet,
   serverInfo,
   showToast,
 }) => {
@@ -129,6 +138,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const qrZoomTitleId = useId();
   const customLimitErrorId = useId();
   const customLimitHintId = useId();
+  const quickTextInputId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
   const resolvedConfig = useMemo<ShareLinkModalConfig | null>(() => {
@@ -181,6 +191,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [embedPinInQr, setEmbedPinInQr] = useState(true);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [quickTextInput, setQuickTextInput] = useState(() =>
+    resolvedConfig?.mode === 'text' ? (resolvedConfig.initialText ?? '') : ''
+  );
   const [failedAction, setFailedAction] = useState<
     | { type: 'load' }
     | { type: 'create' }
@@ -207,12 +220,29 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       ? serverOrigin()
       : '';
 
-  const shareUrl = link ? `${baseOrigin}${link.sharePath}` : '';
-  const qrUrl = buildShareQrUrl(shareUrl, {
-    requirePin,
-    pin: link?.pin,
-    embedPin: embedPinInQr,
-  });
+  const isTextMode = resolvedConfig?.mode === 'text';
+  const quickTextBytes = useMemo(
+    () => (isTextMode ? getUtf8ByteLength(quickTextInput) : 0),
+    [isTextMode, quickTextInput]
+  );
+  const quickTextUrlResult = useMemo(
+    () => (isTextMode ? buildStatelessTextUrl(baseOrigin, quickTextInput) : null),
+    [isTextMode, baseOrigin, quickTextInput]
+  );
+  const quickTextTooLong = Boolean(
+    quickTextUrlResult && !quickTextUrlResult.ok && quickTextUrlResult.reason === 'too_long'
+  );
+  const quickTextUrl = quickTextUrlResult?.ok ? quickTextUrlResult.url : '';
+  const quickTextQrLevel: 'L' | 'M' = quickTextBytes > 900 ? 'L' : 'M';
+
+  const shareUrl = isTextMode ? quickTextUrl : link ? `${baseOrigin}${link.sharePath}` : '';
+  const qrUrl = isTextMode
+    ? quickTextUrl
+    : buildShareQrUrl(shareUrl, {
+        requirePin,
+        pin: link?.pin,
+        embedPin: embedPinInQr,
+      });
 
   const [prevConfigKey, setPrevConfigKey] = useState<string | null>(configKey);
   if (configKey !== prevConfigKey) {
@@ -234,6 +264,17 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setIsCreating(false);
       setIsUpdating(false);
       setFailedAction(null);
+      setQuickTextInput('');
+    } else if (resolvedConfig?.mode === 'text') {
+      setProtocol('http');
+      setLink(null);
+      setIsLoading(false);
+      setError('');
+      setErrorIsFallback(false);
+      setCopied(false);
+      setQrZoomOpen(false);
+      setFailedAction(null);
+      setQuickTextInput(resolvedConfig.initialText ?? '');
     } else {
       setProtocol(isEncryptedTarget && hasHttps ? 'https' : 'http');
       setLink(null);
@@ -282,7 +323,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   );
 
   useEffect(() => {
-    if (!resolvedConfig || !configKey) {
+    if (!resolvedConfig || !configKey || resolvedConfig.mode === 'text') {
       return;
     }
 
@@ -465,7 +506,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   );
 
   const handleCreateLink = useCallback(async () => {
-    if (!resolvedConfig) return;
+    if (!resolvedConfig || resolvedConfig.mode === 'text') return;
     if (customLimitOpen && !parsedCustomLimit.valid) return;
     const effectiveMaxDownloads = customLimitOpen && parsedCustomLimit.valid
       ? parsedCustomLimit.value
@@ -683,6 +724,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
   };
 
+  const handlePasteQuickText = async () => {
+    const result = await readTextFromClipboard();
+    if (result.ok) {
+      setQuickTextInput(result.text);
+    }
+  };
+
   const handleCopy = async () => {
     if (!shareUrl) return;
     const ok = await copyToClipboard(shareUrl);
@@ -756,36 +804,44 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     [link?.pendingRequests, nowMs]
   );
 
-  const modalTitle = isReceiveMode ? t('shareLink.receiveTitle') : t('shareLink.title');
-  const modalSubtitle = isReceiveMode
-    ? t('shareLink.receiveSubtitle')
-    : sendItems.length > 1
-      ? t('shareLink.sendManySubtitle', {
-          count: sendItems.length,
-          size: formatByteCount(totalBundleSize),
-        })
-      : sendItems.length === 1
-        ? sendItems[0].isDirectory
-          ? t('shareLink.sendOneFolderSubtitle', {
-              name: sendItems[0].name,
-              size: formatByteCount(sendItems[0].size),
-            })
-          : t('shareLink.sendOneFileSubtitle', {
-              name: sendItems[0].name,
-              size: formatByteCount(sendItems[0].size),
-            })
-        : '';
-
-  const qrLabel = shareUrl
-    ? isReceiveMode
-      ? t('shareLink.qrUploadAria', { url: shareUrl })
+  const modalTitle = isTextMode
+    ? t('shareLink.quickTextTitle')
+    : isReceiveMode
+      ? t('shareLink.receiveTitle')
+      : t('shareLink.title');
+  const modalSubtitle = isTextMode
+    ? t('shareLink.quickTextSubtitle')
+    : isReceiveMode
+      ? t('shareLink.receiveSubtitle')
       : sendItems.length > 1
-        ? t('shareLink.qrDownloadManyAria', { count: sendItems.length, url: shareUrl })
-        : t('shareLink.qrDownloadItemAria', {
-            name: sendItems[0]?.name || t('shareLink.sharedItemFallback'),
-            url: shareUrl,
+        ? t('shareLink.sendManySubtitle', {
+            count: sendItems.length,
+            size: formatByteCount(totalBundleSize),
           })
-    : t('shareLink.qrDefaultAria');
+        : sendItems.length === 1
+          ? sendItems[0].isDirectory
+            ? t('shareLink.sendOneFolderSubtitle', {
+                name: sendItems[0].name,
+                size: formatByteCount(sendItems[0].size),
+              })
+            : t('shareLink.sendOneFileSubtitle', {
+                name: sendItems[0].name,
+                size: formatByteCount(sendItems[0].size),
+              })
+          : '';
+
+  const qrLabel = isTextMode
+    ? t('shareLink.quickTextQrAria')
+    : shareUrl
+      ? isReceiveMode
+        ? t('shareLink.qrUploadAria', { url: shareUrl })
+        : sendItems.length > 1
+          ? t('shareLink.qrDownloadManyAria', { count: sendItems.length, url: shareUrl })
+          : t('shareLink.qrDownloadItemAria', {
+              name: sendItems[0]?.name || t('shareLink.sharedItemFallback'),
+              url: shareUrl,
+            })
+      : t('shareLink.qrDefaultAria');
 
   const isBusy = isLoading || isCreating || isUpdating || isRevoking;
 
@@ -833,6 +889,254 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       </div>
 
       {/* Modal Body: Two-Column Layout */}
+      {isTextMode ? (
+        <div className="grid grid-cols-1 md:grid-cols-12" data-testid="quick-text-link-modal">
+          {/* Left Column: Text Input, Counter & Warnings */}
+          <div className="md:col-span-6 p-6 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={quickTextInputId}
+                className="text-xs font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('shareLink.quickTextInputLabel')}
+              </label>
+              <button
+                type="button"
+                onClick={() => void handlePasteQuickText()}
+                data-testid="quick-text-paste-btn"
+                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px]"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('textSnippet.paste')}</span>
+              </button>
+            </div>
+
+            <textarea
+              id={quickTextInputId}
+              data-testid="quick-text-input"
+              rows={6}
+              value={quickTextInput}
+              onChange={(e) => {
+                setQuickTextInput(e.target.value);
+                if (copied) setCopied(false);
+              }}
+              placeholder={t('shareLink.quickTextPlaceholder')}
+              aria-invalid={quickTextTooLong || undefined}
+              className={`ab-input w-full p-3 text-xs font-mono leading-relaxed resize-y ${
+                quickTextTooLong ? 'border-rose-500 focus:border-rose-500' : ''
+              }`}
+              style={{ background: 'var(--surface-alt)' }}
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="text-[11px] font-medium"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
+                {t('shareLink.quickTextKicker')}
+              </span>
+              <span
+                data-testid="quick-text-counter"
+                className="text-[11px] font-mono tabular-nums font-medium"
+                style={{
+                  color: quickTextTooLong ? 'var(--status-danger-text)' : 'var(--text-secondary)',
+                }}
+              >
+                {t('shareLink.quickTextCounter', {
+                  chars: quickTextInput.length.toLocaleString(),
+                  bytes: formatByteCount(quickTextBytes),
+                })}
+              </span>
+            </div>
+
+            <div
+              data-testid="quick-text-stateless-warning"
+              className="w-full px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 text-xs bg-amber-500/10 border border-amber-500/30"
+              style={{ color: 'var(--status-warning-text)' }}
+            >
+              <Info className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{t('shareLink.quickTextWarning')}</span>
+            </div>
+
+            {quickTextTooLong && (
+              <div
+                data-testid="quick-text-limit-warning"
+                className="w-full px-3.5 py-3 rounded-xl flex flex-col gap-2 text-xs bg-rose-500/10 border border-rose-500/30"
+                style={{ color: 'var(--status-danger-text)' }}
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-semibold">
+                      {t('shareLink.quickTextTooLongTitle')} ({formatByteCount(quickTextBytes)} / {formatByteCount(STATELESS_TEXT_MAX_BYTES)})
+                    </p>
+                    <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {t('shareLink.quickTextTooLongDesc')}
+                    </p>
+                  </div>
+                </div>
+                {onOpenTextSnippet && (
+                  <button
+                    type="button"
+                    data-testid="quick-text-open-snippet-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenTextSnippet();
+                    }}
+                    className="ab-btn ab-btn-ghost h-8 px-3 text-xs self-start"
+                    style={{ background: 'var(--surface)' }}
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('shareLink.quickTextSaveSnippetAction')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Right Column: Instant Stateless QR Code & URL */}
+          <div
+            className="md:col-span-6 p-6 flex flex-col items-center justify-center gap-4 border-t md:border-t-0 md:border-s"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            {quickTextUrl ? (
+              <>
+                {hasHttps && (
+                  <div
+                    className="inline-flex items-center p-0.5 rounded-lg"
+                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    role="group"
+                    aria-label={t('shareLink.protocolAria')}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setProtocol('http')}
+                      aria-pressed={!useHttps}
+                      className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                        !useHttps
+                          ? 'bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
+                          : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      HTTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProtocol('https')}
+                      aria-pressed={useHttps}
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                        useHttps
+                          ? 'bg-[#111827] dark:bg-white text-white dark:text-black shadow-sm'
+                          : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <Lock className="w-3 h-3" aria-hidden="true" />
+                      <span>HTTPS</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-col items-center gap-2.5">
+                  <div
+                    data-testid="quick-text-qr"
+                    className="p-3.5 bg-white rounded-2xl shadow-md border border-black/[0.06] flex items-center justify-center min-w-[196px] min-h-[196px]"
+                  >
+                    <QRCodeSVG
+                      value={qrUrl}
+                      size={168}
+                      level={quickTextQrLevel}
+                      marginSize={0}
+                      title={qrLabel}
+                      aria-label={qrLabel}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQrZoomOpen(true)}
+                    data-testid="share-qr-zoom-btn"
+                    className="apple-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('shareLink.zoomQr')}</span>
+                  </button>
+                </div>
+
+                <div
+                  className="w-full flex items-center gap-2 p-1.5 rounded-xl"
+                  style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                >
+                  <input
+                    type="text"
+                    readOnly
+                    value={shareUrl}
+                    data-testid="quick-text-url-input"
+                    aria-label={t('shareLink.quickTextUrlAria')}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    disabled={!shareUrl}
+                    data-testid="quick-text-copy-btn"
+                    className="ab-btn ab-btn-primary h-8 px-3.5 rounded-lg text-xs shrink-0"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('common.copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('common.copy')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div
+                className="w-full rounded-xl p-6 text-center flex flex-col items-center justify-center gap-2.5 min-h-[220px]"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px dashed var(--border)',
+                }}
+                data-testid="quick-text-empty-state"
+              >
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center"
+                  style={{
+                    background: quickTextTooLong ? 'rgba(225, 29, 72, 0.1)' : 'var(--accent-soft)',
+                    color: quickTextTooLong ? 'var(--status-danger-text)' : 'var(--accent)',
+                  }}
+                >
+                  {quickTextTooLong ? (
+                    <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <Link2 className="w-5 h-5" aria-hidden="true" />
+                  )}
+                </div>
+                <p
+                  className="text-xs font-medium max-w-[240px] leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {quickTextTooLong
+                    ? t('shareLink.quickTextTooLongTitle')
+                    : t('shareLink.quickTextEmptyHint')}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-12">
         {/* Left Column: QR Code, URL Copy Bar & Settings */}
         <div className="md:col-span-6 p-6 flex flex-col items-center gap-5">
@@ -1459,13 +1763,18 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           </p>
         </div>
       </div>
+      )}
 
       {/* Modal Footer */}
       <div
         className="px-6 py-4 flex items-center justify-between gap-3"
         style={{ background: 'var(--surface-alt)', borderTop: '1px solid var(--border)' }}
       >
-        {link ? (
+        {isTextMode ? (
+          <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            {t('shareLink.quickTextLocalOnly')}
+          </span>
+        ) : link ? (
           <button
             type="button"
             disabled={isBusy}
@@ -1485,13 +1794,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           className="apple-press px-4 py-1.5 rounded-lg bg-black/[0.06] dark:bg-[#232328] hover:bg-black/[0.1] dark:hover:bg-[#2c2c32] text-xs font-medium transition-colors"
           style={{ color: 'var(--text-primary)' }}
         >
-          {link ? t('common.done') : t('common.cancel')}
+          {isTextMode || link ? t('common.done') : t('common.cancel')}
         </button>
       </div>
     </AccessibleModal>
 
     <AccessibleModal
-      isOpen={Boolean(resolvedConfig) && Boolean(link) && qrZoomOpen}
+      isOpen={Boolean(resolvedConfig) && Boolean(isTextMode ? qrUrl : link) && qrZoomOpen}
       onClose={() => setQrZoomOpen(false)}
       role="dialog"
       ariaLabelledBy={qrZoomTitleId}

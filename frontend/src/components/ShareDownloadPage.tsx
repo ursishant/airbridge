@@ -29,6 +29,10 @@ import {
   XCircle,
   Copy,
   Check,
+  ExternalLink,
+  ChevronDown,
+  ChevronUp,
+  Send,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
@@ -83,6 +87,12 @@ import {
   isEncryptedPayloadFilename,
   stripEncryptedExtension,
 } from '../utils/e2ee';
+import {
+  createGuestNoteFile,
+  extractSafeOpenableUrl,
+  extractStatelessTextFromHash,
+  formatGuestNoteFilename,
+} from '../utils/statelessTextLink';
 import {
   acquireSaveFileHandle,
   DECRYPT_FETCH_ABORT,
@@ -171,11 +181,241 @@ function renderGuestFileIcon(name: string): React.ReactNode {
   }
 }
 
+const StatelessTextShareView: React.FC = () => {
+  useTheme();
+  const { t } = useTranslation();
+  const [hash, setHash] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.hash : ''
+  );
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleHashChange = () => {
+      setHash(window.location.hash);
+      setCopied(false);
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const decoded = extractStatelessTextFromHash(hash);
+  const safeOpenUrl = decoded.ok ? extractSafeOpenableUrl(decoded.text) : null;
+
+  const handleCopy = async () => {
+    if (!decoded.ok) return;
+    const ok = await copyToClipboard(decoded.text);
+    if (ok) {
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
+    }
+  };
+
+  const handleDownloadTxt = () => {
+    if (!decoded.ok) return;
+    const blob = new Blob([decoded.text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'airbridge-shared-text.txt';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  return (
+    <div
+      className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6"
+      style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
+    >
+      <div className="mb-6 flex items-center gap-2.5 select-none">
+        <div className="w-8 h-8 rounded-full bg-[#111827] dark:bg-white text-white dark:text-[#111113] flex items-center justify-center shadow-sm">
+          <AirBridgeEmblem className="w-[18px] h-[18px]" />
+        </div>
+        <span className="font-display text-sm font-semibold tracking-tight">AirBridge</span>
+        <span
+          className="px-2.5 py-0.5 rounded-full text-[11px] font-medium"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          {t('shareDownload.statelessBadge')}
+        </span>
+      </div>
+
+      <main
+        className="w-full max-w-[560px] rounded-2xl overflow-hidden shadow-xl"
+        style={{
+          background: 'var(--surface)',
+          border: '1px solid var(--border)',
+        }}
+        data-testid="stateless-text-viewer"
+      >
+        {decoded.ok ? (
+          <div className="p-6 flex flex-col gap-4">
+            <div className="flex flex-col gap-1">
+              <span
+                className="text-xs font-medium"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('shareDownload.statelessBadge')}
+              </span>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h1 className="font-display text-lg font-semibold tracking-tight">
+                  {t('shareDownload.statelessTitle')}
+                </h1>
+                <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  {t('shareDownload.statelessDecodedLocally')}
+                </span>
+              </div>
+            </div>
+
+            <div
+              data-testid="stateless-text-notice"
+              className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs bg-amber-500/10 border border-amber-500/30"
+              style={{ color: 'var(--status-warning-text)' }}
+            >
+              <Info className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">{t('shareDownload.statelessNotice')}</p>
+            </div>
+
+            <div
+              className="rounded-xl p-3.5 flex flex-col gap-2"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <pre
+                tabIndex={0}
+                role="region"
+                aria-label={t('shareDownload.statelessTitle')}
+                data-testid="stateless-text-content"
+                className="text-xs sm:text-sm font-mono leading-relaxed whitespace-pre-wrap break-words max-h-80 overflow-y-auto m-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {decoded.text}
+              </pre>
+              <div className="flex justify-end pt-1">
+                <span
+                  data-testid="stateless-text-size"
+                  className="text-[11px] font-mono tabular-nums"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {t('shareDownload.statelessBytesMax', {
+                    bytes: formatByteCount(decoded.byteLength),
+                  })}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                data-testid="stateless-copy-btn"
+                className="ab-btn ab-btn-primary h-10 px-4 text-xs sm:text-sm"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                    <span>{t('common.copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                    <span>{t('shareDownload.copyText')}</span>
+                  </>
+                )}
+              </button>
+
+              {safeOpenUrl && (
+                <a
+                  href={safeOpenUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="stateless-open-link-btn"
+                  className="ab-btn ab-btn-ghost h-10 px-4 text-xs sm:text-sm border"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                  <span>{t('shareDownload.openLink')}</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={handleDownloadTxt}
+                data-testid="stateless-download-txt-btn"
+                className="ab-btn ab-btn-ghost h-10 px-4 text-xs sm:text-sm border"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>{t('shareDownload.downloadTxt')}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            className="px-6 py-10 flex flex-col items-center text-center gap-3"
+            data-testid="stateless-text-error"
+          >
+            <div
+              className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center"
+              style={{ color: 'var(--status-danger-text)' }}
+            >
+              <ShieldAlert className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <h1 className="font-display text-lg font-semibold tracking-tight">
+              {t('shareDownload.statelessErrorTitle')}
+            </h1>
+            <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>
+              {decoded.reason === 'too_long'
+                ? t('shareDownload.statelessTooLongError')
+                : decoded.reason === 'invalid'
+                  ? t('shareDownload.statelessInvalidError')
+                  : t('shareDownload.statelessMissingError')}
+            </p>
+          </div>
+        )}
+      </main>
+
+      <p className="mt-5 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
+        {t('shareDownload.statelessFooter')}
+      </p>
+    </div>
+  );
+};
+
 export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
+  if (token === 'text') {
+    return <StatelessTextShareView />;
+  }
+  return <ScopedShareDownloadPage token={token} />;
+};
+
+const ScopedShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
   const { t, locale } = useTranslation();
   const previewTitleId = useId();
+  const notePanelId = useId();
+  const noteTextareaId = useId();
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -269,9 +509,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [skippedHiddenCount, setSkippedHiddenCount] = useState(0);
   const [uploadError, setUploadError] = useState('');
   const [uploadDoneCount, setUploadDoneCount] = useState<number | null>(null);
+  const [isNoteComposerOpen, setIsNoteComposerOpen] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  const [noteSentFilename, setNoteSentFilename] = useState<string | null>(null);
+  const [notePreviewDate, setNotePreviewDate] = useState<Date>(() => new Date());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const selectedFilesRef = useRef<TraversedFile[]>([]);
+  const pendingUploadItemsRef = useRef<TraversedFile[]>([]);
+  const pendingUploadSourceRef = useRef<'files' | 'note'>('files');
   const activeUploadAbortRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -325,6 +571,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setUploadCanceled(false);
     setSkippedHiddenCount(0);
     setUploadError('');
+    setIsNoteComposerOpen(false);
+    setNoteText('');
+    setNoteSentFilename(null);
   }
 
   useEffect(() => {
@@ -1118,7 +1367,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const executeGuestUpload = useCallback(
-    async (filesToSend: TraversedFile[], approvalToken?: string) => {
+    async (
+      filesToSend: TraversedFile[],
+      approvalToken?: string,
+      source: 'files' | 'note' = 'files'
+    ) => {
       if (filesToSend.length === 0) return;
       if (meta?.singleUse && filesToSend.length > MAX_GUEST_UPLOAD_FILES) {
         setUploadError(
@@ -1135,6 +1388,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setIsUploading(true);
       setUploadError('');
       setUploadDoneCount(null);
+      setNoteSentFilename(null);
       setUploadCanceled(false);
       setUploadItemStatuses(filesToSend.map((_, idx) => (idx === 0 ? 'uploading' : 'queued')));
       setUploadProgress({
@@ -1186,11 +1440,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           setUploadItemStatuses([]);
           return;
         }
-        setUploadDoneCount(outcome.uploadedCount);
-        selectedFilesRef.current = [];
-        setSelectedFiles([]);
-        setUploadItemStatuses([]);
-        setSkippedHiddenCount(0);
+        if (source === 'note') {
+          setNoteSentFilename(filesToSend[0]?.relativePath || null);
+          setNoteText('');
+          setNotePreviewDate(new Date());
+          setUploadDoneCount(outcome.uploadedCount);
+          setUploadItemStatuses([]);
+        } else {
+          setNoteSentFilename(null);
+          setUploadDoneCount(outcome.uploadedCount);
+          selectedFilesRef.current = [];
+          setSelectedFiles([]);
+          setUploadItemStatuses([]);
+          setSkippedHiddenCount(0);
+        }
       } finally {
         if (activeUploadAbortRef.current === handle.abort) {
           activeUploadAbortRef.current = null;
@@ -1268,7 +1531,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setApprovalFeedback('');
         setApprovalFeedbackIsFallback(false);
         if (action === 'upload') {
-          void executeGuestUpload(selectedFilesRef.current, data.approvalToken);
+          const itemsToUpload =
+            pendingUploadItemsRef.current.length > 0
+              ? pendingUploadItemsRef.current
+              : selectedFilesRef.current;
+          void executeGuestUpload(itemsToUpload, data.approvalToken, pendingUploadSourceRef.current);
         } else if (pendingDecryptPassphraseRef.current) {
           setApprovedDecrypt({
             approvalToken: data.approvalToken,
@@ -1473,7 +1740,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         if (opts.action === 'upload') {
-          await executeGuestUpload(selectedFiles, data.approvalToken);
+          const itemsToUpload =
+            pendingUploadItemsRef.current.length > 0
+              ? pendingUploadItemsRef.current
+              : selectedFilesRef.current;
+          await executeGuestUpload(itemsToUpload, data.approvalToken, pendingUploadSourceRef.current);
         } else if (pendingDecryptPassphraseRef.current) {
           setApprovedDecrypt({
             approvalToken: data.approvalToken,
@@ -1543,8 +1814,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setApprovalFeedbackIsFallback(false);
     setUploadError('');
     setUploadCanceled(false);
+    setNoteSentFilename(null);
+    pendingUploadItemsRef.current = selectedFiles;
+    pendingUploadSourceRef.current = 'files';
     if (meta.autoAccept) {
-      void executeGuestUpload(selectedFiles);
+      void executeGuestUpload(selectedFiles, undefined, 'files');
       return;
     }
     const totalSize = selectedFiles.reduce((sum, item) => sum + item.file.size, 0);
@@ -1561,6 +1835,33 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       label,
       fileNames: selectedFiles.map((item) => item.relativePath),
       totalSize,
+    });
+  };
+
+  const handleSendGuestNote = () => {
+    if (!meta || !noteText.trim() || isUploading || isRequestingAccess) return;
+    const { file, filename } = createGuestNoteFile(noteText);
+    const noteItem: TraversedFile = { file, relativePath: filename };
+
+    setApprovalFeedback('');
+    setApprovalFeedbackIsFallback(false);
+    setUploadError('');
+    setUploadCanceled(false);
+    setNoteSentFilename(null);
+    pendingUploadItemsRef.current = [noteItem];
+    pendingUploadSourceRef.current = 'note';
+
+    if (meta.autoAccept) {
+      void executeGuestUpload([noteItem], undefined, 'note');
+      return;
+    }
+
+    void requestHostApproval({
+      action: 'upload',
+      itemIndex: null,
+      label: filename,
+      fileNames: [filename],
+      totalSize: file.size,
     });
   };
 
@@ -2461,6 +2762,86 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </button>
                   )}
 
+                  {/* Collapsible Send a Text Note composer */}
+                  <div
+                    className="border-t pt-3.5 flex flex-col gap-3"
+                    style={{ borderColor: 'var(--border)' }}
+                    data-testid="guest-note-section"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isNoteComposerOpen}
+                      aria-controls={notePanelId}
+                      onClick={() => {
+                        setIsNoteComposerOpen((open) => {
+                          if (!open) {
+                            setNotePreviewDate(new Date());
+                          }
+                          return !open;
+                        });
+                      }}
+                      data-testid="guest-note-toggle-btn"
+                      className="flex items-center justify-between w-full text-start py-1 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <span className="text-xs sm:text-sm font-semibold">
+                        {t('shareDownload.sendTextNote')}
+                      </span>
+                      {isNoteComposerOpen ? (
+                        <ChevronUp className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {isNoteComposerOpen && (
+                      <div id={notePanelId} className="flex flex-col gap-2.5" data-testid="guest-note-panel">
+                        <textarea
+                          id={noteTextareaId}
+                          data-testid="guest-note-input"
+                          rows={4}
+                          value={noteText}
+                          onChange={(e) => {
+                            setNoteText(e.target.value);
+                            if (uploadError) setUploadError('');
+                          }}
+                          disabled={isUploading || isRequestingAccess}
+                          placeholder={t('shareDownload.notePlaceholder')}
+                          aria-label={t('shareDownload.sendTextNote')}
+                          className="ab-input w-full p-3 text-xs sm:text-sm leading-relaxed resize-y"
+                          style={{ background: 'var(--surface)' }}
+                        />
+                        <p
+                          data-testid="guest-note-filename-hint"
+                          className="text-[11px] font-mono"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t('shareDownload.noteSavedAsHint', {
+                            filename: formatGuestNoteFilename(notePreviewDate),
+                          })}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={!noteText.trim() || isUploading || isRequestingAccess}
+                          onClick={handleSendGuestNote}
+                          data-testid="guest-note-send-btn"
+                          className="ab-btn ab-btn-primary w-full h-10 text-xs sm:text-sm disabled:opacity-50"
+                        >
+                          {isUploading || isRequestingAccess ? (
+                            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Send className="w-4 h-4" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isUploading || isRequestingAccess
+                              ? t('shareDownload.sendingNote')
+                              : t('shareDownload.sendNote')}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   <LiveStatusRegion
                     politeness="assertive"
                     active={Boolean(approvalFeedback)}
@@ -2504,9 +2885,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
-                          {uploadDoneCount === 1
-                            ? t('shareDownload.uploadedToVaultOne')
-                            : t('shareDownload.uploadedToVaultMany', { count: uploadDoneCount })}
+                          {noteSentFilename
+                            ? t('shareDownload.noteSent', { filename: noteSentFilename })
+                            : uploadDoneCount === 1
+                              ? t('shareDownload.uploadedToVaultOne')
+                              : t('shareDownload.uploadedToVaultMany', { count: uploadDoneCount })}
                           {meta.singleUse ? t('shareDownload.singleUseCompletedSuffix') : ''}
                         </span>
                       </>
