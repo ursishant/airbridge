@@ -355,6 +355,58 @@ button, [role="button"], a {
     box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
   }
 
+  /* Inset two-color focus indicator for composite wrappers (e.g. range sliders) inside overflow-hidden containers */
+  .ab-focus-inset-within:focus-within {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+    box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
+  }
+  @supports selector(:has(*)) {
+    .ab-focus-inset-within:focus-within {
+      outline: none;
+      box-shadow: none;
+    }
+    .ab-focus-inset-within:has(:focus-visible) {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
+      box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
+    }
+  }
+
+  /* Native range input transparent presentation without opacity-0 focus suppression */
+  .ab-range-input {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+  .ab-range-input:focus {
+    outline: none;
+  }
+  .ab-range-input::-webkit-slider-runnable-track {
+    background: transparent;
+    border: 0;
+    height: 100%;
+  }
+  .ab-range-input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 24px;
+    background: transparent;
+    border: 0;
+  }
+  .ab-range-input::-moz-range-track {
+    background: transparent;
+    border: 0;
+    height: 100%;
+  }
+  .ab-range-input::-moz-range-thumb {
+    width: 16px;
+    height: 24px;
+    background: transparent;
+    border: 0;
+  }
+
   /* ── Minimum Pointer Target Utilities (WCAG 2.2 SC 2.5.8 / Technique C42) ── */
   .ab-target-min {
     @apply inline-flex items-center justify-center min-w-6 min-h-6;

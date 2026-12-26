@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2 } from 'lucide-react';
+import { X, RefreshCw, Check, Copy, Lock, Loader2, Link2, RotateCw, ShieldCheck, Clock, Maximize2, AlertTriangle } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
@@ -18,7 +18,6 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
-import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import {
   getFallbackLang,
   translateShareError,
@@ -30,9 +29,11 @@ import {
   DEFAULT_CUSTOM_DOWNLOAD_LIMIT,
   MAX_CUSTOM_DOWNLOAD_LIMIT,
   buildShareQrUrl,
+  countEncryptedShareTargets,
   createShareLinkSyncController,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
+  shouldWarnEncryptedBundleDownloadLimit,
 } from '../utils/shareLinkSync';
 
 export interface ShareLinkTarget {
@@ -137,11 +138,15 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   }, [config, target]);
 
   const configKey = buildConfigKey(resolvedConfig);
-  const isEncryptedTarget = Boolean(
+  const encryptedItemsCount =
+    resolvedConfig?.mode === 'send'
+      ? countEncryptedShareTargets(resolvedConfig.items)
+      : 0;
+  const isEncryptedTarget = encryptedItemsCount > 0;
+  const isEncryptedBundle = Boolean(
     resolvedConfig?.mode === 'send' &&
-      resolvedConfig.items.length === 1 &&
-      !resolvedConfig.items[0].isDirectory &&
-      isEncryptedPayloadFilename(resolvedConfig.items[0].name)
+      resolvedConfig.items.length > 1 &&
+      encryptedItemsCount > 0
   );
   const { announcePolite } = useAnnouncer();
   const hasLiveAnnouncer = useHasLiveAnnouncer();
@@ -997,6 +1002,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
               {isEncryptedTarget && (
                 <div
+                  data-testid="share-link-encrypted-notice"
                   className="w-full px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 text-xs"
                   style={{
                     background: 'rgba(16, 185, 129, 0.08)',
@@ -1004,11 +1010,15 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--success)' }} />
+                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--success)' }} aria-hidden="true" />
                   <span>
-                    {hasHttps
-                      ? t('shareLink.encryptedNoticeHttps')
-                      : t('shareLink.encryptedNoticeHttp')}
+                    {isEncryptedBundle
+                      ? hasHttps
+                        ? t('shareLink.encryptedBundleNoticeHttps')
+                        : t('shareLink.encryptedBundleNoticeHttp')
+                      : hasHttps
+                        ? t('shareLink.encryptedNoticeHttps')
+                        : t('shareLink.encryptedNoticeHttp')}
                   </span>
                 </div>
               )}
@@ -1231,6 +1241,22 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   >
                     {t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })}
                   </LiveStatusRegion>
+
+                  {resolvedConfig?.mode === 'send' &&
+                    shouldWarnEncryptedBundleDownloadLimit({
+                      itemCount: resolvedConfig.items.length,
+                      encryptedCount: encryptedItemsCount,
+                      maxDownloads,
+                    }) && (
+                      <div
+                        data-testid="share-link-encrypted-bundle-limit-warning"
+                        role="status"
+                        className="w-full px-3 py-2 rounded-lg flex items-start gap-2 text-[11px] leading-snug ab-badge-warning"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{t('shareLink.encryptedBundleLimitWarning')}</span>
+                      </div>
+                    )}
                 </div>
 
                 {/* Setting 3: Require 4-digit PIN */}

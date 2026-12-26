@@ -7,8 +7,10 @@ import {
   SHARE_LINK_FALLBACK_POLL_MS,
   SHARE_LINK_UPDATED_EVENT,
   areShareLinkRecordsEqual,
+  buildShareDecryptCacheKey,
   buildShareQrUrl,
   canPreviewSharedItem,
+  countEncryptedShareTargets,
   createShareLinkSyncController,
   extractAndStripSharePinFromUrl,
   mergeShareLinkRecord,
@@ -16,6 +18,7 @@ import {
   resolveShareErrorMode,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
+  shouldWarnEncryptedBundleDownloadLimit,
 } from '../src/utils/shareLinkSync.ts';
 
 function makeShareLink(overrides: Partial<ShareLinkRecord> = {}): ShareLinkRecord {
@@ -527,6 +530,59 @@ describe('shareLinkSync', () => {
         resolveShareErrorMode(undefined, null, 'This share link has reached its download limit'),
         undefined
       );
+    });
+  });
+
+  describe('countEncryptedShareTargets & shouldWarnEncryptedBundleDownloadLimit', () => {
+    it('counts only non-directory .abenc files in a share selection', () => {
+      assert.equal(countEncryptedShareTargets([]), 0);
+      assert.equal(countEncryptedShareTargets(null), 0);
+      assert.equal(
+        countEncryptedShareTargets([
+          { name: 'Q4_Financials.pdf.abenc', isDirectory: false },
+          { name: 'Design_Specs.pdf.ABENC' },
+          { name: 'Release_Notes.md', isDirectory: false },
+          { name: 'folder.abenc', isDirectory: true },
+        ]),
+        2
+      );
+    });
+
+    it('warns when a multi-file encrypted bundle has single-use limit 1 or a cap below encrypted count', () => {
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 2, maxDownloads: 1 }),
+        true
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 2, encryptedCount: 1, maxDownloads: 1 }),
+        true
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 4, encryptedCount: 4, maxDownloads: 3 }),
+        true
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 2, maxDownloads: 2 }),
+        false
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 2, maxDownloads: null }),
+        false
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 1, encryptedCount: 1, maxDownloads: 1 }),
+        false
+      );
+      assert.equal(
+        shouldWarnEncryptedBundleDownloadLimit({ itemCount: 3, encryptedCount: 0, maxDownloads: 1 }),
+        false
+      );
+    });
+
+    it('builds item-indexed share decrypt cache keys', () => {
+      assert.equal(buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
+      assert.equal(buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
+      assert.equal(buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
     });
   });
 });
