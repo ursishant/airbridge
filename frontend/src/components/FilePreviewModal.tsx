@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useRef, useCallback } from 'react';
 import { m } from 'framer-motion';
 import { AccessibleModal } from './AccessibleModal';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
@@ -20,11 +20,13 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
+import { isAbortError } from '../utils/abortError';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { fetchBoundedTextPreview, getPreviewKind, isPreviewableFile } from '../utils/filePreview';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -57,13 +59,17 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
   const [codeRetryNonce, setCodeRetryNonce] = useState(0);
   const [copiedText, setCopiedText] = useState(false);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const prevButtonRef = useRef<HTMLButtonElement | null>(null);
+  const nextButtonRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
   const currentIdx = file
@@ -111,7 +117,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         if (!cancelled) setTextContent(content);
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setTextError(err?.message || 'Unable to load preview');
       })
       .finally(() => {
@@ -131,6 +137,28 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     setCodeRetryNonce((prev) => prev + 1);
   };
 
+  const handleSelectPrev = useCallback(() => {
+    if (!prevFile) return;
+    const willHitStartBoundary = currentIdx - 1 <= 0;
+    onSelectFile(prevFile);
+    if (willHitStartBoundary) {
+      scheduleFocus(() => nextButtonRef.current, {
+        fallback: () => closeButtonRef.current,
+      });
+    }
+  }, [currentIdx, onSelectFile, prevFile, scheduleFocus]);
+
+  const handleSelectNext = useCallback(() => {
+    if (!nextFile) return;
+    const willHitEndBoundary = currentIdx + 1 >= previewableList.length - 1;
+    onSelectFile(nextFile);
+    if (willHitEndBoundary) {
+      scheduleFocus(() => prevButtonRef.current, {
+        fallback: () => closeButtonRef.current,
+      });
+    }
+  }, [currentIdx, nextFile, onSelectFile, previewableList.length, scheduleFocus]);
+
   useEffect(() => {
     if (!file) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -142,14 +170,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         return;
       }
       if (e.key === 'ArrowLeft' && prevFile) {
-        onSelectFile(prevFile);
+        handleSelectPrev();
       } else if (e.key === 'ArrowRight' && nextFile) {
-        onSelectFile(nextFile);
+        handleSelectNext();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [file, prevFile, nextFile, onSelectFile]);
+  }, [file, prevFile, nextFile, handleSelectPrev, handleSelectNext]);
 
   const handleCopySnippet = async () => {
     if (!textContent) return;
@@ -228,7 +256,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
                   aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
                   title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
@@ -254,6 +282,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
 
               <button
+                ref={closeButtonRef}
                 onClick={onClose}
                 className="group apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                 aria-label={t('common.close')}
@@ -270,8 +299,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           >
             {prevFile && (
               <button
+                ref={prevButtonRef}
                 type="button"
-                onClick={() => onSelectFile(prevFile)}
+                onClick={handleSelectPrev}
                 aria-label={`${t('common.previous')}: ${prevFile.name}`}
                 className="apple-press flex absolute start-2 z-20 p-2.5 sm:p-3 rounded-full bg-black/70 hover:bg-black/85 text-white border border-white/15 backdrop-blur-md transition-colors"
                 title={`${t('common.previous')}: ${prevFile.name}`}
@@ -297,6 +327,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 onDownload={() => onDownload(file)}
                 codeLoading={textLoading}
                 codeError={textError}
+                codeErrorLang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                 codeContent={textContent}
                 onRetryCode={handleRetryCode}
               />
@@ -304,8 +335,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
             {nextFile && (
               <button
+                ref={nextButtonRef}
                 type="button"
-                onClick={() => onSelectFile(nextFile)}
+                onClick={handleSelectNext}
                 aria-label={`${t('common.next')}: ${nextFile.name}`}
                 className="apple-press flex absolute end-2 z-20 p-2.5 sm:p-3 rounded-full bg-black/70 hover:bg-black/85 text-white border border-white/15 backdrop-blur-md transition-colors"
                 title={`${t('common.next')}: ${nextFile.name}`}

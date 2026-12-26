@@ -50,6 +50,121 @@ export type ChatAttachmentUploadResult =
   | { status: 'cancelled' }
   | { status: 'failed'; error: string };
 
+export interface QueuedChatUploadBatch {
+  id: string;
+  channelId: string;
+  isBroadcast: boolean;
+  targetPeerName: string;
+  rawText: string;
+  trimmedText: string;
+  stagedFiles: StagedChatFile[];
+  stagedFileIds: string[];
+  pendingUploadedAttachments: ChatAttachment[];
+  totalBytes: number;
+}
+
+export function collectInFlightStagedFileIds(
+  channelId: string,
+  activeUpload: { channelId: string; stagedFileIds: readonly string[] } | null,
+  uploadQueue: ReadonlyArray<{ channelId: string; stagedFileIds: readonly string[] }>
+): Set<string> {
+  const ids = new Set<string>();
+  if (activeUpload && activeUpload.channelId === channelId) {
+    for (const id of activeUpload.stagedFileIds) {
+      ids.add(id);
+    }
+  }
+  for (const batch of uploadQueue) {
+    if (batch.channelId !== channelId) continue;
+    for (const id of batch.stagedFileIds) {
+      ids.add(id);
+    }
+  }
+  return ids;
+}
+
+export interface ReconcileChannelDraftResult {
+  drafts: Record<string, ChannelChatDraft>;
+  removedStagedFiles: StagedChatFile[];
+}
+
+/**
+ * Reconciles a channel's draft after an upload batch finishes so files or text
+ * added while the upload was in flight are never wiped.
+ */
+export function reconcileChannelDraftAfterUpload(
+  prevDrafts: Record<string, ChannelChatDraft>,
+  params: {
+    channelId: string;
+    uploadedStagedFileIds: readonly string[];
+    snapshotRawText: string;
+    snapshotPendingAttachments: readonly ChatAttachment[];
+    uploadedAttachments: readonly ChatAttachment[];
+    sent: boolean;
+  }
+): ReconcileChannelDraftResult {
+  const {
+    channelId,
+    uploadedStagedFileIds,
+    snapshotRawText,
+    snapshotPendingAttachments,
+    uploadedAttachments,
+    sent,
+  } = params;
+
+  const existing = prevDrafts[channelId] ?? EMPTY_CHANNEL_DRAFT;
+  const uploadedIdSet = new Set(uploadedStagedFileIds);
+  const removedStagedFiles: StagedChatFile[] = [];
+  const remainingStagedFiles: StagedChatFile[] = [];
+
+  for (const item of existing.stagedFiles) {
+    if (uploadedIdSet.has(item.id)) {
+      removedStagedFiles.push(item);
+    } else {
+      remainingStagedFiles.push(item);
+    }
+  }
+
+  const nextText = sent && existing.text === snapshotRawText ? '' : existing.text;
+
+  let nextPendingAttachments: ChatAttachment[];
+  if (sent) {
+    const sentPendingSet = new Set(snapshotPendingAttachments);
+    nextPendingAttachments = existing.pendingUploadedAttachments.filter(
+      (att) => !sentPendingSet.has(att)
+    );
+  } else {
+    const existingSet = new Set(existing.pendingUploadedAttachments);
+    nextPendingAttachments = [
+      ...existing.pendingUploadedAttachments,
+      ...uploadedAttachments.filter((att) => !existingSet.has(att)),
+    ];
+  }
+
+  const updated: ChannelChatDraft = {
+    text: nextText,
+    stagedFiles: remainingStagedFiles,
+    pendingUploadedAttachments: nextPendingAttachments,
+  };
+
+  if (!hasChannelDraftContent(updated)) {
+    if (!(channelId in prevDrafts)) {
+      return { drafts: prevDrafts, removedStagedFiles };
+    }
+    const next = { ...prevDrafts };
+    delete next[channelId];
+    return { drafts: next, removedStagedFiles };
+  }
+
+  return {
+    drafts: {
+      ...prevDrafts,
+      [channelId]: updated,
+    },
+    removedStagedFiles,
+  };
+}
+
 export function hasChannelDraftContent(draft?: ChannelChatDraft | null): boolean {
   if (!draft) return false;
   return (

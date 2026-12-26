@@ -72,7 +72,7 @@ export const AccessibleRangeSlider: React.FC<AccessibleRangeSliderProps> = ({
       } ${className}`.trim()}
     >
       <div
-        className={`relative w-full ${trackHeightClassName} rounded-full bg-white/15 overflow-hidden pointer-events-none`}
+        className={`relative w-full ${trackHeightClassName} rounded-full bg-white/40 overflow-hidden pointer-events-none`}
         aria-hidden="true"
       >
         {clampedBuffered !== undefined && (
@@ -83,13 +83,13 @@ export const AccessibleRangeSlider: React.FC<AccessibleRangeSliderProps> = ({
         )}
         <div
           className="absolute left-0 top-0 h-full rounded-full"
-          style={{ width: `${fillPct}%`, background: 'var(--accent)' }}
+          style={{ width: `${fillPct}%`, background: '#60A5FA' }}
         />
       </div>
       <div className="pointer-events-none absolute inset-x-1.5 top-1/2 -translate-y-1/2" aria-hidden="true">
         <span
           className={`block absolute top-1/2 -translate-y-1/2 -translate-x-1/2 ${thumbClasses} rounded-full shadow-md transition-transform group-hover:scale-125`}
-          style={{ left: `${fillPct}%`, background: 'var(--accent)' }}
+          style={{ left: `${fillPct}%`, background: '#60A5FA' }}
         />
       </div>
       <input

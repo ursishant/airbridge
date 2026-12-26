@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { requestHostAction } from '../utils/hostActions';
@@ -33,8 +34,8 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
-import { VaultInlineRenameForm } from './VaultInlineRenameForm';
-import { VaultItemActionBar } from './VaultItemActionBar';
+import { VaultInlineRenameForm, type VaultInlineRenameFormProps } from './VaultInlineRenameForm';
+import { VaultItemActionBar, type VaultItemActionBarProps } from './VaultItemActionBar';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -92,7 +93,9 @@ import {
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useActiveDownloadForKey, useTransferActions } from '../hooks/useTransferManager';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import type { ShowToastOptions } from '../hooks/useWebSocket';
+import { DeferredEnglishText } from './DeferredEnglishText';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -117,7 +120,7 @@ interface FileTransferProps {
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
   encryptEnabled?: boolean;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning', options?: ShowToastOptions) => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
   previewFile?: VaultFileItem | null;
@@ -182,7 +185,7 @@ const VaultArchiveDownloadButton = React.memo<VaultArchiveDownloadButtonProps>((
 });
 VaultArchiveDownloadButton.displayName = 'VaultArchiveDownloadButton';
 
-interface VaultTableRowProps {
+interface VaultItemBaseProps {
   entry: VaultRowEntry;
   isSelected: boolean;
   isEditing: boolean;
@@ -193,8 +196,8 @@ interface VaultTableRowProps {
   timing?: TransferTimingRecord;
   activeLinkPaths?: ReadonlySet<string> | null;
   encryptedMenuCloseSignal: number;
-  canRevealInFileManager: boolean;
-  revealTitle: string;
+  canRevealInFileManager?: boolean;
+  revealTitle?: string;
   onToggleSelect: (filename: string) => void;
   onStartRename: (filename: string) => void;
   onCancelRename: () => void;
@@ -204,39 +207,44 @@ interface VaultTableRowProps {
   onDecrypt: (target: { path: string; name: string; size?: number }) => void;
   onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
   onShare: (target: ShareLinkTarget) => void;
-  onReveal: (filename?: string) => void;
+  onReveal?: (filename?: string) => void;
   onDelete: (target: { name: string; isDirectory?: boolean }) => void;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning', options?: ShowToastOptions) => void;
 }
 
-const VaultTableRow = React.memo<VaultTableRowProps>(({
-  entry,
-  isSelected,
-  isEditing,
-  isOpeningFolder,
-  isDecrypting,
-  decryptStage,
-  decryptProgress,
-  timing,
-  activeLinkPaths,
-  encryptedMenuCloseSignal,
-  canRevealInFileManager,
-  revealTitle,
-  onToggleSelect,
-  onStartRename,
-  onCancelRename,
-  onRenamed,
-  onOpenFolder,
-  onPreview,
-  onDecrypt,
-  onDownload,
-  onShare,
-  onReveal,
-  onDelete,
-  showToast,
-}) => {
-  const { t } = useTranslation();
-  const { file, classification, isDirectory, isEncrypted, canPreview, downloadKey } = entry;
+interface UseVaultItemBindingsOptions {
+  variant: VaultInlineRenameFormProps['variant'];
+  layout: VaultItemActionBarProps['layout'];
+}
+
+function useVaultItemBindings(
+  {
+    entry,
+    isEditing,
+    isOpeningFolder,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    activeLinkPaths,
+    encryptedMenuCloseSignal,
+    canRevealInFileManager,
+    revealTitle,
+    onToggleSelect,
+    onStartRename,
+    onCancelRename,
+    onRenamed,
+    onOpenFolder,
+    onPreview,
+    onDecrypt,
+    onDownload,
+    onShare,
+    onReveal,
+    onDelete,
+    showToast,
+  }: VaultItemBaseProps,
+  { variant, layout }: UseVaultItemBindingsOptions
+) {
+  const { file, isDirectory, isEncrypted, canPreview, downloadKey } = entry;
   const activeDownload = useActiveDownloadForKey(downloadKey);
   const isThisDownloading = Boolean(activeDownload);
 
@@ -253,6 +261,13 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
       onRenamed(file.name, updatedName);
     },
     [onRenamed, file.name]
+  );
+
+  const handleRenameError = useCallback(
+    (msg: string) => {
+      showToast(msg, 'error');
+    },
+    [showToast]
   );
 
   const handleOpenFolder = useCallback(() => {
@@ -286,12 +301,89 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
   }, [onShare, file.name, file.size, isDirectory, file.fileCount]);
 
   const handleReveal = useCallback(() => {
-    onReveal(file.name);
+    onReveal?.(file.name);
   }, [onReveal, file.name]);
 
   const handleDelete = useCallback(() => {
     onDelete({ name: file.name, isDirectory: file.isDirectory });
   }, [onDelete, file.name, file.isDirectory]);
+
+  const renameFormProps: VaultInlineRenameFormProps = {
+    targetPath: file.name,
+    initialName: file.name,
+    isDirectory,
+    variant,
+    testIdPrefix: 'inline-rename',
+    fallbackError: 'Failed to rename item',
+    onRenamed: handleRenamed,
+    onError: handleRenameError,
+    onCancel: onCancelRename,
+  };
+
+  const actionBarProps: VaultItemActionBarProps = {
+    layout,
+    itemName: file.name,
+    shareRelPath: file.name,
+    isDirectory,
+    isEncrypted,
+    canPreview,
+    isEditing,
+    isOpeningFolder,
+    isDownloading: isThisDownloading,
+    activeDownload,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    activeLinkPaths,
+    encryptedMenuCloseSignal,
+    revealTitle,
+    onRename: handleStartRename,
+    onOpenFolder: handleOpenFolder,
+    onPreview: handlePreview,
+    onDecrypt: handleDecrypt,
+    onDownload: handleDownload,
+    onDownloadEncrypted: handleDownloadEncrypted,
+    onShare: handleShare,
+    onReveal: canRevealInFileManager && onReveal ? handleReveal : undefined,
+    onDelete: handleDelete,
+  };
+
+  return {
+    activeDownload,
+    isThisDownloading,
+    handleToggleSelect,
+    handleOpenFolder,
+    handlePreview,
+    renameFormProps,
+    actionBarProps,
+  };
+}
+
+interface VaultTableRowProps extends VaultItemBaseProps {
+  canRevealInFileManager: boolean;
+  revealTitle: string;
+  onReveal: (filename?: string) => void;
+}
+
+const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
+  const {
+    entry,
+    isSelected,
+    isEditing,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    timing,
+  } = props;
+  const { t } = useTranslation();
+  const { file, classification, isDirectory, isEncrypted, canPreview } = entry;
+  const {
+    handleToggleSelect,
+    handleOpenFolder,
+    handlePreview,
+    renameFormProps,
+    actionBarProps,
+  } = useVaultItemBindings(props, { variant: 'list', layout: 'list' });
 
   return (
     <div
@@ -305,9 +397,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
             onClick={handleToggleSelect}
-            className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
-              isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
-            }`}
+            className="w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 opacity-100"
             style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
             title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
           >
@@ -338,23 +428,13 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
 
           {isEditing ? (
             <div className="min-w-0 flex-1 space-y-1">
-              <VaultInlineRenameForm
-                targetPath={file.name}
-                initialName={file.name}
-                isDirectory={isDirectory}
-                variant="list"
-                testIdPrefix="inline-rename"
-                fallbackError="Failed to rename item"
-                onRenamed={handleRenamed}
-                onError={showToast}
-                onCancel={onCancelRename}
-              />
+              <VaultInlineRenameForm {...renameFormProps} />
               <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                <span>{isEncrypted ? 'Encrypted' : classification.label}</span>
+                <DeferredEnglishText>{isEncrypted ? 'Encrypted' : classification.label}</DeferredEnglishText>
                 <span>·</span>
                 {isDirectory ? (
                   <span className="truncate">
-                    {file.fileCount || 0} items · {formatByteCount(file.size)}
+                    <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
                   </span>
                 ) : (
                   <span>{formatByteCount(file.size)}</span>
@@ -382,15 +462,15 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
                   <>
                     <span>{formatByteCount(file.size)}</span>
                     <span>·</span>
-                    <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                    <DeferredEnglishText style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</DeferredEnglishText>
                   </>
                 ) : (
                   <>
-                    <span>{classification.label}</span>
+                    <DeferredEnglishText>{classification.label}</DeferredEnglishText>
                     <span>·</span>
                     {isDirectory ? (
                       <span className="truncate">
-                        {file.fileCount || 0} items · {formatByteCount(file.size)}
+                        <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
                       </span>
                     ) : (
                       <span>{formatByteCount(file.size)}</span>
@@ -401,7 +481,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
                   <>
                     <span>·</span>
                     <span style={{ color: 'var(--success)' }}>
-                      {timing.kind === 'upload' ? 'Up' : 'Down'} {formatDurationMs(timing.durationMs)}
+                      <DeferredEnglishText>{timing.kind === 'upload' ? 'Up' : 'Down'}</DeferredEnglishText> {formatDurationMs(timing.durationMs)}
                       {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
                     </span>
                   </>
@@ -411,33 +491,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
           )}
         </div>
 
-        <VaultItemActionBar
-          layout="list"
-          itemName={file.name}
-          shareRelPath={file.name}
-          isDirectory={isDirectory}
-          isEncrypted={isEncrypted}
-          canPreview={canPreview}
-          isEditing={isEditing}
-          isOpeningFolder={isOpeningFolder}
-          isDownloading={isThisDownloading}
-          activeDownload={activeDownload}
-          isDecrypting={isDecrypting}
-          decryptStage={decryptStage}
-          decryptProgress={decryptProgress}
-          activeLinkPaths={activeLinkPaths}
-          encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-          revealTitle={revealTitle}
-          onRename={handleStartRename}
-          onOpenFolder={handleOpenFolder}
-          onPreview={handlePreview}
-          onDecrypt={handleDecrypt}
-          onDownload={handleDownload}
-          onDownloadEncrypted={handleDownloadEncrypted}
-          onShare={handleShare}
-          onReveal={canRevealInFileManager ? handleReveal : undefined}
-          onDelete={handleDelete}
-        />
+        <VaultItemActionBar {...actionBarProps} />
       </div>
 
       {isDecrypting && (
@@ -456,29 +510,9 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
 });
 VaultTableRow.displayName = 'VaultTableRow';
 
-interface VaultGridCardProps {
-  entry: VaultRowEntry;
-  isSelected: boolean;
-  isEditing: boolean;
-  isOpeningFolder: boolean;
-  isDecrypting: boolean;
-  decryptStage: VaultDecryptStage;
-  decryptProgress: VaultDecryptProgressState | null;
+interface VaultGridCardProps extends VaultItemBaseProps {
   useRawFallback: boolean;
   isBrokenImage: boolean;
-  timing?: TransferTimingRecord;
-  activeLinkPaths?: ReadonlySet<string> | null;
-  encryptedMenuCloseSignal: number;
-  onToggleSelect: (filename: string) => void;
-  onStartRename: (filename: string) => void;
-  onCancelRename: () => void;
-  onRenamed: (originalName: string, updatedName: string) => void;
-  onOpenFolder: (file: VaultFileItem) => void;
-  onPreview: (file: VaultFileItem) => void;
-  onDecrypt: (target: { path: string; name: string; size?: number }) => void;
-  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
-  onShare: (target: ShareLinkTarget) => void;
-  onDelete: (target: { name: string; isDirectory?: boolean }) => void;
   onGridImageError: (
     gridImageKey: string,
     useRawFallback: boolean,
@@ -486,35 +520,18 @@ interface VaultGridCardProps {
     fileSize: number,
     isDirectory: boolean
   ) => void;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
 
-const VaultGridCard = React.memo<VaultGridCardProps>(({
-  entry,
-  isSelected,
-  isEditing,
-  isOpeningFolder,
-  isDecrypting,
-  decryptStage,
-  decryptProgress,
-  useRawFallback,
-  isBrokenImage,
-  timing,
-  activeLinkPaths,
-  encryptedMenuCloseSignal,
-  onToggleSelect,
-  onStartRename,
-  onCancelRename,
-  onRenamed,
-  onOpenFolder,
-  onPreview,
-  onDecrypt,
-  onDownload,
-  onShare,
-  onDelete,
-  onGridImageError,
-  showToast,
-}) => {
+const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
+  const {
+    entry,
+    isSelected,
+    isEditing,
+    useRawFallback,
+    isBrokenImage,
+    timing,
+    onGridImageError,
+  } = props;
   const { t } = useTranslation();
   const {
     file,
@@ -522,13 +539,17 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
     isDirectory,
     isEncrypted,
     canPreview,
-    downloadKey,
     gridImageKey,
     canRequestThumbnail,
   } = entry;
 
-  const activeDownload = useActiveDownloadForKey(downloadKey);
-  const isThisDownloading = Boolean(activeDownload);
+  const {
+    handleToggleSelect,
+    handleOpenFolder,
+    handlePreview,
+    renameFormProps,
+    actionBarProps,
+  } = useVaultItemBindings(props, { variant: 'grid', layout: 'grid' });
   const previewKind = getPreviewKind(file.name);
   const isVideoFile = !isDirectory && !isEncrypted && previewKind === 'video';
   const isAudioFile = !isDirectory && !isEncrypted && previewKind === 'audio';
@@ -544,55 +565,6 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
     const rawPath = file.path.replace(/\/api\/files(?:-ranged)?\//, '/api/files-raw/');
     return `${appendAuthQueryParams(serverUrl(rawPath))}#t=0.5`;
   }, [file.path, isVideoFile]);
-
-  const handleToggleSelect = useCallback(() => {
-    onToggleSelect(file.name);
-  }, [onToggleSelect, file.name]);
-
-  const handleStartRename = useCallback(() => {
-    onStartRename(file.name);
-  }, [onStartRename, file.name]);
-
-  const handleRenamed = useCallback(
-    (updatedName: string) => {
-      onRenamed(file.name, updatedName);
-    },
-    [onRenamed, file.name]
-  );
-
-  const handleOpenFolder = useCallback(() => {
-    onOpenFolder(file);
-  }, [onOpenFolder, file]);
-
-  const handlePreview = useCallback(() => {
-    onPreview(file);
-  }, [onPreview, file]);
-
-  const handleDecrypt = useCallback(() => {
-    onDecrypt({ path: file.path, name: file.name, size: file.size });
-  }, [onDecrypt, file.path, file.name, file.size]);
-
-  const handleDownload = useCallback(() => {
-    onDownload(file.path, downloadKey, file.size);
-  }, [onDownload, file.path, downloadKey, file.size]);
-
-  const handleDownloadEncrypted = useCallback(() => {
-    onDownload(file.path, file.name, file.size);
-  }, [onDownload, file.path, file.name, file.size]);
-
-  const handleShare = useCallback(() => {
-    onShare({
-      relPath: file.name,
-      name: file.name,
-      size: file.size,
-      isDirectory,
-      fileCount: file.fileCount,
-    });
-  }, [onShare, file.name, file.size, isDirectory, file.fileCount]);
-
-  const handleDelete = useCallback(() => {
-    onDelete({ name: file.name, isDirectory: file.isDirectory });
-  }, [onDelete, file.name, file.isDirectory]);
 
   const handleImageError = useCallback(() => {
     onGridImageError(gridImageKey, useRawFallback, file.name, file.size, isDirectory);
@@ -725,62 +697,40 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
           style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
           title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
         >
-          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
+          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
         </button>
 
         <div className="min-w-0 flex-1">
           {isEditing ? (
-            <VaultInlineRenameForm
-              targetPath={file.name}
-              initialName={file.name}
-              isDirectory={isDirectory}
-              variant="grid"
-              testIdPrefix="inline-rename"
-              fallbackError="Failed to rename item"
-              onRenamed={handleRenamed}
-              onError={showToast}
-              onCancel={onCancelRename}
-            />
+            <VaultInlineRenameForm {...renameFormProps} />
           ) : (
             <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
               {file.name}
             </p>
           )}
           <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-            {classification.label} ·{' '}
-            {isDirectory
-              ? `${file.fileCount || 0} items · ${formatByteCount(file.size)}`
-              : formatByteCount(file.size)}
-            {timing ? ` · ${timing.kind === 'upload' ? 'Up' : 'Down'} ${formatDurationMs(timing.durationMs)}` : ''}
+            <DeferredEnglishText>{classification.label}</DeferredEnglishText> ·{' '}
+            {isDirectory ? (
+              <>
+                <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+              </>
+            ) : (
+              formatByteCount(file.size)
+            )}
+            {timing ? (
+              <>
+                {' · '}
+                <DeferredEnglishText>{timing.kind === 'upload' ? 'Up' : 'Down'}</DeferredEnglishText>{' '}
+                {formatDurationMs(timing.durationMs)}
+              </>
+            ) : (
+              ''
+            )}
           </p>
         </div>
       </div>
 
-      <VaultItemActionBar
-        layout="grid"
-        itemName={file.name}
-        shareRelPath={file.name}
-        isDirectory={isDirectory}
-        isEncrypted={isEncrypted}
-        canPreview={canPreview}
-        isEditing={isEditing}
-        isOpeningFolder={isOpeningFolder}
-        isDownloading={isThisDownloading}
-        activeDownload={activeDownload}
-        isDecrypting={isDecrypting}
-        decryptStage={decryptStage}
-        decryptProgress={decryptProgress}
-        activeLinkPaths={activeLinkPaths}
-        encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-        onRename={handleStartRename}
-        onOpenFolder={handleOpenFolder}
-        onPreview={handlePreview}
-        onDecrypt={handleDecrypt}
-        onDownload={handleDownload}
-        onDownloadEncrypted={handleDownloadEncrypted}
-        onShare={handleShare}
-        onDelete={handleDelete}
-      />
+      <VaultItemActionBar {...actionBarProps} />
     </div>
   );
 });
@@ -815,7 +765,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onUpdateVaultDestination,
   defaultFileView = 'table',
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const deferredEnLang = getDeferredEnglishLang(locale);
+  // H58_DEFERRED_EN: tags deferred English toasts with lang="en" in non-English locales
+  const showDeferredToast = useCallback(
+    (msg: string, type?: 'info' | 'success' | 'error' | 'warning') =>
+      showToast(msg, type, { lang: deferredEnLang }),
+    [showToast, deferredEnLang]
+  );
   const { enqueueDownload, recordCompletedDownload } = useTransferActions();
   const shareLinksContext = useShareLinksContext({ standaloneFetch: true });
   const {
@@ -882,6 +839,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [showSnippetModal, setShowSnippetModal] = useState(false);
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
+  const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
   const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   useEffect(() => {
@@ -893,7 +852,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
         setIsVaultMenuOpen(false);
+        scheduleFocus(() => vaultMenuTriggerRef.current);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -902,7 +864,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isVaultMenuOpen]);
+  }, [isVaultMenuOpen, scheduleFocus]);
 
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -974,9 +936,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       const ok = await onUpdateRoomSettings({ collisionPolicy: nextPolicy });
       if (ok) {
         const label = nextPolicy === 'auto_suffix' ? 'Auto-Suffix' : nextPolicy === 'overwrite' ? 'Overwrite' : 'Skip';
-        showToast(`Collision policy set to ${label}`);
+        showDeferredToast(`Collision policy set to ${label}`);
       } else {
-        showToast('Failed to update collision policy');
+        showDeferredToast('Failed to update collision policy');
       }
     } finally {
       setIsUpdatingPolicy(false);
@@ -1037,10 +999,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         next.add(updatedName);
         return next;
       });
-      showToast(`Renamed to ${updatedName}`);
+      showDeferredToast(`Renamed to ${updatedName}`);
       onRefreshFiles();
     },
-    [showToast, onRefreshFiles]
+    [showDeferredToast, onRefreshFiles]
   );
 
   const executeDelete = async (filename: string) => {
@@ -1060,15 +1022,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (res.ok) {
-        showToast(`Removed ${filename}`);
+        showDeferredToast(`Removed ${filename}`);
         onOptimisticRemove(filename);
         onRefreshFiles();
       } else {
         const data = await res.json().catch(() => ({}));
-        showToast(data.error || 'Failed to delete file');
+        showDeferredToast(data.error || 'Failed to delete file');
       }
     } catch {
-      showToast('Failed to delete file');
+      showDeferredToast('Failed to delete file');
     }
   };
 
@@ -1132,13 +1094,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (failedError) {
-        showToast(
+        showDeferredToast(
           totalDeleted > 0
             ? `Deleted ${totalDeleted} item(s), then failed: ${failedError}`
             : failedError
         );
       } else {
-        showToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
+        showDeferredToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
         setSelectedFiles(new Set());
       }
     } catch {
@@ -1151,7 +1113,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         });
         onRefreshFiles();
       }
-      showToast('Error during bulk deletion');
+      showDeferredToast('Error during bulk deletion');
     } finally {
       setIsBulkDeleting(false);
       setShowBulkConfirm(false);
@@ -1161,6 +1123,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const canRevealInFileManager = Boolean(
     serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)
   );
+  const revealTitle =
+    isWindows || serverInfo?.isWindows
+      ? t('fileTransfer.revealInExplorer')
+      : t('fileTransfer.revealInFinder');
 
   const handleOpenInFinder = useCallback(async (filename?: string) => {
     const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
@@ -1174,101 +1140,83 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
     );
     if (result.ok) {
-      showToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
+      showDeferredToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
     } else {
-      showToast(result.error || 'Failed to open file manager', 'error');
+      showDeferredToast(result.error || 'Failed to open file manager', 'error');
     }
-  }, [isWindows, serverInfo?.isWindows, serverInfo?.platform, showToast]);
+  }, [isWindows, serverInfo?.isWindows, serverInfo?.platform, showDeferredToast]);
 
   const activeOpenedFolder =
     openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
       ? openedFolder
       : null;
 
-  const handleOpenFolder = useCallback(
-    async (folder: VaultFileItem) => {
-      if (!folder.isDirectory) return;
-      setLoadingFolderName(folder.name);
+  const fetchFolderManifest = useCallback(
+    async (folder: VaultFileItem, isCancelled?: () => boolean) => {
       try {
         const res = await fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(folder.name)}`), {
           headers: getAuthHeaders({ Accept: 'application/json' }),
         });
+        if (isCancelled?.()) return null;
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          showToast(errData.error || 'Could not open folder');
-          return;
-        }
-        const data = await res.json() as {
-          folderName: string;
-          totalBytes: number;
-          files: Array<{ relativePath: string; size: number; url: string }>;
-        };
-        const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map((entry) => ({
-          name: entry.relativePath,
-          size: entry.size,
-          path: entry.url,
-          isDirectory: false,
-        }));
-        setSelectedFiles(new Set());
-        setShowBulkConfirm(false);
-        setOpenedFolder({
-          name: data.folderName || folder.name,
-          archivePath: folder.path,
-          totalBytes: Number.isFinite(Number(data.totalBytes)) ? Number(data.totalBytes) : (folder.size || 0),
-          files: mappedFiles,
-        });
-      } catch {
-        showToast('Could not load folder contents');
-      } finally {
-        setLoadingFolderName(null);
-      }
-    },
-    [showToast]
-  );
-
-  useEffect(() => {
-    if (!pendingFolderToOpen || !pendingFolderToOpen.isDirectory) return;
-    let cancelled = false;
-    const folder = pendingFolderToOpen;
-    fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(folder.name)}`), {
-      headers: getAuthHeaders({ Accept: 'application/json' }),
-    })
-      .then(async (res) => {
-        if (cancelled) return;
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          showToast(errData.error || 'Could not open folder');
-          return;
+          showDeferredToast(errData.error || 'Could not open folder');
+          return null;
         }
         const data = (await res.json()) as {
           folderName: string;
           totalBytes: number;
           files: Array<{ relativePath: string; size: number; url: string }>;
         };
-        if (cancelled) return;
-        const mappedFiles: VaultFileItem[] = (Array.isArray(data.files) ? data.files : []).map(
-          (entry) => ({
+        if (isCancelled?.()) return null;
+        return {
+          name: data.folderName || folder.name,
+          archivePath: folder.path,
+          totalBytes: Number.isFinite(Number(data.totalBytes)) ? Number(data.totalBytes) : folder.size || 0,
+          files: (Array.isArray(data.files) ? data.files : []).map((entry) => ({
             name: entry.relativePath,
             size: entry.size,
             path: entry.url,
             isDirectory: false,
-          })
-        );
+          })),
+        };
+      } catch {
+        if (!isCancelled?.()) {
+          showDeferredToast('Could not load folder contents');
+        }
+        return null;
+      }
+    },
+    [showDeferredToast]
+  );
+
+  const handleOpenFolder = useCallback(
+    async (folder: VaultFileItem) => {
+      if (!folder.isDirectory) return;
+      setLoadingFolderName(folder.name);
+      try {
+        const opened = await fetchFolderManifest(folder);
+        if (opened) {
+          setSelectedFiles(new Set());
+          setShowBulkConfirm(false);
+          setOpenedFolder(opened);
+        }
+      } finally {
+        setLoadingFolderName(null);
+      }
+    },
+    [fetchFolderManifest]
+  );
+
+  useEffect(() => {
+    if (!pendingFolderToOpen || !pendingFolderToOpen.isDirectory) return;
+    let cancelled = false;
+    fetchFolderManifest(pendingFolderToOpen, () => cancelled)
+      .then((opened) => {
+        if (cancelled || !opened) return;
         setSelectedFiles(new Set());
         setShowBulkConfirm(false);
-        setOpenedFolder({
-          name: data.folderName || folder.name,
-          archivePath: folder.path,
-          totalBytes: Number.isFinite(Number(data.totalBytes))
-            ? Number(data.totalBytes)
-            : folder.size || 0,
-          files: mappedFiles,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          showToast('Could not load folder contents');
-        }
+        setOpenedFolder(opened);
       })
       .finally(() => {
         if (!cancelled) {
@@ -1278,7 +1226,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pendingFolderToOpen, onPendingFolderConsumed, showToast]);
+  }, [pendingFolderToOpen, onPendingFolderConsumed, fetchFolderManifest]);
 
   const handleSafeDownload = useCallback(
     (
@@ -1300,13 +1248,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!decryptTarget) return;
+    if (!decryptTarget || isDecrypting) return;
     const target = decryptTarget;
 
     await decryptAndSave({
       cacheKey: target.path,
       fallbackName: target.name,
       fallbackTotalBytes: target.size,
+      acquireSaveHandleInGesture: true,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fallbackDecryptError: 'Decryption failed',
       fetchCiphertext: async () => {
@@ -1339,7 +1288,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             size: target.size,
           },
         });
-        showToast(`Unlocked & saved ${decrypted.name}`);
+        showDeferredToast(`Unlocked & saved ${decrypted.name}`);
         resetDecrypt();
         setDecryptTarget(null);
       },
@@ -1405,10 +1354,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   );
 
   const filterTabs: { id: FilterCategory; label: string }[] = [
-    { id: 'all', label: `All (${allFiles.length})` },
-    ...(folderCount > 0 ? [{ id: 'folders' as const, label: `Folders (${folderCount})` }] : []),
-    ...(mediaCount > 0 ? [{ id: 'media' as const, label: `Media (${mediaCount})` }] : []),
-    ...(docCount > 0 ? [{ id: 'docs' as const, label: `Docs (${docCount})` }] : []),
+    { id: 'all', label: t('fileTransfer.filterAll', { count: allFiles.length }) },
+    ...(folderCount > 0 ? [{ id: 'folders' as const, label: t('fileTransfer.filterFolders', { count: folderCount }) }] : []),
+    ...(mediaCount > 0 ? [{ id: 'media' as const, label: t('fileTransfer.filterMedia', { count: mediaCount }) }] : []),
+    ...(docCount > 0 ? [{ id: 'docs' as const, label: t('fileTransfer.filterDocs', { count: docCount }) }] : []),
   ];
   const hasFolders = folderCount > 0;
   const hasMedia = mediaCount > 0;
@@ -1489,9 +1438,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </span>
           )}
           {isMobile && (
-            <span className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            <DeferredEnglishText className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
               Saves to: {mobileSaveHint}
-            </span>
+            </DeferredEnglishText>
           )}
         </div>
 
@@ -1525,7 +1474,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             />
             <span>{t('fileTransfer.activeLinks')} ({activeShareLinks.length})</span>
             {pendingShareRequestCount > 0 && (
-              <span
+              <DeferredEnglishText
                 className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none"
                 style={{
                   background: 'rgba(245, 158, 11, 0.16)',
@@ -1534,7 +1483,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 }}
               >
                 {pendingShareRequestCount} pending
-              </span>
+              </DeferredEnglishText>
             )}
           </button>
 
@@ -1571,6 +1520,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {/* Compact Options Popover for secondary controls (Finder, Receive Link, Auto-Save, Collisions) */}
           <div ref={vaultMenuRef} className="relative">
             <button
+              ref={vaultMenuTriggerRef}
               type="button"
               onClick={() => setIsVaultMenuOpen((prev) => !prev)}
               aria-expanded={isVaultMenuOpen}
@@ -1637,7 +1587,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
                       >
                         <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                        <span>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</span>
+                        <DeferredEnglishText>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</DeferredEnglishText>
                       </button>
                     )}
                   </div>
@@ -1683,7 +1633,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             value={collisionPolicy}
                             disabled={isUpdatingPolicy}
                             onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                            className="appearance-none bg-transparent pe-4 font-semibold outline-none cursor-pointer text-end"
+                            className="appearance-none bg-transparent pe-4 rounded-md font-semibold cursor-pointer text-end"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
@@ -1706,6 +1656,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       return (
                         <button
                           type="button"
+                          lang={/* H58_DEFERRED_EN */ deferredEnLang}
                           onClick={onToggleMobileTurboParallel}
                           aria-pressed={mobileTurboParallel}
                           className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
@@ -1893,19 +1844,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
           >
             <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
-            <span style={{ color: 'var(--text-secondary)' }}>
+            <DeferredEnglishText style={{ color: 'var(--text-secondary)' }}>
               HTTPS stays active for encrypted transfers.
-            </span>
+            </DeferredEnglishText>
           </div>
         ) : (
           <div
             className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
             style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
           >
-            <span style={{ color: 'var(--text-secondary)' }}>
+            <DeferredEnglishText style={{ color: 'var(--text-secondary)' }}>
               Using self-signed HTTPS (slower over LAN & may block phone OS Downloads). Switch to HTTP for full speed.
-            </span>
+            </DeferredEnglishText>
             <a
+              lang={/* H58_DEFERRED_EN */ deferredEnLang}
               href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
               className="font-semibold text-ab-accent hover:underline flex-shrink-0"
             >
@@ -1988,10 +1940,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {filteredEntries.map((entry) => {
             const { file, downloadKey } = entry;
             const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
-            const revealTitle =
-              isWindows || serverInfo?.isWindows
-                ? t('fileTransfer.revealInExplorer')
-                : t('fileTransfer.revealInFinder');
 
             return (
               <VaultTableRow
@@ -2019,7 +1967,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 onShare={openSingleShareModal}
                 onReveal={handleOpenInFinder}
                 onDelete={handleRequestDelete}
-                showToast={showToast}
+                showToast={showDeferredToast}
               />
             );
           })}
@@ -2059,7 +2007,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 onShare={openSingleShareModal}
                 onDelete={handleRequestDelete}
                 onGridImageError={handleGridImageError}
-                showToast={showToast}
+                showToast={showDeferredToast}
               />
             );
           })}
@@ -2206,15 +2154,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <ConfirmModal
         isOpen={!!deleteTarget}
-        title={deleteTarget?.isDirectory ? 'Delete Folder?' : 'Delete File?'}
+        title={deleteTarget?.isDirectory ? t('fileTransfer.deleteFolderTitle') : t('fileTransfer.deleteFileTitle')}
         message={
           deleteTarget?.isDirectory
-            ? 'All nested files inside this folder will be permanently erased.'
-            : 'This file will be permanently removed from AirBridge storage.'
+            ? t('fileTransfer.deleteFolderMessage')
+            : t('fileTransfer.deleteFileMessage')
         }
         itemName={deleteTarget?.name}
         itemType={deleteTarget?.isDirectory ? 'folder' : 'file'}
-        confirmLabel={deleteTarget?.isDirectory ? 'Delete Folder' : 'Delete File'}
+        confirmLabel={deleteTarget?.isDirectory ? t('fileTransfer.deleteFolderConfirm') : t('fileTransfer.deleteFileConfirm')}
         onConfirm={() => {
           if (deleteTarget) executeDelete(deleteTarget.name);
         }}
@@ -2223,11 +2171,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <ConfirmModal
         isOpen={showBulkConfirm}
-        title={`Delete ${selectedFiles.size} Item${selectedFiles.size === 1 ? '' : 's'}?`}
-        message={`Permanently delete ${selectedFiles.size} selected item(s) from AirBridge storage?`}
-        itemName={`${selectedFiles.size} selected items`}
+        title={t(
+          selectedFiles.size === 1 ? 'fileTransfer.deleteBulkTitleSingle' : 'fileTransfer.deleteBulkTitlePlural',
+          { count: selectedFiles.size }
+        )}
+        message={t('fileTransfer.deleteBulkMessage', { count: selectedFiles.size })}
+        itemName={t('fileTransfer.deleteBulkItemName', { count: selectedFiles.size })}
         itemType="file"
-        confirmLabel={isBulkDeleting ? 'Deleting...' : `Delete ${selectedFiles.size}`}
+        confirmLabel={
+          isBulkDeleting
+            ? t('fileTransfer.deleting')
+            : t('fileTransfer.deleteBulkConfirm', { count: selectedFiles.size })
+        }
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
       />
@@ -2236,7 +2191,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <Suspense
           fallback={
             <ModalLoadingShell
-              title="Unlock & Save"
+              title={t('fileTransfer.unlockAndSaveTitle')}
               onClose={closeDecryptModal}
             />
           }
@@ -2283,7 +2238,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <Suspense
           fallback={
             <ModalLoadingShell
-              title="Change Host Save Folder"
+              title={t('fileTransfer.changeHostSaveFolderTitle')}
               onClose={() => setShowFolderModal(false)}
             />
           }
@@ -2295,7 +2250,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               setShowFolderModal(false);
               setOpenedFolder(null);
               setSelectedFiles(new Set());
-              showToast(`Save folder updated to ${downloadsDir}`);
+              showDeferredToast(`Save folder updated to ${downloadsDir}`);
               onRefreshFiles();
             }}
             onClose={() => setShowFolderModal(false)}

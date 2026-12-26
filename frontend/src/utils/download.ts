@@ -8,6 +8,7 @@ import {
   type StreamingSha256Session,
 } from './sha256';
 import { createAbortError, isAbortError } from './abortError.ts';
+import { createAbortableWaiter } from './abortableWaiter.ts';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -28,6 +29,10 @@ export {
   isMobileDevice,
   supportsServiceWorkerStream,
 };
+
+function isOpfsExportError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'OpfsExportError';
+}
 
 function loadOpfsStaging() {
   return import('./opfsStaging');
@@ -828,49 +833,10 @@ export async function downloadParallelToDisk(
   const completedSlices = new Map<number, ArrayBuffer>();
   let activeHashFlush: Promise<void> | null = null;
   let activeHashFlushToken = 0;
-  const reorderWaiters = new Set<() => void>();
+  const reorderWaiter = createAbortableWaiter(combinedSignal);
 
-  const notifyReorderWaiters = () => {
-    for (const wake of Array.from(reorderWaiters)) {
-      wake();
-    }
-  };
-
-  const waitForReorderWindow = (range: DownloadRange): Promise<void> => {
-    if (!hashingEnabled || range.index < nextHashIdx + maxReorderWindow) {
-      return Promise.resolve();
-    }
-    if (combinedSignal.aborted) {
-      return Promise.reject(createAbortError());
-    }
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        combinedSignal.removeEventListener('abort', onAbort);
-        reorderWaiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (!hashingEnabled || range.index < nextHashIdx + maxReorderWindow) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      reorderWaiters.add(check);
-    });
-  };
+  const waitForReorderWindow = (range: DownloadRange): Promise<void> =>
+    reorderWaiter.waitUntil(() => !hashingEnabled || range.index < nextHashIdx + maxReorderWindow);
 
   const flushContiguousHash = async (): Promise<void> => {
     while (activeHashFlush) {
@@ -888,7 +854,7 @@ export async function downloadParallelToDisk(
           await streamHashSession.update(buf, { transfer: true });
           if (combinedSignal.aborted) break;
           nextHashIdx++;
-          notifyReorderWaiters();
+          reorderWaiter.notify();
         }
       } finally {
         if (activeHashFlushToken === myToken) activeHashFlush = null;
@@ -993,7 +959,7 @@ export async function downloadParallelToDisk(
     signal?.removeEventListener('abort', onExternalAbort);
     (streamHashSession as StreamingSha256Session | null)?.abort();
     completedSlices.clear();
-    reorderWaiters.clear();
+    reorderWaiter.clear();
   }
 }
 
@@ -1081,7 +1047,7 @@ async function downloadFolderDirect(
   try {
     pickedDir = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
   } catch (err: any) {
-    if (err?.name === 'AbortError') return { status: 'cancelled', totalBytes: 0 };
+    if (isAbortError(err)) return { status: 'cancelled', totalBytes: 0 };
     return { status: 'unsupported', totalBytes: 0 };
   }
 
@@ -1392,50 +1358,12 @@ export async function downloadParallelViaServiceWorker(
 
   let nextFlushIdx = 0;
   const completedSlices = new Map<number, ArrayBuffer>();
-  const waiters = new Set<() => void>();
+  const waiter = createAbortableWaiter(combinedSignal);
   let activeFlush: Promise<void> | null = null;
   let activeFlushToken = 0;
   let streamExpectedSha256: string | null = null;
   let streamHashSession: StreamingSha256Session | null = null;
   let streamCancelled = false;
-
-  const notifyWaiters = () => {
-    for (const wake of Array.from(waiters)) {
-      wake();
-    }
-  };
-
-  const waitForCondition = (predicate: () => boolean): Promise<void> => {
-    if (predicate()) return Promise.resolve();
-    if (combinedSignal.aborted) return Promise.reject(createAbortError());
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        combinedSignal.removeEventListener('abort', onAbort);
-        waiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (predicate()) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      waiters.add(check);
-    });
-  };
 
   const stream = new ReadableStream<Uint8Array>(
     {
@@ -1449,7 +1377,7 @@ export async function downloadParallelViaServiceWorker(
           activeFlush = (async () => {
             try {
               while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
-                await waitForCondition(() => (streamController.desiredSize ?? 0) > 0);
+                await waiter.waitUntil(() => (streamController.desiredSize ?? 0) > 0);
                 if (combinedSignal.aborted) break;
                 const buf = completedSlices.get(nextFlushIdx)!;
                 completedSlices.delete(nextFlushIdx);
@@ -1459,7 +1387,7 @@ export async function downloadParallelViaServiceWorker(
                 }
                 nextFlushIdx++;
                 streamController.enqueue(new Uint8Array(buf));
-                notifyWaiters();
+                waiter.notify();
               }
             } finally {
               if (activeFlushToken === myToken) activeFlush = null;
@@ -1485,7 +1413,7 @@ export async function downloadParallelViaServiceWorker(
               onProgress,
               socketSemaphore,
               combinedSignal,
-              (range) => waitForCondition(() => range.index < nextFlushIdx + maxReorderWindow)
+              (range) => waiter.waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
             );
 
             while (!combinedSignal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
@@ -1514,7 +1442,7 @@ export async function downloadParallelViaServiceWorker(
           } catch (err) {
             (streamHashSession as StreamingSha256Session | null)?.abort();
             producerAbort.abort();
-            notifyWaiters();
+            waiter.notify();
             if (!streamCancelled) {
               try {
                 streamController.error(err);
@@ -1524,13 +1452,13 @@ export async function downloadParallelViaServiceWorker(
         })();
       },
       pull() {
-        notifyWaiters();
+        waiter.notify();
       },
       cancel() {
         streamCancelled = true;
         producerAbort.abort();
         (streamHashSession as StreamingSha256Session | null)?.abort();
-        notifyWaiters();
+        waiter.notify();
         completedSlices.clear();
       },
     },
@@ -1556,7 +1484,7 @@ export async function downloadParallelViaServiceWorker(
     signal?.removeEventListener('abort', onExternalAbort);
     producerAbort.abort();
     (streamHashSession as StreamingSha256Session | null)?.abort();
-    waiters.clear();
+    waiter.clear();
     completedSlices.clear();
   }
 }
@@ -1809,6 +1737,12 @@ export async function downloadFileSafely(
         error: err.message,
       };
     }
+    if (isOpfsExportError(err)) {
+      if (activeCheckpoint) {
+        clearDownloadCheckpoint(activeCheckpoint);
+      }
+      return null;
+    }
     if (activeCheckpoint && activeCheckpoint.completedRanges.size > 0) {
       return {
         ok: false,
@@ -1819,17 +1753,24 @@ export async function downloadFileSafely(
     return null;
   };
 
+  type OpfsSwAttemptResult =
+    | { outcome: 'done'; result: DownloadResult }
+    | { outcome: 'fallback'; skipDirectSw: boolean };
+
   const tryOpfsSwDownload = async (
     targetSize: number,
     saveHint: string,
     tierLabel: string
-  ): Promise<DownloadResult | null> => {
+  ): Promise<OpfsSwAttemptResult> => {
     const activeCheckpoint = isSingleFileUrl ? checkpoint : undefined;
-    if (!activeCheckpoint) return null;
+    if (!activeCheckpoint) return { outcome: 'fallback', skipDirectSw: false };
+    if (activeCheckpoint.mode === 'parallel' && activeCheckpoint.completedRanges.size > 0) {
+      return { outcome: 'fallback', skipDirectSw: true };
+    }
     const useOpfsStaging =
       Boolean(activeCheckpoint.opfsFileName) ||
       (supportsOpfsStaging() && (await (await loadOpfsStaging()).canStageDownloadInOpfs(targetSize)));
-    if (!useOpfsStaging) return null;
+    if (!useOpfsStaging) return { outcome: 'fallback', skipDirectSw: false };
 
     options?.onCanPauseChange?.(true);
     try {
@@ -1852,60 +1793,76 @@ export async function downloadFileSafely(
           totalBytes: targetSize,
         });
         return {
-          ok: true,
-          status: 'saved',
-          mode: 'parallel',
-          durationMs: stats.durationMs,
-          avgSpeedMBs: stats.avgSpeedMBs,
-          mimeType: opfsSwResult.mimeType,
-          saveHint,
+          outcome: 'done',
+          result: {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: stats.durationMs,
+            avgSpeedMBs: stats.avgSpeedMBs,
+            mimeType: opfsSwResult.mimeType,
+            saveHint,
+          },
         };
       }
     } catch (opfsSwErr) {
       const classified = classifyTierError(opfsSwErr, activeCheckpoint);
-      if (classified) return classified;
+      if (classified) return { outcome: 'done', result: classified };
+      if (isOpfsExportError(opfsSwErr)) {
+        console.warn(
+          `${tierLabel} OPFS SW export failed, skipping direct SW stream and falling back:`,
+          opfsSwErr
+        );
+        return { outcome: 'fallback', skipDirectSw: true };
+      }
       console.warn(`${tierLabel} OPFS SW staging failed before first range, falling back to direct SW stream:`, opfsSwErr);
     }
-    return null;
+    return { outcome: 'fallback', skipDirectSw: false };
   };
 
   if (mobile) {
     if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
       if (canSwStream) {
-        const mobileOpfsResult = await tryOpfsSwDownload(rangedTargetSize, getMobileSaveHint(), 'Mobile');
-        if (mobileOpfsResult) return mobileOpfsResult;
+        const mobileOpfsAttempt = await tryOpfsSwDownload(rangedTargetSize, getMobileSaveHint(), 'Mobile');
+        if (mobileOpfsAttempt.outcome === 'done') return mobileOpfsAttempt.result;
 
-        // Direct non-checkpointed SW streaming fallback
-        options?.onCanPauseChange?.(false);
-        try {
-          const swResult = await withTransferGuard(() =>
-            downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
-          );
-          if (swResult.ok) {
-            const saveHint = getMobileSaveHint();
-            const stats = reportDone('parallel', {
-              mimeType: swResult.mimeType,
-              saveHint,
-              totalBytes: rangedTargetSize,
-            });
-            return {
-              ok: true,
-              status: 'saved',
-              mode: 'parallel',
-              durationMs: stats.durationMs,
-              avgSpeedMBs: stats.avgSpeedMBs,
-              mimeType: swResult.mimeType,
-              saveHint,
-            };
+        if (!mobileOpfsAttempt.skipDirectSw) {
+          // Direct non-checkpointed SW streaming fallback
+          options?.onCanPauseChange?.(false);
+          try {
+            const swResult = await withTransferGuard(() =>
+              downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+            );
+            if (swResult.ok) {
+              const saveHint = getMobileSaveHint();
+              const stats = reportDone('parallel', {
+                mimeType: swResult.mimeType,
+                saveHint,
+                totalBytes: rangedTargetSize,
+              });
+              return {
+                ok: true,
+                status: 'saved',
+                mode: 'parallel',
+                durationMs: stats.durationMs,
+                avgSpeedMBs: stats.avgSpeedMBs,
+                mimeType: swResult.mimeType,
+                saveHint,
+              };
+            }
+          } catch (mobileSwErr) {
+            const classified = classifyTierError(mobileSwErr);
+            if (classified) return classified;
+            console.warn('Mobile SW stream download failed, falling back:', mobileSwErr);
           }
-        } catch (mobileSwErr) {
-          const classified = classifyTierError(mobileSwErr);
-          if (classified) return classified;
-          console.warn('Mobile SW stream download failed, falling back:', mobileSwErr);
         }
       }
 
       if (rangedTargetSize <= MOBILE_MAX_BLOB_SIZE) {
+        const mobileParallelCheckpoint = isSingleFileUrl ? checkpoint : undefined;
+        if (mobileParallelCheckpoint) {
+          options?.onCanPauseChange?.(true);
+        }
         try {
           const result = await withTransferGuard(() =>
             downloadFileParallel(
@@ -1916,7 +1873,7 @@ export async function downloadFileSafely(
               signal,
               socketSemaphore,
               deferBlobRevocation,
-              isSingleFileUrl ? checkpoint : undefined
+              mobileParallelCheckpoint
             )
           );
           if (result) {
@@ -2022,36 +1979,38 @@ export async function downloadFileSafely(
     rangedTargetSize >= DESKTOP_DISK_MIN_SIZE &&
     supportsParallel
   ) {
-    const desktopOpfsResult = await tryOpfsSwDownload(rangedTargetSize, 'Downloads folder', 'Desktop');
-    if (desktopOpfsResult) return desktopOpfsResult;
+    const desktopOpfsAttempt = await tryOpfsSwDownload(rangedTargetSize, 'Downloads folder', 'Desktop');
+    if (desktopOpfsAttempt.outcome === 'done') return desktopOpfsAttempt.result;
 
-    // Direct non-checkpointed SW streaming fallback
-    options?.onCanPauseChange?.(false);
-    try {
-      const swResult = await withTransferGuard(() =>
-        downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
-      );
-      if (swResult.ok) {
-        const saveHint = 'Downloads folder';
-        const stats = reportDone('parallel', {
-          mimeType: swResult.mimeType,
-          saveHint,
-          totalBytes: rangedTargetSize,
-        });
-        return {
-          ok: true,
-          status: 'saved',
-          mode: 'parallel',
-          durationMs: stats.durationMs,
-          avgSpeedMBs: stats.avgSpeedMBs,
-          mimeType: swResult.mimeType,
-          saveHint,
-        };
+    if (!desktopOpfsAttempt.skipDirectSw) {
+      // Direct non-checkpointed SW streaming fallback
+      options?.onCanPauseChange?.(false);
+      try {
+        const swResult = await withTransferGuard(() =>
+          downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
+        );
+        if (swResult.ok) {
+          const saveHint = 'Downloads folder';
+          const stats = reportDone('parallel', {
+            mimeType: swResult.mimeType,
+            saveHint,
+            totalBytes: rangedTargetSize,
+          });
+          return {
+            ok: true,
+            status: 'saved',
+            mode: 'parallel',
+            durationMs: stats.durationMs,
+            avgSpeedMBs: stats.avgSpeedMBs,
+            mimeType: swResult.mimeType,
+            saveHint,
+          };
+        }
+      } catch (swErr) {
+        const classified = classifyTierError(swErr);
+        if (classified) return classified;
+        console.warn('Desktop SW parallel stream failed, falling back:', swErr);
       }
-    } catch (swErr) {
-      const classified = classifyTierError(swErr);
-      if (classified) return classified;
-      console.warn('Desktop SW parallel stream failed, falling back:', swErr);
     }
   }
 
@@ -2062,6 +2021,10 @@ export async function downloadFileSafely(
     rangedTargetSize <= DESKTOP_MAX_BLOB_SIZE &&
     supportsParallel
   ) {
+    const desktopParallelCheckpoint = isSingleFileUrl ? checkpoint : undefined;
+    if (desktopParallelCheckpoint) {
+      options?.onCanPauseChange?.(true);
+    }
     try {
       const result = await withTransferGuard(() =>
         downloadFileParallel(
@@ -2072,7 +2035,7 @@ export async function downloadFileSafely(
           signal,
           socketSemaphore,
           deferBlobRevocation,
-          isSingleFileUrl ? checkpoint : undefined
+          desktopParallelCheckpoint
         )
       );
       if (result) {

@@ -375,11 +375,22 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     const focusedRightToggle = await rightToggle.evaluate((el) => document.activeElement === el);
     assert.equal(focusedRightToggle, true, 'Escape must restore focus to the activating right toggle button');
 
-    // 8. Escape respects e.defaultPrevented
+    // 8. Escape respects e.defaultPrevented inside the expanded Dynamic Island
     await rightToggle.click();
     assert.equal(await rightToggle.getAttribute('aria-expanded'), 'true');
-    const guardInput = page.getByLabel('Prevent-default Escape input');
-    await guardInput.focus();
+    const overviewTab = page.getByRole('tab', { name: 'Overview' });
+    await overviewTab.focus();
+    await page.evaluate(() => {
+      window.__childEscapeCount = 0;
+      const active = document.activeElement;
+      const handler = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          window.__childEscapeCount += 1;
+        }
+      };
+      active?.addEventListener('keydown', handler, { once: true });
+    });
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => window.__childEscapeCount), 1, 'Child Escape handler must run');
     assert.equal(
@@ -388,10 +399,222 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
       'Dynamic Island must remain open when Escape event is defaultPrevented'
     );
 
-    console.log('  [PASS] Dynamic Island language picker native radios and Escape focus restoration');
+    // 9. Clicking non-interactive whitespace inside the expanded Dynamic Island must NOT collapse it
+    const islandPanel = page.locator(`#${leftControlsId}`);
+    const panelBox = await islandPanel.boundingBox();
+    assert.ok(panelBox, 'Expanded island panel must have a bounding box');
+    await page.mouse.click(panelBox.x + panelBox.width - 8, panelBox.y + panelBox.height - 8);
+    assert.equal(
+      await rightToggle.getAttribute('aria-expanded'),
+      'true',
+      'Clicking non-interactive whitespace inside Dynamic Island must not collapse it'
+    );
+
+    // 10. Saving or canceling device-name edit restores focus to the Edit Device Name button
+    await overviewTab.click();
+    const editNameBtn = page.getByRole('button', { name: 'Edit device name' });
+    await editNameBtn.click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Edit device name',
+      null,
+      { timeout: 3000 }
+    );
+    await editNameBtn.click();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Edit device name',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 11. Both Clear Search buttons in HeaderCustomizeTab restore focus to the search input
+    await page.getByRole('tab', { name: 'Customize' }).click();
+    const searchInput = page.getByRole('textbox', { name: 'Find a setting...' });
+    await searchInput.fill('theme');
+    await page.locator(`#${leftControlsId} button[aria-label="Clear search"]`).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Find a setting...',
+      null,
+      { timeout: 3000 }
+    );
+    await searchInput.fill('zzzz-no-match-xyz');
+    await page.getByRole('button', { name: 'Clear search', exact: true }).last().click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Find a setting...',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 12. RTL arrow-key navigation in useTabList (Arabic dir="rtl")
+    const arRadio = languageFieldset.locator('input[type="radio"][value="ar"]');
+    await arRadio.click({ force: true });
+    await page.waitForFunction(() => document.documentElement.dir === 'rtl', { timeout: 3000 });
+    const islandTabList = page.locator(`#${leftControlsId} [role="tablist"]`).first();
+    const islandTabs = islandTabList.locator('[role="tab"]');
+    await islandTabs.nth(0).click();
+    await islandTabs.nth(0).focus();
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(
+      await islandTabs.nth(1).getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowLeft must advance from tab 0 to tab 1'
+    );
+    await page.keyboard.press('ArrowRight');
+    assert.equal(
+      await islandTabs.nth(0).getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowRight must move back from tab 1 to tab 0'
+    );
+    await page.keyboard.press('ArrowRight');
+    assert.equal(
+      await islandTabs.nth(2).getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowRight from tab 0 must wrap to last tab'
+    );
+    await maybeScreenshot(page, 'dynamic-island-rtl-tablist.png');
+
+    // Switch back to English before focusout collapse check
+    await islandTabs.nth(2).click();
+    await page.locator('input[type="radio"][value="en"]').click({ force: true });
+    await page.waitForFunction(() => document.documentElement.dir === 'ltr', { timeout: 3000 });
+
+    // 13. Moving focus outside the expanded Dynamic Island (e.g. Tabbing into <main>) collapses it immediately
+    const guardInput = page.getByLabel('Prevent-default Escape input');
+    await guardInput.focus();
+    await page.waitForFunction(
+      () => document.querySelector('header button[aria-expanded]')?.getAttribute('aria-expanded') === 'false',
+      null,
+      { timeout: 3000 }
+    );
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      'Prevent-default Escape input',
+      'Focus must remain on the newly focused background control after Dynamic Island auto-collapses'
+    );
+    await maybeScreenshot(page, 'dynamic-island-focusout-collapsed.png');
+
+    console.log('  [PASS] Dynamic Island language picker, focusout collapse, focus restoration, and RTL tablist');
   } finally {
     await context.close();
   }
+}
+
+async function testCustomizeStudioFocusRings(browser, baseUrl) {
+  console.log('Testing Customization Studio search input and SwitchRow focus rings (light & dark)...');
+  for (const theme of ['light', 'dark']) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: 'reduce',
+      locale: 'en-US',
+    });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        localStorage.removeItem('airbridge_ui_prefs');
+      });
+      await page.goto(`${baseUrl}/dynamic-island-keyboard.html?theme=${theme}`);
+      await page.waitForSelector('header button[aria-expanded]', { timeout: 5000 });
+
+      await page.locator('header button[aria-expanded]').first().click();
+      await page.getByRole('tab', { name: 'Customize' }).click();
+
+      const languageFieldset = page.locator('fieldset', { has: page.locator('legend', { hasText: 'Language' }) });
+      await languageFieldset.waitFor({ state: 'visible', timeout: 5000 });
+
+      // 1. Tab from checked language radio directly into the settings search input
+      await languageFieldset.locator('input[type="radio"]:checked').focus();
+      await page.keyboard.press('Tab');
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const searchFocusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          tag: el.tagName,
+          type: el.getAttribute('type'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+        };
+      });
+
+      assert.ok(searchFocusStyle, `[${theme}] Search input must be focused`);
+      assert.equal(searchFocusStyle.tag, 'INPUT', `[${theme}] Tab after language radio group must focus search input`);
+      assert.equal(searchFocusStyle.type, 'text', `[${theme}] Search control must be text input`);
+      assert.equal(searchFocusStyle.outlineStyle, 'solid', `[${theme}] Search input must show solid focus outline`);
+      assert.equal(searchFocusStyle.outlineWidth, '2px', `[${theme}] Search input must show 2px focus outline`);
+      assert.equal(searchFocusStyle.outlineOffset, '2px', `[${theme}] Search input must show 2px outline offset`);
+      assert.notEqual(
+        searchFocusStyle.boxShadow,
+        'none',
+        `[${theme}] Search input must keep two-color focus offset box-shadow`
+      );
+
+      await maybeScreenshot(page, `customize-search-focus-${theme}.png`);
+
+      // 2. Tab forward from the search input into the overflow-hidden section card's first SwitchRow button
+      const firstSwitch = page.locator('button[role="switch"]').first();
+      await firstSwitch.waitFor({ state: 'visible', timeout: 5000 });
+
+      let reachedSwitch = false;
+      for (let i = 0; i < 20; i++) {
+        await page.keyboard.press('Tab');
+        reachedSwitch = await page.evaluate(() => document.activeElement?.getAttribute('role') === 'switch');
+        if (reachedSwitch) break;
+      }
+      assert.equal(reachedSwitch, true, `[${theme}] Keyboard Tab must reach SwitchRow button`);
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const switchFocusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          role: el.getAttribute('role'),
+          hasInsetClass: el.classList.contains('ab-focus-inset'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+        };
+      });
+
+      assert.ok(switchFocusStyle, `[${theme}] SwitchRow button must be focused`);
+      assert.equal(switchFocusStyle.role, 'switch');
+      assert.equal(switchFocusStyle.hasInsetClass, true, `[${theme}] SwitchRow must apply ab-focus-inset`);
+      assert.equal(switchFocusStyle.outlineStyle, 'solid', `[${theme}] SwitchRow must show solid focus outline`);
+      assert.equal(switchFocusStyle.outlineWidth, '2px', `[${theme}] SwitchRow must show 2px focus outline`);
+      assert.equal(
+        switchFocusStyle.outlineOffset,
+        '-2px',
+        `[${theme}] SwitchRow must use inset -2px outline-offset inside overflow-hidden card`
+      );
+      assert.ok(
+        switchFocusStyle.boxShadow.includes('inset'),
+        `[${theme}] SwitchRow must render inset two-color box-shadow, got: ${switchFocusStyle.boxShadow}`
+      );
+
+      await maybeScreenshot(page, `customize-switchrow-focus-${theme}.png`);
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] Customization Studio search input and SwitchRow focus rings (light & dark)');
 }
 
 async function main() {
@@ -443,6 +666,7 @@ async function main() {
 
   try {
     await testLanguagePickerAndEscapeFocus(browser, baseUrl);
+    await testCustomizeStudioFocusRings(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

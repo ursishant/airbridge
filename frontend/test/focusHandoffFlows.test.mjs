@@ -22,7 +22,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -32,6 +32,9 @@ import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { SystemAboutTabPanel } from '/src/components/SystemAboutTabPanel.tsx';
 import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
+import { FileTransfer } from '/src/components/FileTransfer.tsx';
+import { FilePreviewModal } from '/src/components/FilePreviewModal.tsx';
+import { TransferManagerProvider } from '/src/contexts/TransferManagerContext.tsx';
 
 function OnTheGoHarness() {
   const [open, setOpen] = useState(true);
@@ -147,6 +150,23 @@ function RoomDirectoryHarness() {
           return prev.filter((item) => item.deviceId !== deviceId);
         });
         return true;
+      },
+      onUndoRemoveEntry: (deviceId) => {
+        setPendingRemovals((curr) => {
+          const restored = curr.find((item) => item.deviceId === deviceId);
+          if (restored) {
+            setEntries((prev) => [...prev, restored]);
+          }
+          return curr.filter((item) => item.deviceId !== deviceId);
+        });
+      },
+      onUndoAllRemovals: () => {
+        setPendingRemovals((curr) => {
+          if (curr.length > 0) {
+            setEntries((prev) => [...prev, ...curr]);
+          }
+          return [];
+        });
       },
       onToggleFavoritePeer: async (peer) => {
         setPeerPreferences((prev) => {
@@ -277,7 +297,39 @@ function NetworkTabHarness() {
 
 function PeerChatHarness() {
   const mode = new URLSearchParams(window.location.search).get('uploadMode') || 'cancel';
-  const [messages] = useState([]);
+  const [messages] = useState([
+    {
+      id: 'offline-hist-1',
+      from: 'Studio iPad',
+      fromId: 'peer-offline',
+      targetId: 'host-self',
+      targetName: 'MacBook Pro',
+      text: 'Offline history message',
+      timestamp: Date.now() - 20000,
+    },
+  ]);
+  const [outboxMessages, setOutboxMessages] = useState([
+    {
+      id: 'outbox-1',
+      text: 'First queued message',
+      from: 'MacBook Pro',
+      fromId: 'host-self',
+      targetId: 'peer-offline',
+      targetName: 'Studio iPad',
+      timestamp: Date.now() - 5000,
+      status: 'queued',
+    },
+    {
+      id: 'outbox-2',
+      text: 'Second queued message',
+      from: 'MacBook Pro',
+      fromId: 'host-self',
+      targetId: 'peer-offline',
+      targetName: 'Studio iPad',
+      timestamp: Date.now() - 4000,
+      status: 'queued',
+    },
+  ]);
 
   return React.createElement(
     'main',
@@ -316,6 +368,14 @@ function PeerChatHarness() {
       myDeviceId: 'host-self',
       deviceName: 'MacBook Pro',
       chatMessages: messages,
+      outboxMessages,
+      onUpdateOutboxMessage: (id, text) => {
+        setOutboxMessages((prev) => prev.map((m) => (m.id === id ? { ...m, text } : m)));
+        return true;
+      },
+      onCancelOutboxMessage: (id) => {
+        setOutboxMessages((prev) => prev.filter((m) => m.id !== id));
+      },
       onSendMessage: () => (mode === 'fail-send' ? false : true),
       onUploadChatAttachments: async (files, _targetId, options) => {
         if (mode === 'cancel') {
@@ -352,6 +412,85 @@ function PeerChatHarness() {
   );
 }
 
+function SharedVaultHarness() {
+  const theme = new URLSearchParams(window.location.search).get('theme') === 'dark' ? 'dark' : 'light';
+  const [roomSettings, setRoomSettings] = useState({
+    roomName: 'AirBridge Room',
+    maxParticipants: 0,
+    allowUploads: true,
+    allowChat: true,
+    allowClipboard: true,
+    collisionPolicy: 'auto_suffix',
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  return React.createElement(
+    'main',
+    {
+      className: 'min-h-screen p-6 max-w-4xl mx-auto',
+      style: { background: 'var(--surface)', color: 'var(--text-primary)' },
+    },
+    React.createElement(
+      TransferManagerProvider,
+      null,
+      React.createElement(FileTransfer, {
+        isMac: true,
+        serverInfo: {
+          primaryIp: '192.168.1.42',
+          port: 5050,
+          httpsPort: 5443,
+          mdnsActive: true,
+          localHostname: 'airbridge.local',
+          os: 'macOS',
+          isMac: true,
+          isWindows: false,
+          isLinux: false,
+          isHost: true,
+          allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        },
+        files: [],
+        vaultStatus: 'ready',
+        vaultError: null,
+        onOptimisticRemove: () => {},
+        onRefreshFiles: () => {},
+        autoReceiveDrops: false,
+        onToggleAutoReceiveDrops: () => {},
+        mobileTurboParallel: false,
+        onToggleMobileTurboParallel: () => {},
+        showToast: () => {},
+        roomSettings,
+        onUpdateRoomSettings: async (patch) => {
+          setRoomSettings((prev) => ({ ...prev, ...patch }));
+          return true;
+        },
+      })
+    )
+  );
+}
+
+function FilePreviewHarness() {
+  const sampleFiles = [
+    { name: 'alpha.png', path: '/api/files/alpha.png', size: 1024, uploadedAt: Date.now() - 3000 },
+    { name: 'beta.png', path: '/api/files/beta.png', size: 2048, uploadedAt: Date.now() - 2000 },
+    { name: 'gamma.png', path: '/api/files/gamma.png', size: 3072, uploadedAt: Date.now() - 1000 },
+  ];
+  const [selected, setSelected] = useState(sampleFiles[1]);
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement(FilePreviewModal, {
+      file: selected,
+      files: sampleFiles,
+      onSelectFile: setSelected,
+      onDownload: () => {},
+      onClose: () => setSelected(null),
+      showToast: () => {},
+    })
+  );
+}
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || 'onthego';
 
@@ -362,6 +501,8 @@ function App() {
   else if (view === 'system') content = React.createElement(SystemAboutHarness);
   else if (view === 'network') content = React.createElement(NetworkTabHarness);
   else if (view === 'chat') content = React.createElement(PeerChatHarness);
+  else if (view === 'vault') content = React.createElement(SharedVaultHarness);
+  else if (view === 'preview') content = React.createElement(FilePreviewHarness);
 
   return React.createElement(
     I18nProvider,
@@ -606,7 +747,48 @@ async function testRoomDirectoryCard(browser, baseUrl, screenshotDir) {
     assert.equal(active?.isBody, false, 'Removing row must not drop focus to document.body');
     assert.match(active?.ariaLabel || '', /Pixel 9/i, 'Removing row should focus next surviving row trigger');
 
-    console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal focus handoff');
+    // Remove second offline row (Pixel 9) so two pending removals exist -> test Undo & Undo all focus handoff
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
+    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
+    await waitForRafs(page, 4);
+
+    // Undo first pending removal (Studio iPad) -> focus moves to next pending-removal Undo button (Pixel 9)
+    const undoIpadBtn = page.locator('button[aria-label*="Studio iPad"]');
+    await undoIpadBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Undoing first pending removal must not drop focus to document.body');
+    assert.match(active?.ariaLabel || '', /Pixel 9/i, 'Undoing first pending removal should focus next Undo button');
+
+    // Undo last pending removal (Pixel 9) -> focus moves to restored row trigger or section fallback (never body)
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Undoing last pending removal must not drop focus to document.body');
+
+    // Remove both again and activate Undo all -> focus moves to section fallback (never body)
+    const ipadMoreAgain = page.locator('button[aria-haspopup="menu"][aria-label*="Studio iPad"]');
+    await ipadMoreAgain.focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
+    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
+    await waitForRafs(page, 3);
+    const pixelMoreAgain = page.locator('button[aria-haspopup="menu"][aria-label*="Pixel 9"]');
+    await pixelMoreAgain.focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
+    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
+    await waitForRafs(page, 3);
+    const undoAllBtn = page.locator('[data-testid="room-directory-pending-removals-strip"] button:has-text("Undo all")');
+    await undoAllBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Undo all must not drop focus to document.body');
+
+    console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal/undo focus handoff');
   } finally {
     await context.close();
   }
@@ -737,6 +919,7 @@ async function testPeerChat(browser, baseUrl) {
     await cancelUploadBtn.waitFor({ state: 'visible', timeout: 3000 });
     await cancelUploadBtn.focus();
     await page.keyboard.press('Enter');
+    await cancelUploadBtn.waitFor({ state: 'hidden', timeout: 3000 });
     await page.waitForFunction(() => {
       const ta = document.querySelector('textarea');
       return Boolean(ta && !ta.disabled);
@@ -760,7 +943,66 @@ async function testPeerChat(browser, baseUrl) {
     active = await getActiveSummary(page);
     assert.equal(active?.tag, 'TEXTAREA', 'Discarding pending attachments must restore focus to composer textarea');
 
-    console.log('  [PASS] PeerChat: staged removal, upload cancel, and pending discard focus handoff');
+    // 3. Channel switcher uses zero CSS order interleaving, outbox edit/cancel & offline dismiss restore focus
+    const tabOrderCheck = await page.evaluate(() => {
+      const tablist = document.querySelector('[role="tablist"]');
+      const tabs = Array.from(tablist?.querySelectorAll('[role="tab"]') || []);
+      const orders = tabs.map((el) => window.getComputedStyle(el).order);
+      const xs = tabs.map((el) => el.getBoundingClientRect().x);
+      return {
+        tablistDisplay: tablist ? window.getComputedStyle(tablist).display : null,
+        orders,
+        isMonotonicX: xs.every((x, i) => i === 0 || x >= xs[i - 1]),
+      };
+    });
+    assert.notEqual(tabOrderCheck.tablistDisplay, 'contents', 'PeerChat tablist must not use display: contents');
+    assert.equal(
+      tabOrderCheck.orders.every((o) => o === '0'),
+      true,
+      `PeerChat tabs must not use CSS order interleaving, got: ${JSON.stringify(tabOrderCheck.orders)}`
+    );
+    assert.equal(tabOrderCheck.isMonotonicX, true, 'PeerChat tab DOM order must match visual horizontal order');
+
+    // Switch to offline Studio iPad channel (has 2 queued outbox messages)
+    await page.getByRole('tab', { name: /Studio iPad/i }).click();
+    await waitForRafs(page, 2);
+
+    // Edit first outbox message, then cancel editing -> restores focus to composer textarea
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await waitForRafs(page, 2);
+    const cancelEditBtn = page.locator('div:has(> span:has-text("Editing queued message")) button:has-text("Cancel")');
+    await cancelEditBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.tag, 'TEXTAREA', 'Canceling outbox edit must restore focus to composer textarea');
+
+    // Cancel first outbox item -> restores focus to surviving second outbox item's Cancel button
+    const outboxCancelBtns = page.locator('[role="log"] button:has-text("Cancel")');
+    assert.equal(await outboxCancelBtns.count(), 2);
+    await outboxCancelBtns.first().focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Canceling first outbox item must not drop focus to document.body');
+    assert.equal(active?.text, 'Cancel', 'Canceling first outbox item should focus surviving outbox Cancel button');
+
+    // Cancel last outbox item -> restores focus to composer textarea
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.tag, 'TEXTAREA', 'Canceling last outbox item must restore focus to composer textarea');
+
+    // Dismiss offline Studio iPad channel from header -> restores focus to surviving Room Broadcast tab
+    const dismissOfflineBtn = page.getByRole('button', { name: 'Dismiss Studio iPad channel' });
+    await dismissOfflineBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Dismissing offline channel must not drop focus to document.body');
+    assert.equal(active?.role, 'tab', 'Dismissing offline channel must focus surviving channel tab');
+
+    console.log('  [PASS] PeerChat: staged removal, upload cancel, outbox cancel, DOM order, and offline dismiss focus handoff');
   } finally {
     await context.close();
   }
@@ -781,10 +1023,16 @@ async function testJoinRoomNetworkError(browser, baseUrl) {
     await page.keyboard.type('123456');
     await page.locator('#join-submit').click();
 
-    await page.waitForSelector('[data-testid="join-status"]', { timeout: 5000 });
     await page.waitForFunction(() => {
+      const status = document.querySelector('[data-testid="join-status"]');
       const first = document.querySelector('.digit-input');
-      return Boolean(first && !first.disabled);
+      return Boolean(
+        status &&
+          status.getAttribute('role') === 'alert' &&
+          !status.classList.contains('sr-only') &&
+          first &&
+          !first.disabled
+      );
     }, { timeout: 5000 });
     await waitForRafs(page, 4);
 
@@ -804,6 +1052,145 @@ async function testJoinRoomNetworkError(browser, baseUrl) {
   } finally {
     await context.close();
   }
+}
+
+async function testFileTransferVaultOptionsEscape(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+    await page.goto(`${baseUrl}/__focus-handoff-harness?view=vault`, { waitUntil: 'networkidle' });
+    const trigger = page.locator('button[aria-expanded][aria-label="More vault options"]');
+    await trigger.waitFor({ state: 'visible', timeout: 10000 });
+    await trigger.click();
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'true', 'Vault Options popover must open');
+
+    const receiveBtn = page.getByRole('button', { name: /Receive Link/i });
+    await receiveBtn.waitFor({ state: 'visible', timeout: 3000 });
+    await receiveBtn.focus();
+    await page.keyboard.press('Escape');
+    await waitForRafs(page, 4);
+
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false', 'Escape must close Vault Options popover');
+    const active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Escape in Vault Options must not drop focus to document.body');
+    assert.equal(active?.ariaLabel, 'More vault options', 'Escape in Vault Options must restore focus to trigger button');
+
+    console.log('  [PASS] FileTransfer: Vault Options popover Escape restores focus to trigger button');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testFilePreviewBoundaryChevrons(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/__focus-handoff-harness?view=preview`, { waitUntil: 'networkidle' });
+
+    // Start at middle file (beta.png): click Prev chevron -> reaches alpha.png (Prev unmounts) -> focuses Next chevron
+    const prevBtn = page.locator('button[aria-label^="Previous:"]');
+    await prevBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await prevBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+
+    assert.equal(await page.locator('button[aria-label^="Previous:"]').count(), 0, 'Prev chevron must unmount at first file');
+    let active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Reaching first file must not drop focus to document.body');
+    assert.match(active?.ariaLabel || '', /^Next:/, 'Reaching first file must move focus to Next chevron');
+
+    // Navigate forward twice to reach last file (gamma.png) -> Next unmounts -> focuses Prev chevron
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 3);
+    const nextBtn = page.locator('button[aria-label^="Next:"]');
+    await nextBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+
+    assert.equal(await page.locator('button[aria-label^="Next:"]').count(), 0, 'Next chevron must unmount at last file');
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Reaching last file must not drop focus to document.body');
+    assert.match(active?.ariaLabel || '', /^Previous:/, 'Reaching last file must move focus to Previous chevron');
+
+    console.log('  [PASS] FilePreviewModal: boundary chevron navigation moves focus to opposite chevron');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testSharedVaultCollisionPolicyFocus(browser, baseUrl, screenshotDir) {
+  for (const theme of ['light', 'dark']) {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+    try {
+      const page = await context.newPage();
+      await page.route('**/api/**', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      });
+
+      await page.goto(`${baseUrl}/__focus-handoff-harness?view=vault&theme=${theme}`, { waitUntil: 'networkidle' });
+      const moreOptionsBtn = page.getByRole('button', { name: 'More vault options' });
+      await moreOptionsBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await moreOptionsBtn.click();
+
+      const policySelect = page.locator('[data-testid="collision-policy-select"]');
+      await policySelect.waitFor({ state: 'visible', timeout: 5000 });
+
+      // Focus the preceding popover button and press Tab so :focus-visible triggers on <select>
+      const autoSaveBtn = page.locator('button[aria-pressed]').last();
+      await autoSaveBtn.focus();
+      await page.keyboard.press('Tab');
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const focusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          tag: el.tagName,
+          testId: el.getAttribute('data-testid'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+          borderRadius: style.borderRadius,
+        };
+      });
+
+      assert.ok(focusStyle, `[${theme}] Collision policy select must be focused`);
+      assert.equal(focusStyle.tag, 'SELECT', `[${theme}] Tab from Auto-save toggle must focus collision policy select`);
+      assert.equal(focusStyle.testId, 'collision-policy-select');
+      assert.equal(focusStyle.outlineStyle, 'solid', `[${theme}] Collision policy select must have solid focus outline`);
+      assert.equal(focusStyle.outlineWidth, '2px', `[${theme}] Collision policy select must have 2px focus outline`);
+      assert.equal(focusStyle.outlineOffset, '2px', `[${theme}] Collision policy select must have 2px outline offset`);
+      assert.notEqual(
+        focusStyle.boxShadow,
+        'none',
+        `[${theme}] Collision policy select must keep two-color focus offset box-shadow`
+      );
+      assert.notEqual(
+        focusStyle.borderRadius,
+        '0px',
+        `[${theme}] Collision policy select must have rounded corners for focus ring clarity`
+      );
+
+      if (screenshotDir) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({ path: path.join(screenshotDir, `shared-vault-collision-policy-focus-${theme}.png`) });
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] FileTransfer: Shared Vault collision policy select focus indicator (light & dark)');
 }
 
 async function main() {
@@ -863,6 +1250,9 @@ async function main() {
     await testSystemAboutTabPanel(browser, baseUrl);
     await testNetworkTabPanel(browser, baseUrl);
     await testPeerChat(browser, baseUrl);
+    await testFileTransferVaultOptionsEscape(browser, baseUrl);
+    await testFilePreviewBoundaryChevrons(browser, baseUrl);
+    await testSharedVaultCollisionPolicyFocus(browser, baseUrl, screenshotDir);
     await testJoinRoomNetworkError(browser, baseUrl);
     console.log('\nAll focus handoff and menu button flow tests passed.');
   } finally {

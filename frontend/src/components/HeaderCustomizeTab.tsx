@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { m } from 'framer-motion';
 import {
   Bell,
@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { SlidingIndicator } from './SlidingIndicator';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
 import type { ToastInfo } from '../hooks/useWebSocket';
@@ -215,7 +216,7 @@ function SwitchRow({
       role="switch"
       aria-checked={checked}
       onClick={onToggle}
-      className={`apple-press w-full flex items-center justify-between gap-2.5 py-2 px-3 border-b last:border-b-0 text-start transition-colors ${
+      className={`apple-press ab-focus-inset w-full flex items-center justify-between gap-2.5 py-2 px-3 border-b last:border-b-0 text-start transition-colors ${
         isDark ? 'hover:bg-white/[0.035]' : 'hover:bg-black/[0.025]'
       } ${borderClass}`}
     >
@@ -236,7 +237,7 @@ function SwitchRow({
         {statusLabel && <span className={`text-[10px] font-mono ${mutedClass}`}>{statusLabel}</span>}
         <span
           className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors ${
-            checked ? '' : isDark ? 'bg-white/15' : 'bg-black/15'
+            checked ? '' : isDark ? 'bg-[#71717A]' : 'bg-[#6B7280]'
           }`}
           style={checked ? { background: 'var(--accent)' } : undefined}
           aria-hidden="true"
@@ -272,6 +273,13 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   const activeLocaleMeta = getLocaleMetadata(locale);
   const [section, setSection] = useState<CustomizeSection>('general');
   const [query, setQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
+
+  const handleClearSearch = () => {
+    setQuery('');
+    scheduleFocus(() => searchInputRef.current);
+  };
 
   const { getTabListProps, getTabProps, getTabPanelProps } = useTabList<CustomizeSection>({
     tabs: CUSTOMIZE_SECTIONS,
@@ -1027,21 +1035,22 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           aria-hidden="true"
         />
         <input
+          ref={searchInputRef}
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('header.searchSettings')}
           aria-label={t('header.searchSettings')}
-          className={`w-full h-8 ps-8 pe-8 rounded-xl border text-[12px] outline-none transition-colors focus-visible:border-[var(--focus-ring)] ${
+          className={`w-full h-8 ps-8 pe-8 rounded-xl border text-[12px] transition-colors focus-visible:border-[var(--focus-ring)] ${
             isDark
-              ? 'bg-white/[0.04] border-white/[0.08] text-white placeholder-zinc-500'
-              : 'bg-black/[0.025] border-black/[0.08] text-[#111827] placeholder-gray-500'
+              ? 'bg-white/[0.04] border-[#7E7E8A] text-white placeholder-zinc-400'
+              : 'bg-black/[0.025] border-[#6B7280] text-[#111827] placeholder-[#59606D]'
           }`}
         />
         {query && (
           <button
             type="button"
-            onClick={() => setQuery('')}
+            onClick={handleClearSearch}
             aria-label={t('header.clearSearch')}
             className={`apple-press ab-target-min absolute end-1 w-6 h-6 rounded-lg flex items-center justify-center ${islandHoverBg} ${islandMuted}`}
           >
@@ -1115,7 +1124,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={handleClearSearch}
                 className="apple-press ab-btn ab-btn-primary h-7 px-3 text-[11px]"
               >
                 {t('header.clearSearch')}

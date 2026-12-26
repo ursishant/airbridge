@@ -211,13 +211,23 @@ function verifyPeerCertificateFingerprint(peerCert, expectedFingerprint) {
   return null;
 }
 
+const DEFAULT_AGENT_KEEP_ALIVE = true;
+const DEFAULT_AGENT_KEEP_ALIVE_MSECS = 1000;
+const DEFAULT_AGENT_MAX_SOCKETS = 16;
+const DEFAULT_AGENT_MAX_FREE_SOCKETS = 8;
+const DEFAULT_AGENT_IDLE_SOCKET_TIMEOUT_MS = 30000;
+
 class AirBridgeTlsAgent extends https.Agent {
   constructor(options = {}) {
     const { expectedFingerprint = null, ...agentOptions } = options;
     super({
-      keepAlive: false,
-      ...(expectedFingerprint ? { maxCachedSessions: 0 } : {}),
+      keepAlive: DEFAULT_AGENT_KEEP_ALIVE,
+      keepAliveMsecs: DEFAULT_AGENT_KEEP_ALIVE_MSECS,
+      maxSockets: DEFAULT_AGENT_MAX_SOCKETS,
+      maxFreeSockets: DEFAULT_AGENT_MAX_FREE_SOCKETS,
+      timeout: DEFAULT_AGENT_IDLE_SOCKET_TIMEOUT_MS,
       ...agentOptions,
+      ...(expectedFingerprint ? { maxCachedSessions: 0 } : {}),
     });
     this.expectedFingerprint = expectedFingerprint;
   }
@@ -366,6 +376,76 @@ function attachActiveStreamCleanup(
   return outerStream;
 }
 
+function createTrackedStream(createGenerator) {
+  const state = {
+    activeEntryStream: null,
+    cancelled: false,
+  };
+
+  return attachActiveStreamCleanup(
+    Readable.from(createGenerator(state)),
+    () => state.activeEntryStream,
+    () => {
+      state.activeEntryStream = null;
+    },
+    () => {
+      state.cancelled = true;
+    },
+  );
+}
+
+async function* streamBlobWithExactLength(blob, expectedSize, label, state) {
+  if (state.cancelled) return;
+  const entryStream = Readable.fromWeb(blob.stream());
+  state.activeEntryStream = entryStream;
+  if (state.cancelled) {
+    state.activeEntryStream = null;
+    if (!entryStream.destroyed) {
+      entryStream.destroy();
+    }
+    return;
+  }
+
+  let bytesRead = 0;
+  try {
+    for await (const chunk of entryStream) {
+      if (state.cancelled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (buf.length === 0) continue;
+      bytesRead += buf.length;
+      if (bytesRead > expectedSize) {
+        if (!entryStream.destroyed) {
+          entryStream.destroy();
+        }
+        throw createContentLengthMismatchError(
+          label,
+          expectedSize,
+          bytesRead,
+          true,
+        );
+      }
+      yield buf;
+    }
+  } finally {
+    if (state.activeEntryStream === entryStream) {
+      state.activeEntryStream = null;
+    }
+    if (!entryStream.destroyed) {
+      entryStream.destroy();
+    }
+  }
+
+  if (state.cancelled) return;
+  if (bytesRead !== expectedSize) {
+    throw createContentLengthMismatchError(
+      label,
+      expectedSize,
+      bytesRead,
+      false,
+    );
+  }
+}
+
 function createMultipartFormDataStream(formData) {
   const boundary = `----AirBridgeFormBoundary${crypto.randomBytes(16).toString('hex')}`;
   const parts = [];
@@ -423,98 +503,47 @@ function createMultipartFormDataStream(formData) {
   const closingBuf = Buffer.from(`--${boundary}--\r\n`, 'utf8');
   contentLength += closingBuf.length;
 
-  let activeEntryStream = null;
-  let cancelled = false;
+  const stream = createTrackedStream((state) => {
+    async function* generateMultipart() {
+      try {
+        for (const part of parts) {
+          if (state.cancelled) return;
+          yield part.headerBuf;
 
-  async function* generateMultipart() {
-    try {
-      for (const part of parts) {
-        if (cancelled) return;
-        yield part.headerBuf;
-
-        if (part.kind === 'string') {
-          if (part.valueBuf.length > 0) {
-            yield part.valueBuf;
-          }
-          yield CRLF_BUFFER;
-          continue;
-        }
-
-        const entryStream = Readable.fromWeb(part.blob.stream());
-        activeEntryStream = entryStream;
-        if (cancelled) {
-          activeEntryStream = null;
-          if (!entryStream.destroyed) {
-            entryStream.destroy();
-          }
-          return;
-        }
-
-        let bytesRead = 0;
-        try {
-          for await (const chunk of entryStream) {
-            if (cancelled) return;
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (buf.length === 0) continue;
-            bytesRead += buf.length;
-            if (bytesRead > part.expectedSize) {
-              if (!entryStream.destroyed) {
-                entryStream.destroy();
-              }
-              throw createContentLengthMismatchError(
-                part.label,
-                part.expectedSize,
-                bytesRead,
-                true,
-              );
+          if (part.kind === 'string') {
+            if (part.valueBuf.length > 0) {
+              yield part.valueBuf;
             }
-            yield buf;
+            yield CRLF_BUFFER;
+            continue;
           }
-        } finally {
-          if (activeEntryStream === entryStream) {
-            activeEntryStream = null;
-          }
-          if (!entryStream.destroyed) {
-            entryStream.destroy();
-          }
-        }
 
-        if (cancelled) return;
-        if (bytesRead !== part.expectedSize) {
-          throw createContentLengthMismatchError(
-            part.label,
+          yield* streamBlobWithExactLength(
+            part.blob,
             part.expectedSize,
-            bytesRead,
-            false,
+            part.label,
+            state,
           );
+
+          if (state.cancelled) return;
+          yield CRLF_BUFFER;
         }
 
-        yield CRLF_BUFFER;
-      }
-
-      if (cancelled) return;
-      yield closingBuf;
-    } finally {
-      if (activeEntryStream) {
-        const current = activeEntryStream;
-        activeEntryStream = null;
-        if (!current.destroyed) {
-          current.destroy();
+        if (state.cancelled) return;
+        yield closingBuf;
+      } finally {
+        if (state.activeEntryStream) {
+          const current = state.activeEntryStream;
+          state.activeEntryStream = null;
+          if (!current.destroyed) {
+            current.destroy();
+          }
         }
       }
     }
-  }
 
-  const stream = attachActiveStreamCleanup(
-    Readable.from(generateMultipart()),
-    () => activeEntryStream,
-    () => {
-      activeEntryStream = null;
-    },
-    () => {
-      cancelled = true;
-    },
-  );
+    return generateMultipart();
+  });
 
   return {
     stream,
@@ -534,70 +563,8 @@ function createBlobStream(blob) {
       ? blob.type.replace(/[\r\n]/g, '')
       : '';
 
-  let activeEntryStream = null;
-  let cancelled = false;
-
-  async function* generateBlob() {
-    if (cancelled) return;
-    const entryStream = Readable.fromWeb(blob.stream());
-    activeEntryStream = entryStream;
-    if (cancelled) {
-      activeEntryStream = null;
-      if (!entryStream.destroyed) {
-        entryStream.destroy();
-      }
-      return;
-    }
-
-    let bytesRead = 0;
-    try {
-      for await (const chunk of entryStream) {
-        if (cancelled) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (buf.length === 0) continue;
-        bytesRead += buf.length;
-        if (bytesRead > expectedSize) {
-          if (!entryStream.destroyed) {
-            entryStream.destroy();
-          }
-          throw createContentLengthMismatchError(
-            'Blob body',
-            expectedSize,
-            bytesRead,
-            true,
-          );
-        }
-        yield buf;
-      }
-    } finally {
-      if (activeEntryStream === entryStream) {
-        activeEntryStream = null;
-      }
-      if (!entryStream.destroyed) {
-        entryStream.destroy();
-      }
-    }
-
-    if (cancelled) return;
-    if (bytesRead !== expectedSize) {
-      throw createContentLengthMismatchError(
-        'Blob body',
-        expectedSize,
-        bytesRead,
-        false,
-      );
-    }
-  }
-
-  const stream = attachActiveStreamCleanup(
-    Readable.from(generateBlob()),
-    () => activeEntryStream,
-    () => {
-      activeEntryStream = null;
-    },
-    () => {
-      cancelled = true;
-    },
+  const stream = createTrackedStream((state) =>
+    streamBlobWithExactLength(blob, expectedSize, 'Blob body', state),
   );
 
   return {
@@ -827,6 +794,7 @@ function createTlsClient(options = {}) {
       fetchImpl: null,
       wsTlsOptions: null,
       insecureWarning: null,
+      destroy() {},
     };
   }
 
@@ -891,6 +859,9 @@ function createTlsClient(options = {}) {
     fetchImpl,
     wsTlsOptions,
     insecureWarning: isInsecure ? INSECURE_WARNING_MESSAGE : null,
+    destroy() {
+      httpsAgent.destroy();
+    },
   };
 }
 
