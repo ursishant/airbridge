@@ -623,4 +623,588 @@ describe('Streaming directory walker and small-file batch upload pipeline', () =
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('overlaps large-file parallel upload with directory discovery and small-file batches without double-counting progress', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'mixed-pipeline-'));
+    const folder = path.join(dir, 'mixed');
+    fs.mkdirSync(folder, { recursive: true });
+
+    const largeSize = 128 * 1024; // 128 KiB (>= 64 KiB test threshold, 2 chunks of 64 KiB)
+    const smallCount = 257; // > default highWaterMark (128)
+    const smallPayload = Buffer.alloc(512, 0x61);
+    fs.writeFileSync(
+      path.join(folder, 'a-large-0.bin'),
+      Buffer.alloc(largeSize, 0x4c),
+    );
+    for (let i = 0; i < smallCount; i += 1) {
+      fs.writeFileSync(
+        path.join(folder, `b-small-${String(i).padStart(3, '0')}.txt`),
+        smallPayload,
+      );
+    }
+    fs.writeFileSync(
+      path.join(folder, 'z-large-1.bin'),
+      Buffer.alloc(largeSize, 0x4d),
+    );
+
+    const expectedTotalFiles = smallCount + 2;
+    const expectedTotalBytes = largeSize * 2 + smallCount * smallPayload.length;
+
+    let releaseFirstLarge;
+    const firstLargeGate = new Promise((resolve) => {
+      releaseFirstLarge = resolve;
+    });
+    let firstLargeStarted = false;
+    let firstLargeCompleted = false;
+    let smallBatchStartedBeforeLargeFinished = false;
+    let discoveryCompletedBeforeLargeFinished = false;
+    let discoveryDone = false;
+    let smallBatchSeen = false;
+
+    const activeLargeFileIds = new Set();
+    let maxConcurrentLargeFiles = 0;
+    const largeChunksReceived = new Map();
+    const uploadedViaSmall = [];
+    const uploadedViaLarge = [];
+
+    const maybeReleaseLarge = () => {
+      if (discoveryDone && smallBatchSeen) {
+        releaseFirstLarge();
+      }
+    };
+
+    let trackedBytes = 0;
+    let trackedFiles = 0;
+    let discoveredTotals = null;
+    const spyProgress = {
+      start() {},
+      update(patch) {
+        if (
+          patch &&
+          patch.totalFiles === expectedTotalFiles &&
+          patch.totalBytes === expectedTotalBytes
+        ) {
+          discoveredTotals = {
+            totalFiles: patch.totalFiles,
+            totalBytes: patch.totalBytes,
+          };
+          if (!firstLargeCompleted) {
+            discoveryCompletedBeforeLargeFinished = true;
+          }
+          discoveryDone = true;
+          maybeReleaseLarge();
+        }
+      },
+      addBytes(delta) {
+        trackedBytes += delta;
+      },
+      addPreexistingBytes() {},
+      incrementFiles() {
+        trackedFiles += 1;
+      },
+      finish() {},
+    };
+
+    const res = await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [folder],
+      cwd: dir,
+      parallelThresholdBytes: 64 * 1024,
+      chunkSizeBytes: 64 * 1024,
+      concurrency: 2,
+      smallBatchMaxFiles: 64,
+      maxInflightSmallBatches: 2,
+      highWaterMark: 128,
+      progress: spyProgress,
+      fetchImpl: async (url, init) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith('/api/upload-parallel')) {
+          const fileId = init.body.get('fileId');
+          const relativePath = init.body.get('relativePath');
+          const totalChunks = Number(init.body.get('totalChunks'));
+          const chunkIndex = Number(init.body.get('chunkIndex'));
+          const totalSize = Number(init.body.get('totalSize'));
+
+          activeLargeFileIds.add(fileId);
+          if (activeLargeFileIds.size > maxConcurrentLargeFiles) {
+            maxConcurrentLargeFiles = activeLargeFileIds.size;
+          }
+
+          if (relativePath === 'mixed/a-large-0.bin') {
+            firstLargeStarted = true;
+            // Hold the first large file until both discovery and a small batch have fired.
+            // If uploadFileParallel were awaited inline, this gate would deadlock.
+            await firstLargeGate;
+          }
+
+          const seen = largeChunksReceived.get(fileId) || new Set();
+          seen.add(chunkIndex);
+          largeChunksReceived.set(fileId, seen);
+          const completed = seen.size >= totalChunks;
+          if (completed) {
+            activeLargeFileIds.delete(fileId);
+            uploadedViaLarge.push(relativePath);
+            if (relativePath === 'mixed/a-large-0.bin') {
+              firstLargeCompleted = true;
+            }
+          }
+          return new Response(
+            JSON.stringify({
+              success: true,
+              completed,
+              file: completed
+                ? {
+                    name: path.posix.basename(relativePath),
+                    relativePath,
+                    size: totalSize,
+                  }
+                : undefined,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+
+        if (urlStr.endsWith('/api/upload')) {
+          if (firstLargeStarted && !firstLargeCompleted) {
+            smallBatchStartedBeforeLargeFinished = true;
+          }
+          smallBatchSeen = true;
+          maybeReleaseLarge();
+          const paths = JSON.parse(init.body.get('paths'));
+          uploadedViaSmall.push(...paths);
+          return makeMockUploadResponse(init.body);
+        }
+
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      },
+    });
+
+    assert.equal(
+      smallBatchStartedBeforeLargeFinished,
+      true,
+      'Expected uploadSmallBatch to start before the first large file finished',
+    );
+    assert.equal(
+      discoveryCompletedBeforeLargeFinished,
+      true,
+      'Expected onDiscoveryComplete to fire before the first large file finished',
+    );
+    assert.deepEqual(discoveredTotals, {
+      totalFiles: expectedTotalFiles,
+      totalBytes: expectedTotalBytes,
+    });
+    assert.equal(
+      maxConcurrentLargeFiles,
+      1,
+      `Expected at most 1 active uploadFileParallel transfer, got ${maxConcurrentLargeFiles}`,
+    );
+    assert.equal(uploadedViaLarge.length, 2);
+    assert.equal(uploadedViaSmall.length, smallCount);
+    assert.equal(res.files.length, expectedTotalFiles);
+    assert.equal(
+      new Set(res.files.map((f) => f.relativePath)).size,
+      expectedTotalFiles,
+    );
+    assert.equal(trackedFiles, expectedTotalFiles);
+    assert.equal(trackedBytes, expectedTotalBytes);
+  });
+
+  it('falls back cleanly from async parallelUnsupported while small batches are in flight and uploads every file once', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'async-fallback-'));
+    const folder = path.join(dir, 'mixed');
+    fs.mkdirSync(folder, { recursive: true });
+
+    const largeNames = ['a-large-1.bin', 'b-large-2.bin', 'c-large-3.bin'];
+    for (const name of largeNames) {
+      fs.writeFileSync(path.join(folder, name), Buffer.alloc(8192, 0x50));
+    }
+    const smallNames = [];
+    for (let i = 0; i < 20; i += 1) {
+      const name = `d-small-${String(i).padStart(2, '0')}.txt`;
+      smallNames.push(name);
+      fs.writeFileSync(path.join(folder, name), `small-${i}`);
+    }
+
+    const parallelHits = [];
+    const smallBatchPaths = [];
+    let batchIntegrityErrors = 0;
+
+    const res = await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [folder],
+      cwd: dir,
+      parallelThresholdBytes: 4096,
+      chunkSizeBytes: 2048,
+      smallBatchMaxFiles: 4,
+      maxInflightSmallBatches: 2,
+      fetchImpl: async (url, init) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith('/api/upload-parallel')) {
+          parallelHits.push(init.body.get('relativePath'));
+          // Delay slightly so walker queues remaining large files and dispatches small batches first
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return new Response(JSON.stringify({ error: 'Not implemented' }), {
+            status: 501,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (urlStr.endsWith('/api/upload')) {
+          const paths = JSON.parse(init.body.get('paths'));
+          const files = init.body.getAll('files');
+          if (paths.length !== files.length || paths.length > 4) {
+            batchIntegrityErrors += 1;
+          }
+          smallBatchPaths.push(...paths);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return makeMockUploadResponse(init.body);
+        }
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      },
+    });
+
+    const expectedPaths = [
+      ...largeNames.map((n) => `mixed/${n}`),
+      ...smallNames.map((n) => `mixed/${n}`),
+    ].sort();
+
+    const attemptedLargeFiles = Array.from(new Set(parallelHits));
+    assert.equal(attemptedLargeFiles.length, 1);
+    assert.ok(
+      largeNames.map((n) => `mixed/${n}`).includes(attemptedLargeFiles[0]),
+    );
+    assert.equal(batchIntegrityErrors, 0);
+    assert.equal(res.files.length, expectedPaths.length);
+    assert.deepEqual(smallBatchPaths.slice().sort(), expectedPaths);
+    assert.equal(new Set(smallBatchPaths).size, expectedPaths.length);
+  });
+
+  it('cancels both lanes on AbortSignal during --resume mixed upload, settles all requests, and preserves resumablePaused metadata', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'mixed-abort-resume-'));
+    const folder = path.join(dir, 'resumable');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(
+      path.join(folder, 'a-large.bin'),
+      Buffer.alloc(3 * 64 * 1024, 0x52),
+    );
+    for (let i = 0; i < 8; i += 1) {
+      fs.writeFileSync(path.join(folder, `b-small-${i}.txt`), `small-${i}`);
+    }
+
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    const abortController = new AbortController();
+    let chunk1InFlight = false;
+    let smallInFlight = false;
+    let smallAborted = false;
+    let largeAborted = false;
+    let pauseCalled = false;
+    let pausedFileId = null;
+
+    const maybeAbort = () => {
+      if (chunk1InFlight && smallInFlight && !abortController.signal.aborted) {
+        abortController.abort();
+      }
+    };
+
+    try {
+      let caughtErr = null;
+      try {
+        await uploadPathsStreaming({
+          baseUrl: 'http://127.0.0.1:5050',
+          inputPaths: [folder],
+          cwd: dir,
+          parallelThresholdBytes: 64 * 1024,
+          chunkSizeBytes: 64 * 1024,
+          concurrency: 1,
+          smallBatchMaxFiles: 4,
+          maxInflightSmallBatches: 1,
+          resume: true,
+          fetchImpl: async (url, init) => {
+            const urlStr = String(url);
+            if (urlStr.includes('/api/upload-parallel/status/')) {
+              return new Response(JSON.stringify({ exists: false }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (urlStr.includes('/pause')) {
+              pauseCalled = true;
+              const match = urlStr.match(
+                /\/api\/upload-parallel\/([^/]+)\/pause/,
+              );
+              pausedFileId = match ? match[1] : null;
+              // Delay pause slightly so the small batch rejects first
+              await new Promise((resolve) => setTimeout(resolve, 25));
+              return new Response(JSON.stringify({ success: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (urlStr.endsWith('/api/upload-parallel')) {
+              const chunkIndex = Number(init.body.get('chunkIndex'));
+              if (chunkIndex === 0) {
+                return new Response(
+                  JSON.stringify({ success: true, completed: false }),
+                  {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                  },
+                );
+              }
+              return new Promise((_resolve, reject) => {
+                const onAbort = () => {
+                  largeAborted = true;
+                  const err = new Error('The operation was aborted.');
+                  err.name = 'AbortError';
+                  reject(err);
+                };
+                if (init.signal && init.signal.aborted) {
+                  onAbort();
+                  return;
+                }
+                if (init.signal) {
+                  init.signal.addEventListener('abort', onAbort, {
+                    once: true,
+                  });
+                }
+                chunk1InFlight = true;
+                maybeAbort();
+              });
+            }
+            if (urlStr.endsWith('/api/upload')) {
+              return new Promise((_resolve, reject) => {
+                const onAbort = () => {
+                  smallAborted = true;
+                  const err = new Error('The operation was aborted.');
+                  err.name = 'AbortError';
+                  reject(err);
+                };
+                if (init.signal && init.signal.aborted) {
+                  onAbort();
+                  return;
+                }
+                if (init.signal) {
+                  init.signal.addEventListener('abort', onAbort, {
+                    once: true,
+                  });
+                }
+                smallInFlight = true;
+                maybeAbort();
+              });
+            }
+            throw new Error(`Unexpected URL: ${urlStr}`);
+          },
+          signal: abortController.signal,
+        });
+      } catch (err) {
+        caughtErr = err;
+      }
+
+      assert.ok(caughtErr, 'Expected uploadPathsStreaming to reject on abort');
+      assert.ok(
+        caughtErr.name === 'AbortError' || caughtErr.code === 'ABORT_ERR',
+        `Expected AbortError, got ${caughtErr.name}: ${caughtErr.message}`,
+      );
+      assert.equal(
+        pauseCalled,
+        true,
+        'Expected pauseParallelUpload to be called',
+      );
+      assert.equal(
+        caughtErr.resumablePaused,
+        true,
+        'Expected resumablePaused to be preserved on thrown AbortError',
+      );
+      assert.ok(caughtErr.fileId, 'Expected fileId to be preserved');
+      assert.equal(caughtErr.fileId, pausedFileId);
+      assert.equal(smallAborted, true);
+      assert.equal(largeAborted, true);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(unhandled.length, 0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('propagates fatal errors across lanes, cancels the other lane, and preserves resumablePaused metadata', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'mixed-lane-errors-'));
+    const folder = path.join(dir, 'errdir');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(
+      path.join(folder, 'a-large.bin'),
+      Buffer.alloc(2 * 64 * 1024, 0x53),
+    );
+    for (let i = 0; i < 6; i += 1) {
+      fs.writeFileSync(path.join(folder, `b-small-${i}.txt`), `small-${i}`);
+    }
+
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // Subcase 1: Small batch fails with HTTP 500 while resumable large file is in flight
+      let largeAbortedBySmallFailure = false;
+      let pauseCalledOnSmallFailure = false;
+      let releaseSmallFailure;
+      const chunk1InFlightGate = new Promise((resolve) => {
+        releaseSmallFailure = resolve;
+      });
+
+      let smallErr = null;
+      try {
+        await uploadPathsStreaming({
+          baseUrl: 'http://127.0.0.1:5050',
+          inputPaths: [folder],
+          cwd: dir,
+          parallelThresholdBytes: 64 * 1024,
+          chunkSizeBytes: 64 * 1024,
+          concurrency: 1,
+          smallBatchMaxFiles: 3,
+          maxInflightSmallBatches: 1,
+          resume: true,
+          fetchImpl: async (url, init) => {
+            const urlStr = String(url);
+            if (urlStr.includes('/api/upload-parallel/status/')) {
+              return new Response(JSON.stringify({ exists: false }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (urlStr.includes('/pause')) {
+              pauseCalledOnSmallFailure = true;
+              return new Response(JSON.stringify({ success: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (urlStr.endsWith('/api/upload-parallel')) {
+              const chunkIndex = Number(init.body.get('chunkIndex'));
+              if (chunkIndex === 0) {
+                return new Response(
+                  JSON.stringify({ success: true, completed: false }),
+                  {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                  },
+                );
+              }
+              return new Promise((_resolve, reject) => {
+                const onAbort = () => {
+                  largeAbortedBySmallFailure = true;
+                  const err = new Error('The operation was aborted.');
+                  err.name = 'AbortError';
+                  reject(err);
+                };
+                if (init.signal && init.signal.aborted) {
+                  onAbort();
+                  return;
+                }
+                if (init.signal) {
+                  init.signal.addEventListener('abort', onAbort, {
+                    once: true,
+                  });
+                }
+                releaseSmallFailure();
+              });
+            }
+            if (urlStr.endsWith('/api/upload')) {
+              await chunk1InFlightGate;
+              return new Response(
+                JSON.stringify({ error: 'Small batch disk full' }),
+                {
+                  status: 500,
+                  headers: { 'Content-Type': 'application/json' },
+                },
+              );
+            }
+            throw new Error(`Unexpected URL: ${urlStr}`);
+          },
+        });
+      } catch (err) {
+        smallErr = err;
+      }
+
+      assert.ok(smallErr, 'Expected small-batch 500 error');
+      assert.match(smallErr.message, /Small batch disk full/);
+      assert.equal(largeAbortedBySmallFailure, true);
+      assert.equal(pauseCalledOnSmallFailure, true);
+      assert.equal(smallErr.resumablePaused, true);
+      assert.ok(smallErr.fileId);
+
+      // Subcase 2: Large file fails with HTTP 400 while small batch is in flight
+      let smallAbortedByLargeFailure = false;
+      let releaseLargeFailure;
+      const smallInFlightGate = new Promise((resolve) => {
+        releaseLargeFailure = resolve;
+      });
+
+      let largeErr = null;
+      try {
+        await uploadPathsStreaming({
+          baseUrl: 'http://127.0.0.1:5050',
+          inputPaths: [folder],
+          cwd: dir,
+          parallelThresholdBytes: 64 * 1024,
+          chunkSizeBytes: 64 * 1024,
+          concurrency: 1,
+          smallBatchMaxFiles: 3,
+          maxInflightSmallBatches: 1,
+          fetchImpl: async (url, init) => {
+            const urlStr = String(url);
+            if (urlStr.endsWith('/abort')) {
+              return new Response(JSON.stringify({ success: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (urlStr.endsWith('/api/upload-parallel')) {
+              await smallInFlightGate;
+              return new Response(
+                JSON.stringify({ error: 'Invalid chunk checksum' }),
+                {
+                  status: 400,
+                  headers: { 'Content-Type': 'application/json' },
+                },
+              );
+            }
+            if (urlStr.endsWith('/api/upload')) {
+              releaseLargeFailure();
+              return new Promise((_resolve, reject) => {
+                const onAbort = () => {
+                  smallAbortedByLargeFailure = true;
+                  const err = new Error('The operation was aborted.');
+                  err.name = 'AbortError';
+                  reject(err);
+                };
+                if (init.signal && init.signal.aborted) {
+                  onAbort();
+                  return;
+                }
+                if (init.signal) {
+                  init.signal.addEventListener('abort', onAbort, {
+                    once: true,
+                  });
+                }
+              });
+            }
+            throw new Error(`Unexpected URL: ${urlStr}`);
+          },
+        });
+      } catch (err) {
+        largeErr = err;
+      }
+
+      assert.ok(largeErr, 'Expected large-file 400 error');
+      assert.match(largeErr.message, /Invalid chunk checksum/);
+      assert.equal(smallAbortedByLargeFailure, true);
+
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(unhandled.length, 0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

@@ -1906,9 +1906,21 @@ async function uploadPathsStreaming(options) {
   const inflightBatches = new Set();
   let pendingSmallBatch = [];
   let pendingSmallBytes = 0;
+  let smallLaneChain = Promise.resolve();
+
+  const maxPendingLarge = Math.max(
+    1,
+    normalizePositiveInt(highWaterMark, DEFAULT_STREAM_HIGH_WATER_MARK),
+  );
+  const pendingLargeQueue = [];
+  let pendingLargeHead = 0;
+  const largeSlotWaiters = [];
+  let largeWorkerPromise = null;
+
   let parallelSupported = true;
   let lastPayload = null;
   let firstError = null;
+  let pausedResumableInfo = null;
   let yieldedCount = 0;
   let discoveryComplete = false;
 
@@ -1919,6 +1931,89 @@ async function uploadPathsStreaming(options) {
       totalFiles: null,
       label: '',
     });
+  }
+
+  function recordResumablePaused(err) {
+    if (err && err.resumablePaused && !pausedResumableInfo) {
+      pausedResumableInfo = { fileId: err.fileId };
+    }
+  }
+
+  function recordFatalError(err) {
+    recordResumablePaused(err);
+    if (!firstError) {
+      firstError = isAbortError(err, coordinatorAbort.signal)
+        ? createAbortError('Upload cancelled.')
+        : err;
+    }
+  }
+
+  function pendingLargeSize() {
+    return pendingLargeQueue.length - pendingLargeHead;
+  }
+
+  function wakeLargeSlotWaiters() {
+    while (largeSlotWaiters.length > 0) {
+      const resolve = largeSlotWaiters.shift();
+      resolve();
+    }
+  }
+
+  coordinatorAbort.signal.addEventListener('abort', wakeLargeSlotWaiters, {
+    once: true,
+  });
+
+  function dequeueLargeItem() {
+    if (pendingLargeHead >= pendingLargeQueue.length) {
+      return null;
+    }
+    const item = pendingLargeQueue[pendingLargeHead];
+    pendingLargeQueue[pendingLargeHead] = undefined;
+    pendingLargeHead += 1;
+    if (pendingLargeHead >= pendingLargeQueue.length) {
+      pendingLargeQueue.length = 0;
+      pendingLargeHead = 0;
+    } else if (
+      pendingLargeHead >= 64 &&
+      pendingLargeHead * 2 >= pendingLargeQueue.length
+    ) {
+      pendingLargeQueue.splice(0, pendingLargeHead);
+      pendingLargeHead = 0;
+    }
+    wakeLargeSlotWaiters();
+    return item;
+  }
+
+  function drainPendingLargeQueue() {
+    const items = [];
+    while (pendingLargeHead < pendingLargeQueue.length) {
+      items.push(pendingLargeQueue[pendingLargeHead]);
+      pendingLargeQueue[pendingLargeHead] = undefined;
+      pendingLargeHead += 1;
+    }
+    pendingLargeQueue.length = 0;
+    pendingLargeHead = 0;
+    wakeLargeSlotWaiters();
+    return items;
+  }
+
+  async function waitForLargeSlot() {
+    while (
+      pendingLargeSize() >= maxPendingLarge &&
+      parallelSupported &&
+      !firstError &&
+      !coordinatorAbort.signal.aborted
+    ) {
+      await new Promise((resolve) => {
+        largeSlotWaiters.push(resolve);
+      });
+    }
+  }
+
+  function runInSmallLane(fn) {
+    const next = smallLaneChain.then(fn, fn);
+    smallLaneChain = next.catch(() => {});
+    return next;
   }
 
   async function waitForBatchSlot() {
@@ -1962,11 +2057,7 @@ async function uploadPathsStreaming(options) {
           uploadedFiles.push(...batchRes.files);
         }
       } catch (err) {
-        if (!firstError) {
-          firstError = isAbortError(err, coordinatorAbort.signal)
-            ? createAbortError('Upload cancelled.')
-            : err;
-        }
+        recordFatalError(err);
         coordinatorAbort.abort();
       }
     })();
@@ -1977,7 +2068,14 @@ async function uploadPathsStreaming(options) {
     });
   }
 
-  async function enqueueSmallItem(item) {
+  async function enqueueSmallItemUnlocked(item) {
+    if (firstError) {
+      throw firstError;
+    }
+    if (coordinatorAbort.signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+
     const itemBytes = Math.max(0, Number(item.size) || 0);
     if (
       pendingSmallBatch.length > 0 &&
@@ -2002,6 +2100,139 @@ async function uploadPathsStreaming(options) {
       pendingSmallBytes = 0;
       await dispatchSmallBatch(toSend);
     }
+  }
+
+  function enqueueSmallItem(item) {
+    return runInSmallLane(() => enqueueSmallItemUnlocked(item));
+  }
+
+  function flushPendingSmallBatch() {
+    return runInSmallLane(async () => {
+      if (firstError) {
+        throw firstError;
+      }
+      if (coordinatorAbort.signal.aborted) {
+        throw createAbortError('Upload cancelled.');
+      }
+      if (pendingSmallBatch.length > 0) {
+        const toSend = pendingSmallBatch;
+        pendingSmallBatch = [];
+        pendingSmallBytes = 0;
+        await dispatchSmallBatch(toSend);
+      }
+    });
+  }
+
+  function ensureLargeWorkerRunning() {
+    if (largeWorkerPromise) return;
+    largeWorkerPromise = (async () => {
+      try {
+        while (!firstError && !coordinatorAbort.signal.aborted) {
+          const item = dequeueLargeItem();
+          if (!item) {
+            break;
+          }
+
+          if (!parallelSupported) {
+            const fallbackItems = [item, ...drainPendingLargeQueue()];
+            await runInSmallLane(async () => {
+              for (const fallbackItem of fallbackItems) {
+                await enqueueSmallItemUnlocked(fallbackItem);
+              }
+            });
+            break;
+          }
+
+          if (progress) {
+            progress.update({ label: item.relativePath }, false);
+          }
+
+          try {
+            const fileInfo = await uploadFileParallel({
+              baseUrl,
+              item,
+              recipients,
+              sender,
+              pin,
+              ...(options.chunkSizeBytes !== undefined
+                ? { chunkSizeBytes }
+                : {}),
+              concurrency,
+              bandwidthLimiter: limiter,
+              fetchImpl,
+              signal: coordinatorAbort.signal,
+              encrypt,
+              passphrase,
+              abencChunkSize,
+              resume,
+              ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
+              ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
+              ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
+              onChunkBytes: progress
+                ? (delta, label) => progress.addBytes(delta, label)
+                : null,
+              onResumedBytes: progress
+                ? (delta, label) => progress.addPreexistingBytes(delta, label)
+                : null,
+            });
+            uploadedFiles.push(fileInfo);
+            if (progress) {
+              progress.incrementFiles(item.relativePath);
+            }
+          } catch (err) {
+            if (err && err.parallelUnsupported) {
+              parallelSupported = false;
+              const fallbackItems = [item, ...drainPendingLargeQueue()];
+              await runInSmallLane(async () => {
+                for (const fallbackItem of fallbackItems) {
+                  await enqueueSmallItemUnlocked(fallbackItem);
+                }
+              });
+              break;
+            }
+            recordFatalError(err);
+            drainPendingLargeQueue();
+            coordinatorAbort.abort();
+            break;
+          }
+        }
+      } catch (err) {
+        recordFatalError(err);
+        drainPendingLargeQueue();
+        coordinatorAbort.abort();
+      } finally {
+        largeWorkerPromise = null;
+        wakeLargeSlotWaiters();
+      }
+    })();
+  }
+
+  async function enqueueLargeItem(item) {
+    if (firstError) {
+      throw firstError;
+    }
+    if (coordinatorAbort.signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+    if (!parallelSupported) {
+      await enqueueSmallItem(item);
+      return;
+    }
+
+    await waitForLargeSlot();
+    if (firstError) {
+      throw firstError;
+    }
+    if (coordinatorAbort.signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+    if (!parallelSupported) {
+      await enqueueSmallItem(item);
+      return;
+    }
+
+    pendingLargeQueue.push(item);
+    ensureLargeWorkerRunning();
   }
 
   try {
@@ -2045,53 +2276,7 @@ async function uploadPathsStreaming(options) {
       const itemSize = Number(item.size) || 0;
 
       if (item.fullPath && itemSize >= threshold) {
-        if (!parallelSupported) {
-          await enqueueSmallItem(item);
-          continue;
-        }
-
-        if (progress) {
-          progress.update({ label: item.relativePath }, false);
-        }
-
-        try {
-          const fileInfo = await uploadFileParallel({
-            baseUrl,
-            item,
-            recipients,
-            sender,
-            pin,
-            ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
-            concurrency,
-            bandwidthLimiter: limiter,
-            fetchImpl,
-            signal: coordinatorAbort.signal,
-            encrypt,
-            passphrase,
-            abencChunkSize,
-            resume,
-            ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
-            ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
-            ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
-            onChunkBytes: progress
-              ? (delta, label) => progress.addBytes(delta, label)
-              : null,
-            onResumedBytes: progress
-              ? (delta, label) => progress.addPreexistingBytes(delta, label)
-              : null,
-          });
-          uploadedFiles.push(fileInfo);
-          if (progress) {
-            progress.incrementFiles(item.relativePath);
-          }
-        } catch (err) {
-          if (err && err.parallelUnsupported) {
-            parallelSupported = false;
-            await enqueueSmallItem(item);
-            continue;
-          }
-          throw err;
-        }
+        await enqueueLargeItem(item);
       } else {
         await enqueueSmallItem(item);
       }
@@ -2115,14 +2300,19 @@ async function uploadPathsStreaming(options) {
       );
     }
 
-    if (pendingSmallBatch.length > 0) {
-      const toSend = pendingSmallBatch;
-      pendingSmallBatch = [];
-      pendingSmallBytes = 0;
-      await dispatchSmallBatch(toSend);
+    await flushPendingSmallBatch();
+
+    while (largeWorkerPromise) {
+      await largeWorkerPromise;
     }
 
-    if (inflightBatches.size > 0) {
+    if (firstError) {
+      throw firstError;
+    }
+
+    await flushPendingSmallBatch();
+
+    while (inflightBatches.size > 0) {
       await Promise.all(Array.from(inflightBatches));
     }
 
@@ -2152,22 +2342,31 @@ async function uploadPathsStreaming(options) {
       excludedCount: walkState.excludedCount,
     };
   } catch (err) {
+    recordFatalError(err);
     coordinatorAbort.abort();
-    if (inflightBatches.size > 0) {
-      await Promise.allSettled(Array.from(inflightBatches));
+    wakeLargeSlotWaiters();
+    const activeWork = Array.from(inflightBatches);
+    if (largeWorkerPromise) {
+      activeWork.push(largeWorkerPromise);
     }
-    if (firstError) {
-      throw firstError;
+    if (activeWork.length > 0) {
+      await Promise.allSettled(activeWork);
     }
-    if (isAbortError(err, coordinatorAbort.signal)) {
-      const abortErr = createAbortError('Upload cancelled.');
-      if (err && err.resumablePaused) {
-        abortErr.resumablePaused = true;
-        abortErr.fileId = err.fileId;
-      }
-      throw abortErr;
+    const finalErr = firstError
+      ? firstError
+      : isAbortError(err, coordinatorAbort.signal)
+        ? createAbortError('Upload cancelled.')
+        : err;
+    if (
+      pausedResumableInfo &&
+      finalErr &&
+      typeof finalErr === 'object' &&
+      !finalErr.resumablePaused
+    ) {
+      finalErr.resumablePaused = true;
+      finalErr.fileId = pausedResumableInfo.fileId;
     }
-    throw err;
+    throw finalErr;
   } finally {
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);
