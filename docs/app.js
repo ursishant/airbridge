@@ -612,6 +612,143 @@
     }
   });
 
+  // Interactive Beam Playground (auto-plays gently + clickable sample chips)
+  const beamTrack = document.querySelector('.beam-track');
+  const beamFill = document.getElementById('beam-track-fill');
+  const beamPacket = document.getElementById('beam-packet');
+  const beamPacketName = document.getElementById('beam-packet-name');
+  const beamStatus = document.getElementById('beam-status');
+  const beamSender = document.getElementById('beam-sender');
+  const beamReceiver = document.getElementById('beam-receiver');
+  const beamReceiverSub = document.getElementById('beam-receiver-sub');
+  const beamFireBtn = document.getElementById('beam-fire-btn');
+  const beamChips = Array.from(document.querySelectorAll('.beam-chip'));
+  const confettiBurst = document.getElementById('confetti-burst');
+  let beamBusy = false;
+  let beamIdx = 0;
+  let beamAutoTimer = null;
+  let beamRaf = 0;
+
+  function fireConfetti() {
+    if (!confettiBurst || prefersReducedMotion) return;
+    const colors = [
+      getComputedStyle(html).getPropertyValue('--accent').trim() || '#60A5FA',
+      '#10B981',
+      '#FBBF24',
+      '#FB7185',
+      '#A78BFA',
+    ];
+    confettiBurst.textContent = '';
+    for (let i = 0; i < 14; i++) {
+      const dot = document.createElement('span');
+      dot.className = 'confetti-dot';
+      const angle = (Math.PI * 2 * i) / 14 + (Math.random() - 0.5) * 0.35;
+      const dist = 34 + Math.random() * 34;
+      dot.style.background = colors[i % colors.length];
+      dot.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
+      dot.style.setProperty('--dy', `${Math.sin(angle) * dist - 10}px`);
+      confettiBurst.appendChild(dot);
+    }
+    window.setTimeout(() => {
+      confettiBurst.textContent = '';
+    }, 760);
+  }
+
+  function runBeam(chip, userTriggered) {
+    if (!beamTrack || !beamPacket || !beamFill || !chip || beamBusy) return;
+    beamBusy = true;
+    const file = chip.dataset.beamFile || 'file.bin';
+    const size = chip.dataset.beamSize || '12 MB';
+    const speed = chip.dataset.beamSpeed || '118 MB/s';
+
+    beamChips.forEach((c) => c.classList.toggle('is-selected', c === chip));
+    if (beamPacketName) beamPacketName.textContent = file;
+    if (beamSender) beamSender.classList.add('is-pulsing');
+    if (beamReceiver) beamReceiver.classList.remove('is-landed');
+    if (beamReceiverSub) beamReceiverSub.textContent = 'Receiving...';
+    if (beamStatus) beamStatus.textContent = `Sending ${file} (${size}) · ${speed}`;
+
+    if (prefersReducedMotion) {
+      beamFill.style.transform = 'translateY(-50%) scaleX(1)';
+      if (beamReceiver) beamReceiver.classList.add('is-landed');
+      if (beamReceiverSub) beamReceiverSub.textContent = `Saved ${file}`;
+      if (beamStatus) beamStatus.textContent = `Delivered ${file} over local Wi-Fi`;
+      if (beamSender) beamSender.classList.remove('is-pulsing');
+      if (userTriggered) showToast(`Beamed ${file}`);
+      beamBusy = false;
+      return;
+    }
+
+    const trackWidth = beamTrack.clientWidth || 240;
+    const packetWidth = Math.max(100, beamPacket.offsetWidth || 110);
+    const travel = Math.max(40, trackWidth - packetWidth);
+    const duration = 920;
+    const start = performance.now();
+
+    function step(now) {
+      const raw = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - raw, 3);
+      const x = eased * travel;
+      const arcY = -Math.sin(eased * Math.PI) * 14;
+      beamPacket.style.opacity = raw < 0.05 ? String(raw / 0.05) : raw > 0.94 ? String((1 - raw) / 0.06) : '1';
+      beamPacket.style.transform = `translate3d(${x.toFixed(1)}px, ${arcY.toFixed(1)}px, 0) scale(${(0.92 + Math.sin(eased * Math.PI) * 0.1).toFixed(3)})`;
+      beamFill.style.transform = `translateY(-50%) scaleX(${eased.toFixed(3)})`;
+      if (raw < 1) {
+        beamRaf = window.requestAnimationFrame(step);
+      } else {
+        beamPacket.style.opacity = '0';
+        if (beamSender) beamSender.classList.remove('is-pulsing');
+        if (beamReceiver) beamReceiver.classList.add('is-landed');
+        if (beamReceiverSub) beamReceiverSub.textContent = `Saved ${file}`;
+        if (beamStatus) beamStatus.textContent = `Delivered ${file} (${size}) · ${speed}`;
+        fireConfetti();
+        if (userTriggered) {
+          showToast(`Beamed ${file}`);
+          announce(`Beamed ${file} to iPhone`);
+        }
+        window.setTimeout(() => {
+          if (beamReceiver) beamReceiver.classList.remove('is-landed');
+          if (beamReceiverSub) beamReceiverSub.textContent = 'Joined via QR';
+          beamFill.style.transform = 'translateY(-50%) scaleX(0)';
+          beamBusy = false;
+        }, 1600);
+      }
+    }
+    if (beamRaf) window.cancelAnimationFrame(beamRaf);
+    beamRaf = window.requestAnimationFrame(step);
+  }
+
+  function scheduleAutoBeam() {
+    if (prefersReducedMotion || !beamChips.length) return;
+    if (beamAutoTimer) window.clearInterval(beamAutoTimer);
+    beamAutoTimer = window.setInterval(() => {
+      if (document.hidden || window.scrollY > 700 || beamBusy) return;
+      beamIdx = (beamIdx + 1) % beamChips.length;
+      runBeam(beamChips[beamIdx], false);
+    }, 4600);
+  }
+
+  beamChips.forEach((chip, idx) => {
+    chip.addEventListener('click', () => {
+      beamIdx = idx;
+      runBeam(chip, true);
+      scheduleAutoBeam();
+    });
+  });
+
+  if (beamFireBtn && beamChips.length) {
+    beamFireBtn.addEventListener('click', () => {
+      const selected = beamChips.find((c) => c.classList.contains('is-selected')) || beamChips[0];
+      runBeam(selected, true);
+      scheduleAutoBeam();
+    });
+  }
+
+  if (beamChips.length && !prefersReducedMotion) {
+    window.setTimeout(() => runBeam(beamChips[0], false), 750);
+    scheduleAutoBeam();
+  }
+
   // Scroll-reveal observer + metric count-up trigger
   const reveals = Array.from(document.querySelectorAll('.reveal'));
   if ('IntersectionObserver' in window && !prefersReducedMotion) {
