@@ -1301,13 +1301,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!decryptTarget) return;
+    if (!decryptTarget || isDecrypting) return;
     const target = decryptTarget;
 
     await decryptAndSave({
       cacheKey: target.path,
       fallbackName: target.name,
       fallbackTotalBytes: target.size,
+      acquireSaveHandleInGesture: true,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fallbackDecryptError: 'Decryption failed',
       fetchCiphertext: async () => {
