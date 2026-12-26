@@ -31,7 +31,7 @@
         }
       } catch (e) {}
     </script>
-    <link rel="stylesheet" href="styles.css?v=full5" />
+    <link rel="stylesheet" href="styles.css?v=full6" />
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to main content</a>
@@ -167,6 +167,13 @@
               <svg class="tint-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
               <span>GitHub</span>
             </a>
+          </div>
+          <div class="arch-picker hero-arch-picker" id="hero-arch-picker" hidden>
+            <span class="arch-picker-note" id="hero-arch-note">CPU architecture:</span>
+            <div class="seg-group" role="group" aria-label="Choose CPU architecture">
+              <button type="button" class="seg-btn" data-arch-choice="x64" aria-pressed="false">x64</button>
+              <button type="button" class="seg-btn" data-arch-choice="arm64" aria-pressed="false">ARM64</button>
+            </div>
           </div>
         </div>
 
@@ -477,7 +484,7 @@
       <section class="section container" id="downloads">
         <div class="sec-head-split reveal">
           <div>
-            <span class="sec-kicker">STANDALONE RELEASES · v1.1.0</span>
+            <span class="sec-kicker" id="dl-version-kicker">STANDALONE RELEASES · v1.1.0</span>
             <h2>No Node.js setup required.</h2>
           </div>
           <div class="vault-filters" id="dl-filters" role="group" aria-label="Filter downloads by OS">
@@ -485,6 +492,14 @@
             <button type="button" class="vf-btn" data-dlfilter="macos">macOS</button>
             <button type="button" class="vf-btn" data-dlfilter="windows">Windows</button>
             <button type="button" class="vf-btn" data-dlfilter="linux">Linux</button>
+          </div>
+        </div>
+
+        <div class="arch-picker dl-arch-picker reveal" id="dl-arch-picker" hidden>
+          <span class="arch-picker-note" id="dl-arch-note">CPU architecture:</span>
+          <div class="seg-group" role="group" aria-label="Choose CPU architecture">
+            <button type="button" class="seg-btn" data-arch-choice="x64" aria-pressed="false">x64</button>
+            <button type="button" class="seg-btn" data-arch-choice="arm64" aria-pressed="false">ARM64</button>
           </div>
         </div>
 
@@ -509,15 +524,21 @@
           </div>
           <div class="vault-row" data-os-row="linux-x64" data-os-cat="linux">
             <span class="v-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
-            <div class="v-info"><strong>AirBridge-v1.1.0-linux-x64.tar.xz</strong><span>23.3 MB · Ubuntu / Debian / Fedora / Arch</span></div>
+            <div class="v-info"><strong>AirBridge-v1.1.0-linux-x64.tar.xz</strong><span>23.3 MB · Ubuntu / Debian / Fedora / Arch (x64)</span></div>
             <span class="v-rec" data-rec="linux-x64" hidden>Recommended</span>
             <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz" class="app-btn btn-glass btn-sm apple-press" data-dl-btn="linux-x64">Download</a>
+          </div>
+          <div class="vault-row" data-os-row="linux-arm64" data-os-cat="linux">
+            <span class="v-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
+            <div class="v-info"><strong>AirBridge-v1.1.0-linux-arm64.tar.xz</strong><span>~22 MB · Raspberry Pi / ARM64 servers</span></div>
+            <span class="v-rec" data-rec="linux-arm64" hidden>Recommended</span>
+            <a href="https://github.com/ursishant/airbridge/releases/latest" class="app-btn btn-glass btn-sm apple-press" data-dl-btn="linux-arm64">Download</a>
           </div>
         </div>
         <div class="dl-meta-row">
           <button type="button" class="link-btn" id="toggle-checksums" aria-expanded="false" aria-controls="checksum-drawer">Verify SHA-256 checksums</button>
           <span>·</span>
-          <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">Raw SHA256SUMS.txt</a>
+          <a id="dl-checksums-link" href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">Raw SHA256SUMS.txt</a>
           <span>·</span>
           <a href="https://github.com/ursishant/airbridge/releases" target="_blank" rel="noopener noreferrer">Browse all GitHub Releases</a>
         </div>
@@ -685,6 +706,6 @@
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
     </div>
 
-    <script src="app.js?v=full5" defer></script>
+    <script src="app.js?v=full6" defer></script>
   </body>
 </html>

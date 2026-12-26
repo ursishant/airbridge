@@ -59,6 +59,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   const { t } = useTranslation();
   const titleId = useId();
   const progressLabelId = useId();
+  const archLabelId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const step1HeadingRef = useRef<HTMLHeadingElement | null>(null);
   const step2HeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -76,12 +77,16 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
   const {
     state,
     detectedDefaults,
+    detectedArch,
+    archOptions,
+    resolvedDesktopArch,
     checklist,
     completedCount,
     totalCount,
     progressPercent,
     pwaStatus,
     setDesktopOs,
+    setDesktopArch,
     setMobileOs,
     setMode,
     confirmDevicesAndContinue,
@@ -99,6 +104,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 
   const desktopShortLabel =
     DESKTOP_OS_OPTIONS.find((opt) => opt.id === state.desktopOs)?.shortLabel ?? 'Computer';
+  const showArchSelector = archOptions.length > 1;
+  const desktopSummaryLabel = showArchSelector
+    ? `${desktopShortLabel} (${resolvedDesktopArch === 'arm64' ? 'ARM64' : 'x64'})`
+    : desktopShortLabel;
   const mobileShortLabel =
     MOBILE_OS_OPTIONS.find((opt) => opt.id === state.mobileOs)?.shortLabel ?? 'Phone';
 
@@ -293,6 +302,49 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     );
                   })}
                 </div>
+                {showArchSelector && (
+                  <div className="pt-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        id={archLabelId}
+                        className="text-xs font-medium text-ab-textSecondary"
+                      >
+                        {t('onTheGo.cpuArchitecture')}
+                      </span>
+                      {detectedDefaults.detectedPlatform === 'desktop' &&
+                        detectedDefaults.desktopOs === state.desktopOs &&
+                        detectedArch.confidence === 'unknown' && (
+                          <span className="text-[11px] text-ab-textSecondary">
+                            {t('onTheGo.archUnknownHint')}
+                          </span>
+                        )}
+                    </div>
+                    <div
+                      role="group"
+                      aria-labelledby={archLabelId}
+                      className="grid grid-cols-2 gap-2"
+                    >
+                      {archOptions.map((option) => {
+                        const isSelected = resolvedDesktopArch === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            onClick={() => setDesktopArch(option.id)}
+                            aria-pressed={isSelected}
+                            className={`apple-press min-h-[44px] px-3 py-2 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                              isSelected
+                                ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
+                                : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            }`}
+                          >
+                            <span className="block text-xs sm:text-sm">{option.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Phone (Receiver) Selection */}
@@ -408,7 +460,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               {/* Paired-Device Summary Bar */}
               <div className="bg-[#F3F4F6] dark:bg-[#1E2028] rounded-full px-4 py-2 flex items-center justify-between gap-3 border border-black/[0.05] dark:border-white/[0.07]">
                 <span className="text-xs sm:text-sm font-medium text-[#111827] dark:text-[#FAFAFA] truncate">
-                  {desktopShortLabel} &harr; {mobileShortLabel} &middot;{' '}
+                  {desktopSummaryLabel} &harr; {mobileShortLabel} &middot;{' '}
                   <span className="text-ab-textSecondary font-normal">{t(checklist.modeLabelKey)}</span>
                 </span>
                 <button

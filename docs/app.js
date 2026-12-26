@@ -849,6 +849,7 @@
     document.querySelectorAll('[data-dlfilter]').forEach((x) => x.classList.toggle('is-active', x.dataset.dlfilter === next));
     syncPillGroup(document.getElementById('dl-filters'));
     document.querySelectorAll('#dl-list .vault-row').forEach((r) => { r.hidden = next !== 'all' && r.dataset.osCat !== next; });
+    syncArchPickerVisibility();
     if (persist) {
       animateRows('#dl-list .vault-row');
       saveState();
@@ -863,11 +864,25 @@
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
   let curTerm = 'standalone';
+  function getStandaloneCommandCode() {
+    const macTarget = getTargetById(activePlatform.os === 'macos' ? `macos-${activePlatform.arch}` : 'macos-arm64');
+    const linuxTarget = getTargetById(activePlatform.os === 'linux' ? `linux-${activePlatform.arch}` : 'linux-x64');
+    const macArchLabel = macTarget?.arch === 'x64' ? 'Intel x64' : 'Apple Silicon';
+    const linuxArchLabel = linuxTarget?.arch === 'arm64' ? 'ARM64' : 'x64';
+    const macArchive = macTarget?.archiveName || 'AirBridge-v1.1.0-macos-arm64.tar.xz';
+    const macBin = macTarget?.binaryName || 'AirBridge-macos-arm64';
+    const linuxArchive = linuxTarget?.archiveName || 'AirBridge-v1.1.0-linux-x64.tar.xz';
+    const linuxBin = linuxTarget?.binaryName || 'AirBridge-linux-x64';
+    if (activePlatform.os === 'linux') {
+      return `# Linux (${linuxArchLabel})\ntar -xf ${linuxArchive}\nchmod +x ${linuxBin} && ./${linuxBin}\n\n# macOS (${macArchLabel})\ntar -xf ${macArchive}\n./${macBin}`;
+    }
+    return `# macOS (${macArchLabel})\ntar -xf ${macArchive}\n./${macBin}\n\n# Linux (${linuxArchLabel})\ntar -xf ${linuxArchive}\nchmod +x ${linuxBin} && ./${linuxBin}`;
+  }
   function getCmds() {
     const ip = document.getElementById('qs-ip')?.value.trim() || '192.168.1.10';
     const port = document.getElementById('qs-port')?.value.trim() || '5050';
     return {
-      standalone: { code: '# macOS (Apple Silicon)\ntar -xf AirBridge-v1.1.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64\n\n# Linux (x64)\ntar -xf AirBridge-v1.1.0-linux-x64.tar.xz\n./AirBridge-linux-x64', note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.` },
+      standalone: { code: getStandaloneCommandCode(), note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.` },
       source: { code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm start', note: 'Requires Node.js >= 20. Optional macOS service: ./install-service.sh.' },
       docker: { code: `docker run -d --name airbridge \\\n  --network host \\\n  -e PORT=${port} \\\n  -v "$HOME/Downloads/AirBridge:/app/uploads" \\\n  ghcr.io/ursishant/airbridge:latest`, note: 'Host networking exposes LAN discovery and mDNS automatically.' },
       cli: { code: `airbridge send ./video.mp4 --url http://${ip}:${port}\nairbridge clipboard "https://example.com"\nairbridge peers --url http://${ip}:${port} --pin ${state.pin}`, note: 'Uses your live Room PIN, IP, and port from the sandbox above.' },
@@ -1006,46 +1021,300 @@
     })
     .catch(() => { /* keep clean Star label without count */ });
 
-  // Accurate OS detection (auto-highlights visitor's own platform instead of hardcoding Mac)
-  const DL = {
-    'macos-arm64': ['Download for macOS', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz'],
-    'macos-x64': ['Download for macOS Intel', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz'],
-    'windows-x64': ['Download for Windows', 'For your PC', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip'],
-    'linux-x64': ['Download for Linux', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz'],
+  // Shared platform manifest, OS + CPU arch detection, and arch selector
+  let platformManifest = null;
+  let targetsById = new Map();
+  let activePlatform = {
+    os: null,
+    arch: 'x64',
+    confidence: 'unknown',
+    userOverridden: false,
   };
-  async function detectVisitorOs() {
-    const ua = navigator.userAgent || '';
-    if (/Windows/i.test(ua)) return 'windows-x64';
-    if (/Linux/i.test(ua) && !/Android/i.test(ua)) return 'linux-x64';
-    if (/Mac/i.test(ua)) {
-      if (navigator.userAgentData?.getHighEntropyValues) {
-        try {
-          const info = await navigator.userAgentData.getHighEntropyValues(['architecture']);
-          if (info.architecture === 'x86') return 'macos-x64';
-        } catch { /* default to arm64 on Mac */ }
-      }
-      return 'macos-arm64';
-    }
-    return null;
+
+  function getTargetById(id) {
+    if (targetsById.has(id)) return targetsById.get(id);
+    const row = document.querySelector(`[data-os-row="${id}"]`);
+    if (!row) return null;
+    const link = row.querySelector(`[data-dl-btn="${id}"]`);
+    const strong = row.querySelector('.v-info strong');
+    const [os, arch] = id.split('-');
+    return {
+      id,
+      os,
+      arch,
+      archiveName: strong?.textContent?.trim() || '',
+      binaryName: os === 'windows' ? `AirBridge-${id}.exe` : `AirBridge-${id}`,
+      downloadUrl: link?.getAttribute('href') || '#',
+      downloadLabel: os === 'macos' ? (arch === 'x64' ? 'Download for macOS Intel' : 'Download for macOS') : os === 'windows' ? 'Download for Windows' : `Download for Linux (${arch === 'arm64' ? 'ARM64' : 'x64'})`,
+      recommendedLabel: os === 'macos' ? 'For your Mac' : os === 'windows' ? 'For your PC' : `For Linux ${arch === 'arm64' ? 'ARM64' : 'x64'}`,
+    };
   }
-  detectVisitorOs().then((osKey) => {
-    if (!osKey || !DL[osKey]) return;
-    document.getElementById('hero-dl-label').textContent = DL[osKey][0];
-    document.getElementById('hero-dl-btn').href = DL[osKey][2];
-    const ctaLbl = document.getElementById('cta-dl-label');
-    const ctaBtn = document.getElementById('cta-dl-btn');
-    if (ctaLbl) ctaLbl.textContent = DL[osKey][0];
-    if (ctaBtn) ctaBtn.href = DL[osKey][2];
-    const rec = document.querySelector(`[data-rec="${osKey}"]`);
-    if (rec) {
-      rec.textContent = DL[osKey][1];
-      rec.hidden = false;
+
+  function makeOsIconSvg(os) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    if (os === 'windows') {
+      [[3, 3], [13, 3], [3, 13], [13, 13]].forEach(([x, y]) => {
+        const rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', String(x));
+        rect.setAttribute('y', String(y));
+        rect.setAttribute('width', '8');
+        rect.setAttribute('height', '8');
+        rect.setAttribute('rx', '1');
+        svg.appendChild(rect);
+      });
+    } else if (os === 'linux') {
+      const poly = document.createElementNS(ns, 'polyline');
+      poly.setAttribute('points', '4 17 10 11 4 5');
+      const line = document.createElementNS(ns, 'line');
+      line.setAttribute('x1', '12'); line.setAttribute('y1', '19');
+      line.setAttribute('x2', '20'); line.setAttribute('y2', '19');
+      svg.append(poly, line);
+    } else {
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', '3'); rect.setAttribute('y', '4');
+      rect.setAttribute('width', '18'); rect.setAttribute('height', '12');
+      rect.setAttribute('rx', '2');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M2 20h20');
+      svg.append(rect, path);
     }
-    const dlBtn = document.querySelector(`[data-dl-btn="${osKey}"]`);
-    if (dlBtn) {
-      dlBtn.classList.remove('btn-glass');
-      dlBtn.classList.add('btn-accent');
+    return svg;
+  }
+
+  function renderDownloadsFromManifest(manifest) {
+    if (!manifest || !Array.isArray(manifest.targets)) return;
+    platformManifest = manifest;
+    targetsById = new Map(manifest.targets.map((t) => [t.id, t]));
+
+    const kicker = document.getElementById('dl-version-kicker');
+    if (kicker && manifest.releaseTag) {
+      kicker.textContent = `STANDALONE RELEASES · ${manifest.releaseTag}`;
     }
+    const csLink = document.getElementById('dl-checksums-link');
+    if (csLink && manifest.checksumsUrl) {
+      csLink.href = manifest.checksumsUrl;
+    }
+
+    const dlList = document.getElementById('dl-list');
+    if (dlList) {
+      dlList.textContent = '';
+      manifest.targets.forEach((target) => {
+        const row = document.createElement('div');
+        row.className = 'vault-row';
+        row.dataset.osRow = target.id;
+        row.dataset.osCat = target.os;
+
+        const icon = document.createElement('span');
+        icon.className = 'v-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.appendChild(makeOsIconSvg(target.os));
+
+        const info = document.createElement('div');
+        info.className = 'v-info';
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = target.archiveName;
+        const metaEl = document.createElement('span');
+        metaEl.textContent = `${target.compressedSize} · ${target.description}`;
+        info.append(nameEl, metaEl);
+
+        const rec = document.createElement('span');
+        rec.className = 'v-rec';
+        rec.dataset.rec = target.id;
+        rec.hidden = true;
+        rec.textContent = target.recommendedLabel || 'Recommended';
+
+        const btn = document.createElement('a');
+        btn.href = target.downloadUrl;
+        btn.className = 'app-btn btn-glass btn-sm apple-press';
+        btn.dataset.dlBtn = target.id;
+        btn.textContent = 'Download';
+
+        row.append(icon, info, rec, btn);
+        dlList.appendChild(row);
+      });
+    }
+
+    if (csDrawer) {
+      csDrawer.textContent = '';
+      manifest.targets.filter((t) => typeof t.sha256 === 'string' && t.sha256.length > 0).forEach((t) => {
+        const row = document.createElement('div');
+        row.className = 'cs-row';
+        const lbl = document.createElement('span');
+        lbl.textContent = t.id;
+        const code = document.createElement('code');
+        code.textContent = t.sha256;
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'demo-vact apple-press';
+        copyBtn.dataset.copyHash = t.sha256;
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(t.sha256); } catch { /* ignore */ }
+          copyBtn.textContent = 'Copied'; toast('SHA-256 hash copied');
+          window.setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1300);
+        });
+        row.append(lbl, code, copyBtn);
+        csDrawer.appendChild(row);
+      });
+    }
+
+    applyDlFilter(state.dlFilter, false);
+  }
+
+  function hasMultipleArchForOs(os) {
+    return os === 'linux' || os === 'macos';
+  }
+
+  function syncArchPickerVisibility() {
+    const heroPicker = document.getElementById('hero-arch-picker');
+    const dlPicker = document.getElementById('dl-arch-picker');
+    const effectiveDlOs =
+      state.dlFilter === 'linux' || state.dlFilter === 'macos'
+        ? state.dlFilter
+        : hasMultipleArchForOs(activePlatform.os)
+          ? activePlatform.os
+          : null;
+
+    if (heroPicker) {
+      heroPicker.hidden = !hasMultipleArchForOs(activePlatform.os);
+    }
+    if (dlPicker) {
+      dlPicker.hidden = !effectiveDlOs;
+    }
+
+    const noteText =
+      activePlatform.userOverridden
+        ? 'Selected CPU architecture:'
+        : activePlatform.confidence === 'unknown'
+          ? 'CPU architecture not detected — choose x64 or ARM64:'
+          : 'CPU architecture (override if needed):';
+    const heroNote = document.getElementById('hero-arch-note');
+    const dlNote = document.getElementById('dl-arch-note');
+    if (heroNote) heroNote.textContent = noteText;
+    if (dlNote) dlNote.textContent = noteText;
+
+    document.querySelectorAll('[data-arch-choice]').forEach((btn) => {
+      const match = btn.dataset.archChoice === activePlatform.arch;
+      btn.classList.toggle('is-active', match);
+      btn.setAttribute('aria-pressed', String(match));
+    });
+    window.requestAnimationFrame(() => syncAllPillGroups());
+  }
+
+  function applySelectedPlatform() {
+    const os = activePlatform.os;
+    const arch = os === 'windows' ? 'x64' : activePlatform.arch;
+    const targetId = os ? `${os}-${arch}` : null;
+    const target = targetId ? getTargetById(targetId) : null;
+
+    document.querySelectorAll('[data-rec]').forEach((el) => { el.hidden = true; });
+    document.querySelectorAll('[data-dl-btn]').forEach((btn) => {
+      btn.classList.remove('btn-accent');
+      btn.classList.add('btn-glass');
+    });
+
+    if (target) {
+      const heroLbl = document.getElementById('hero-dl-label');
+      const heroBtn = document.getElementById('hero-dl-btn');
+      if (heroLbl) heroLbl.textContent = target.downloadLabel;
+      if (heroBtn) heroBtn.href = target.downloadUrl;
+      const ctaLbl = document.getElementById('cta-dl-label');
+      const ctaBtn = document.getElementById('cta-dl-btn');
+      if (ctaLbl) ctaLbl.textContent = target.downloadLabel;
+      if (ctaBtn) ctaBtn.href = target.downloadUrl;
+
+      const rec = document.querySelector(`[data-rec="${target.id}"]`);
+      if (rec) {
+        rec.textContent = target.recommendedLabel || 'Recommended';
+        rec.hidden = false;
+      }
+      const dlBtn = document.querySelector(`[data-dl-btn="${target.id}"]`);
+      if (dlBtn) {
+        dlBtn.classList.remove('btn-glass');
+        dlBtn.classList.add('btn-accent');
+      }
+    }
+
+    syncArchPickerVisibility();
+    setTerm(curTerm, false);
+  }
+
+  async function detectOsKey() {
+    const ua = navigator.userAgent || '';
+    const plat = navigator.platform || '';
+    const combined = `${ua} ${plat}`;
+
+    if (/Windows/i.test(ua)) {
+      return { os: 'windows', arch: 'x64', confidence: 'detected', targetId: 'windows-x64' };
+    }
+
+    const isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+    const isMac = /Mac/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+    if (!isLinux && !isMac) {
+      return { os: null, arch: 'x64', confidence: 'unknown', targetId: null };
+    }
+
+    const os = isLinux ? 'linux' : 'macos';
+    const defaultArch = os === 'macos' ? 'arm64' : 'x64';
+
+    if (navigator.userAgentData?.getHighEntropyValues) {
+      try {
+        const info = await navigator.userAgentData.getHighEntropyValues(['architecture']);
+        const rawArch = String(info?.architecture || '').toLowerCase();
+        if (rawArch === 'arm' || rawArch === 'arm64' || rawArch === 'aarch64') {
+          return { os, arch: 'arm64', confidence: 'detected', targetId: `${os}-arm64` };
+        }
+        if (rawArch === 'x86' || rawArch === 'x86_64' || rawArch === 'amd64' || rawArch === 'x64') {
+          return { os, arch: 'x64', confidence: 'detected', targetId: `${os}-x64` };
+        }
+      } catch { /* fall through to UA token inspection */ }
+    }
+
+    if (/\b(?:aarch64|arm64)\b/i.test(combined)) {
+      return { os, arch: 'arm64', confidence: 'detected', targetId: `${os}-arm64` };
+    }
+    if (isLinux && /\b(?:x86_64|x86-64|amd64|x64)\b/i.test(combined)) {
+      return { os, arch: 'x64', confidence: 'detected', targetId: `${os}-x64` };
+    }
+
+    return { os, arch: defaultArch, confidence: 'unknown', targetId: `${os}-${defaultArch}` };
+  }
+
+  document.querySelectorAll('[data-arch-choice]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextArch = btn.dataset.archChoice === 'arm64' ? 'arm64' : 'x64';
+      if (!hasMultipleArchForOs(activePlatform.os)) {
+        activePlatform.os = state.dlFilter === 'linux' || state.dlFilter === 'macos' ? state.dlFilter : 'linux';
+      }
+      activePlatform.arch = nextArch;
+      activePlatform.userOverridden = true;
+      applySelectedPlatform();
+    });
+  });
+
+  Promise.all([
+    fetch('./platforms.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    detectOsKey(),
+  ]).then(([manifest, detected]) => {
+    if (manifest) {
+      renderDownloadsFromManifest(manifest);
+    }
+    if (detected && detected.os) {
+      activePlatform = {
+        os: detected.os,
+        arch: detected.arch,
+        confidence: detected.confidence,
+        userOverridden: false,
+      };
+    }
+    applySelectedPlatform();
   });
 
   // Reveal observer

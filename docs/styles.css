@@ -389,6 +389,11 @@ html.dark .btn-solid { box-shadow: 0 12px 30px -10px rgba(255,255,255,0.2); }
 .bento-reply-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Downloads */
+.arch-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 0.78rem; color: var(--ink-2); }
+.arch-picker[hidden] { display: none; }
+.hero-arch-picker { margin-top: 12px; justify-content: center; }
+.dl-arch-picker { margin-bottom: 12px; padding: 10px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); justify-content: space-between; }
+.arch-picker-note { color: var(--ink-2); font-size: 0.78rem; }
 .vault-card { border-radius: var(--r-card); background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-card); overflow: hidden; }
 .vault-row { display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .vault-row:last-child { border-bottom: 0; } .vault-row[hidden] { display: none; }

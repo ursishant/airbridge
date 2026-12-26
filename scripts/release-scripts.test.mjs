@@ -9,6 +9,7 @@ import {
   TRAY_TARGETS,
   resolveDefaultTarget,
 } from '../tools/tray-helper/build.mjs';
+import { syncPlatformsManifest } from './sync-platforms.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -284,4 +285,76 @@ test('tray-helper build supports linux-arm64 alongside existing targets', () => 
   assert.equal(resolveDefaultTarget('darwin', 'arm64'), 'macos-arm64');
   assert.equal(resolveDefaultTarget('darwin', 'x64'), 'macos-x64');
   assert.equal(resolveDefaultTarget('win32', 'x64'), 'windows-x64');
+});
+
+test('downloads/platforms.json matches all five standalone build matrix targets and stays synced with docs/platforms.json', () => {
+  const workflowText = fs.readFileSync(
+    path.join(
+      REPO_ROOT,
+      '.github',
+      'workflows',
+      'reusable-build-standalone.yml',
+    ),
+    'utf8',
+  );
+  const matrixTargets = [
+    ...workflowText.matchAll(/^\s*-\s+target:\s+([a-z0-9-]+)\s*$/gm),
+  ].map((m) => m[1]);
+  const matrixBinNames = [
+    ...workflowText.matchAll(/^\s*bin_name:\s+([^\s]+)\s*$/gm),
+  ].map((m) => m[1]);
+
+  assert.equal(
+    matrixTargets.length,
+    5,
+    'Expected 5 targets in reusable-build-standalone.yml',
+  );
+  assert.equal(matrixTargets.length, matrixBinNames.length);
+
+  const expectedBinByTarget = Object.fromEntries(
+    matrixTargets.map((target, idx) => [target, matrixBinNames[idx]]),
+  );
+
+  const manifest = JSON.parse(
+    fs.readFileSync(
+      path.join(REPO_ROOT, 'downloads', 'platforms.json'),
+      'utf8',
+    ),
+  );
+  const rootPkg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'),
+  );
+
+  assert.equal(manifest.version, rootPkg.version);
+  assert.equal(manifest.releaseTag, `v${rootPkg.version}`);
+  assert.equal(Array.isArray(manifest.targets), true);
+  assert.deepEqual(
+    manifest.targets.map((t) => t.id).sort(),
+    [...matrixTargets].sort(),
+  );
+
+  for (const target of manifest.targets) {
+    assert.ok(['macos', 'windows', 'linux'].includes(target.os));
+    assert.ok(['arm64', 'x64'].includes(target.arch));
+    assert.equal(target.id, `${target.os}-${target.arch}`);
+    assert.equal(target.binaryName, expectedBinByTarget[target.id]);
+    assert.ok(
+      typeof target.archiveName === 'string' &&
+        target.archiveName.includes(manifest.releaseTag) &&
+        target.archiveName.includes(target.id),
+    );
+    assert.ok(
+      typeof target.compressedSize === 'string' &&
+        target.compressedSize.length > 0,
+    );
+    assert.ok(
+      typeof target.downloadUrl === 'string' &&
+        target.downloadUrl.startsWith(
+          'https://github.com/ursishant/airbridge/releases/',
+        ),
+    );
+  }
+
+  const syncCheck = syncPlatformsManifest(REPO_ROOT, { check: true });
+  assert.equal(syncCheck.inSync, true, syncCheck.reason || undefined);
 });

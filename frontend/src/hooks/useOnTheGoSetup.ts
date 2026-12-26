@@ -1,7 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import platformsManifest from '../../../downloads/platforms.json' with { type: 'json' };
 import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
 
 export type DesktopOs = 'macos' | 'windows' | 'linux';
+export type DesktopArch = 'arm64' | 'x64';
+export type ArchConfidence = 'detected' | 'unknown';
 export type MobileOs = 'android' | 'ios';
 export type OnTheGoMode = 'install' | 'hotspot' | 'usb';
 export type OnTheGoTab = OnTheGoMode;
@@ -15,6 +18,7 @@ export type PwaInstallStatus =
 
 export interface OnTheGoWizardState {
   desktopOs: DesktopOs;
+  desktopArch?: DesktopArch;
   mobileOs: MobileOs;
   mode: OnTheGoMode;
   step: WizardStep;
@@ -30,7 +34,10 @@ export interface StorageLike {
 export interface NavigatorLike {
   userAgent?: string;
   platform?: string;
-  userAgentData?: { platform?: string };
+  userAgentData?: {
+    platform?: string;
+    getHighEntropyValues?: (hints: string[]) => Promise<{ architecture?: string }>;
+  };
   standalone?: boolean;
 }
 
@@ -40,20 +47,30 @@ export interface ChecklistStepItem {
   textParams?: TranslationParams;
 }
 
+export interface DesktopArchOption {
+  id: DesktopArch;
+  label: string;
+  shortLabel: string;
+}
+
 export interface DesktopBinaryInfo {
   os: DesktopOs;
+  arch: DesktopArch;
   label: string;
   shortLabel: string;
   buttonLabelKey: TranslationKey;
   buttonLabelParams: TranslationParams;
   archiveName: string;
+  binaryName: string;
   sizeLabel: string;
   releaseUrl: string;
+  downloadUrl: string;
 }
 
 export interface PairChecklist {
   mode: OnTheGoMode;
   desktopOs: DesktopOs;
+  desktopArch: DesktopArch;
   mobileOs: MobileOs;
   modeLabelKey: TranslationKey;
   binary: DesktopBinaryInfo;
@@ -61,7 +78,7 @@ export interface PairChecklist {
 }
 
 export const ON_THE_GO_STORAGE_KEY = 'airbridge_on_the_go_wizard';
-export const RELEASES_LATEST_URL = 'https://github.com/ursishant/airbridge/releases/latest';
+export const RELEASES_LATEST_URL = platformsManifest.releasesLatestUrl;
 
 export const DESKTOP_OS_OPTIONS: readonly { id: DesktopOs; label: string; shortLabel: string }[] = [
   { id: 'macos', label: 'macOS', shortLabel: 'Mac' },
@@ -100,42 +117,143 @@ export const MODE_OPTIONS: readonly {
   },
 ];
 
+interface PlatformManifestTarget {
+  id: string;
+  os: DesktopOs;
+  arch: DesktopArch;
+  label: string;
+  shortLabel: string;
+  archLabel: string;
+  description: string;
+  downloadLabel: string;
+  recommendedLabel: string;
+  archiveName: string;
+  binaryName: string;
+  compressedSize: string;
+  approxSize: string;
+  downloadUrl: string;
+  sha256: string | null;
+}
+
+const MANIFEST_TARGETS = platformsManifest.targets as readonly PlatformManifestTarget[];
+
+const OS_META: Record<DesktopOs, { label: string; shortLabel: string; defaultArch: DesktopArch }> = {
+  macos: { label: 'macOS', shortLabel: 'Mac', defaultArch: 'arm64' },
+  windows: { label: 'Windows', shortLabel: 'Windows PC', defaultArch: 'x64' },
+  linux: { label: 'Linux', shortLabel: 'Linux PC', defaultArch: 'x64' },
+};
+
+const VALID_DESKTOP_ARCH = new Set<string>(['arm64', 'x64']);
+
+export function getDefaultArchForOs(desktopOs: DesktopOs): DesktopArch {
+  return OS_META[desktopOs].defaultArch;
+}
+
+export function getArchOptionsForOs(desktopOs: DesktopOs): readonly DesktopArchOption[] {
+  return MANIFEST_TARGETS.filter((target) => target.os === desktopOs).map((target) => ({
+    id: target.arch,
+    label: target.archLabel,
+    shortLabel: target.shortLabel,
+  }));
+}
+
+export function resolveDesktopArch(desktopOs: DesktopOs, arch?: DesktopArch): DesktopArch {
+  const options = getArchOptionsForOs(desktopOs);
+  if (arch && options.some((option) => option.id === arch)) {
+    return arch;
+  }
+  return getDefaultArchForOs(desktopOs);
+}
+
+export function getDesktopBinaryInfo(
+  desktopOs: DesktopOs,
+  desktopArch?: DesktopArch
+): DesktopBinaryInfo {
+  const resolvedArch = resolveDesktopArch(desktopOs, desktopArch);
+  const target =
+    MANIFEST_TARGETS.find((entry) => entry.os === desktopOs && entry.arch === resolvedArch) ??
+    MANIFEST_TARGETS.find((entry) => entry.os === desktopOs) ??
+    MANIFEST_TARGETS[0];
+  const meta = OS_META[desktopOs];
+  const sizeLabel = target.approxSize || target.compressedSize;
+
+  return {
+    os: desktopOs,
+    arch: resolvedArch,
+    label: meta.label,
+    shortLabel: meta.shortLabel,
+    buttonLabelKey: 'onTheGo.downloadBinary',
+    buttonLabelParams: { os: meta.label, size: sizeLabel },
+    archiveName: target.archiveName,
+    binaryName: target.binaryName,
+    sizeLabel,
+    releaseUrl: RELEASES_LATEST_URL,
+    downloadUrl: target.downloadUrl,
+  };
+}
+
 export const DESKTOP_BINARY_INFO: Record<DesktopOs, DesktopBinaryInfo> = {
-  macos: {
-    os: 'macos',
-    label: 'macOS',
-    shortLabel: 'Mac',
-    buttonLabelKey: 'onTheGo.downloadBinary',
-    buttonLabelParams: { os: 'macOS', size: '~19 MB' },
-    archiveName: 'AirBridge-v1.1.0-macos-arm64.tar.xz',
-    sizeLabel: '~19 MB',
-    releaseUrl: RELEASES_LATEST_URL,
-  },
-  windows: {
-    os: 'windows',
-    label: 'Windows',
-    shortLabel: 'Windows PC',
-    buttonLabelKey: 'onTheGo.downloadBinary',
-    buttonLabelParams: { os: 'Windows', size: '~26 MB' },
-    archiveName: 'AirBridge-v1.1.0-windows-x64.zip',
-    sizeLabel: '~26 MB',
-    releaseUrl: RELEASES_LATEST_URL,
-  },
-  linux: {
-    os: 'linux',
-    label: 'Linux',
-    shortLabel: 'Linux PC',
-    buttonLabelKey: 'onTheGo.downloadBinary',
-    buttonLabelParams: { os: 'Linux', size: '~23 MB' },
-    archiveName: 'AirBridge-v1.1.0-linux-x64.tar.xz',
-    sizeLabel: '~23 MB',
-    releaseUrl: RELEASES_LATEST_URL,
-  },
+  macos: getDesktopBinaryInfo('macos'),
+  windows: getDesktopBinaryInfo('windows'),
+  linux: getDesktopBinaryInfo('linux'),
 };
 
 const VALID_DESKTOP_OS = new Set<string>(['macos', 'windows', 'linux']);
 const VALID_MOBILE_OS = new Set<string>(['android', 'ios']);
 const VALID_MODES = new Set<string>(['install', 'hotspot', 'usb']);
+
+export function detectDesktopArch(
+  desktopOs: DesktopOs,
+  nav?: NavigatorLike
+): { arch: DesktopArch; confidence: ArchConfidence } {
+  if (desktopOs === 'windows') {
+    return { arch: 'x64', confidence: 'detected' };
+  }
+
+  const source =
+    nav ?? (typeof navigator !== 'undefined' ? (navigator as NavigatorLike) : undefined);
+  const ua = source?.userAgent || '';
+  const plat = source?.platform || '';
+  const combined = `${ua} ${plat}`;
+
+  if (/\b(?:aarch64|arm64)\b/i.test(combined)) {
+    return { arch: 'arm64', confidence: 'detected' };
+  }
+  if (desktopOs === 'linux' && /\b(?:x86_64|x86-64|amd64|x64)\b/i.test(combined)) {
+    return { arch: 'x64', confidence: 'detected' };
+  }
+
+  return { arch: getDefaultArchForOs(desktopOs), confidence: 'unknown' };
+}
+
+export async function detectDesktopArchHighEntropy(
+  desktopOs: DesktopOs,
+  nav?: NavigatorLike
+): Promise<{ arch: DesktopArch; confidence: ArchConfidence }> {
+  if (desktopOs === 'windows') {
+    return { arch: 'x64', confidence: 'detected' };
+  }
+
+  const source =
+    nav ?? (typeof navigator !== 'undefined' ? (navigator as NavigatorLike) : undefined);
+
+  if (source?.userAgentData?.getHighEntropyValues) {
+    try {
+      const info = await source.userAgentData.getHighEntropyValues(['architecture']);
+      const rawArch = String(info?.architecture || '').toLowerCase();
+      if (rawArch === 'arm' || rawArch === 'arm64' || rawArch === 'aarch64') {
+        return { arch: 'arm64', confidence: 'detected' };
+      }
+      if (rawArch === 'x86' || rawArch === 'x86_64' || rawArch === 'amd64' || rawArch === 'x64') {
+        return { arch: 'x64', confidence: 'detected' };
+      }
+    } catch {
+      // Fall back to synchronous UA/platform detection
+    }
+  }
+
+  return detectDesktopArch(desktopOs, source);
+}
 
 export function detectDevicePair(nav?: NavigatorLike): {
   desktopOs: DesktopOs;
@@ -190,8 +308,10 @@ export function createDefaultWizardState(
   initialMode?: OnTheGoMode
 ): OnTheGoWizardState {
   const detected = detectDevicePair(nav);
+  const detectedArch = detectDesktopArch(detected.desktopOs, nav);
   return {
     desktopOs: detected.desktopOs,
+    desktopArch: detectedArch.arch,
     mobileOs: detected.mobileOs,
     mode: initialMode && VALID_MODES.has(initialMode) ? initialMode : 'install',
     step: 1,
@@ -237,6 +357,15 @@ export function loadOnTheGoWizardState(
       typeof record.desktopOs === 'string' && VALID_DESKTOP_OS.has(record.desktopOs)
         ? (record.desktopOs as DesktopOs)
         : fallback.desktopOs;
+    const rawStoredArch =
+      typeof record.desktopArch === 'string' && VALID_DESKTOP_ARCH.has(record.desktopArch)
+        ? (record.desktopArch as DesktopArch)
+        : undefined;
+    const desktopArch: DesktopArch = rawStoredArch
+      ? resolveDesktopArch(desktopOs, rawStoredArch)
+      : desktopOs === fallback.desktopOs
+        ? resolveDesktopArch(desktopOs, fallback.desktopArch)
+        : getDefaultArchForOs(desktopOs);
     const mobileOs: MobileOs =
       typeof record.mobileOs === 'string' && VALID_MOBILE_OS.has(record.mobileOs)
         ? (record.mobileOs as MobileOs)
@@ -262,6 +391,7 @@ export function loadOnTheGoWizardState(
 
     return {
       desktopOs,
+      desktopArch,
       mobileOs,
       mode,
       step,
@@ -365,8 +495,14 @@ function getModeSummaryLabelKey(mode: OnTheGoMode): TranslationKey {
   return found ? found.summaryLabelKey : 'onTheGo.modeInstallSummary';
 }
 
-function buildInstallSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor[] {
-  const archive = DESKTOP_BINARY_INFO[desktopOs].archiveName;
+function buildInstallSteps(
+  desktopOs: DesktopOs,
+  mobileOs: MobileOs,
+  desktopArch?: DesktopArch
+): StepDescriptor[] {
+  const binaryInfo = getDesktopBinaryInfo(desktopOs, desktopArch);
+  const archive = binaryInfo.archiveName;
+  const binary = binaryInfo.binaryName;
   const desktopSteps: Record<DesktopOs, [StepDescriptor, StepDescriptor]> = {
     macos: [
       { textKey: 'onTheGo.stepInstallMac1', textParams: { archive } },
@@ -378,7 +514,7 @@ function buildInstallSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescri
     ],
     linux: [
       { textKey: 'onTheGo.stepInstallLinux1', textParams: { archive } },
-      { textKey: 'onTheGo.stepInstallLinux2' },
+      { textKey: 'onTheGo.stepInstallLinux2', textParams: { binary } },
     ],
   };
 
@@ -465,12 +601,14 @@ function buildUsbSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor
 export function getPairChecklist(
   desktopOs: DesktopOs,
   mobileOs: MobileOs,
-  mode: OnTheGoMode
+  mode: OnTheGoMode,
+  desktopArch?: DesktopArch
 ): PairChecklist {
+  const resolvedArch = resolveDesktopArch(desktopOs, desktopArch);
   const prefix = getPairStepPrefix(desktopOs, mobileOs, mode);
   const rawSteps =
     mode === 'install'
-      ? buildInstallSteps(desktopOs, mobileOs)
+      ? buildInstallSteps(desktopOs, mobileOs, resolvedArch)
       : mode === 'hotspot'
         ? buildHotspotSteps(desktopOs, mobileOs)
         : buildUsbSteps(desktopOs, mobileOs);
@@ -486,9 +624,10 @@ export function getPairChecklist(
   return {
     mode,
     desktopOs,
+    desktopArch: resolvedArch,
     mobileOs,
     modeLabelKey,
-    binary: DESKTOP_BINARY_INFO[desktopOs],
+    binary: getDesktopBinaryInfo(desktopOs, resolvedArch),
     steps,
   };
 }
@@ -498,11 +637,28 @@ export interface UseOnTheGoSetupOptions {
   deferredPrompt: unknown;
 }
 
+function hasSavedDesktopArch(): boolean {
+  const store = getDefaultStorage();
+  if (!store) return false;
+  try {
+    const raw = store.getItem(ON_THE_GO_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return typeof parsed?.desktopArch === 'string' && VALID_DESKTOP_ARCH.has(parsed.desktopArch);
+  } catch {
+    return false;
+  }
+}
+
 export function useOnTheGoSetup({ initialMode, deferredPrompt }: UseOnTheGoSetupOptions) {
   const [detectedDefaults] = useState(() => detectDevicePair());
+  const [detectedArch, setDetectedArch] = useState(() =>
+    detectDesktopArch(detectedDefaults.desktopOs)
+  );
   const [state, setState] = useState<OnTheGoWizardState>(() =>
     loadOnTheGoWizardState(undefined, undefined, initialMode)
   );
+  const hasExplicitArchRef = useRef<boolean>(hasSavedDesktopArch());
   const [syncedInitialMode, setSyncedInitialMode] = useState<OnTheGoMode | undefined>(initialMode);
   const [isPwaInstalled, setIsPwaInstalled] = useState<boolean>(() => detectStandalonePwa());
 
@@ -513,6 +669,28 @@ export function useOnTheGoSetup({ initialMode, deferredPrompt }: UseOnTheGoSetup
       setState((prev) => applyInitialMode(prev, initialMode));
     }
   }
+
+  // Refine CPU architecture asynchronously via User-Agent Client Hints when sync detection is uncertain
+  useEffect(() => {
+    if (detectedDefaults.detectedPlatform !== 'desktop' || detectedArch.confidence === 'detected') {
+      return;
+    }
+    let cancelled = false;
+    void detectDesktopArchHighEntropy(detectedDefaults.desktopOs).then((result) => {
+      if (cancelled || result.confidence !== 'detected') return;
+      setDetectedArch(result);
+      if (!hasExplicitArchRef.current) {
+        setState((prev) =>
+          prev.desktopOs === detectedDefaults.desktopOs && prev.desktopArch !== result.arch
+            ? { ...prev, desktopArch: result.arch }
+            : prev
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [detectedArch.confidence, detectedDefaults.desktopOs, detectedDefaults.detectedPlatform]);
 
   // Persist wizard state whenever it changes
   useEffect(() => {
@@ -551,8 +729,26 @@ export function useOnTheGoSetup({ initialMode, deferredPrompt }: UseOnTheGoSetup
     };
   }, []);
 
-  const setDesktopOs = useCallback((desktopOs: DesktopOs) => {
-    setState((prev) => (prev.desktopOs === desktopOs ? prev : { ...prev, desktopOs }));
+  const setDesktopOs = useCallback(
+    (desktopOs: DesktopOs) => {
+      setState((prev) => {
+        if (prev.desktopOs === desktopOs) return prev;
+        const nextArch =
+          desktopOs === detectedDefaults.desktopOs
+            ? resolveDesktopArch(desktopOs, detectedArch.arch)
+            : getDefaultArchForOs(desktopOs);
+        return { ...prev, desktopOs, desktopArch: nextArch };
+      });
+    },
+    [detectedArch.arch, detectedDefaults.desktopOs]
+  );
+
+  const setDesktopArch = useCallback((desktopArch: DesktopArch) => {
+    hasExplicitArchRef.current = true;
+    setState((prev) => {
+      const resolved = resolveDesktopArch(prev.desktopOs, desktopArch);
+      return prev.desktopArch === resolved ? prev : { ...prev, desktopArch: resolved };
+    });
   }, []);
 
   const setMobileOs = useCallback((mobileOs: MobileOs) => {
@@ -592,7 +788,14 @@ export function useOnTheGoSetup({ initialMode, deferredPrompt }: UseOnTheGoSetup
     setState((prev) => resetProgressForCurrentPair(prev));
   }, []);
 
-  const checklist = getPairChecklist(state.desktopOs, state.mobileOs, state.mode);
+  const resolvedDesktopArch = resolveDesktopArch(state.desktopOs, state.desktopArch);
+  const archOptions = getArchOptionsForOs(state.desktopOs);
+  const checklist = getPairChecklist(
+    state.desktopOs,
+    state.mobileOs,
+    state.mode,
+    resolvedDesktopArch
+  );
   const completedCount = checklist.steps.filter((item) => Boolean(state.checkedSteps[item.id])).length;
   const totalCount = checklist.steps.length;
   const progressPercent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
@@ -606,12 +809,16 @@ export function useOnTheGoSetup({ initialMode, deferredPrompt }: UseOnTheGoSetup
   return {
     state,
     detectedDefaults,
+    detectedArch,
+    archOptions,
+    resolvedDesktopArch,
     checklist,
     completedCount,
     totalCount,
     progressPercent,
     pwaStatus,
     setDesktopOs,
+    setDesktopArch,
     setMobileOs,
     setMode,
     confirmDevicesAndContinue,

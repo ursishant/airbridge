@@ -7,7 +7,12 @@ import {
   DESKTOP_OS_OPTIONS,
   MOBILE_OS_OPTIONS,
   MODE_OPTIONS,
+  DESKTOP_BINARY_INFO,
+  getArchOptionsForOs,
+  getDesktopBinaryInfo,
   detectDevicePair,
+  detectDesktopArch,
+  detectDesktopArchHighEntropy,
   createDefaultWizardState,
   loadOnTheGoWizardState,
   saveOnTheGoWizardState,
@@ -281,5 +286,121 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
         }
       }
     }
+  });
+
+  it('derives all five platform targets from downloads/platforms.json and supports arch options for macOS and Linux', () => {
+    assert.deepEqual(
+      getArchOptionsForOs('macos').map((o) => o.id),
+      ['arm64', 'x64']
+    );
+    assert.deepEqual(
+      getArchOptionsForOs('linux').map((o) => o.id),
+      ['x64', 'arm64']
+    );
+    assert.deepEqual(
+      getArchOptionsForOs('windows').map((o) => o.id),
+      ['x64']
+    );
+
+    assert.equal(DESKTOP_BINARY_INFO.macos.archiveName, 'AirBridge-v1.1.0-macos-arm64.tar.xz');
+    assert.equal(getDesktopBinaryInfo('macos', 'x64').archiveName, 'AirBridge-v1.1.0-macos-x64.tar.xz');
+    assert.equal(getDesktopBinaryInfo('macos', 'x64').sizeLabel, '~21 MB');
+    assert.equal(getDesktopBinaryInfo('linux', 'arm64').archiveName, 'AirBridge-v1.1.0-linux-arm64.tar.xz');
+    assert.equal(getDesktopBinaryInfo('linux', 'arm64').binaryName, 'AirBridge-linux-arm64');
+    assert.equal(getDesktopBinaryInfo('linux', 'arm64').sizeLabel, '~22 MB');
+    assert.equal(getDesktopBinaryInfo('windows', 'arm64').arch, 'x64');
+  });
+
+  it('detects CPU architecture with confidence and falls back to unknown when hidden by browser', async () => {
+    assert.deepEqual(
+      detectDesktopArch('linux', { userAgent: 'Mozilla/5.0 (X11; Linux aarch64)' }),
+      { arch: 'arm64', confidence: 'detected' }
+    );
+    assert.deepEqual(
+      detectDesktopArch('linux', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }),
+      { arch: 'x64', confidence: 'detected' }
+    );
+    assert.deepEqual(
+      detectDesktopArch('linux', { userAgent: 'Mozilla/5.0 (X11; Linux; rv:128.0) Gecko/20100101 Firefox/128.0' }),
+      { arch: 'x64', confidence: 'unknown' }
+    );
+    assert.deepEqual(
+      detectDesktopArch('macos', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)' }),
+      { arch: 'arm64', confidence: 'unknown' }
+    );
+    assert.deepEqual(
+      await detectDesktopArchHighEntropy('macos', {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)',
+        userAgentData: {
+          getHighEntropyValues: async () => ({ architecture: 'x86' }),
+        },
+      }),
+      { arch: 'x64', confidence: 'detected' }
+    );
+    assert.deepEqual(
+      await detectDesktopArchHighEntropy('linux', {
+        userAgent: 'Mozilla/5.0 (X11; Linux)',
+        userAgentData: {
+          getHighEntropyValues: async () => ({ architecture: 'arm' }),
+        },
+      }),
+      { arch: 'arm64', confidence: 'detected' }
+    );
+  });
+
+  it('persists desktopArch in localStorage and migrates legacy stored state missing desktopArch safely', () => {
+    const legacyStorage = createMemoryStorage({
+      [ON_THE_GO_STORAGE_KEY]: JSON.stringify({
+        desktopOs: 'macos',
+        mobileOs: 'ios',
+        mode: 'install',
+        step: 2,
+        hasConfirmedPair: true,
+        checkedSteps: {},
+      }),
+    });
+
+    const migrated = loadOnTheGoWizardState(legacyStorage, {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    });
+    assert.equal(migrated.desktopOs, 'macos');
+    assert.equal(migrated.desktopArch, 'arm64');
+
+    const storage = createMemoryStorage();
+    saveOnTheGoWizardState(
+      {
+        desktopOs: 'linux',
+        desktopArch: 'arm64',
+        mobileOs: 'android',
+        mode: 'install',
+        step: 2,
+        hasConfirmedPair: true,
+        checkedSteps: {},
+      },
+      storage
+    );
+    const reloaded = loadOnTheGoWizardState(storage, {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    });
+    assert.equal(reloaded.desktopOs, 'linux');
+    assert.equal(reloaded.desktopArch, 'arm64');
+  });
+
+  it('injects resolved linux-arm64 and macos-x64 archive names into Step 2 install instructions', async () => {
+    await loadLocaleCatalog('en');
+
+    const linuxArm = getPairChecklist('linux', 'android', 'install', 'arm64');
+    assert.equal(linuxArm.desktopArch, 'arm64');
+    assert.equal(linuxArm.binary.archiveName, 'AirBridge-v1.1.0-linux-arm64.tar.xz');
+    const linuxStep1 = translate('en', linuxArm.steps[0].textKey, linuxArm.steps[0].textParams);
+    const linuxStep2 = translate('en', linuxArm.steps[1].textKey, linuxArm.steps[1].textParams);
+    assert.ok(linuxStep1.includes('AirBridge-v1.1.0-linux-arm64.tar.xz'), linuxStep1);
+    assert.ok(linuxStep2.includes('AirBridge-linux-arm64'), linuxStep2);
+
+    const macIntel = getPairChecklist('macos', 'ios', 'install', 'x64');
+    assert.equal(macIntel.desktopArch, 'x64');
+    assert.equal(macIntel.binary.archiveName, 'AirBridge-v1.1.0-macos-x64.tar.xz');
+    const macStep1 = translate('en', macIntel.steps[0].textKey, macIntel.steps[0].textParams);
+    assert.ok(macStep1.includes('AirBridge-v1.1.0-macos-x64.tar.xz'), macStep1);
   });
 });
