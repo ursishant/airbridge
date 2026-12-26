@@ -361,6 +361,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const hasInFlightUploadForActiveChannel =
     isUploadingForActiveChannel || queuedUploadsForActiveChannel.length > 0;
 
+  const channelTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const outboxCancelButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const { scheduleFocus, scheduleListRemovalFocus } = useFocusTransition({
     transitionKey: isUploadingForActiveChannel,
     resolveTarget: (uploading, wasUploading) => {
@@ -653,20 +655,6 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     [onSelectChannel]
   );
 
-  const handleDismissOfflineChannel = (channelId: string) => {
-    if (outboxMessages.some((msg) => msg.targetId === channelId)) {
-      return;
-    }
-    setDismissedChannelIds((prev) => {
-      const next = new Set(prev);
-      next.add(channelId);
-      return next;
-    });
-    if (activeChannelId === channelId) {
-      handleSelectChannel(ROOM_BROADCAST_CHANNEL);
-    }
-  };
-
   const [prevInitialDraft, setPrevInitialDraft] = useState(initialDraft);
   if (initialDraft !== prevInitialDraft) {
     setPrevInitialDraft(initialDraft);
@@ -771,6 +759,32 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     labelKey: 'chat.channelsLabel',
     panelMode: 'shared',
   });
+
+  const handleDismissOfflineChannel = (channelId: string) => {
+    if (outboxMessages.some((msg) => msg.targetId === channelId)) {
+      return;
+    }
+    const orderedChannelIds = [...channelTabIds];
+    const isDismissingActive = activeChannelId === channelId;
+    setDismissedChannelIds((prev) => {
+      const next = new Set(prev);
+      next.add(channelId);
+      return next;
+    });
+    if (isDismissingActive) {
+      handleSelectChannel(ROOM_BROADCAST_CHANNEL);
+      scheduleFocus(() => channelTabRefs.current[ROOM_BROADCAST_CHANNEL], {
+        fallback: () => composerInputRef.current,
+      });
+    } else {
+      scheduleListRemovalFocus({
+        orderedKeys: orderedChannelIds,
+        removedKey: channelId,
+        getElement: (key) => channelTabRefs.current[key],
+        fallback: () => channelTabRefs.current[ROOM_BROADCAST_CHANNEL] ?? composerInputRef.current,
+      });
+    }
+  };
 
   const visibleMessages = useMemo(
     () => filterMessagesForChannel(chatMessages, activeChannelId, myDeviceId),
@@ -1146,14 +1160,22 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const cancelEditingOutbox = () => {
     setEditingOutboxId(null);
     setEditingOutboxText('');
+    scheduleFocus(() => composerInputRef.current);
   };
 
   const handleCancelOutbox = (id: string) => {
+    const orderedOutboxIds = visibleOutboxMessages.map((item) => item.id);
     if (editingOutboxId === id) {
       setEditingOutboxId(null);
       setEditingOutboxText('');
     }
     onCancelOutboxMessage?.(id);
+    scheduleListRemovalFocus({
+      orderedKeys: orderedOutboxIds,
+      removedKey: id,
+      getElement: (key) => outboxCancelButtonRefs.current[key],
+      fallback: () => composerInputRef.current,
+    });
   };
 
   const handleSend = async (e?: React.SubmitEvent<HTMLFormElement>) => {
@@ -1349,65 +1371,83 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           className="px-4 sm:px-5 py-2.5 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0"
           style={{ borderBottom: '1px solid var(--border)' }}
         >
-          <div {...getTabListProps()} className="contents">
-            <button
-              {...getTabProps(ROOM_BROADCAST_CHANNEL)}
-              className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-              style={
-                isBroadcastChannel
-                  ? {
-                      order: 0,
-                      background: 'var(--accent-soft)',
-                      border: '1px solid var(--accent)',
-                      color: 'var(--accent)',
-                      fontWeight: 600,
+          <div {...getTabListProps()} className="flex items-center gap-2 shrink-0">
+            {(() => {
+              const broadcastTabProps = getTabProps(ROOM_BROADCAST_CHANNEL);
+              return (
+                <button
+                  {...broadcastTabProps}
+                  ref={(el) => {
+                    broadcastTabProps.ref(el);
+                    if (el) {
+                      channelTabRefs.current[ROOM_BROADCAST_CHANNEL] = el;
+                    } else {
+                      delete channelTabRefs.current[ROOM_BROADCAST_CHANNEL];
                     }
-                  : {
-                      order: 0,
-                      background: 'var(--surface-alt)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-secondary)',
-                    }
-              }
-            >
-              {!isBroadcastChannel && broadcastUnread > 0 && (
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ background: 'var(--accent)' }}
-                  aria-hidden="true"
-                />
-              )}
-              <span>
-                {otherDevices.length > 0
-                  ? t('chat.roomBroadcastCount', { count: otherDevices.length })
-                  : t('chat.roomBroadcast')}
-              </span>
-              {!isBroadcastChannel && hasChannelDraftContent(draftsByChannel[ROOM_BROADCAST_CHANNEL]) && (
-                <>
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ background: 'var(--status-warning-bar)' }}
-                    title={t('chat.draftIndicatorLabel')}
-                    aria-hidden="true"
-                  />
-                  <span className="sr-only">{` ${t('chat.draftIndicatorLabel')}`}</span>
-                </>
-              )}
-              {!isBroadcastChannel && broadcastUnread > 0 && (
-                <span className="sr-only">
-                  {` ${t('chat.unreadLabel', { count: broadcastUnread })}`}
-                </span>
-              )}
-            </button>
+                  }}
+                  className={`apple-press inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                  style={
+                    isBroadcastChannel
+                      ? {
+                          background: 'var(--accent-soft)',
+                          border: '1px solid var(--accent)',
+                          color: 'var(--accent)',
+                          fontWeight: 600,
+                        }
+                      : {
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  {!isBroadcastChannel && broadcastUnread > 0 && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ background: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {otherDevices.length > 0
+                      ? t('chat.roomBroadcastCount', { count: otherDevices.length })
+                      : t('chat.roomBroadcast')}
+                  </span>
+                  {!isBroadcastChannel && hasChannelDraftContent(draftsByChannel[ROOM_BROADCAST_CHANNEL]) && (
+                    <>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: 'var(--status-warning-bar)' }}
+                        title={t('chat.draftIndicatorLabel')}
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">{` ${t('chat.draftIndicatorLabel')}`}</span>
+                    </>
+                  )}
+                  {!isBroadcastChannel && broadcastUnread > 0 && (
+                    <span className="sr-only">
+                      {` ${t('chat.unreadLabel', { count: broadcastUnread })}`}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
-            {dmChannels.map((channel, index) => {
+            {dmChannels.map((channel) => {
               const isSelected = activeTabId === channel.id;
               const tabProps = getTabProps(channel.id);
-              const tabOrder = (index + 1) * 2;
               return (
                 <button
                   key={channel.id}
                   {...tabProps}
+                  ref={(el) => {
+                    tabProps.ref(el);
+                    if (el) {
+                      channelTabRefs.current[channel.id] = el;
+                    } else {
+                      delete channelTabRefs.current[channel.id];
+                    }
+                  }}
                   onKeyDown={(e) => {
                     tabProps.onKeyDown(e);
                     if (!channel.isOnline && channel.queuedCount === 0 && e.key === 'Delete') {
@@ -1421,13 +1461,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   style={
                     isSelected
                       ? {
-                          order: tabOrder,
                           background: 'var(--accent-soft)',
                           border: '1px solid var(--accent)',
                           color: 'var(--accent)',
                         }
                       : {
-                          order: tabOrder,
                           background: channel.isOnline ? 'var(--surface-alt)' : 'var(--surface)',
                           border: '1px solid var(--border)',
                           color: 'var(--text-secondary)',
@@ -1478,7 +1516,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             })}
           </div>
 
-          {dmChannels.map((channel, index) => {
+          {dmChannels.map((channel) => {
             if (channel.isOnline) return null;
             const isDismissBlocked = channel.queuedCount > 0;
             return (
@@ -1497,13 +1535,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     ? t('chat.dismissChannelBlocked')
                     : t('chat.dismissChannelAria', { name: channel.name })
                 }
-                className={`apple-press w-7 h-7 -ms-1 rounded-full shrink-0 transition-colors ${
+                className={`apple-press w-7 h-7 rounded-full shrink-0 transition-colors ${
                   isDismissBlocked
                     ? 'opacity-35 cursor-not-allowed'
                     : 'opacity-80 hover:opacity-100'
                 }`}
                 style={{
-                  order: (index + 1) * 2 + 1,
                   background: 'var(--surface-alt)',
                   border: '1px solid var(--border)',
                   color: 'var(--text-secondary)',
@@ -2211,6 +2248,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                             )}
                             {onCancelOutboxMessage && (
                               <CompactButton
+                                ref={(el) => {
+                                  if (el) {
+                                    outboxCancelButtonRefs.current[item.id] = el;
+                                  } else {
+                                    delete outboxCancelButtonRefs.current[item.id];
+                                  }
+                                }}
                                 variant="text"
                                 onClick={() => handleCancelOutbox(item.id)}
                                 className="apple-press font-medium hover:underline"

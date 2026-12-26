@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { requestHostAction } from '../utils/hostActions';
@@ -838,6 +839,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [showSnippetModal, setShowSnippetModal] = useState(false);
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
+  const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
   const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   useEffect(() => {
@@ -849,7 +852,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
         setIsVaultMenuOpen(false);
+        scheduleFocus(() => vaultMenuTriggerRef.current);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -858,7 +864,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isVaultMenuOpen]);
+  }, [isVaultMenuOpen, scheduleFocus]);
 
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -1514,6 +1520,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {/* Compact Options Popover for secondary controls (Finder, Receive Link, Auto-Save, Collisions) */}
           <div ref={vaultMenuRef} className="relative">
             <button
+              ref={vaultMenuTriggerRef}
               type="button"
               onClick={() => setIsVaultMenuOpen((prev) => !prev)}
               aria-expanded={isVaultMenuOpen}
