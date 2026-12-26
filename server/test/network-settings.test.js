@@ -1,6 +1,8 @@
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
+const express = require('express');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 
@@ -22,6 +24,7 @@ const {
   isRestartRequired,
 } = require('../lib/networkSettings');
 const { StateStore } = require('../lib/stateStore');
+const { createNetworkSettingsRouter } = require('../routes/networkSettings');
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 after(async () => {
@@ -399,6 +402,117 @@ describe('Host-only /api/network-settings endpoints', () => {
     } finally {
       state.networkSettings = prevNetworkSettings;
       await stateStore.save();
+    }
+  });
+
+  it('broadcasts AIRBRIDGE_PUBLIC_URL in network_settings_updated for HTTP, HTTPS with DISABLE_HTTPS=1, and local fallback', async () => {
+    const scenarios = [
+      {
+        name: 'HTTP public URL with local HTTPS enabled',
+        httpsPort: 5443,
+        publicUrlInfo: {
+          origin: 'http://192.168.1.50:5050',
+          protocol: 'http:',
+          hostname: '192.168.1.50',
+          port: '5050',
+        },
+        expectedUrl: 'http://192.168.1.50:5050',
+        expectedHttpsUrl: 'https://192.168.1.50:5443',
+      },
+      {
+        name: 'HTTP public URL with DISABLE_HTTPS=1',
+        httpsPort: null,
+        publicUrlInfo: {
+          origin: 'http://192.168.1.50:5050',
+          protocol: 'http:',
+          hostname: '192.168.1.50',
+          port: '5050',
+        },
+        expectedUrl: 'http://192.168.1.50:5050',
+        expectedHttpsUrl: undefined,
+      },
+      {
+        name: 'HTTPS public URL with DISABLE_HTTPS=1',
+        httpsPort: null,
+        publicUrlInfo: {
+          origin: 'https://share.example.com',
+          protocol: 'https:',
+          hostname: 'share.example.com',
+          port: '443',
+        },
+        expectedUrl: 'https://share.example.com',
+        expectedHttpsUrl: 'https://share.example.com',
+      },
+      {
+        name: 'Unset AIRBRIDGE_PUBLIC_URL falls back to primaryIp',
+        httpsPort: 5443,
+        publicUrlInfo: null,
+        expectedUrl: null,
+        expectedHttpsUrl: 'https://172.17.0.2:5443',
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const broadcasts = [];
+      const mockState = { networkSettings: normalizeNetworkSettings({}) };
+      const mockStore = {
+        getState: () => mockState,
+        save: async () => {},
+      };
+      const app = express();
+      app.use(express.json());
+      app.use(
+        '/api',
+        createNetworkSettingsRouter({
+          stateStore: mockStore,
+          getNetworkIps: () => ({
+            primaryIp: '172.17.0.2',
+            allIps: [
+              { interface: 'eth0', address: '172.17.0.2', isWifi: false },
+            ],
+          }),
+          getHttpPort: () => 5050,
+          getHttpsPort: () => scenario.httpsPort,
+          getPublicUrlInfo: () => scenario.publicUrlInfo,
+          broadcast: (msg) => broadcasts.push(msg),
+        }),
+      );
+
+      const testServer = http.createServer(app);
+      await new Promise((resolve) =>
+        testServer.listen(0, '127.0.0.1', resolve),
+      );
+      const { port } = testServer.address();
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:${port}/api/network-settings`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-host-token': BOOT_HOST_SECRET,
+            },
+            body: JSON.stringify({
+              interfaceFilterMode: 'blocklist',
+              interfacePatterns: ['docker0'],
+            }),
+          },
+        );
+        assert.equal(res.status, 200, scenario.name);
+        assert.equal(broadcasts.length, 1, scenario.name);
+        const event = broadcasts[0];
+        assert.equal(event.type, 'network_settings_updated', scenario.name);
+        assert.equal(event.primaryIp, '172.17.0.2', scenario.name);
+        assert.equal(
+          event.url,
+          scenario.expectedUrl ?? `http://172.17.0.2:${port}`,
+          scenario.name,
+        );
+        assert.equal(event.httpsUrl, scenario.expectedHttpsUrl, scenario.name);
+      } finally {
+        testServer.closeAllConnections?.();
+        await new Promise((resolve) => testServer.close(resolve));
+      }
     }
   });
 });

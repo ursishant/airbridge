@@ -3,6 +3,7 @@ const {
   isHostRequest,
   recordSecurityEvent,
   getNormalizedRemoteAddress,
+  getPublicUrlInfo,
 } = require('../middleware/auth');
 const {
   normalizeNetworkSettings,
@@ -23,6 +24,7 @@ function createNetworkSettingsRouter(options) {
     bandwidthLimiter = null,
     autostart = defaultAutostart,
     onAutostartUpdated = null,
+    getPublicUrlInfo: getPublicUrlInfoOpt = getPublicUrlInfo,
   } = options;
 
   function getActiveRuntime(req) {
@@ -106,14 +108,33 @@ function createNetworkSettingsRouter(options) {
     });
 
     if (typeof broadcast === 'function') {
+      const publicUrlInfo =
+        typeof getPublicUrlInfoOpt === 'function'
+          ? getPublicUrlInfoOpt()
+          : getPublicUrlInfo();
+      let url = `http://${net.primaryIp}:${activeRuntime.httpPort}`;
+      let httpsUrl = activeRuntime.httpsPort
+        ? `https://${net.primaryIp}:${activeRuntime.httpsPort}`
+        : undefined;
+      if (publicUrlInfo) {
+        url = publicUrlInfo.origin;
+        if (publicUrlInfo.protocol === 'https:') {
+          httpsUrl = publicUrlInfo.origin;
+        } else if (activeRuntime.httpsPort) {
+          httpsUrl =
+            Number(activeRuntime.httpsPort) === 443
+              ? `https://${publicUrlInfo.hostname}`
+              : `https://${publicUrlInfo.hostname}:${activeRuntime.httpsPort}`;
+        } else {
+          httpsUrl = undefined;
+        }
+      }
       broadcast({
         type: 'network_settings_updated',
         primaryIp: net.primaryIp,
         allIps: net.allIps,
-        url: `http://${net.primaryIp}:${activeRuntime.httpPort}`,
-        httpsUrl: activeRuntime.httpsPort
-          ? `https://${net.primaryIp}:${activeRuntime.httpsPort}`
-          : undefined,
+        url,
+        httpsUrl,
       });
     }
 

@@ -37,6 +37,7 @@ const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
 const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const publicUrl = params.get('publicUrl') || '';
 const hostToken = params.get('hostToken') || '';
 if (hostToken) {
   sessionStorage.setItem('airbridge_host_token', hostToken);
@@ -50,19 +51,25 @@ if (theme === 'light') {
 }
 
 const serverInfo = {
-  primaryIp: '192.168.1.42',
+  primaryIp: publicUrl ? '172.17.0.2' : '192.168.1.42',
   port: 5050,
   httpsPort: tlsEnabled ? 5443 : null,
+  url: publicUrl || 'http://192.168.1.42:5050',
+  httpsUrl: publicUrl
+    ? (publicUrl.startsWith('https://') ? publicUrl : (tlsEnabled ? 'https://192.168.1.50:5443' : undefined))
+    : (tlsEnabled ? 'https://192.168.1.42:5443' : undefined),
   localHostname: 'airbridge.local',
   mdnsUrl: 'http://airbridge.local:5050',
   mdnsHttpsUrl: tlsEnabled ? 'https://airbridge.local:5443' : undefined,
   mdnsActive: true,
   tlsFingerprint: tlsEnabled ? 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' : undefined,
   isHost: true,
-  allIps: [
-    { interface: 'en0', address: '192.168.1.42', isWifi: true },
-    { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
-  ],
+  allIps: publicUrl
+    ? [{ interface: 'eth0', address: '172.17.0.2', isWifi: false }]
+    : [
+        { interface: 'en0', address: '192.168.1.42', isWifi: true },
+        { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
+      ],
 };
 
 window.__pairingEvents = [];
@@ -511,6 +518,30 @@ try {
     return el && el.textContent.trim() === '903 154';
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
+
+  // 6. Verify AIRBRIDGE_PUBLIC_URL (HTTPS with DISABLE_HTTPS=1 and HTTP Docker bridge) across stage & modal
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&tls=0&publicUrl=${encodeURIComponent('https://share.example.com')}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await page.waitForFunction(() => document.body.textContent?.includes('https://share.example.com'));
+  const httpsStageText = await page.evaluate(() => document.body.textContent || '');
+  assert.ok(httpsStageText.includes('https://share.example.com'), 'Expected HTTPS public URL on stage');
+  assert.ok(!httpsStageText.includes('172.17.0.2'), 'Should not show Docker bridge IP when public URL is active');
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pairing-stage-https-public-url.png') });
+  }
+  await page.getByRole('tab', { name: '6-Digit Code' }).click();
+  await page.waitForFunction(() => document.body.textContent?.includes('https://share.example.com/join'));
+
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark&tls=0&publicUrl=${encodeURIComponent('http://192.168.1.50:5050')}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await page.waitForFunction(() => document.body.textContent?.includes('http://192.168.1.50:5050/join'));
+  const httpModalText = await page.evaluate(() => document.body.textContent || '');
+  assert.ok(httpModalText.includes('http://192.168.1.50:5050'), 'Expected HTTP public URL on pairing modal');
+  assert.ok(!httpModalText.includes('172.17.0.2'), 'Should not show container IP on pairing modal');
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

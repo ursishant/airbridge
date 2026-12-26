@@ -9,15 +9,18 @@ import {
   buildPairingBaseUrl,
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
+  derivePairingConnectionState,
   derivePairingTicketStatus,
   formatNetworkIpOptionLabel,
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  hasPairingHttps,
   mintJoinTicket,
   mintPairingCode,
   resolveActiveIp,
   resolveDefaultAddressMode,
+  resolveDefaultProtocol,
   resolvePairingUrl,
   type PairingServerInfo,
 } from '../src/utils/pairing.ts';
@@ -166,6 +169,138 @@ describe('pairing utilities', () => {
         writable: true,
       });
       assert.equal(buildPairingBaseUrl(null), 'http://localhost:5050');
+    });
+
+    it('honors HTTP AIRBRIDGE_PUBLIC_URL in Docker bridge mode even when primaryIp is a container IP', () => {
+      const dockerBridgeInfo: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        allIps: [
+          { interface: 'eth0', address: '172.17.0.2', isWifi: false },
+          { interface: 'eth1', address: '10.0.0.15', isWifi: false, isEthernet: true },
+        ],
+        port: 5050,
+        httpsPort: null,
+        url: 'http://192.168.1.50:5050',
+        localHostname: 'airbridge.local',
+        mdnsUrl: 'http://airbridge.local:5050',
+        mdnsActive: true,
+      };
+
+      assert.equal(hasPairingHttps(dockerBridgeInfo), false);
+      assert.equal(resolveDefaultProtocol(dockerBridgeInfo), 'http');
+      assert.equal(resolveDefaultAddressMode(dockerBridgeInfo), 'ip');
+      assert.equal(buildPairingBaseUrl(dockerBridgeInfo), 'http://192.168.1.50:5050');
+
+      const state = derivePairingConnectionState(dockerBridgeInfo);
+      assert.equal(state.hasHttps, false);
+      assert.equal(state.protocol, 'http');
+      assert.equal(state.useHttps, false);
+      assert.equal(state.baseUrl, 'http://192.168.1.50:5050');
+      assert.equal(state.joinUrl, 'http://192.168.1.50:5050/join');
+
+      // Explicit manual IP override still takes precedence over public URL
+      assert.equal(
+        buildPairingBaseUrl(dockerBridgeInfo, { selectedIp: '10.0.0.15' }),
+        'http://10.0.0.15:5050'
+      );
+
+      // With local HTTPS also enabled, both HTTP and HTTPS public URLs work
+      const dockerDualInfo: PairingServerInfo = {
+        ...dockerBridgeInfo,
+        httpsPort: 5443,
+        httpsUrl: 'https://192.168.1.50:5443',
+      };
+      assert.equal(hasPairingHttps(dockerDualInfo), true);
+      assert.equal(resolveDefaultProtocol(dockerDualInfo), 'http');
+      assert.equal(
+        buildPairingBaseUrl(dockerDualInfo, { protocol: 'http' }),
+        'http://192.168.1.50:5050'
+      );
+      assert.equal(
+        buildPairingBaseUrl(dockerDualInfo, { protocol: 'https' }),
+        'https://192.168.1.50:5443'
+      );
+    });
+
+    it('honors HTTPS AIRBRIDGE_PUBLIC_URL and enables HTTPS by default when DISABLE_HTTPS=1', () => {
+      const reverseProxyInfo: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        allIps: [{ interface: 'eth0', address: '172.17.0.2', isWifi: false }],
+        port: 5050,
+        httpsPort: null,
+        url: 'https://share.example.com',
+        httpsUrl: 'https://share.example.com',
+      };
+
+      assert.equal(hasPairingHttps(reverseProxyInfo), true);
+      assert.equal(resolveDefaultProtocol(reverseProxyInfo), 'https');
+      assert.equal(
+        buildPairingBaseUrl(reverseProxyInfo, { protocol: 'https' }),
+        'https://share.example.com'
+      );
+      assert.equal(
+        buildPairingBaseUrl(reverseProxyInfo, { protocol: 'http' }),
+        'https://share.example.com'
+      );
+
+      const state = derivePairingConnectionState(reverseProxyInfo);
+      assert.equal(state.hasHttps, true);
+      assert.equal(state.protocol, 'https');
+      assert.equal(state.useHttps, true);
+      assert.equal(state.baseUrl, 'https://share.example.com');
+      assert.equal(state.joinUrl, 'https://share.example.com/join');
+
+      // Also defaults to HTTPS when httpsUrl is set without a separate HTTP public origin
+      const httpsUrlOnlyInfo: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        port: 5050,
+        httpsPort: null,
+        url: 'http://172.17.0.2:5050',
+        httpsUrl: 'https://share.example.com',
+      };
+      assert.equal(hasPairingHttps(httpsUrlOnlyInfo), true);
+      assert.equal(resolveDefaultProtocol(httpsUrlOnlyInfo), 'https');
+      assert.equal(
+        derivePairingConnectionState(httpsUrlOnlyInfo).baseUrl,
+        'https://share.example.com'
+      );
+    });
+
+    it('preserves native LAN mDNS default, manual IP selection, and HTTP/HTTPS toggle when AIRBRIDGE_PUBLIC_URL is unset', () => {
+      const nativeLanInfo: PairingServerInfo = {
+        ...sampleServerInfo,
+        url: 'http://192.168.1.42:5050',
+        httpsUrl: 'https://192.168.1.42:5443',
+        localHostname: 'macbook-pro.local',
+        mdnsUrl: 'http://macbook-pro.local:5050',
+        mdnsHttpsUrl: 'https://macbook-pro.local:5443',
+        mdnsActive: true,
+      };
+
+      assert.equal(hasPairingHttps(nativeLanInfo), true);
+      assert.equal(resolveDefaultProtocol(nativeLanInfo), 'http');
+      assert.equal(resolveDefaultAddressMode(nativeLanInfo), 'mdns');
+
+      const defaultState = derivePairingConnectionState(nativeLanInfo);
+      assert.equal(defaultState.useMdns, true);
+      assert.equal(defaultState.useHttps, false);
+      assert.equal(defaultState.baseUrl, 'http://macbook-pro.local:5050');
+      assert.equal(defaultState.joinUrl, 'http://macbook-pro.local:5050/join');
+
+      const httpsMdnsState = derivePairingConnectionState(nativeLanInfo, {
+        protocolOverride: 'https',
+      });
+      assert.equal(httpsMdnsState.useHttps, true);
+      assert.equal(httpsMdnsState.baseUrl, 'https://macbook-pro.local:5443');
+
+      const manualIpState = derivePairingConnectionState(nativeLanInfo, {
+        selectedIp: '10.0.0.15',
+        addressModeOverride: 'ip',
+        protocolOverride: 'https',
+      });
+      assert.equal(manualIpState.useMdns, false);
+      assert.equal(manualIpState.baseUrl, 'https://10.0.0.15:5443');
+      assert.equal(manualIpState.joinUrl, 'https://10.0.0.15:5443/join');
     });
   });
 

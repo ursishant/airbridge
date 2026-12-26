@@ -71,15 +71,78 @@ export interface PairingServerInfo {
   allIps?: PairingNetworkIp[];
   port: number;
   httpsPort?: number | null;
+  url?: string;
+  httpsUrl?: string;
   localHostname?: string;
   mdnsUrl?: string;
   mdnsHttpsUrl?: string;
   mdnsActive?: boolean;
 }
 
+function normalizePublicOrigin(raw?: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function resolvePublicOrigins(serverInfo: PairingServerInfo | null | undefined): {
+  publicUrl: string;
+  publicHttpsUrl: string;
+} {
+  if (!serverInfo) {
+    return { publicUrl: '', publicHttpsUrl: '' };
+  }
+  const localHttpFallback =
+    serverInfo.primaryIp && serverInfo.port
+      ? normalizePublicOrigin(`http://${serverInfo.primaryIp}:${serverInfo.port}`)
+      : '';
+  const localHttpsFallback =
+    serverInfo.primaryIp && serverInfo.httpsPort
+      ? normalizePublicOrigin(`https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`)
+      : '';
+  const normalizedUrl = normalizePublicOrigin(serverInfo.url);
+  const normalizedHttpsUrl = normalizePublicOrigin(serverInfo.httpsUrl);
+  return {
+    publicUrl: normalizedUrl && normalizedUrl !== localHttpFallback ? normalizedUrl : '',
+    publicHttpsUrl:
+      normalizedHttpsUrl && normalizedHttpsUrl !== localHttpsFallback ? normalizedHttpsUrl : '',
+  };
+}
+
+export function hasPairingHttps(serverInfo: PairingServerInfo | null | undefined): boolean {
+  return Boolean(serverInfo?.httpsPort || normalizePublicOrigin(serverInfo?.httpsUrl));
+}
+
+export function resolveDefaultProtocol(
+  serverInfo: PairingServerInfo | null | undefined
+): PairingProtocol {
+  if (!serverInfo) return 'http';
+  const { publicUrl, publicHttpsUrl } = resolvePublicOrigins(serverInfo);
+  if (publicUrl.startsWith('https://')) {
+    return 'https';
+  }
+  if (publicHttpsUrl && !publicUrl.startsWith('http://')) {
+    return 'https';
+  }
+  return 'http';
+}
+
 export function resolveDefaultAddressMode(
   serverInfo: PairingServerInfo | null | undefined
 ): PairingAddressMode {
+  const { publicUrl, publicHttpsUrl } = resolvePublicOrigins(serverInfo);
+  if (publicUrl || publicHttpsUrl) {
+    return 'ip';
+  }
   return serverInfo?.mdnsActive && serverInfo?.localHostname ? 'mdns' : 'ip';
 }
 
@@ -371,20 +434,36 @@ export function buildPairingBaseUrl(
 ): string {
   const { selectedIp, protocol = 'http', addressMode, fallbackOrigin } = options;
   if (serverInfo) {
-    const useHttps = protocol === 'https' && Boolean(serverInfo.httpsPort);
+    const useHttps = protocol === 'https' && hasPairingHttps(serverInfo);
     const effectiveMode: PairingAddressMode = addressMode ?? resolveDefaultAddressMode(serverInfo);
     const localHostname = serverInfo.localHostname?.trim() || '';
+    const hasManualIpOverride = Boolean(
+      selectedIp && serverInfo.allIps?.some((ip) => ip.address === selectedIp)
+    );
+    const { publicUrl, publicHttpsUrl } = resolvePublicOrigins(serverInfo);
+
+    if (!hasManualIpOverride && effectiveMode !== 'mdns') {
+      if (useHttps) {
+        if (publicHttpsUrl) return publicHttpsUrl;
+        if (publicUrl.startsWith('https://')) return publicUrl;
+      } else if (publicUrl) {
+        return publicUrl;
+      } else if (publicHttpsUrl) {
+        return publicHttpsUrl;
+      }
+    }
 
     if (effectiveMode === 'mdns' && localHostname) {
       if (useHttps) {
-        return serverInfo.mdnsHttpsUrl || `https://${localHostname}:${serverInfo.httpsPort}`;
+        if (serverInfo.mdnsHttpsUrl) return serverInfo.mdnsHttpsUrl;
+        if (serverInfo.httpsPort) return `https://${localHostname}:${serverInfo.httpsPort}`;
       }
       return serverInfo.mdnsUrl || `http://${localHostname}:${serverInfo.port}`;
     }
 
     const activeIp = resolveActiveIp(serverInfo, selectedIp);
     if (activeIp) {
-      return useHttps
+      return useHttps && serverInfo.httpsPort
         ? `https://${activeIp}:${serverInfo.httpsPort}`
         : `http://${activeIp}:${serverInfo.port}`;
     }
@@ -393,6 +472,62 @@ export function buildPairingBaseUrl(
     return fallbackOrigin;
   }
   return typeof window !== 'undefined' ? serverOrigin() : '';
+}
+
+export function derivePairingConnectionState(
+  serverInfo: PairingServerInfo | null | undefined,
+  options: {
+    selectedIp?: string;
+    protocolOverride?: PairingProtocol | null;
+    addressModeOverride?: PairingAddressMode | null;
+    fallbackOrigin?: string;
+  } = {}
+): {
+  hasHttps: boolean;
+  protocol: PairingProtocol;
+  useHttps: boolean;
+  hasMdns: boolean;
+  addressMode: PairingAddressMode;
+  useMdns: boolean;
+  activeIp: string;
+  fallbackIpPort: string;
+  baseUrl: string;
+  joinUrl: string;
+} {
+  const { selectedIp = '', protocolOverride = null, addressModeOverride = null, fallbackOrigin } =
+    options;
+  const hasHttps = hasPairingHttps(serverInfo);
+  const defaultProtocol = resolveDefaultProtocol(serverInfo);
+  const protocol: PairingProtocol = hasHttps ? (protocolOverride ?? defaultProtocol) : 'http';
+  const useHttps = hasHttps && protocol === 'https';
+  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
+  const addressMode: PairingAddressMode = hasMdns
+    ? (addressModeOverride ?? defaultAddressMode)
+    : 'ip';
+  const useMdns = hasMdns && addressMode === 'mdns';
+  const activeIp = resolveActiveIp(serverInfo, selectedIp);
+  const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
+  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
+  const baseUrl = buildPairingBaseUrl(serverInfo, {
+    selectedIp,
+    protocol,
+    addressMode,
+    ...(fallbackOrigin !== undefined ? { fallbackOrigin } : {}),
+  });
+  const joinUrl = buildJoinPathUrl(baseUrl);
+  return {
+    hasHttps,
+    protocol,
+    useHttps,
+    hasMdns,
+    addressMode,
+    useMdns,
+    activeIp,
+    fallbackIpPort,
+    baseUrl,
+    joinUrl,
+  };
 }
 
 export function appendJoinTicket(baseUrl: string, ticket?: string | null): string {

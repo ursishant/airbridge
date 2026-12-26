@@ -10,15 +10,12 @@ import { getHostToken } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
-  buildJoinPathUrl,
-  buildPairingBaseUrl,
+  derivePairingConnectionState,
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
   mintJoinTicket,
   mintPairingCode,
-  resolveActiveIp,
-  resolveDefaultAddressMode,
   resolvePairingUrl,
   type PairingAddressMode,
   type PairingCredentialConsumedDetail,
@@ -132,7 +129,7 @@ export function usePairingState({
 }: UsePairingStateOptions): UsePairingStateResult {
   const { t, locale } = useTranslation();
   const [selectedIp, setSelectedIp] = useState<string>('');
-  const [protocol, setProtocol] = useState<PairingProtocol>('http');
+  const [protocolOverride, setProtocolOverride] = useState<PairingProtocol | null>(null);
   const [addressModeOverride, setAddressModeOverride] = useState<PairingAddressMode | null>(null);
   const [ticketConsumedVersion, setTicketConsumedVersion] = useState(0);
   const [codeConsumedVersion, setCodeConsumedVersion] = useState(0);
@@ -257,6 +254,10 @@ export function usePairingState({
     };
   }, [codeEnabled, enabled, isHost, refreshJoinTicket, refreshPairingCode]);
 
+  const setProtocol = useCallback((nextProtocol: PairingProtocol) => {
+    setProtocolOverride(nextProtocol);
+  }, []);
+
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
     setAddressModeOverride(mode);
   }, []);
@@ -266,20 +267,22 @@ export function usePairingState({
     setAddressModeOverride('ip');
   }, []);
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && protocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
-  const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
-  const addressMode: PairingAddressMode = hasMdns
-    ? (addressModeOverride ?? defaultAddressMode)
-    : 'ip';
-  const useMdns = hasMdns && addressMode === 'mdns';
-
-  const activeIp = resolveActiveIp(serverInfo, selectedIp);
-  const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
-  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
-  const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
-  const joinUrl = buildJoinPathUrl(baseUrl);
+  const {
+    hasHttps,
+    protocol,
+    useHttps,
+    hasMdns,
+    addressMode,
+    useMdns,
+    activeIp,
+    fallbackIpPort,
+    baseUrl,
+    joinUrl,
+  } = derivePairingConnectionState(serverInfo, {
+    selectedIp,
+    protocolOverride,
+    addressModeOverride,
+  });
   const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
   const hasValidCode = Boolean(pairingCode) && codeStatus !== 'expired' && !codeError;
   const currentUrl = resolvePairingUrl(baseUrl, {
