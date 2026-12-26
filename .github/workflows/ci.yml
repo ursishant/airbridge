@@ -187,13 +187,18 @@ jobs:
           cache-dependency-path: tools/standalone/package-lock.json
 
       - name: Check CLI and script syntax
-        run: node scripts/check-syntax.mjs bin scripts
+        run: node scripts/check-syntax.mjs bin scripts tools/tray-helper
 
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
 
       - name: Run release script tests
         run: node --test scripts/release-scripts.test.mjs
+
+      - name: Compile Linux tray helper
+        env:
+          TRAY_HELPER_OUT: ${{ runner.temp }}/airbridge-tray
+        run: node tools/tray-helper/build.mjs --target linux-x64 --out "$TRAY_HELPER_OUT"
 
       - name: Install standalone toolchain dependencies
         run: npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
