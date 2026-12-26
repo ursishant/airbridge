@@ -1919,7 +1919,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 className={`apple-press min-w-6 min-h-6 p-1 inline-flex items-center justify-center shrink-0 rounded transition-opacity ${
                                   isCopied
                                     ? 'opacity-100'
-                                    : 'opacity-65 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
+                                    : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
                                 }`}
                                 style={{ color: isCopied ? 'var(--status-success-text)' : 'var(--text-tertiary)' }}
                                 title={t('common.copy')}

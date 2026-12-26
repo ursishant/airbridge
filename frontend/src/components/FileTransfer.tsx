@@ -305,9 +305,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
             onClick={handleToggleSelect}
-            className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
-              isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
-            }`}
+            className="w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 opacity-100"
             style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
             title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
           >
@@ -725,7 +723,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
           style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
           title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
         >
-          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
+          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
         </button>
 
         <div className="min-w-0 flex-1">
