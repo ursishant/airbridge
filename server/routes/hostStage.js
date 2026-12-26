@@ -885,7 +885,9 @@ function createHostStageRouter(options) {
           ? getDefaultSenderName()
           : 'Host');
       const senderDeviceId = getClientDeviceId(req);
-      broadcastFilesUploaded(stagedFiles, senderName, senderDeviceId);
+      broadcastFilesUploaded(stagedFiles, senderName, senderDeviceId, {
+        isHost: true,
+      });
     }
 
     return res.json({

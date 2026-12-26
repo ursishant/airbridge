@@ -7,6 +7,7 @@
 
 #define MAX_MENU_ITEMS 64
 #define MAX_TEXT_LEN 256
+#define MAX_NOTIFY_BODY_LEN 512
 #define MAX_ID_LEN 64
 
 typedef struct {
@@ -24,13 +25,35 @@ typedef struct {
   TrayItem items[MAX_MENU_ITEMS];
 } TrayState;
 
-static void emit_json_raw(const char *line) {
+typedef struct {
+  char title[MAX_TEXT_LEN];
+  char body[MAX_NOTIFY_BODY_LEN];
+  char action_id[MAX_ID_LEN];
+  char tag[MAX_ID_LEN];
+  int urgent;
+} TrayNotification;
+
+static inline void copy_cstr(char *dst, size_t dst_size, const char *src) {
+  if (!dst || dst_size == 0) return;
+  if (!src) {
+    dst[0] = '\0';
+    return;
+  }
+  size_t len = strlen(src);
+  if (len >= dst_size) {
+    len = dst_size - 1;
+  }
+  memcpy(dst, src, len);
+  dst[len] = '\0';
+}
+
+static inline void emit_json_raw(const char *line) {
   fputs(line, stdout);
   fputc('\n', stdout);
   fflush(stdout);
 }
 
-static void emit_action(const char *action_id) {
+static inline void emit_action(const char *action_id) {
   if (!action_id || !action_id[0]) return;
   printf("{\"type\":\"action\",\"id\":\"");
   for (const char *p = action_id; *p; p++) {
@@ -163,8 +186,10 @@ static const char *parse_item_object(const char *p, TrayItem *item) {
   return p;
 }
 
-static int parse_command(const char *line, TrayState *next, char *cmd_type, size_t cmd_type_size) {
-  memset(next, 0, sizeof(*next));
+static int parse_command(const char *line, TrayState *next, TrayNotification *notif,
+                         char *cmd_type, size_t cmd_type_size) {
+  if (next) memset(next, 0, sizeof(*next));
+  if (notif) memset(notif, 0, sizeof(*notif));
   cmd_type[0] = '\0';
   const char *p = skip_ws(line);
   if (*p != '{') return 0;
@@ -180,17 +205,18 @@ static int parse_command(const char *line, TrayState *next, char *cmd_type, size
     if (*p != ':') return 0;
     p = skip_ws(p + 1);
 
-    if (strcmp(key, "type") == 0) {
+    if (strcmp(key, "type") == 0 && *p == '"') {
       p = parse_json_string(p, cmd_type, cmd_type_size);
-    } else if (strcmp(key, "tooltip") == 0) {
-      p = parse_json_string(p, next->tooltip, sizeof(next->tooltip));
+    } else if (strcmp(key, "tooltip") == 0 && *p == '"') {
+      p = parse_json_string(p, next ? next->tooltip : NULL,
+                            next ? sizeof(next->tooltip) : 0);
     } else if (strcmp(key, "items") == 0 && *p == '[') {
       p++;
       while (*p) {
         p = skip_ws(p);
         if (*p == ']') { p++; break; }
         if (*p == ',') { p++; continue; }
-        if (*p == '{' && next->item_count < MAX_MENU_ITEMS) {
+        if (*p == '{' && next && next->item_count < MAX_MENU_ITEMS) {
           p = parse_item_object(p, &next->items[next->item_count]);
           if (!p) return 0;
           next->item_count++;
@@ -199,6 +225,23 @@ static int parse_command(const char *line, TrayState *next, char *cmd_type, size
           if (!p) return 0;
         }
       }
+    } else if (strcmp(key, "title") == 0 && *p == '"') {
+      p = parse_json_string(p, notif ? notif->title : NULL,
+                            notif ? sizeof(notif->title) : 0);
+    } else if (strcmp(key, "body") == 0 && *p == '"') {
+      p = parse_json_string(p, notif ? notif->body : NULL,
+                            notif ? sizeof(notif->body) : 0);
+    } else if (strcmp(key, "action_id") == 0 && *p == '"') {
+      p = parse_json_string(p, notif ? notif->action_id : NULL,
+                            notif ? sizeof(notif->action_id) : 0);
+    } else if (strcmp(key, "tag") == 0 && *p == '"') {
+      p = parse_json_string(p, notif ? notif->tag : NULL,
+                            notif ? sizeof(notif->tag) : 0);
+    } else if (strcmp(key, "urgent") == 0) {
+      if (notif) {
+        notif->urgent = (strncmp(p, "true", 4) == 0) ? 1 : 0;
+      }
+      p = skip_json_value(p);
     } else {
       p = skip_json_value(p);
     }

@@ -1019,6 +1019,7 @@ function broadcast(message, excludeWs = null) {
     message.type === 'incoming_transfer_review_resolved' ||
     message.type === 'pairing_credential_consumed'
   ) {
+    notifyHostForBroadcastEvent(message);
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
       if (
@@ -1032,6 +1033,10 @@ function broadcast(message, excludeWs = null) {
     return;
   }
 
+  if (message.type === 'share_links_updated' && message.pendingRequest) {
+    notifyHostForBroadcastEvent(message);
+  }
+
   const data = JSON.stringify(message);
   wss.clients.forEach((client) => {
     if (client === excludeWs || client.readyState !== WebSocket.OPEN) return;
@@ -1039,6 +1044,181 @@ function broadcast(message, excludeWs = null) {
       return;
     }
     client.send(data);
+  });
+}
+
+function hasVisibleHostClient(
+  clients = wss.clients,
+  openReadyState = WebSocket.OPEN,
+) {
+  for (const clientWs of clients) {
+    if (
+      clientWs.readyState === openReadyState &&
+      clientWs.isHost &&
+      clientWs.clientVisible === true
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function notifyHostForBroadcastEvent(
+  message,
+  targetTrayController = trayController,
+) {
+  if (
+    !message ||
+    typeof message !== 'object' ||
+    !targetTrayController ||
+    typeof targetTrayController.notify !== 'function'
+  ) {
+    return;
+  }
+
+  if (message.type === 'incoming_transfer_review') {
+    const session =
+      message.session && typeof message.session === 'object'
+        ? message.session
+        : {};
+    const sender =
+      typeof session.sender === 'string' && session.sender.trim()
+        ? session.sender.trim()
+        : 'A device';
+    const fileCount = Array.isArray(session.files) ? session.files.length : 0;
+    const fileSummary =
+      fileCount === 1
+        ? session.files[0]?.name || '1 file'
+        : fileCount > 1
+          ? `${fileCount} files`
+          : 'files';
+    const sessionId =
+      typeof session.sessionId === 'string' && session.sessionId.trim()
+        ? session.sessionId.trim()
+        : 'review';
+    targetTrayController.notify({
+      title: 'Incoming transfer review',
+      body: `${sender} wants to send ${fileSummary}`,
+      action_id: 'open_dashboard',
+      tag: `incoming-review-${sessionId}`,
+      urgent: true,
+    });
+    return;
+  }
+
+  if (message.type === 'device_approval_requested') {
+    const device =
+      message.device && typeof message.device === 'object'
+        ? message.device
+        : {};
+    const deviceName =
+      typeof device.name === 'string' && device.name.trim()
+        ? device.name.trim()
+        : 'A new device';
+    const deviceId =
+      typeof device.id === 'string' && device.id.trim()
+        ? device.id.trim()
+        : 'device';
+    targetTrayController.notify({
+      title: 'Device access requested',
+      body: `${deviceName} wants to join your AirBridge room`,
+      action_id: 'open_dashboard',
+      tag: `device-approval-${deviceId}`,
+      urgent: true,
+    });
+    return;
+  }
+
+  if (
+    message.type === 'share_links_updated' &&
+    message.pendingRequest &&
+    typeof message.pendingRequest === 'object'
+  ) {
+    const req = message.pendingRequest;
+    const deviceLabel =
+      typeof req.deviceLabel === 'string' && req.deviceLabel.trim()
+        ? req.deviceLabel.trim()
+        : 'Guest Device';
+    const summary =
+      typeof req.summary === 'string' && req.summary.trim()
+        ? req.summary.trim()
+        : req.action === 'upload'
+          ? 'upload files'
+          : 'download files';
+    const requestId =
+      typeof req.requestId === 'string' && req.requestId.trim()
+        ? req.requestId.trim()
+        : typeof message.id === 'string' && message.id.trim()
+          ? message.id.trim()
+          : 'link';
+    targetTrayController.notify({
+      title: 'Share link approval requested',
+      body: `${deviceLabel}: ${summary}`,
+      action_id: 'open_dashboard',
+      tag: `share-request-${requestId}`,
+      urgent: true,
+    });
+  }
+}
+
+broadcast.notifyHostForEvent = notifyHostForBroadcastEvent;
+broadcast.hasVisibleHostClient = hasVisibleHostClient;
+
+function isBatchFromHost(batchEntry, clients, clientInfoMap, openReadyState) {
+  if (!batchEntry) return true;
+  if (batchEntry.isHost === true) return true;
+  if (batchEntry.senderDeviceId) {
+    for (const clientWs of clients) {
+      if (clientWs.readyState !== openReadyState || !clientWs.isHost) continue;
+      const info = clientInfoMap.get(clientWs);
+      if (info?.id && info.id === batchEntry.senderDeviceId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function notifyHostForUploadBatch(
+  batchEntry,
+  { clients, clientInfoMap, openReadyState, targetTrayController },
+) {
+  if (
+    !targetTrayController ||
+    typeof targetTrayController.notify !== 'function'
+  ) {
+    return;
+  }
+  if (
+    !batchEntry ||
+    !Array.isArray(batchEntry.files) ||
+    batchEntry.files.length === 0
+  ) {
+    return;
+  }
+  if (isBatchFromHost(batchEntry, clients, clientInfoMap, openReadyState)) {
+    return;
+  }
+  const sender =
+    typeof batchEntry.sender === 'string' && batchEntry.sender.trim()
+      ? batchEntry.sender.trim()
+      : 'A peer';
+  const count = batchEntry.files.length;
+  const firstFile = batchEntry.files[0];
+  const fileLabel =
+    count === 1
+      ? (typeof firstFile?.originalName === 'string' &&
+          firstFile.originalName.trim()) ||
+        (typeof firstFile?.name === 'string' && firstFile.name.trim()) ||
+        '1 file'
+      : `${count} files`;
+  const senderKey = batchEntry.senderDeviceId || sender.toLowerCase();
+  targetTrayController.notify({
+    title: count === 1 ? 'File received' : `${count} files received`,
+    body: `${sender} sent ${fileLabel}`,
+    action_id: 'open_dashboard',
+    tag: `upload-${senderKey}`,
+    urgent: false,
   });
 }
 
@@ -1063,6 +1243,17 @@ function flushUploadBatches(batches, deps = {}) {
   const clientInfoMap = deps.connectedClients ?? connectedClients;
   const store = deps.stateStore ?? stateStore;
   const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const targetTrayController =
+    deps.trayController !== undefined ? deps.trayController : trayController;
+
+  for (const batchEntry of batches) {
+    notifyHostForUploadBatch(batchEntry, {
+      clients,
+      clientInfoMap,
+      openReadyState,
+      targetTrayController,
+    });
+  }
 
   const state = store.getState ? store.getState() : {};
   const isSecEnabled = Boolean(state?.officeSecurity?.enabled);
@@ -1254,7 +1445,12 @@ function flushUploadBatches(batches, deps = {}) {
   }
 }
 
-function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
+function broadcastFilesUploaded(
+  files,
+  sender,
+  senderDeviceId = null,
+  options = {},
+) {
   if (!Array.isArray(files) || files.length === 0) return;
 
   const sanitizedFiles = files.map((file) => {
@@ -1263,6 +1459,7 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
     return safeFile;
   });
 
+  const isHostUpload = Boolean(options && options.isHost);
   const normalizedDeviceId =
     typeof senderDeviceId === 'string' && senderDeviceId.trim().length > 0
       ? senderDeviceId.trim()
@@ -1271,9 +1468,11 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
     typeof sender === 'string' && sender.trim().length > 0
       ? sender.trim()
       : 'Unknown Device';
-  const groupKey = normalizedDeviceId
-    ? `id:${normalizedDeviceId}`
-    : `name:${senderLabel.toLowerCase()}`;
+  const groupKey = `${isHostUpload ? 'host:' : 'peer:'}${
+    normalizedDeviceId
+      ? `id:${normalizedDeviceId}`
+      : `name:${senderLabel.toLowerCase()}`
+  }`;
 
   let bucket = pendingUploadBatches.get(groupKey);
   if (!bucket) {
@@ -1281,6 +1480,7 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
       files: [],
       sender: senderLabel,
       senderDeviceId: normalizedDeviceId,
+      isHost: isHostUpload,
     };
     pendingUploadBatches.set(groupKey, bucket);
   } else if (sender && sender.trim()) {
@@ -1815,6 +2015,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.hasPinAuth = hasPinAuth;
   ws.isAuthenticated = isAuthenticated;
   ws.isHost = isHostClient;
+  ws.clientVisible = false;
 
   if (isAuthenticated) {
     const registered = registerActiveDeviceIp(clientId, ip, {
@@ -2438,6 +2639,13 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'host_visibility': {
+          if (ws.isHost) {
+            ws.clientVisible = Boolean(msg.visible);
+          }
+          break;
+        }
+
         default:
           // Ignore unrecognized or reserved system event types to prevent client message spoofing
           break;
@@ -2640,6 +2848,8 @@ const trayController = createTrayController({
   getStateSnapshot: getTrayStateSnapshot,
   getAutostartStatus: () => autostart.getAutostartStatus(),
   getHostToken: () => BOOT_HOST_SECRET,
+  shouldSuppressNotification: () => hasVisibleHostClient(),
+  playAlertSoundImpl: playHostAlertSound,
 });
 
 const serverLifecycle = createServerLifecycleManager({

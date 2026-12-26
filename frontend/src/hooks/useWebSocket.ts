@@ -1394,6 +1394,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (typeof data.isHost === 'boolean') {
                 isHostRef.current = data.isHost;
               }
+              if (data.isHost && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'host_visibility', visible: document.visibilityState === 'visible' }));
+              }
               setIsAuthenticated(true);
               if (data.isHost && data.hostToken) {
                 setHostToken(data.hostToken);
@@ -2307,10 +2310,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const onPageHide = () => {
       deferredRemovalQueueRef.current?.flushAll();
     };
+    const onVis = () => {
+      if (isHostRef.current && isWsOpen()) {
+        wsRef.current?.send(JSON.stringify({ type: 'host_visibility', visible: document.visibilityState === 'visible' }));
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVis);
     const infoPoll = setInterval(() => {
       if (
         document.visibilityState === 'visible' &&
@@ -2328,6 +2337,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVis);
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (toastTimeoutRef.current) {

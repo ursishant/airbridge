@@ -1,8 +1,9 @@
 // Native macOS menu bar tray helper for AirBridge (NSStatusBar + NSMenu).
 // Communicates with server/lib/trayController.js using NDJSON over stdin/stdout.
-// Build: clang -fobjc-arc -O2 -Wall -Wextra -framework Cocoa -o airbridge-tray airbridge-tray.m
+// Build: clang -fobjc-arc -O2 -Wall -Wextra -framework Cocoa -framework UserNotifications -o airbridge-tray airbridge-tray.m
 
 #import <Cocoa/Cocoa.h>
+#import <UserNotifications/UserNotifications.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,15 +60,139 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   return image;
 }
 
-@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate>
+@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) NSMenu *menu;
+@property(nonatomic, assign) BOOL userNotificationsAvailable;
 @end
 
 @implementation AirBridgeTrayDelegate
 
+- (void)setupUserNotificationsIfBundled {
+  self.userNotificationsAvailable = NO;
+  NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+  if (![bundleId isKindOfClass:[NSString class]] || bundleId.length == 0) {
+    return;
+  }
+  if (@available(macOS 10.14, *)) {
+    @try {
+      UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+      if (!center) {
+        return;
+      }
+      center.delegate = self;
+      self.userNotificationsAvailable = YES;
+      [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                            completionHandler:^(BOOL granted, NSError * _Nullable error) {
+                              (void)granted;
+                              (void)error;
+                            }];
+    } @catch (NSException *ex) {
+      (void)ex;
+      self.userNotificationsAvailable = NO;
+    }
+  }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+  (void)center;
+  (void)notification;
+  if (@available(macOS 11.0, *)) {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+  } else {
+    completionHandler(0);
+  }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+  (void)center;
+  NSString *actionId = response.notification.request.content.userInfo[@"action_id"];
+  if (![actionId isKindOfClass:[NSString class]] || actionId.length == 0) {
+    actionId = @"open_dashboard";
+  }
+  emitJsonLine(@{@"type" : @"action", @"id" : actionId});
+  if (completionHandler) {
+    completionHandler();
+  }
+}
+
+- (void)showFallbackOsascriptNotificationWithTitle:(NSString *)title body:(NSString *)body {
+  NSString *safeTitle = title.length > 0 ? title : @"AirBridge";
+  NSString *safeBody = body.length > 0 ? body : @"";
+  dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+    @try {
+      NSTask *task = [[NSTask alloc] init];
+      task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+      task.arguments = @[
+        @"-e",
+        @"on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run",
+        @"--",
+        safeTitle,
+        safeBody,
+      ];
+      task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+      task.standardError = [NSFileHandle fileHandleWithNullDevice];
+      NSError *launchErr = nil;
+      [task launchAndReturnError:&launchErr];
+    } @catch (NSException *ex) {
+      (void)ex;
+    }
+  });
+}
+
+- (void)applyNotify:(NSDictionary *)cmd {
+  id rawTitle = cmd[@"title"];
+  id rawBody = cmd[@"body"];
+  id rawActionId = cmd[@"action_id"];
+  id rawTag = cmd[@"tag"];
+
+  NSString *title = ([rawTitle isKindOfClass:[NSString class]] && ((NSString *)rawTitle).length > 0)
+                        ? (NSString *)rawTitle
+                        : @"AirBridge";
+  NSString *body = [rawBody isKindOfClass:[NSString class]] ? (NSString *)rawBody : @"";
+  NSString *actionId = ([rawActionId isKindOfClass:[NSString class]] && ((NSString *)rawActionId).length > 0)
+                           ? (NSString *)rawActionId
+                           : @"open_dashboard";
+  NSString *tag = ([rawTag isKindOfClass:[NSString class]] && ((NSString *)rawTag).length > 0)
+                      ? (NSString *)rawTag
+                      : [[NSUUID UUID] UUIDString];
+
+  if (self.userNotificationsAvailable) {
+    if (@available(macOS 10.14, *)) {
+      @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        center.delegate = self;
+        UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+        content.title = title;
+        content.body = body;
+        content.userInfo = @{@"action_id" : actionId};
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:tag
+                                                                              content:content
+                                                                              trigger:nil];
+        [center addNotificationRequest:request
+                 withCompletionHandler:^(NSError * _Nullable error) {
+                   if (error) {
+                     [self showFallbackOsascriptNotificationWithTitle:title body:body];
+                   }
+                 }];
+        return;
+      } @catch (NSException *ex) {
+        (void)ex;
+        self.userNotificationsAvailable = NO;
+      }
+    }
+  }
+
+  [self showFallbackOsascriptNotificationWithTitle:title body:body];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   (void)notification;
+  [self setupUserNotificationsIfBundled];
   NSStatusBar *bar = [NSStatusBar systemStatusBar];
   if (!bar) {
     emitJsonLine(@{@"type" : @"unavailable", @"reason" : @"NSStatusBar unavailable"});
@@ -189,6 +314,10 @@ static NSImage *createAirBridgeTemplateIcon(void) {
       if ([type isEqualToString:@"update"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
           [self applyUpdate:cmd];
+        });
+      } else if ([type isEqualToString:@"notify"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [self applyNotify:cmd];
         });
       }
     }

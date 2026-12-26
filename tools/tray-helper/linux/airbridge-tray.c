@@ -19,6 +19,8 @@ typedef unsigned long gulong;
 typedef void *gpointer;
 typedef void (*GCallback)(void);
 typedef gboolean (*GSourceFunc)(gpointer data);
+typedef void (*GFreeFunc)(gpointer data);
+typedef void (*NotifyActionCallback)(void *notification, char *action, gpointer user_data);
 
 // Dynamically resolved GTK3 / GLib / GObject / AppIndicator3 symbols
 static gboolean (*fn_gtk_init_check)(int *argc, char ***argv) = NULL;
@@ -44,7 +46,9 @@ static void (*fn_gtk_status_icon_set_visible)(void *icon, gboolean visible) = NU
 static gulong (*fn_g_signal_connect_data)(gpointer instance, const char *signal,
                                           GCallback handler, gpointer data,
                                           gpointer destroy_data, int flags) = NULL;
+static void (*fn_g_object_unref)(gpointer object) = NULL;
 static guint (*fn_g_idle_add)(GSourceFunc function, gpointer data) = NULL;
+static void (*fn_g_error_free)(gpointer error) = NULL;
 
 // AppIndicator3 (StatusNotifierItem)
 static void *(*fn_app_indicator_new)(const char *id, const char *icon_name, int category) = NULL;
@@ -52,10 +56,24 @@ static void (*fn_app_indicator_set_status)(void *indicator, int status) = NULL;
 static void (*fn_app_indicator_set_menu)(void *indicator, void *menu) = NULL;
 static void (*fn_app_indicator_set_title)(void *indicator, const char *title) = NULL;
 
+// libnotify (optional runtime dlopen; zero compile-time dependency)
+static gboolean (*fn_notify_init)(const char *app_name) = NULL;
+static void (*fn_notify_uninit)(void) = NULL;
+static void *(*fn_notify_notification_new)(const char *summary, const char *body,
+                                           const char *icon) = NULL;
+static gboolean (*fn_notify_notification_show)(void *notification, void **error) = NULL;
+static void (*fn_notify_notification_set_urgency)(void *notification, int urgency) = NULL;
+static void (*fn_notify_notification_add_action)(void *notification, const char *action,
+                                                 const char *label,
+                                                 NotifyActionCallback callback,
+                                                 gpointer user_data,
+                                                 GFreeFunc free_func) = NULL;
+
 static void *g_indicator = NULL;
 static void *g_status_icon = NULL;
 static void *g_current_menu = NULL;
 static int g_rebuilding_menu = 0;
+static int g_notify_ready = 0;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static TrayState g_state;
@@ -147,8 +165,67 @@ static gboolean apply_update_idle(gpointer data) {
   return 0; // G_SOURCE_REMOVE
 }
 
+static void on_notification_action(void *notification, char *action, gpointer user_data) {
+  (void)notification;
+  (void)action;
+  const char *action_id = (const char *)user_data;
+  emit_action((action_id && action_id[0]) ? action_id : "open_dashboard");
+}
+
+static void on_notification_closed(void *notification, gpointer user_data) {
+  (void)user_data;
+  if (notification && fn_g_object_unref) {
+    fn_g_object_unref(notification);
+  }
+}
+
+static gboolean show_notification_idle(gpointer data) {
+  TrayNotification *notif = (TrayNotification *)data;
+  if (!notif) return 0;
+
+  if (g_notify_ready && fn_notify_notification_new && fn_notify_notification_show) {
+    const char *title = notif->title[0] ? notif->title : "AirBridge";
+    const char *body = notif->body[0] ? notif->body : NULL;
+    void *n = fn_notify_notification_new(title, body, "network-transmit-receive");
+    if (n) {
+      if (fn_notify_notification_set_urgency) {
+        // NOTIFY_URGENCY_NORMAL = 1, NOTIFY_URGENCY_CRITICAL = 2
+        fn_notify_notification_set_urgency(n, notif->urgent ? 2 : 1);
+      }
+      if (fn_notify_notification_add_action) {
+        const char *act = notif->action_id[0] ? notif->action_id : "open_dashboard";
+        char *act_copy = strdup(act);
+        if (act_copy) {
+          fn_notify_notification_add_action(
+              n, "default", "Open AirBridge", on_notification_action,
+              (gpointer)act_copy, free);
+        }
+      }
+      if (fn_g_signal_connect_data && fn_g_object_unref) {
+        fn_g_signal_connect_data(
+            n, "closed", (GCallback)on_notification_closed, NULL, NULL, 0);
+      }
+      void *err = NULL;
+      gboolean shown = fn_notify_notification_show(n, &err);
+      if (err && fn_g_error_free) {
+        fn_g_error_free(err);
+      }
+      if (!shown && fn_g_object_unref) {
+        fn_g_object_unref(n);
+      }
+    }
+  }
+
+  free(notif);
+  return 0; // G_SOURCE_REMOVE
+}
+
 static gboolean quit_idle(gpointer data) {
   (void)data;
+  if (g_notify_ready && fn_notify_uninit) {
+    fn_notify_uninit();
+    g_notify_ready = 0;
+  }
   if (g_indicator && fn_app_indicator_set_status) {
     fn_app_indicator_set_status(g_indicator, 0); // APP_INDICATOR_STATUS_PASSIVE
   }
@@ -166,8 +243,9 @@ static void *stdin_reader_thread(void *arg) {
   char line[16384];
   while (fgets(line, sizeof(line), stdin) != NULL) {
     TrayState next;
+    TrayNotification notif;
     char cmd_type[32];
-    if (!parse_command(line, &next, cmd_type, sizeof(cmd_type))) {
+    if (!parse_command(line, &next, &notif, cmd_type, sizeof(cmd_type))) {
       continue;
     }
     if (strcmp(cmd_type, "quit") == 0) {
@@ -179,6 +257,12 @@ static void *stdin_reader_thread(void *arg) {
       g_state = next;
       pthread_mutex_unlock(&g_lock);
       fn_g_idle_add(apply_update_idle, NULL);
+    } else if (strcmp(cmd_type, "notify") == 0) {
+      TrayNotification *copy = (TrayNotification *)malloc(sizeof(TrayNotification));
+      if (copy) {
+        *copy = notif;
+        fn_g_idle_add(show_notification_idle, copy);
+      }
     }
   }
   fn_g_idle_add(quit_idle, NULL);
@@ -212,7 +296,9 @@ static int load_gtk_and_glib(void) {
   *(void **)(&fn_gtk_status_icon_set_visible) = dlsym(gtk, "gtk_status_icon_set_visible");
 
   *(void **)(&fn_g_signal_connect_data) = dlsym(gobj, "g_signal_connect_data");
+  *(void **)(&fn_g_object_unref) = dlsym(gobj, "g_object_unref");
   *(void **)(&fn_g_idle_add) = dlsym(glib, "g_idle_add");
+  *(void **)(&fn_g_error_free) = dlsym(glib, "g_error_free");
 
   return fn_gtk_init_check && fn_gtk_main && fn_gtk_main_quit &&
          fn_gtk_menu_new && fn_gtk_menu_item_new_with_label &&
@@ -235,6 +321,23 @@ static int load_appindicator(void) {
   *(void **)(&fn_app_indicator_set_title) = dlsym(ai, "app_indicator_set_title");
 
   return fn_app_indicator_new && fn_app_indicator_set_status && fn_app_indicator_set_menu;
+}
+
+static int load_libnotify(void) {
+  void *lib = dlopen("libnotify.so.4", RTLD_LAZY);
+  if (!lib) return 0;
+
+  *(void **)(&fn_notify_init) = dlsym(lib, "notify_init");
+  *(void **)(&fn_notify_uninit) = dlsym(lib, "notify_uninit");
+  *(void **)(&fn_notify_notification_new) = dlsym(lib, "notify_notification_new");
+  *(void **)(&fn_notify_notification_show) = dlsym(lib, "notify_notification_show");
+  *(void **)(&fn_notify_notification_set_urgency) = dlsym(lib, "notify_notification_set_urgency");
+  *(void **)(&fn_notify_notification_add_action) = dlsym(lib, "notify_notification_add_action");
+
+  if (!fn_notify_init || !fn_notify_notification_new || !fn_notify_notification_show) {
+    return 0;
+  }
+  return fn_notify_init("AirBridge") ? 1 : 0;
 }
 
 int main(int argc, char **argv) {
@@ -295,6 +398,8 @@ int main(int argc, char **argv) {
     emit_json_raw("{\"type\":\"unavailable\",\"reason\":\"No Linux tray backend available\"}");
     return 0;
   }
+
+  g_notify_ready = load_libnotify();
 
   printf("{\"type\":\"ready\",\"backend\":\"%s\"}\n", backend);
   fflush(stdout);

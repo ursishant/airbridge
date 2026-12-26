@@ -15,17 +15,72 @@ const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
 const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
+const DEFAULT_NOTIFY_COOLDOWN_MS = 2000;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
+const MAX_NOTIFY_TITLE_LEN = 120;
+const MAX_NOTIFY_BODY_LEN = 320;
+const MAX_NOTIFY_TAG_LEN = 60;
+const MAX_NOTIFY_ACTION_ID_LEN = 60;
+
+const UNIX_HOST_PATH_RE =
+  /(?:^|(?<=[\s(["'=:]))\/(?:Users|home|var|tmp|etc|opt|root|mnt|Volumes|srv|private|Library|System|Applications|proc|sys|dev|usr|bin|sbin)(?:\/[^\s,;)'"]*)*/g;
+const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:\\[^\s,;)'"]+/g;
+const WINDOWS_UNC_PATH_RE = /\\\\[^\s\\]+\\[^\s,;)'"]+/g;
 
 const ACTION_FAILURE_MESSAGES = {
   open_dashboard: 'Failed to open AirBridge',
   copy_lan_url: 'Failed to copy LAN URL',
   copy_room_pin: 'Failed to copy Room PIN',
+  toggle_notifications: 'Failed to update Desktop Notifications',
+  toggle_notification_sound: 'Failed to update Alert Sound',
   toggle_autostart: 'Failed to update Launch at Startup',
   restart_server: 'Failed to restart server',
   quit_airbridge: 'Failed to quit AirBridge',
 };
+
+function sanitizeNotificationText(
+  value,
+  { secrets = [], maxLength = MAX_NOTIFY_BODY_LEN } = {},
+) {
+  let raw = '';
+  if (typeof value === 'string') {
+    raw = value;
+  } else if (value !== null && value !== undefined) {
+    raw = String(value);
+  }
+  let cleaned = raw.replace(/\s+/g, ' ').trim();
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      cleaned = cleaned.split(secret).join('[redacted]');
+    }
+  }
+  cleaned = cleaned
+    .replace(WINDOWS_UNC_PATH_RE, '[path]')
+    .replace(WINDOWS_DRIVE_PATH_RE, '[path]')
+    .replace(UNIX_HOST_PATH_RE, '[path]');
+  if (cleaned.length > maxLength) {
+    cleaned = `${cleaned.slice(0, Math.max(0, maxLength - 3))}...`;
+  }
+  return cleaned;
+}
+
+function sanitizeActionId(actionId) {
+  if (typeof actionId !== 'string') return 'open_dashboard';
+  const cleaned = actionId
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, MAX_NOTIFY_ACTION_ID_LEN);
+  return cleaned || 'open_dashboard';
+}
+
+function sanitizeNotificationTag(tag) {
+  if (typeof tag !== 'string') return '';
+  return tag
+    .trim()
+    .replace(/[^a-zA-Z0-9_.:-]/g, '-')
+    .slice(0, MAX_NOTIFY_TAG_LEN);
+}
 
 function sanitizeLogDetail(errOrMessage, secrets = []) {
   let raw = '';
@@ -192,6 +247,8 @@ function resolveTrayHelperPath({
 function buildTrayMenuModel({
   info = null,
   autostartEnabled = false,
+  notificationsEnabled = true,
+  notificationSoundEnabled = false,
   restarting = false,
   port = 5050,
   feedbackMessage = null,
@@ -289,6 +346,20 @@ function buildTrayMenuModel({
 
   items.push(
     { type: 'separator' },
+    {
+      type: 'checkbox',
+      id: 'toggle_notifications',
+      label: 'Desktop Notifications',
+      enabled: true,
+      checked: Boolean(notificationsEnabled),
+    },
+    {
+      type: 'checkbox',
+      id: 'toggle_notification_sound',
+      label: 'Alert Sound on Approvals',
+      enabled: Boolean(notificationsEnabled),
+      checked: Boolean(notificationSoundEnabled),
+    },
     {
       type: 'checkbox',
       id: 'toggle_autostart',
@@ -511,9 +582,15 @@ function createTrayController(options = {}) {
     feedbackDurationMs = DEFAULT_FEEDBACK_DURATION_MS,
     fallbackPollIntervalMs,
     refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS,
+    notifyCooldownMs = DEFAULT_NOTIFY_COOLDOWN_MS,
+    notificationsEnabled = true,
+    notificationSoundEnabled = false,
     getStateSnapshot = null,
     getAutostartStatus = null,
     getHostToken = null,
+    shouldSuppressNotification = null,
+    playAlertSoundImpl = null,
+    nowImpl = () => Date.now(),
     helperPath: explicitHelperPath = null,
     spawnImpl = defaultSpawn,
     execFileImpl = defaultExecFile,
@@ -549,9 +626,12 @@ function createTrayController(options = {}) {
   let currentPort = normalizePort(getPort()) || 5050;
   let lastInfo = null;
   let autostartEnabled = false;
+  let desktopNotificationsEnabled = Boolean(notificationsEnabled);
+  let alertSoundEnabled = Boolean(notificationSoundEnabled);
   let feedbackMessage = null;
   let stdoutBuffer = '';
   let lastSentPayload = '';
+  const lastNotifyByTag = new Map();
 
   function warnOnce(message) {
     if (warnedOnce) return;
@@ -665,6 +745,8 @@ function createTrayController(options = {}) {
     const model = buildTrayMenuModel({
       info: lastInfo,
       autostartEnabled,
+      notificationsEnabled: desktopNotificationsEnabled,
+      notificationSoundEnabled: alertSoundEnabled,
       restarting,
       port: getActivePort(),
       feedbackMessage,
@@ -674,6 +756,116 @@ function createTrayController(options = {}) {
       tooltip: model.tooltip,
       items: model.items,
     });
+  }
+
+  function notify(payload = {}) {
+    if (stopped || !child || child.killed) {
+      return { sent: false, reason: 'tray_inactive' };
+    }
+    if (!desktopNotificationsEnabled) {
+      return { sent: false, reason: 'disabled' };
+    }
+
+    const opts = payload && typeof payload === 'object' ? payload : {};
+    const urgent = Boolean(opts.urgent);
+    const force = Boolean(opts.force);
+    const safeTag = sanitizeNotificationTag(opts.tag);
+
+    if (!force && typeof shouldSuppressNotification === 'function') {
+      try {
+        if (shouldSuppressNotification({ urgent, tag: safeTag })) {
+          return { sent: false, reason: 'suppressed' };
+        }
+      } catch {}
+    }
+
+    const now = typeof nowImpl === 'function' ? nowImpl() : Date.now();
+    if (
+      safeTag &&
+      !urgent &&
+      Number.isFinite(notifyCooldownMs) &&
+      notifyCooldownMs > 0
+    ) {
+      const lastAt = lastNotifyByTag.get(safeTag);
+      if (typeof lastAt === 'number' && now - lastAt < notifyCooldownMs) {
+        return { sent: false, reason: 'rate_limited' };
+      }
+      if (lastNotifyByTag.size > 100) {
+        for (const [key, ts] of lastNotifyByTag.entries()) {
+          if (now - ts >= notifyCooldownMs) {
+            lastNotifyByTag.delete(key);
+          }
+        }
+      }
+      lastNotifyByTag.set(safeTag, now);
+    } else if (safeTag) {
+      lastNotifyByTag.set(safeTag, now);
+    }
+
+    const secrets = [];
+    if (
+      typeof lastInfo?.officeSecurity?.pin === 'string' &&
+      lastInfo.officeSecurity.pin.length > 0
+    ) {
+      secrets.push(lastInfo.officeSecurity.pin);
+    }
+    if (typeof getHostToken === 'function') {
+      try {
+        const hostToken = getHostToken();
+        if (typeof hostToken === 'string' && hostToken.length > 0) {
+          secrets.push(hostToken);
+        }
+      } catch {}
+    }
+
+    const safeTitle =
+      sanitizeNotificationText(opts.title, {
+        secrets,
+        maxLength: MAX_NOTIFY_TITLE_LEN,
+      }) || 'AirBridge';
+    const safeBody = sanitizeNotificationText(opts.body, {
+      secrets,
+      maxLength: MAX_NOTIFY_BODY_LEN,
+    });
+    const safeActionId = sanitizeActionId(
+      opts.action_id !== undefined ? opts.action_id : opts.actionId,
+    );
+
+    const ok = sendCommand({
+      type: 'notify',
+      title: safeTitle,
+      body: safeBody,
+      action_id: safeActionId,
+      tag: safeTag,
+      urgent,
+    });
+
+    if (
+      ok &&
+      urgent &&
+      alertSoundEnabled &&
+      typeof playAlertSoundImpl === 'function'
+    ) {
+      try {
+        playAlertSoundImpl();
+      } catch {}
+    }
+
+    return { sent: ok, reason: ok ? null : 'write_failed' };
+  }
+
+  function setNotificationsEnabled(enabled) {
+    desktopNotificationsEnabled = Boolean(enabled);
+    if (!stopped && child) {
+      pushMenuUpdate();
+    }
+  }
+
+  function setNotificationSoundEnabled(enabled) {
+    alertSoundEnabled = Boolean(enabled);
+    if (!stopped && child) {
+      pushMenuUpdate();
+    }
   }
 
   async function readInProcessSnapshot() {
@@ -819,6 +1011,20 @@ function createTrayController(options = {}) {
           platform,
           execFile: execFileImpl,
         });
+        return;
+      }
+
+      if (actionId === 'toggle_notifications') {
+        desktopNotificationsEnabled = !desktopNotificationsEnabled;
+        clearFeedback();
+        pushMenuUpdate();
+        return;
+      }
+
+      if (actionId === 'toggle_notification_sound') {
+        alertSoundEnabled = !alertSoundEnabled;
+        clearFeedback();
+        pushMenuUpdate();
         return;
       }
 
@@ -1248,10 +1454,15 @@ function createTrayController(options = {}) {
     refresh,
     scheduleRefresh,
     setAutostartEnabled,
+    setNotificationsEnabled,
+    setNotificationSoundEnabled,
+    notify,
     updatePort,
     handleAction,
     isRunning: () => Boolean(child && !stopped),
     isReady: () => ready,
+    isNotificationsEnabled: () => desktopNotificationsEnabled,
+    isNotificationSoundEnabled: () => alertSoundEnabled,
   };
 }
 
@@ -1260,6 +1471,8 @@ module.exports = {
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_FALLBACK_POLL_INTERVAL_MS,
   DEFAULT_REFRESH_DEBOUNCE_MS,
+  DEFAULT_NOTIFY_COOLDOWN_MS,
+  sanitizeNotificationText,
   parseServerCliFlags,
   shouldEnableTray,
   getTrayHelperTargetName,

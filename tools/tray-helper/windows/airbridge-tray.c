@@ -18,6 +18,7 @@
 #define WM_TRAY_ICON (WM_APP + 1)
 #define WM_TRAY_UPDATE (WM_APP + 2)
 #define WM_TRAY_QUIT (WM_APP + 3)
+#define WM_TRAY_NOTIFY (WM_APP + 4)
 #define TRAY_ICON_UID 1001
 #define CMD_BASE_ID 2000
 
@@ -26,6 +27,9 @@ static NOTIFYICONDATAW g_nid;
 static HICON g_icon = NULL;
 static CRITICAL_SECTION g_lock;
 static TrayState g_state;
+static TrayNotification g_pending_notify;
+static int g_has_pending_notify = 0;
+static char g_last_notify_action[MAX_ID_LEN] = "open_dashboard";
 static int g_icon_added = 0;
 
 static void utf8_to_wide(const char *src, wchar_t *dst, int dst_chars) {
@@ -161,6 +165,15 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         show_context_menu(hwnd);
       } else if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK) {
         emit_action("open_dashboard");
+      } else if (lparam == NIN_BALLOONUSERCLICK) {
+        char action_id[MAX_ID_LEN];
+        EnterCriticalSection(&g_lock);
+        copy_cstr(
+            action_id,
+            sizeof(action_id),
+            g_last_notify_action[0] ? g_last_notify_action : "open_dashboard");
+        LeaveCriticalSection(&g_lock);
+        emit_action(action_id);
       }
       return 0;
 
@@ -170,6 +183,34 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       LeaveCriticalSection(&g_lock);
       if (g_icon_added) {
         g_nid.uFlags = NIF_TIP;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+      }
+      return 0;
+    }
+
+    case WM_TRAY_NOTIFY: {
+      TrayNotification notif;
+      int has_notif = 0;
+      EnterCriticalSection(&g_lock);
+      if (g_has_pending_notify) {
+        notif = g_pending_notify;
+        g_has_pending_notify = 0;
+        has_notif = 1;
+        copy_cstr(
+            g_last_notify_action,
+            sizeof(g_last_notify_action),
+            notif.action_id[0] ? notif.action_id : "open_dashboard");
+      }
+      LeaveCriticalSection(&g_lock);
+      if (has_notif && g_icon_added) {
+        const char *title = notif.title[0] ? notif.title : "AirBridge";
+        const char *body = notif.body[0] ? notif.body : "";
+        utf8_to_wide(title, g_nid.szInfoTitle,
+                     (int)(sizeof(g_nid.szInfoTitle) / sizeof(g_nid.szInfoTitle[0])));
+        utf8_to_wide(body, g_nid.szInfo,
+                     (int)(sizeof(g_nid.szInfo) / sizeof(g_nid.szInfo[0])));
+        g_nid.dwInfoFlags = (notif.urgent ? NIIF_WARNING : NIIF_INFO) | NIIF_NOSOUND;
+        g_nid.uFlags = NIF_INFO;
         Shell_NotifyIconW(NIM_MODIFY, &g_nid);
       }
       return 0;
@@ -197,8 +238,9 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
   char line[16384];
   while (fgets(line, sizeof(line), stdin) != NULL) {
     TrayState next;
+    TrayNotification notif;
     char cmd_type[32];
-    if (!parse_command(line, &next, cmd_type, sizeof(cmd_type))) {
+    if (!parse_command(line, &next, &notif, cmd_type, sizeof(cmd_type))) {
       continue;
     }
     if (strcmp(cmd_type, "quit") == 0) {
@@ -210,6 +252,12 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
       g_state = next;
       LeaveCriticalSection(&g_lock);
       if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_UPDATE, 0, 0);
+    } else if (strcmp(cmd_type, "notify") == 0) {
+      EnterCriticalSection(&g_lock);
+      g_pending_notify = notif;
+      g_has_pending_notify = 1;
+      LeaveCriticalSection(&g_lock);
+      if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_NOTIFY, 0, 0);
     }
   }
   if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_QUIT, 0, 0);
@@ -219,7 +267,8 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
 int main(void) {
   InitializeCriticalSection(&g_lock);
   memset(&g_state, 0, sizeof(g_state));
-  strncpy(g_state.tooltip, "AirBridge", sizeof(g_state.tooltip) - 1);
+  memset(&g_pending_notify, 0, sizeof(g_pending_notify));
+  copy_cstr(g_state.tooltip, sizeof(g_state.tooltip), "AirBridge");
 
   HINSTANCE hinst = GetModuleHandleW(NULL);
   WNDCLASSW wc;

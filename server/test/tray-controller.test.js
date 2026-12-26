@@ -1271,3 +1271,418 @@ describe('createTrayController event-driven in-process updates and coalescing', 
     }
   });
 });
+
+describe('trayController native OS notifications, redaction, rate-limiting, and menu toggles', () => {
+  it('includes Desktop Notifications (default checked) and Alert Sound on Approvals (default unchecked) checkboxes in buildTrayMenuModel', () => {
+    const defaultModel = buildTrayMenuModel({
+      info: { port: 5050, url: 'http://192.168.1.42:5050', connectedCount: 0 },
+    });
+    const notifyItem = defaultModel.items.find(
+      (i) => i.id === 'toggle_notifications',
+    );
+    const soundItem = defaultModel.items.find(
+      (i) => i.id === 'toggle_notification_sound',
+    );
+    assert.ok(notifyItem);
+    assert.equal(notifyItem.type, 'checkbox');
+    assert.equal(notifyItem.label, 'Desktop Notifications');
+    assert.equal(notifyItem.checked, true);
+
+    assert.ok(soundItem);
+    assert.equal(soundItem.type, 'checkbox');
+    assert.equal(soundItem.label, 'Alert Sound on Approvals');
+    assert.equal(soundItem.checked, false);
+    assert.equal(soundItem.enabled, true);
+
+    const mutedModel = buildTrayMenuModel({
+      info: { port: 5050, url: 'http://192.168.1.42:5050', connectedCount: 0 },
+      notificationsEnabled: false,
+      notificationSoundEnabled: true,
+    });
+    assert.equal(
+      mutedModel.items.find((i) => i.id === 'toggle_notifications').checked,
+      false,
+    );
+    assert.equal(
+      mutedModel.items.find((i) => i.id === 'toggle_notification_sound')
+        .enabled,
+      false,
+    );
+  });
+
+  it('serializes notify commands, redacts PIN/host token/filesystem paths, coalesces by tag, and honors toggles and optional alert sound', async () => {
+    const fakeProc = createFakeTrayProcess();
+    let fakeNow = 10000;
+    let suppressed = false;
+    let soundPlays = 0;
+    const secretPin = '739104';
+    const secretToken = 'boot-host-secret-token-xyz';
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      fallbackPollIntervalMs: 0,
+      notifyCooldownMs: 2000,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.50:5050',
+        connectedCount: 1,
+        officeSecurity: { enabled: true, pin: secretPin },
+      }),
+      getHostToken: () => secretToken,
+      shouldSuppressNotification: () => suppressed,
+      playAlertSoundImpl: () => {
+        soundPlays += 1;
+      },
+      nowImpl: () => fakeNow,
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      await controller.refresh();
+
+      // 1. Standard notification with secrets & raw host paths gets redacted cleanly.
+      const res1 = controller.notify({
+        title: `File from Pixel (PIN ${secretPin})`,
+        body: `Saved to /Users/alice/Downloads/report.pdf and C:\\Users\\alice\\secret.txt token=${secretToken}`,
+        action_id: 'open_dashboard',
+        tag: 'upload-pixel',
+        urgent: false,
+      });
+      assert.deepEqual(res1, { sent: true, reason: null });
+
+      const notifyCmds = () =>
+        fakeProc.receivedCommands.filter((c) => c.type === 'notify');
+      assert.equal(notifyCmds().length, 1);
+      const first = notifyCmds()[0];
+      assert.equal(first.type, 'notify');
+      assert.equal(first.action_id, 'open_dashboard');
+      assert.equal(first.tag, 'upload-pixel');
+      assert.equal(first.urgent, false);
+      assert.equal(first.title.includes(secretPin), false);
+      assert.equal(first.body.includes(secretToken), false);
+      assert.equal(first.body.includes('/Users/alice'), false);
+      assert.equal(first.body.includes('C:\\Users\\alice'), false);
+      assert.equal(soundPlays, 0);
+
+      // 2. Rapid duplicate tag within cooldown is rate-limited / coalesced.
+      fakeNow += 500;
+      const res2 = controller.notify({
+        title: 'File received',
+        body: 'Pixel sent another.jpg',
+        tag: 'upload-pixel',
+        urgent: false,
+      });
+      assert.deepEqual(res2, { sent: false, reason: 'rate_limited' });
+      assert.equal(notifyCmds().length, 1);
+
+      // After cooldown expires, same tag is allowed again.
+      fakeNow += 2000;
+      const res3 = controller.notify({
+        title: '2 files received',
+        body: 'Pixel sent 2 files',
+        tag: 'upload-pixel',
+        urgent: false,
+      });
+      assert.deepEqual(res3, { sent: true, reason: null });
+      assert.equal(notifyCmds().length, 2);
+
+      // 3. Urgent notification bypasses cooldown; default sound remains silent.
+      const resUrgentSilent = controller.notify({
+        title: 'Device access requested',
+        body: 'iPhone wants to join',
+        tag: 'upload-pixel',
+        urgent: true,
+      });
+      assert.deepEqual(resUrgentSilent, { sent: true, reason: null });
+      assert.equal(soundPlays, 0);
+
+      // 4. Enabling optional alert sound via menu action plays sound only for urgent alerts.
+      await controller.handleAction('toggle_notification_sound');
+      assert.equal(controller.isNotificationSoundEnabled(), true);
+      controller.notify({
+        title: 'File received',
+        body: 'Non-urgent should stay silent',
+        tag: 'upload-other',
+        urgent: false,
+      });
+      assert.equal(soundPlays, 0);
+
+      controller.notify({
+        title: 'Incoming transfer review',
+        body: 'iPhone wants to send 3 files',
+        tag: 'review-1',
+        urgent: true,
+      });
+      assert.equal(soundPlays, 1);
+
+      // 5. Suppression when an active host dashboard tab is visible.
+      suppressed = true;
+      const resSuppressed = controller.notify({
+        title: 'File received',
+        body: 'Should be suppressed',
+        tag: 'upload-suppressed',
+        urgent: false,
+      });
+      assert.deepEqual(resSuppressed, { sent: false, reason: 'suppressed' });
+      suppressed = false;
+
+      // 6. Toggling Desktop Notifications checkbox off disables notifications and updates menu state.
+      await controller.handleAction('toggle_notifications');
+      assert.equal(controller.isNotificationsEnabled(), false);
+      const lastUpdateOff = fakeProc.receivedCommands
+        .filter((c) => c.type === 'update')
+        .at(-1);
+      assert.equal(
+        lastUpdateOff.items.find((i) => i.id === 'toggle_notifications')
+          .checked,
+        false,
+      );
+
+      const resDisabled = controller.notify({
+        title: 'Device access requested',
+        body: 'Muted',
+        tag: 'device-1',
+        urgent: true,
+      });
+      assert.deepEqual(resDisabled, { sent: false, reason: 'disabled' });
+      assert.equal(soundPlays, 1);
+
+      // Re-enabling works cleanly.
+      await controller.handleAction('toggle_notifications');
+      assert.equal(controller.isNotificationsEnabled(), true);
+      const resReenabled = controller.notify({
+        title: 'File received',
+        body: 'Back on',
+        tag: 'upload-back',
+        urgent: false,
+      });
+      assert.deepEqual(resReenabled, { sent: true, reason: null });
+    } finally {
+      controller.stop();
+    }
+  });
+});
+
+describe('native C tray_protocol.h notify parser', () => {
+  it(
+    'parses notify, update, and quit commands cleanly under -Wall -Wextra -Werror',
+    { skip: process.platform !== 'linux' },
+    () => {
+      const headerPath = path.resolve(
+        __dirname,
+        '../../tools/tray-helper/common/tray_protocol.h',
+      );
+      const testSrc = path.join(TMP_ROOT, 'test_tray_protocol.c');
+      const testBin = path.join(TMP_ROOT, 'test_tray_protocol');
+
+      fs.writeFileSync(
+        testSrc,
+        `#include <assert.h>
+#include <string.h>
+#include "${headerPath.replace(/\\/g, '\\\\')}"
+
+int main(void) {
+  TrayState st;
+  TrayNotification notif;
+  char cmd[32];
+
+  const char *notify_line =
+      "{\\"type\\":\\"notify\\",\\"title\\":\\"Incoming \\\\\\"file\\\\\\"\\",\\"body\\":\\"iPhone sent 2 files\\",\\"action_id\\":\\"open_dashboard\\",\\"tag\\":\\"upload-1\\",\\"urgent\\":true}";
+  assert(parse_command(notify_line, &st, &notif, cmd, sizeof(cmd)) == 1);
+  assert(strcmp(cmd, "notify") == 0);
+  assert(strcmp(notif.title, "Incoming \\"file\\"") == 0);
+  assert(strcmp(notif.body, "iPhone sent 2 files") == 0);
+  assert(strcmp(notif.action_id, "open_dashboard") == 0);
+  assert(strcmp(notif.tag, "upload-1") == 0);
+  assert(notif.urgent == 1);
+
+  const char *null_fields_line =
+      "{\\"type\\":\\"notify\\",\\"title\\":\\"Alert\\",\\"body\\":null,\\"action_id\\":null,\\"urgent\\":false}";
+  assert(parse_command(null_fields_line, &st, &notif, cmd, sizeof(cmd)) == 1);
+  assert(strcmp(cmd, "notify") == 0);
+  assert(strcmp(notif.title, "Alert") == 0);
+  assert(notif.body[0] == '\\0');
+  assert(notif.action_id[0] == '\\0');
+  assert(notif.urgent == 0);
+
+  const char *update_line =
+      "{\\"type\\":\\"update\\",\\"tooltip\\":\\"AirBridge\\",\\"items\\":[{\\"type\\":\\"checkbox\\",\\"id\\":\\"toggle_notifications\\",\\"label\\":\\"Desktop Notifications\\",\\"enabled\\":true,\\"checked\\":true}]}";
+  assert(parse_command(update_line, &st, &notif, cmd, sizeof(cmd)) == 1);
+  assert(strcmp(cmd, "update") == 0);
+  assert(st.item_count == 1);
+  assert(st.items[0].is_checkbox == 1);
+  assert(st.items[0].checked == 1);
+  assert(strcmp(st.items[0].id, "toggle_notifications") == 0);
+
+  return 0;
+}
+`,
+        'utf8',
+      );
+
+      const compileRes = spawnSync(
+        'gcc',
+        ['-O2', '-Wall', '-Wextra', '-Werror', '-o', testBin, testSrc],
+        { encoding: 'utf8' },
+      );
+      assert.equal(
+        compileRes.status,
+        0,
+        compileRes.stderr || compileRes.stdout,
+      );
+
+      const runRes = spawnSync(testBin, [], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.equal(runRes.status, 0, runRes.stderr || runRes.stdout);
+    },
+  );
+});
+
+describe('server notification hooks for uploads, approvals, and host visibility', () => {
+  it('invokes trayController.notify for peer uploads with no open tabs and suppresses host self-uploads', () => {
+    const { broadcast, broadcastFilesUploaded } = require('../index');
+    const flushUploadBatches = broadcastFilesUploaded.flushBatches;
+    const notifyHostForBroadcastEvent = broadcast.notifyHostForEvent;
+    const hasVisibleHostClient = broadcast.hasVisibleHostClient;
+
+    const notifications = [];
+    const mockTray = {
+      notify: (payload) => {
+        notifications.push(payload);
+        return { sent: true, reason: null };
+      },
+    };
+
+    // 1. Peer upload while 0 browser tabs are open still notifies trayController.
+    flushUploadBatches(
+      [
+        {
+          sender: 'iPhone 15',
+          senderDeviceId: 'dev-iphone',
+          isHost: false,
+          files: [{ name: 'photo.jpg', originalName: 'photo.jpg', size: 1024 }],
+        },
+      ],
+      {
+        clients: new Set(),
+        connectedClients: new Map(),
+        stateStore: { getState: () => ({}) },
+        trayController: mockTray,
+      },
+    );
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].title, 'File received');
+    assert.match(notifications[0].body, /iPhone 15/);
+    assert.match(notifications[0].body, /photo\.jpg/);
+    assert.equal(notifications[0].action_id, 'open_dashboard');
+    assert.equal(notifications[0].urgent, false);
+
+    // 2. Host self-upload (isHost: true) does NOT trigger a tray notification.
+    flushUploadBatches(
+      [
+        {
+          sender: 'MacBook Pro',
+          senderDeviceId: 'dev-host',
+          isHost: true,
+          files: [{ name: 'notes.txt', originalName: 'notes.txt', size: 100 }],
+        },
+      ],
+      {
+        clients: new Set(),
+        connectedClients: new Map(),
+        stateStore: { getState: () => ({}) },
+        trayController: mockTray,
+      },
+    );
+    assert.equal(notifications.length, 1);
+
+    // 3. Host self-upload detected via connected host WS deviceId also suppressed.
+    const hostWs = {
+      readyState: 1,
+      isHost: true,
+      clientVisible: false,
+      send: () => {},
+    };
+    const connectedMap = new Map([[hostWs, { id: 'dev-host-2' }]]);
+    flushUploadBatches(
+      [
+        {
+          sender: 'MacBook Pro',
+          senderDeviceId: 'dev-host-2',
+          isHost: false,
+          files: [{ name: 'local.txt', originalName: 'local.txt', size: 50 }],
+        },
+      ],
+      {
+        clients: new Set([hostWs]),
+        connectedClients: connectedMap,
+        stateStore: { getState: () => ({}) },
+        openReadyState: 1,
+        trayController: mockTray,
+      },
+    );
+    assert.equal(notifications.length, 1);
+
+    // 4. Approval prompts invoke urgent notifications with sender and summary details.
+    notifyHostForBroadcastEvent(
+      {
+        type: 'incoming_transfer_review',
+        session: {
+          sessionId: 'sess-123',
+          sender: 'Pixel 9',
+          files: [{ name: 'a.pdf' }, { name: 'b.pdf' }],
+        },
+      },
+      mockTray,
+    );
+    assert.equal(notifications.length, 2);
+    assert.equal(notifications[1].title, 'Incoming transfer review');
+    assert.match(notifications[1].body, /Pixel 9/);
+    assert.match(notifications[1].body, /2 files/);
+    assert.equal(notifications[1].urgent, true);
+
+    notifyHostForBroadcastEvent(
+      {
+        type: 'device_approval_requested',
+        device: { id: 'dev-99', name: 'Galaxy S24', ip: '192.168.1.99' },
+      },
+      mockTray,
+    );
+    assert.equal(notifications.length, 3);
+    assert.equal(notifications[2].title, 'Device access requested');
+    assert.match(notifications[2].body, /Galaxy S24/);
+    assert.equal(notifications[2].urgent, true);
+
+    notifyHostForBroadcastEvent(
+      {
+        type: 'share_links_updated',
+        id: 'link-42',
+        pendingRequest: {
+          requestId: 'req-7',
+          deviceLabel: 'iPad Safari',
+          action: 'upload',
+          summary: 'Upload 3 photos',
+        },
+      },
+      mockTray,
+    );
+    assert.equal(notifications.length, 4);
+    assert.equal(notifications[3].title, 'Share link approval requested');
+    assert.match(notifications[3].body, /iPad Safari/);
+    assert.match(notifications[3].body, /Upload 3 photos/);
+    assert.equal(notifications[3].urgent, true);
+
+    // 5. hasVisibleHostClient tracks active host tab visibility accurately.
+    assert.equal(hasVisibleHostClient(new Set([hostWs]), 1), false);
+    hostWs.clientVisible = true;
+    assert.equal(hasVisibleHostClient(new Set([hostWs]), 1), true);
+  });
+});
