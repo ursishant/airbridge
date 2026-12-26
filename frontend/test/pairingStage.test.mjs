@@ -520,19 +520,40 @@ try {
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
   // 6. Verify AIRBRIDGE_PUBLIC_URL (HTTPS with DISABLE_HTTPS=1 and HTTP Docker bridge) across stage & modal
+  const expectedHttpsOrigin = 'https://share.example.com';
+  const expectedHttpsJoinInstruction = `Open ${expectedHttpsOrigin}/join on your other device and enter this code.`;
   await page.goto(
-    `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&tls=0&publicUrl=${encodeURIComponent('https://share.example.com')}`,
+    `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&tls=0&publicUrl=${encodeURIComponent(expectedHttpsOrigin)}`,
     { waitUntil: 'domcontentloaded' }
   );
-  await page.waitForFunction(() => document.body.textContent?.includes('https://share.example.com'));
-  const httpsStageText = await page.evaluate(() => document.body.textContent || '');
-  assert.ok(httpsStageText.includes('https://share.example.com'), 'Expected HTTPS public URL on stage');
-  assert.ok(!httpsStageText.includes('172.17.0.2'), 'Should not show Docker bridge IP when public URL is active');
+  await page.waitForFunction((expectedOrigin) => {
+    const pill = document.querySelector('span[title]');
+    if (!pill) return false;
+    try {
+      return pill.textContent?.trim() === expectedOrigin && new URL(pill.getAttribute('title') || '').origin === expectedOrigin;
+    } catch {
+      return false;
+    }
+  }, expectedHttpsOrigin);
+  const httpsStagePill = await page.evaluate(() => {
+    const pill = document.querySelector('span[title]');
+    return {
+      text: pill?.textContent?.trim() || '',
+      title: pill?.getAttribute('title') || '',
+      bodyText: document.body.textContent || '',
+    };
+  });
+  assert.strictEqual(httpsStagePill.text, expectedHttpsOrigin, 'Expected HTTPS public URL on stage');
+  assert.strictEqual(new URL(httpsStagePill.title).origin, expectedHttpsOrigin, 'Expected HTTPS public URL in stage link title');
+  assert.ok(!httpsStagePill.bodyText.includes('172.17.0.2'), 'Should not show Docker bridge IP when public URL is active');
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pairing-stage-https-public-url.png') });
   }
   await page.getByRole('tab', { name: '6-Digit Code' }).click();
-  await page.waitForFunction(() => document.body.textContent?.includes('https://share.example.com/join'));
+  await page.waitForFunction((expectedInstruction) => {
+    const paragraphs = Array.from(document.querySelectorAll('[data-testid="first-run-code-panel"] p'));
+    return paragraphs.some((p) => p.textContent?.trim() === expectedInstruction);
+  }, expectedHttpsJoinInstruction);
 
   await page.goto(
     `${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark&tls=0&publicUrl=${encodeURIComponent('http://192.168.1.50:5050')}`,
