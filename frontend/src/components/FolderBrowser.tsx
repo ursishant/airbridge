@@ -273,17 +273,9 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
           </div>
         </div>
       ) : (
-        <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: leafName,
-            isDirectory: false,
-            canPreview,
-            onPreview: handlePreview,
-            previewLabel: t('fileTransfer.previewItemAria', { name: leafName }),
-          })}
-          className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
-        >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div
+            aria-hidden="true"
             className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
             style={{
               background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
@@ -297,10 +289,24 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-              {entry.name}
-            </span>
-            <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+            <InteractiveSurface
+              {...buildVaultItemInteractiveSurfaceProps({
+                name: entry.name,
+                isDirectory: false,
+                canPreview,
+                onPreview: handlePreview,
+                previewLabel: t('fileTransfer.previewItemAria', { name: entry.name }),
+              })}
+              className="block w-full rounded-lg"
+            >
+              <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                {entry.name}
+              </span>
+            </InteractiveSurface>
+            <span
+              className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {isEncrypted ? (
                 <>
                   <span>{formatByteCount(entry.size)}</span>
@@ -325,7 +331,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               )}
             </span>
           </div>
-        </InteractiveSurface>
+        </div>
       )}
 
       <VaultItemActionBar

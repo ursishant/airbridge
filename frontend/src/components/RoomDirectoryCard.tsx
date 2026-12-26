@@ -502,6 +502,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </p>
             {entry.isPinned && isServerBacked && (
               <span
+                role="img"
                 className="inline-flex items-center shrink-0"
                 style={{ color: 'var(--accent)' }}
                 title={t('roomDirectory.pinnedBadge')}
@@ -822,6 +823,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 placeholder={entry.lastKnownName || t('roomDirectory.title')}
                 aria-label={t('roomDirectory.aliasInputLabel', { name: entry.lastKnownName })}
                 aria-invalid={Boolean(aliasError)}
+                aria-describedby={aliasError ? `${baseId}-alias-error` : undefined}
                 autoFocus
                 className="ab-input flex-1 min-w-0 h-8 px-2.5 text-xs"
                 style={aliasError ? { borderColor: 'var(--danger)' } : undefined}
@@ -849,6 +851,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </form>
             {aliasError && (
               <p
+                id={`${baseId}-alias-error`}
                 className="text-[11px] font-medium"
                 style={{ color: 'var(--status-danger-text)' }}
               >

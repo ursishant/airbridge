@@ -1369,7 +1369,12 @@ export const Header: React.FC<HeaderProps> = ({
 
                             <div className="pt-1 space-y-2.5">
                               <div className="flex items-center justify-between gap-3">
-                                <span className={`text-xs font-medium ${islandMuted}`}>{t('header.peopleLimit')}</span>
+                                <span
+                                  id={`${idPrefix}-room-limit-label`}
+                                  className={`text-xs font-medium ${islandMuted}`}
+                                >
+                                  {t('header.peopleLimit')}
+                                </span>
                                 <div className={`inline-flex items-center p-0.5 rounded-xl border ${islandSoftBg} ${islandBorder}`}>
                                   <m.button
                                     type="button"
@@ -1426,7 +1431,11 @@ export const Header: React.FC<HeaderProps> = ({
                                 </div>
                               </div>
 
-                              <div className={`relative flex flex-wrap items-center gap-1 p-0.5 rounded-full border w-fit ${islandSoftBg} ${islandBorder}`}>
+                              <div
+                                role="group"
+                                aria-labelledby={`${idPrefix}-room-limit-label`}
+                                className={`relative flex flex-wrap items-center gap-1 p-0.5 rounded-full border w-fit ${islandSoftBg} ${islandBorder}`}
+                              >
                                 <SlidingIndicator
                                   activeKey={maxLimit}
                                   measureKey={`${isExpanded}-${islandTab}-${locale}-${dir}`}
@@ -1446,6 +1455,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     <button
                                       key={preset.val}
                                       type="button"
+                                      aria-pressed={active}
                                       disabled={savingRoom}
                                       onClick={() => handleApplyRoomLimit(preset.val)}
                                       data-sliding-active={active ? 'true' : undefined}
