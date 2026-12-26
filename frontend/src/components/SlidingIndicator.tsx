@@ -95,13 +95,36 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
 
     const keyChanged = prevKeyRef.current !== activeKey;
     prevKeyRef.current = activeKey;
+    const initialDir =
+      typeof document !== 'undefined' ? document.documentElement.dir : '';
+    const initialLang =
+      typeof document !== 'undefined' ? document.documentElement.lang : '';
+    const initialTarget = parent.querySelector<HTMLElement>(activeSelector);
+    const initialTargetX = initialTarget?.offsetLeft ?? 0;
+    const initialTargetY = initialTarget?.offsetTop ?? 0;
+    const initialTargetW = initialTarget?.offsetWidth ?? 0;
+    const initialTargetH = initialTarget?.offsetHeight ?? 0;
     measureAndApply(keyChanged);
 
-    // Re-measure on the next frame in case an ancestor updates document.dir or layout right after child layout effects.
+    // Re-measure on the next frame only if document dir/lang or target geometry changed after layout effect,
+    // so running spring animations on activeKey changes are not immediately canceled.
     let rafId = 0;
     if (typeof requestAnimationFrame !== 'undefined') {
       rafId = requestAnimationFrame(() => {
-        measureAndApply(false);
+        const currentTarget = parent.querySelector<HTMLElement>(activeSelector);
+        const dirChanged =
+          typeof document !== 'undefined' &&
+          (document.documentElement.dir !== initialDir ||
+            document.documentElement.lang !== initialLang);
+        const geometryChanged =
+          currentTarget !== null &&
+          (currentTarget.offsetLeft !== initialTargetX ||
+            currentTarget.offsetTop !== initialTargetY ||
+            currentTarget.offsetWidth !== initialTargetW ||
+            currentTarget.offsetHeight !== initialTargetH);
+        if (dirChanged || geometryChanged) {
+          measureAndApply(false);
+        }
       });
     }
 
