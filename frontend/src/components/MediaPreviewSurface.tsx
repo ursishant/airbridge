@@ -17,6 +17,7 @@ import {
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { DeferredEnglishText } from './DeferredEnglishText';
 import { ScrollableRegion } from './ScrollableRegion';
+import { isAbortError } from '../utils/abortError';
 import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
 import { useTranslation } from '../i18n';
@@ -644,7 +645,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
         }
       })
       .catch((err) => {
-        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        if (cancelled || isAbortError(err)) return;
         setPdfPreflightPassed(false);
         setMediaStatus('error');
         setMediaError(err instanceof Error && err.message ? err.message : t('filePreview.loadError'));

@@ -104,6 +104,35 @@ describe('previewPreflight utilities', () => {
       (err: unknown) => err instanceof Error && err.name === 'AbortError'
     );
 
+    const domAbortFetch = (async () => {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        preflightPreviewUrl('/api/files-raw/manual.pdf', {
+          fetchImpl: domAbortFetch,
+          signal: abortController.signal,
+          headers: {},
+        }),
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError'
+    );
+
+    const crossRealmAbortFetch = (async () => {
+      throw { name: 'AbortError', message: 'Cross-realm abort' };
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        preflightPreviewUrl('/api/files-raw/manual.pdf', {
+          fetchImpl: crossRealmAbortFetch,
+          signal: abortController.signal,
+          headers: {},
+        }),
+      (err: unknown) =>
+        Boolean(err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError')
+    );
+
     const networkFailFetch = (async () => {
       throw new TypeError('Failed to fetch');
     }) as typeof fetch;

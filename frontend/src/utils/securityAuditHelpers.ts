@@ -79,18 +79,6 @@ export function getAuditLogViewState(state: SecurityAuditState): AuditLogViewSta
   return 'list';
 }
 
-export function isAbortError(error: unknown): boolean {
-  if (error instanceof Error && error.name === 'AbortError') {
-    return true;
-  }
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    (error as { name?: unknown }).name === 'AbortError'
-  );
-}
-
 export function toggleExpandedAuditId(current: ReadonlySet<string>, id: string): Set<string> {
   const next = new Set(current);
   if (next.has(id)) {
