@@ -13,6 +13,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ShareRequestCard } from './ShareRequestCard';
+import { isAbortError } from '../utils/abortError';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { serverOrigin, serverUrl } from '../utils/serverUrl';
@@ -389,7 +390,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         }
       } catch (err: unknown) {
         if (cancelled) return;
-        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+        if (isAbortError(err)) {
           return;
         }
         const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);

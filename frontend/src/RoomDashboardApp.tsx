@@ -37,6 +37,8 @@ import {
   resolveClipboardSenderName,
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
+import { useFocusTransition } from './hooks/useFocusTransition';
+import { focusFallbackElement } from './utils/focusManagement';
 
 import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
 import {
@@ -110,6 +112,11 @@ const ERR_LOCKED_STAGE = 'Room is locked. Unlock to stage files for upload.';
 const ERR_UPLOADS_DISABLED = 'File uploads are disabled by the room host';
 const ERR_HIDDEN_FILES = 'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.';
 const ERR_NOT_CONNECTED = 'Not connected to the room';
+const TAB_PANEL_MOTION = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  transition: { duration: 0.14, ease: 'easeOut' as const },
+};
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -333,6 +340,8 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const isChatActive = activeTab === 'chat';
+  const [hasVisitedChat, setHasVisitedChat] = useState(isChatActive);
   const activeTabRef = useRef<TabType>(activeTab);
   const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
@@ -827,6 +836,7 @@ const RoomDashboardContent: React.FC = () => {
     setActiveTab(tab);
     activeTabRef.current = tab;
     if (tab === 'chat') {
+      setHasVisitedChat(true);
       const ch = activeChatChannelIdRef.current;
       setUnreadByChannel((prev) => {
         if (!prev[ch]) return prev;
@@ -1108,10 +1118,9 @@ const RoomDashboardContent: React.FC = () => {
       );
     }
 
+    const trimmedTargetId = typeof targetId === 'string' ? targetId.trim() : '';
     const cleanTargetId =
-      typeof targetId === 'string' && targetId.trim().length > 0 && targetId !== ROOM_BROADCAST_CHANNEL
-        ? targetId.trim()
-        : null;
+      trimmedTargetId && trimmedTargetId !== ROOM_BROADCAST_CHANNEL ? trimmedTargetId : null;
 
     const { uploadChatAttachmentsWithPreflight } = await import('./utils/chatAttachmentUpload');
     const result = await uploadChatAttachmentsWithPreflight({
@@ -1133,7 +1142,12 @@ const RoomDashboardContent: React.FC = () => {
       return null;
     }
     if (result.status === 'failed') {
-      showToast(result.error, 'error');
+      showToast(
+        activeTabRef.current === 'chat'
+          ? result.error
+          : `${t('chat.uploadFailedBackground')}: ${result.error}`,
+        'error',
+      );
       return null;
     }
     void refreshInfo();
@@ -1149,6 +1163,7 @@ const RoomDashboardContent: React.FC = () => {
     refreshInfo,
     showToast,
     showDeferredToast,
+    t,
   ]);
 
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
@@ -1492,6 +1507,50 @@ const RoomDashboardContent: React.FC = () => {
       });
   }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showDeferredToast]);
 
+  const deviceApproveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
+
+  const scheduleApprovalFocus = (
+    hasMoreCurrent: boolean,
+    currentRef: React.RefObject<HTMLButtonElement | null>,
+    hasOther: boolean,
+    otherRef: React.RefObject<HTMLButtonElement | null>
+  ) => {
+    scheduleFocus(
+      () => (hasMoreCurrent ? currentRef.current : hasOther ? otherRef.current : null),
+      {
+        fallback: () => {
+          focusFallbackElement();
+          return null;
+        },
+      }
+    );
+  };
+
+  const resolveDeviceApproval = async (reqId: string, approved: boolean) => {
+    if (isApprovingReq) return;
+    const hasMore = (serverInfo?.pendingApprovalRequests?.length ?? 0) > 1;
+    const hasShare = visiblePendingShareRequests.length > 0;
+    setIsApprovingReq(true);
+    try {
+      await handleApproveDevice(reqId, approved);
+    } finally {
+      setIsApprovingReq(false);
+      scheduleApprovalFocus(hasMore, deviceApproveButtonRef, hasShare, shareAcceptButtonRef);
+    }
+  };
+
+  const resolveShareApproval = async (linkId: string, requestId: string, decision: 'accept' | 'decline') => {
+    const hasMore = visiblePendingShareRequests.length > 1;
+    const hasDevice = (serverInfo?.pendingApprovalRequests?.length ?? 0) > 0;
+    try {
+      await decideShareRequest(linkId, requestId, decision);
+    } finally {
+      scheduleApprovalFocus(hasMore, shareAcceptButtonRef, hasDevice, deviceApproveButtonRef);
+    }
+  };
+
   const isDark = theme === 'dark';
   const activeTransferJob =
     transferJobs.find((job) => job.status === 'active') ||
@@ -1724,88 +1783,59 @@ const RoomDashboardContent: React.FC = () => {
             onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
           />
         )}
-        {/* Live Host Connection Approval Banner */}
-        <AnimatePresence>
-          {serverInfo?.isHost && (serverInfo?.pendingApprovalRequests || []).length > 0 && (() => {
-            const firstReq = serverInfo.pendingApprovalRequests![0];
-            return (
+        {/* Live Host Connection & Share Link Access Approval Banners */}
+        {[
+          serverInfo?.isHost && serverInfo.pendingApprovalRequests && serverInfo.pendingApprovalRequests.length > 0
+            ? (() => {
+                const firstReq = serverInfo.pendingApprovalRequests[0];
+                return {
+                  key: 'host-approval-banner',
+                  ariaLabel: t('app.hostApprovalRequestAria'),
+                  icon: <Users className="w-4 h-4" aria-hidden="true" />,
+                  title: t('app.connectionRequestTitle', { count: serverInfo.pendingApprovalRequests.length }),
+                  actor: firstReq.name,
+                  detail: t('app.connectionRequestVerifiedPin', { ip: firstReq.ip }),
+                  approveRef: deviceApproveButtonRef,
+                  disabled: isApprovingReq,
+                  busy: isApprovingReq,
+                  approveIcon: <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+                  approveLabel: t('app.approve'),
+                  denyIcon: <UserX className="w-3.5 h-3.5" aria-hidden="true" />,
+                  denyLabel: t('app.deny'),
+                  onApprove: () => void resolveDeviceApproval(firstReq.id, true),
+                  onDeny: () => void resolveDeviceApproval(firstReq.id, false),
+                };
+              })()
+            : null,
+          visiblePendingShareRequests.length > 0
+            ? (() => {
+                const firstEntry = visiblePendingShareRequests[0];
+                return {
+                  key: 'share-approval-banner',
+                  ariaLabel: t('app.shareApprovalRequestAria'),
+                  icon: <Link2 className="w-4 h-4" aria-hidden="true" />,
+                  title: t('app.shareRequestTitle', { count: visiblePendingShareRequests.length }),
+                  actor: firstEntry.request.deviceLabel,
+                  detail: formatShareRequestActionText(firstEntry, t),
+                  approveRef: shareAcceptButtonRef,
+                  disabled: Boolean(decidingShareRequestId),
+                  busy: decidingShareRequestId === firstEntry.request.id,
+                  approveIcon: <Check className="w-3.5 h-3.5" aria-hidden="true" />,
+                  approveLabel: t('common.accept'),
+                  denyIcon: null,
+                  denyLabel: t('incomingTransfer.decline'),
+                  onApprove: () => void resolveShareApproval(firstEntry.link.id, firstEntry.request.id, 'accept'),
+                  onDeny: () => void resolveShareApproval(firstEntry.link.id, firstEntry.request.id, 'decline'),
+                };
+              })()
+            : null,
+        ].map((banner, idx) => (
+          <AnimatePresence key={idx}>
+            {banner && (
               <m.div
-                key="host-approval-banner"
+                key={banner.key}
                 role="region"
-                aria-label={t('app.hostApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <Users className="w-4 h-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {t('app.connectionRequestTitle', { count: serverInfo.pendingApprovalRequests!.length })}
-                    </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
-                      {' '}{t('app.connectionRequestVerifiedPin', { ip: firstReq.ip })}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, true);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
-                  >
-                    {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
-                    <span>{t('app.approve')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, false);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
-                    className="ab-btn ab-btn-danger text-xs h-8 px-3"
-                  >
-                    <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t('app.deny')}</span>
-                  </button>
-                </div>
-              </m.div>
-            );
-          })()}
-        </AnimatePresence>
-
-        {/* Live Share Link Access Approval Banner */}
-        <AnimatePresence>
-          {visiblePendingShareRequests.length > 0 && (() => {
-            const firstEntry = visiblePendingShareRequests[0];
-            const isDecidingCurrent = decidingShareRequestId === firstEntry.request.id;
-            return (
-              <m.div
-                key="share-approval-banner"
-                role="region"
-                aria-label={t('app.shareApprovalRequestAria')}
+                aria-label={banner.ariaLabel}
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
@@ -1818,52 +1848,44 @@ const RoomDashboardContent: React.FC = () => {
                     className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
                     style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
-                    <Link2 className="w-4 h-4" aria-hidden="true" />
+                    {banner.icon}
                   </div>
                   <div className="min-w-0">
                     <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {t('app.shareRequestTitle', { count: visiblePendingShareRequests.length })}
+                      {banner.title}
                     </h2>
                     <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {firstEntry.request.deviceLabel}
-                      </span>{' '}
-                      {formatShareRequestActionText(firstEntry, t)}
+                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{banner.actor}</span>{' '}
+                      {banner.detail}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
                   <button
+                    ref={banner.approveRef}
                     type="button"
-                    disabled={Boolean(decidingShareRequestId)}
-                    onClick={() =>
-                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
-                    }
+                    disabled={banner.disabled}
+                    onClick={banner.onApprove}
                     className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
-                    {isDecidingCurrent ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span>{t('common.accept')}</span>
+                    {banner.busy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : banner.approveIcon}
+                    <span>{banner.approveLabel}</span>
                   </button>
                   <button
                     type="button"
-                    disabled={Boolean(decidingShareRequestId)}
-                    onClick={() =>
-                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
-                    }
+                    disabled={banner.disabled}
+                    onClick={banner.onDeny}
                     className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
-                    <span>{t('incomingTransfer.decline')}</span>
+                    {banner.denyIcon}
+                    <span>{banner.denyLabel}</span>
                   </button>
                 </div>
               </m.div>
-            );
-          })()}
-        </AnimatePresence>
+            )}
+          </AnimatePresence>
+        ))}
 
         {/* Android PWA Install Banner */}
         {isAndroid && deferredPrompt && (
@@ -1887,9 +1909,7 @@ const RoomDashboardContent: React.FC = () => {
         {activeTab === 'files' && (
           <m.div
             key="files"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
@@ -2140,9 +2160,7 @@ const RoomDashboardContent: React.FC = () => {
         {activeTab === 'clipboard' && (
           <m.div
             key="clipboard"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
           >
             <Suspense
               fallback={
@@ -2176,12 +2194,11 @@ const RoomDashboardContent: React.FC = () => {
           </m.div>
         )}
 
-        {activeTab === 'chat' && (
+        {hasVisitedChat && (
           <m.div
             key="chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
+            hidden={!isChatActive}
           >
             <Suspense
               fallback={
@@ -2224,6 +2241,7 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                isActiveTab={isChatActive}
                 onDraggingFilesChange={setIsChatDraggingFiles}
                 chatDensity={uiPrefs.chatDensity || 'comfortable'}
                 showTimestamps={uiPrefs.showChatTimestamps !== false}
@@ -2239,9 +2257,7 @@ const RoomDashboardContent: React.FC = () => {
         {activeTab === 'tools' && (
           <m.div
             key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
           >
             <Suspense
               fallback={

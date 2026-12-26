@@ -5,11 +5,14 @@ import {
   MAX_CHAT_ATTACHMENTS,
   MAX_CHAT_COMPOSER_LINES,
   buildChatAttachmentPaths,
+  collectInFlightStagedFileIds,
   computeComposerTextareaHeight,
   hasChannelDraftContent,
   isImageChatAttachment,
   partitionStagedAttachmentLimit,
+  reconcileChannelDraftAfterUpload,
   sanitizeChatAttachments,
+  type ChannelChatDraft,
   type ChatAttachmentUploadProgress,
 } from '../src/utils/chatAttachments.ts';
 import {
@@ -337,5 +340,117 @@ describe('chatAttachments utilities', () => {
 
     assert.equal(xhrAborted, true);
     assert.deepEqual(result, { status: 'cancelled' });
+  });
+
+  it('collects in-flight staged file IDs scoped to the target channel across active and queued batches', () => {
+    const ids = collectInFlightStagedFileIds(
+      'chan-a',
+      { channelId: 'chan-a', stagedFileIds: ['f1', 'f2'] },
+      [
+        { channelId: 'chan-b', stagedFileIds: ['f3'] },
+        { channelId: 'chan-a', stagedFileIds: ['f4'] },
+      ]
+    );
+    assert.deepEqual([...ids].sort(), ['f1', 'f2', 'f4']);
+
+    const chanBIds = collectInFlightStagedFileIds(
+      'chan-b',
+      { channelId: 'chan-a', stagedFileIds: ['f1'] },
+      [{ channelId: 'chan-b', stagedFileIds: ['f3'] }]
+    );
+    assert.deepEqual([...chanBIds], ['f3']);
+  });
+
+  it('reconciles channel draft by file ID on sent upload without wiping newly staged files or edited text', () => {
+    const f1 = { id: 'f1', file: new File(['1'], 'first.png'), isImage: true, previewUrl: 'blob:1' };
+    const f2 = { id: 'f2', file: new File(['2'], 'second.png'), isImage: true, previewUrl: 'blob:2' };
+    const prev: Record<string, ChannelChatDraft> = {
+      'chan-a': {
+        text: 'typed while uploading',
+        stagedFiles: [f1, f2],
+        pendingUploadedAttachments: [],
+      },
+    };
+
+    const result = reconcileChannelDraftAfterUpload(prev, {
+      channelId: 'chan-a',
+      uploadedStagedFileIds: ['f1'],
+      snapshotRawText: 'original caption',
+      snapshotPendingAttachments: [],
+      uploadedAttachments: [
+        { name: 'first.png', relativePath: 'first.png', path: '/api/files/first.png', size: 1 },
+      ],
+      sent: true,
+    });
+
+    assert.deepEqual(result.removedStagedFiles.map((item) => item.id), ['f1']);
+    assert.equal(result.drafts['chan-a']?.text, 'typed while uploading');
+    assert.deepEqual(result.drafts['chan-a']?.stagedFiles.map((item) => item.id), ['f2']);
+  });
+
+  it('clears channel draft entry completely when unchanged text and all staged files finish sending', () => {
+    const f1 = { id: 'f1', file: new File(['1'], 'only.txt'), isImage: false };
+    const prev: Record<string, ChannelChatDraft> = {
+      'chan-a': {
+        text: 'caption',
+        stagedFiles: [f1],
+        pendingUploadedAttachments: [],
+      },
+    };
+
+    const result = reconcileChannelDraftAfterUpload(prev, {
+      channelId: 'chan-a',
+      uploadedStagedFileIds: ['f1'],
+      snapshotRawText: 'caption',
+      snapshotPendingAttachments: [],
+      uploadedAttachments: [
+        { name: 'only.txt', relativePath: 'only.txt', path: '/api/files/only.txt', size: 1 },
+      ],
+      sent: true,
+    });
+
+    assert.deepEqual(result.removedStagedFiles.map((item) => item.id), ['f1']);
+    assert.equal('chan-a' in result.drafts, false);
+  });
+
+  it('retains newly staged files and preserves uploaded attachments for recovery when send fails', () => {
+    const f1 = { id: 'f1', file: new File(['1'], 'one.txt'), isImage: false };
+    const f2 = { id: 'f2', file: new File(['2'], 'two.txt'), isImage: false };
+    const existingPending = {
+      name: 'prev.txt',
+      relativePath: 'prev.txt',
+      path: '/api/files/prev.txt',
+      size: 4,
+    };
+    const newlyUploaded = {
+      name: 'one.txt',
+      relativePath: 'one.txt',
+      path: '/api/files/one.txt',
+      size: 1,
+    };
+    const prev: Record<string, ChannelChatDraft> = {
+      'chan-a': {
+        text: 'caption',
+        stagedFiles: [f1, f2],
+        pendingUploadedAttachments: [existingPending],
+      },
+    };
+
+    const result = reconcileChannelDraftAfterUpload(prev, {
+      channelId: 'chan-a',
+      uploadedStagedFileIds: ['f1'],
+      snapshotRawText: 'caption',
+      snapshotPendingAttachments: [existingPending],
+      uploadedAttachments: [newlyUploaded],
+      sent: false,
+    });
+
+    assert.deepEqual(result.removedStagedFiles.map((item) => item.id), ['f1']);
+    assert.equal(result.drafts['chan-a']?.text, 'caption');
+    assert.deepEqual(result.drafts['chan-a']?.stagedFiles.map((item) => item.id), ['f2']);
+    assert.deepEqual(result.drafts['chan-a']?.pendingUploadedAttachments, [
+      existingPending,
+      newlyUploaded,
+    ]);
   });
 });
