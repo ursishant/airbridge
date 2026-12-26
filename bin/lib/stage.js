@@ -50,6 +50,7 @@ async function stageLocalPaths(options) {
     hostToken,
     recipients = [],
     excludePatterns = [],
+    noHidden = false,
     sender = os.hostname(),
     fetchImpl = fetch,
   } = options;
@@ -73,6 +74,9 @@ async function stageLocalPaths(options) {
   }
   if (hasExcludes) {
     body.excludePatterns = excludePatterns;
+  }
+  if (noHidden) {
+    body.noHidden = true;
   }
 
   const response = await fetchImpl(stageUrl, {
@@ -110,6 +114,15 @@ async function stageLocalPaths(options) {
     );
     err.statusCode = response.status;
     err.excludeUnsupported = true;
+    throw err;
+  }
+
+  if (noHidden && !(payload && payload.noHiddenApplied === true)) {
+    const err = new Error(
+      'Server did not acknowledge noHidden during local staging.',
+    );
+    err.statusCode = response.status;
+    err.noHiddenUnsupported = true;
     throw err;
   }
 

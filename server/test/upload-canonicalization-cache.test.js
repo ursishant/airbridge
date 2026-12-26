@@ -165,7 +165,7 @@ describe('Upload canonicalization caching and bounded concurrency', () => {
       const badRes = await manager.createPreflightSession({
         files: [
           { relativePath: 'folderA/ok.txt', size: 10 },
-          { relativePath: '.hidden/secret.txt', size: 10 },
+          { relativePath: '.ssh/id_rsa', size: 10 },
         ],
         destinationDir: uploadsRoot,
       });

@@ -542,13 +542,21 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       });
       assert.equal(unauthRename.status, 403);
 
-      // Guardrails: reject hidden dotfiles, path separators, traversal, and collisions
-      const dotRes = await fetch(`${baseUrl}/api/files/rename`, {
-        method: 'POST',
-        headers: hostHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ path: 'draft.txt', newName: '.secret' }),
-      });
-      assert.equal(dotRes.status, 400);
+      // Guardrails: reject blocked segments, path separators, traversal, and collisions
+      for (const blockedName of [
+        '.ssh',
+        '.SSH',
+        '.gnupg',
+        '.GNUPG',
+        '.airbridge_state.json',
+      ]) {
+        const dotRes = await fetch(`${baseUrl}/api/files/rename`, {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ path: 'draft.txt', newName: blockedName }),
+        });
+        assert.equal(dotRes.status, 400);
+      }
 
       const sepRes = await fetch(`${baseUrl}/api/files/rename`, {
         method: 'POST',

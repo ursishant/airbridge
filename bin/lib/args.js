@@ -305,6 +305,12 @@ const CLI_SPEC = Object.freeze({
       description: 'Read exclude glob patterns from file (repeatable)',
     }),
     Object.freeze({
+      flags: Object.freeze(['--no-hidden']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Skip dot-prefixed hidden files and folders during "send"',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--qr']),
       valueType: 'boolean',
       repeatable: false,
@@ -949,6 +955,7 @@ function getHelpText() {
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
     '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
+    '  --no-hidden                 Skip dot-prefixed hidden files and folders during "send"',
     '  --qr                        Create a share link and print a LAN QR code after sending',
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
     '  --qr-expire <15m|1h|24h|3d|7d>',
@@ -1071,6 +1078,7 @@ function parseArgs(argv, env = process.env) {
     name: null,
     exclude: [],
     excludeFiles: [],
+    noHidden: false,
     qr: false,
     qrPin: null,
     qrExpire: '1h',
@@ -1209,6 +1217,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-progress') {
       parsed.progress = false;
+      continue;
+    }
+
+    if (arg === '--no-hidden') {
+      parsed.noHidden = true;
       continue;
     }
 
@@ -1466,6 +1479,10 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.encrypt && parsed.command && parsed.command !== 'send') {
     throw new Error('--encrypt is only supported with "send".');
+  }
+
+  if (parsed.noHidden && parsed.command && parsed.command !== 'send') {
+    throw new Error('--no-hidden is only supported with "send".');
   }
 
   if (parsed.decrypt && parsed.keepEncrypted) {

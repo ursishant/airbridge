@@ -502,10 +502,10 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
     });
   });
 
-  it('returns 403 for symlink escapes, hidden segments, and unauthorized peer requests, and does not consume targeted download credits', async () => {
-    // Hidden file
+  it('returns 403 for symlink escapes, blocked segments, and unauthorized peer requests, and does not consume targeted download credits', async () => {
+    // Blocked internal file
     await fs.promises.writeFile(
-      path.join(UPLOADS_DIR, '.hidden-photo.jpg'),
+      path.join(UPLOADS_DIR, '.airbridge_photo.jpg'),
       buildJpegWithExifThumbnail(),
     );
 
@@ -532,9 +532,9 @@ describe('HTTP GET /api/thumbnails/* route integration', () => {
     });
 
     await withServer(async (baseUrl) => {
-      // Hidden file -> 403
+      // Blocked internal file -> 403
       const hiddenRes = await fetch(
-        `${baseUrl}/api/thumbnails/.hidden-photo.jpg`,
+        `${baseUrl}/api/thumbnails/.airbridge_photo.jpg`,
       );
       assert.equal(hiddenRes.status, 403);
 

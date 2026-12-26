@@ -75,14 +75,19 @@ describe('POST /api/host/stage security & local staging', () => {
     fs.mkdirSync(nestedDir, { recursive: true });
     fs.writeFileSync(singleFile, 'id,value\n1,42\n');
     fs.writeFileSync(path.join(folderDir, 'readme.txt'), 'bundle readme');
+    fs.writeFileSync(path.join(folderDir, '.DS_Store'), 'should be skipped');
+    fs.mkdirSync(path.join(folderDir, '.ssh'), { recursive: true });
     fs.writeFileSync(
-      path.join(folderDir, '.hidden-secret'),
-      'should be skipped',
+      path.join(folderDir, '.ssh', 'id_rsa'),
+      'blocked credential',
     );
     fs.writeFileSync(path.join(nestedDir, 'part.bin'), 'nested binary payload');
 
-    const hiddenTopLevel = path.join(sourceRoot, '.env');
-    fs.writeFileSync(hiddenTopLevel, 'SECRET=1');
+    const blockedTopLevel = path.join(sourceRoot, '.airbridge_state.json');
+    fs.writeFileSync(blockedTopLevel, 'INTERNAL=1');
+
+    const allowedDotfile = path.join(sourceRoot, '.env');
+    fs.writeFileSync(allowedDotfile, 'APP_ENV=dev\n');
 
     const symlinkTarget = path.join(sourceRoot, 'link-to-dataset.csv');
     fs.symlinkSync(singleFile, symlinkTarget);
@@ -194,9 +199,27 @@ describe('POST /api/host/stage security & local staging', () => {
           'Content-Type': 'application/json',
           'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ paths: [hiddenTopLevel] }),
+        body: JSON.stringify({ paths: [blockedTopLevel] }),
       });
       assert.equal(hiddenRes.status, 403);
+
+      // Allowed top-level dotfile (.env) stages cleanly verbatim
+      const dotfileRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [allowedDotfile] }),
+      });
+      assert.equal(dotfileRes.status, 200);
+      const dotfileData = await dotfileRes.json();
+      assert.equal(dotfileData.files.length, 1);
+      assert.equal(dotfileData.files[0].name, '.env');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, '.env'), 'utf8'),
+        'APP_ENV=dev\n',
+      );
 
       // 8. Rejects vault-boundary overlaps (UPLOADS_DIR itself or its ancestor) (403)
       const vaultSelfRes = await fetch(`${baseUrl}/api/host/stage`, {
@@ -257,7 +280,10 @@ describe('POST /api/host/stage security & local staging', () => {
       assert.equal(stageData.success, true);
       assert.equal(stageData.staged, true);
       assert.equal(stageData.files.length, 3);
-      assert.deepEqual(stageData.skippedHidden, ['bundle/.hidden-secret']);
+      assert.deepEqual(stageData.skippedHidden, [
+        'bundle/.DS_Store',
+        'bundle/.ssh',
+      ]);
 
       const wsEvent = await broadcastPromise;
       assert.equal(wsEvent.sender, 'Host CLI');
@@ -491,17 +517,18 @@ describe('POST /api/host/stage security & local staging', () => {
         'over-C',
       );
 
-      // 4. Deterministic pre-order DFS ordering of files and skippedHidden
+      // 4. Deterministic pre-order DFS ordering of files and skippedHidden (with noHidden: true)
       const treeRes = await fetch(`${baseUrl}/api/host/stage`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ paths: [treeRoot] }),
+        body: JSON.stringify({ paths: [treeRoot], noHidden: true }),
       });
       assert.equal(treeRes.status, 200);
       const treeData = await treeRes.json();
+      assert.equal(treeData.noHiddenApplied, true);
       assert.deepEqual(
         treeData.files.map((f) => f.relativePath),
         [
@@ -972,7 +999,7 @@ describe('POST /api/host/stage security & local staging', () => {
           'Content-Type': 'application/json',
           'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ paths: multiPaths }),
+        body: JSON.stringify({ paths: multiPaths, noHidden: true }),
       });
       assert.equal(multiRes.status, 200);
       const multiData = await multiRes.json();
@@ -1085,6 +1112,128 @@ describe('POST /api/host/stage security & local staging', () => {
     } finally {
       fs.promises.lstat = origLstat;
       fs.promises.readdir = origReaddir;
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('stages non-blocked dotfiles by default, blocks sensitive/internal paths, skips OS noise, and honors noHidden', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+    stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+
+    const repoRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'dotfiles-repo-'));
+    const projectDir = path.join(repoRoot, 'my-repo');
+    fs.mkdirSync(path.join(projectDir, '.github', 'workflows'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(projectDir, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, '.ssh'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, '.GNUPG'), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDir, 'index.js'), 'console.log(1);\n');
+    fs.writeFileSync(path.join(projectDir, '.env'), 'PORT=5050\n');
+    fs.writeFileSync(
+      path.join(projectDir, '.github', 'workflows', 'ci.yml'),
+      'name: CI\n',
+    );
+    fs.writeFileSync(path.join(projectDir, '.git', 'config'), '[core]\n');
+    fs.writeFileSync(path.join(projectDir, '.ssh', 'id_rsa'), 'PRIVATE');
+    fs.writeFileSync(path.join(projectDir, '.GNUPG', 'secring.gpg'), 'GPG');
+    fs.writeFileSync(
+      path.join(projectDir, '.airbridge_state.json'),
+      '{"internal":true}',
+    );
+    fs.writeFileSync(path.join(projectDir, '.DS_Store'), 'mac-junk');
+    fs.writeFileSync(path.join(projectDir, 'Thumbs.db'), 'win-junk');
+    fs.writeFileSync(path.join(projectDir, 'upload.part'), 'partial');
+
+    try {
+      // Explicit blocked paths (.ssh, .GNUPG, .airbridge_state.json) are rejected with 403
+      for (const blockedPath of [
+        path.join(projectDir, '.ssh'),
+        path.join(projectDir, '.ssh', 'id_rsa'),
+        path.join(projectDir, '.GNUPG'),
+        path.join(projectDir, '.airbridge_state.json'),
+      ]) {
+        const res = await fetch(`${baseUrl}/api/host/stage`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: [blockedPath] }),
+        });
+        assert.equal(
+          res.status,
+          403,
+          `Expected 403 when staging blocked path ${blockedPath}`,
+        );
+      }
+
+      // Default folder stage includes .env, .github/workflows/ci.yml, .git/config and skips blocked/noise
+      const stageRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [projectDir] }),
+      });
+      assert.equal(stageRes.status, 200);
+      const stageData = await stageRes.json();
+      assert.deepEqual(stageData.files.map((f) => f.relativePath).sort(), [
+        'my-repo/.env',
+        'my-repo/.git/config',
+        'my-repo/.github/workflows/ci.yml',
+        'my-repo/index.js',
+      ]);
+      assert.deepEqual([...stageData.skippedHidden].sort(), [
+        'my-repo/.DS_Store',
+        'my-repo/.GNUPG',
+        'my-repo/.airbridge_state.json',
+        'my-repo/.ssh',
+        'my-repo/Thumbs.db',
+        'my-repo/upload.part',
+      ]);
+      assert.equal(
+        fs.readFileSync(
+          path.join(uploadsDir, 'my-repo', '.github', 'workflows', 'ci.yml'),
+          'utf8',
+        ),
+        'name: CI\n',
+      );
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, 'my-repo', '.ssh', 'id_rsa')),
+        false,
+      );
+
+      // noHidden: true skips all dot-prefixed entries
+      const noHiddenRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [projectDir], noHidden: true }),
+      });
+      assert.equal(noHiddenRes.status, 200);
+      const noHiddenData = await noHiddenRes.json();
+      assert.equal(noHiddenData.noHiddenApplied, true);
+      assert.deepEqual(
+        noHiddenData.files.map((f) => f.relativePath),
+        ['my-repo/index.js'],
+      );
+      assert.ok(noHiddenData.skippedHidden.includes('my-repo/.env'));
+      assert.ok(noHiddenData.skippedHidden.includes('my-repo/.github'));
+      assert.ok(noHiddenData.skippedHidden.includes('my-repo/.git'));
+    } finally {
       stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
       await new Promise((resolve) => server.close(resolve));
     }

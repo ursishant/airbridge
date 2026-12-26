@@ -11,6 +11,10 @@ const {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  isBlockedPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
+  isSkippedVaultEntry,
   normalizeManifestRelativePath,
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
@@ -66,14 +70,18 @@ describe('resolveUploadTarget', () => {
     assert.equal(t.isNested, false);
   });
 
-  it('sanitizes hidden dotfiles and control characters while staying inside the vault', () => {
+  it('preserves non-blocked dotfiles verbatim while sanitizing control characters and Windows reserved names inside the vault', () => {
     const tEnv = resolveUploadTarget(VAULT, '.env');
-    assert.equal(tEnv.fileName, '_.env');
-    assert.equal(tEnv.cleanRel, '_.env');
+    assert.equal(tEnv.fileName, '.env');
+    assert.equal(tEnv.cleanRel, '.env');
 
     const tGit = resolveUploadTarget(VAULT, '.git/hooks/post-checkout');
-    assert.equal(tGit.cleanRel, '_.git/hooks/post-checkout');
-    assert.equal(tGit.targetDir, path.join(VAULT, '_.git', 'hooks'));
+    assert.equal(tGit.cleanRel, '.git/hooks/post-checkout');
+    assert.equal(tGit.targetDir, path.join(VAULT, '.git', 'hooks'));
+
+    const tGithub = resolveUploadTarget(VAULT, '.github/workflows/ci.yml');
+    assert.equal(tGithub.cleanRel, '.github/workflows/ci.yml');
+    assert.equal(tGithub.targetDir, path.join(VAULT, '.github', 'workflows'));
 
     const tCtrl = resolveUploadTarget(VAULT, 'bad\x00file.txt');
     assert.equal(tCtrl.fileName, 'bad_file.txt');
@@ -520,14 +528,33 @@ describe('normalizeManifestRelativePath', () => {
     }
   });
 
-  it('rejects hidden dot-prefixed segments', () => {
-    for (const bad of [
+  it('allows non-blocked dotfiles and rejects targeted security blocklist segments', () => {
+    for (const allowed of [
       '.env',
+      '.env.local',
+      '.gitignore',
       '.git/config',
+      '.github/workflows/ci.yml',
       'folder/.secret.txt',
-      'project/.hidden/nested/file.txt',
-      'project\\.hidden\\file.txt',
-      'folder/ .leading-space-dot.txt',
+    ]) {
+      assert.equal(
+        normalizeManifestRelativePath(allowed),
+        allowed,
+        `Expected ${JSON.stringify(allowed)} to be allowed`,
+      );
+    }
+
+    for (const bad of [
+      '.ssh',
+      '.ssh/id_rsa',
+      '.SSH/config',
+      'home/.gnupg/secring.gpg',
+      'home/.GNUPG/pubring.kbx',
+      '.airbridge_state.json',
+      '.AIRBRIDGE_LOCKOUTS.JSON',
+      'sub/.airbridge-host-token',
+      '.active.bin.abc123.part',
+      'project\\.SSH\\id_ed25519',
     ]) {
       assert.equal(
         normalizeManifestRelativePath(bad),
@@ -535,6 +562,73 @@ describe('normalizeManifestRelativePath', () => {
         `Expected ${JSON.stringify(bad)} to be rejected`,
       );
     }
+  });
+});
+
+describe('targeted security blocklist and noise filters', () => {
+  it('blocks sensitive credential dirs, traversal segments, internal .airbridge prefixes, and dot .part files case-insensitively', () => {
+    for (const blocked of [
+      '.',
+      '..',
+      '.ssh',
+      '.SSH',
+      '.Ssh',
+      '.gnupg',
+      '.GNUPG',
+      '.airbridge_state.json',
+      '.airbridge_state.wal',
+      '.airbridge_sha256_cache.json',
+      '.airbridge_lockouts.json',
+      '.airbridge_rename_1234',
+      '.airbridge-temp',
+      '.AIRBRIDGE_INTERNAL',
+      '.active.bin.abc123.part',
+    ]) {
+      assert.equal(
+        isBlockedPathSegment(blocked),
+        true,
+        `Expected ${JSON.stringify(blocked)} to be blocked`,
+      );
+      assert.equal(hasBlockedPathSegment(`project/${blocked}`), true);
+    }
+
+    for (const allowed of [
+      '.env',
+      '.env.local',
+      '.gitignore',
+      '.github',
+      '.git',
+      '.prettierrc.json',
+      'notes.txt',
+      'ssh',
+      'gnupg',
+    ]) {
+      assert.equal(
+        isBlockedPathSegment(allowed),
+        false,
+        `Expected ${JSON.stringify(allowed)} to be allowed`,
+      );
+      assert.equal(hasBlockedPathSegment(`project/${allowed}`), false);
+    }
+  });
+
+  it('skips OS metadata noise and .part files without blocking user dotfiles', () => {
+    for (const noise of [
+      '.DS_Store',
+      '.ds_store',
+      'Thumbs.db',
+      'thumbs.db',
+      'upload.part',
+      '.active.bin.123.part',
+    ]) {
+      assert.equal(isIgnoredNoiseSegment(noise), true);
+      assert.equal(isSkippedVaultEntry(noise), true);
+    }
+    assert.equal(isSkippedVaultEntry('.ssh'), true);
+    assert.equal(isSkippedVaultEntry('.airbridge_state.json'), true);
+    assert.equal(isSkippedVaultEntry('.env'), false);
+    assert.equal(isSkippedVaultEntry('.github'), false);
+    assert.equal(isSkippedVaultEntry('.git'), false);
   });
 });
 
@@ -937,8 +1031,34 @@ describe('validateFilenameSegment', () => {
     }
   });
 
-  it('rejects dot-prefixed names including . and ..', () => {
-    for (const bad of ['.', '..', '.env', '.gitignore', ' .secret']) {
+  it('accepts non-blocked dotfiles and rejects blocked segments including . and ..', () => {
+    for (const allowed of [
+      '.env',
+      '.env.local',
+      '.gitignore',
+      '.github',
+      '.git',
+    ]) {
+      const res = validateFilenameSegment(allowed);
+      assert.deepEqual(
+        res,
+        { ok: true, name: allowed },
+        `Expected ${JSON.stringify(allowed)} to be accepted`,
+      );
+    }
+
+    for (const bad of [
+      '.',
+      '..',
+      '.ssh',
+      '.SSH',
+      '.gnupg',
+      '.GNUPG',
+      '.airbridge_state.json',
+      '.airbridge-token',
+      ' .ssh',
+      '.active.123.part',
+    ]) {
       const res = validateFilenameSegment(bad);
       assert.equal(
         res.ok,

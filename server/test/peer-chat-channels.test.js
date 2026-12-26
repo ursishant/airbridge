@@ -425,12 +425,21 @@ describe('Peer chat 1:1 direct messages and room broadcast channels', () => {
         size: 2048,
         mimetype: 'application/pdf',
       },
-      { name: 'evil.txt', relativePath: '../etc/passwd', size: 10 },
       { name: '.env', relativePath: '.env', size: 50 },
+      { name: 'evil.txt', relativePath: '../etc/passwd', size: 10 },
+      { name: 'id_rsa', relativePath: '.ssh/id_rsa', size: 100 },
+      { name: 'secring.gpg', relativePath: '.GNUPG/secring.gpg', size: 100 },
+      {
+        name: '.airbridge_state.json',
+        relativePath: '.airbridge_state.json',
+        size: 100,
+      },
     ]);
-    assert.equal(sanitized.length, 1);
+    assert.equal(sanitized.length, 2);
     assert.equal(sanitized[0].path, '/api/files/Q4-Design-Specs.pdf');
     assert.equal(sanitized[0].size, 2048);
+    assert.equal(sanitized[1].path, '/api/files/.env');
+    assert.equal(sanitized[1].size, 50);
 
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;

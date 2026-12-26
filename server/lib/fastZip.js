@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { promisify } = require('util');
+const { isSkippedVaultEntry } = require('../security/vaultPaths');
 
 const deflateRawAsync = promisify(zlib.deflateRaw);
 const HAS_NATIVE_CRC32 = typeof zlib.crc32 === 'function';
@@ -152,12 +153,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
         const statJobs = [];
         for (const dirent of dirents) {
           const name = dirent.name;
-          if (
-            name.startsWith('.') ||
-            name === 'Thumbs.db' ||
-            name.endsWith('.part')
-          )
-            continue;
+          if (isSkippedVaultEntry(name)) continue;
           const full = path.join(current, name);
           if (dirent.isDirectory()) {
             queue.push(full);

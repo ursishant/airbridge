@@ -29,7 +29,9 @@ const {
   isSafeVaultPathAsync,
   resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
-  hasHiddenPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
+  isSkippedVaultEntry,
   validateFilenameSegment,
 } = require('../lib/uploadPaths');
 const {
@@ -372,11 +374,7 @@ function createFilesRouter(options) {
             : '';
           if (nameStr) {
             const base = path.posix.basename(nameStr);
-            if (
-              base.startsWith('.') ||
-              base.endsWith('.part') ||
-              base === 'Thumbs.db'
-            )
+            if (hasBlockedPathSegment(nameStr) || isIgnoredNoiseSegment(base))
               return;
 
             let topFolder = getTopFolderFromRelativePath(nameStr, false);
@@ -2238,10 +2236,10 @@ function createFilesRouter(options) {
       ) {
         throw createHttpError(403, 'Access denied: Path traversal detected');
       }
-      if (hasHiddenPathSegment(cleanRel) || hasHiddenPathSegment(rel)) {
+      if (hasBlockedPathSegment(cleanRel) || hasBlockedPathSegment(rel)) {
         throw createHttpError(
           403,
-          'Access denied: hidden dot-prefixed paths are not allowed',
+          'Access denied: protected path segment is not allowed',
         );
       }
 
@@ -3655,7 +3653,7 @@ function createFilesRouter(options) {
     const records = [];
 
     await mapWithConcurrency(items, CATALOG_SCAN_CONCURRENCY, async (item) => {
-      if (item.startsWith('.')) return;
+      if (isSkippedVaultEntry(item)) return;
       const fullPath = path.join(uploadsDir, item);
       try {
         const stats = await fs.promises.lstat(fullPath);
@@ -3861,7 +3859,7 @@ function createFilesRouter(options) {
     ) {
       return { ok: false, status: 403, error: invalidPathMessage };
     }
-    if (hasHiddenPathSegment(rel)) {
+    if (hasBlockedPathSegment(rel)) {
       return { ok: false, status: 403, error: 'Forbidden' };
     }
     const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath, {
@@ -3882,7 +3880,7 @@ function createFilesRouter(options) {
     const stat = canonical.stat;
     const canonicalRelFromUploads =
       canonical.relFromUploads || rel.replace(/\\/g, '/');
-    if (hasHiddenPathSegment(canonicalRelFromUploads)) {
+    if (hasBlockedPathSegment(canonicalRelFromUploads)) {
       return { ok: false, status: 403, error: 'Forbidden' };
     }
 
@@ -5129,7 +5127,7 @@ function createFilesRouter(options) {
               error: 'Access denied: Path traversal detected',
             };
           }
-          if (hasHiddenPathSegment(relFromVault)) {
+          if (hasBlockedPathSegment(relFromVault)) {
             return { ok: false, status: 403, error: 'Forbidden' };
           }
 
@@ -5155,7 +5153,7 @@ function createFilesRouter(options) {
           const canonicalRelFromVault =
             canonical.relFromUploads || relFromVault;
           const canonicalPath = canonical.canonicalFullPath || resolvedPath;
-          if (hasHiddenPathSegment(canonicalRelFromVault)) {
+          if (hasBlockedPathSegment(canonicalRelFromVault)) {
             return { ok: false, status: 403, error: 'Forbidden' };
           }
 
@@ -5444,10 +5442,8 @@ function createFilesRouter(options) {
         'Access denied: cannot delete outside root uploads folder',
       );
     }
-    if (hasHiddenPathSegment(rel)) {
-      throw new Error(
-        'Access denied: hidden dot-prefixed paths are not allowed',
-      );
+    if (hasBlockedPathSegment(rel)) {
+      throw new Error('Access denied: protected path segment is not allowed');
     }
 
     const prevalidatedCanonical =
@@ -5533,7 +5529,7 @@ function createFilesRouter(options) {
 
     const { ROOT, targetPath, rel, relFromUploads } =
       resolveVaultDeleteTarget(filename);
-    if (hasHiddenPathSegment(rel)) {
+    if (hasBlockedPathSegment(rel)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -5661,7 +5657,7 @@ function createFilesRouter(options) {
       async (safeName, idx) => {
         const { targetPath, rel, relFromUploads } =
           resolveVaultDeleteTarget(safeName);
-        if (hasHiddenPathSegment(rel)) {
+        if (hasBlockedPathSegment(rel)) {
           return { idx, status: 'error', safeName, error: 'Forbidden' };
         }
         const isInsideVault = Boolean(
@@ -5708,7 +5704,7 @@ function createFilesRouter(options) {
           if (!canonicalTarget || !canonicalTarget.ok) {
             return { idx, status: 'error', safeName, error: 'Forbidden' };
           }
-          if (hasHiddenPathSegment(canonicalRelFromUploads)) {
+          if (hasBlockedPathSegment(canonicalRelFromUploads)) {
             return { idx, status: 'error', safeName, error: 'Forbidden' };
           }
           const st = canonicalTarget.exists ? canonicalTarget.stat : null;
@@ -6152,9 +6148,9 @@ function createFilesRouter(options) {
       }
 
       const newRel = path.relative(ROOT, destFullPath).replace(/\\/g, '/');
-      if (hasHiddenPathSegment(newRel)) {
+      if (hasBlockedPathSegment(newRel)) {
         return res.status(403).json({
-          error: 'Forbidden: hidden dot-prefixed paths are not allowed',
+          error: 'Forbidden: protected path segment is not allowed',
         });
       }
 

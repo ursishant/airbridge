@@ -174,13 +174,14 @@ describe('POST /api/files/stat batch metadata endpoint', () => {
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
     try {
-      // Path traversal (even when basename exists in vault)
+      // Path traversal and blocked segments (even when basename exists in vault)
       for (const badPath of [
         '../secret.txt',
         'docs/../../secret.txt',
         '/etc/passwd',
         'notes\0.txt',
-        '.env',
+        '.ssh/id_rsa',
+        '.airbridge_state.json',
         'escape-link.txt',
       ]) {
         const res = await fetch(`${baseUrl}/api/files/stat`, {
@@ -194,6 +195,14 @@ describe('POST /api/files/stat batch metadata endpoint', () => {
           `Expected 403 for "${badPath}", got ${res.status}`,
         );
       }
+
+      // Regular dotfiles like .env are permitted
+      const dotfileRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: ['public.txt', '.env'] }),
+      });
+      assert.equal(dotfileRes.status, 200);
 
       // Unauthorized peer blocked from statting targeted file
       const unauthPeerRes = await fetch(`${baseUrl}/api/files/stat`, {

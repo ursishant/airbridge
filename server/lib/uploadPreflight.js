@@ -85,7 +85,10 @@ function mapSegmentErrorToCode(errorMessage) {
   if (!errorMessage) return PREFLIGHT_ERROR_CODES.RENAME_INVALID_SEGMENT;
   if (errorMessage.includes('control characters'))
     return PREFLIGHT_ERROR_CODES.RENAME_CONTROL_CHARS;
-  if (errorMessage.includes('Hidden dot-prefixed'))
+  if (
+    errorMessage.includes('Hidden dot-prefixed') ||
+    errorMessage.includes('Protected or reserved')
+  )
     return PREFLIGHT_ERROR_CODES.RENAME_HIDDEN_SEGMENT;
   if (errorMessage.includes('dot or space'))
     return PREFLIGHT_ERROR_CODES.RENAME_TRAILING_DOT_OR_SPACE;

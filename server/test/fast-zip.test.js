@@ -43,12 +43,21 @@ describe('Fast Stored ZIP Streamer', () => {
     const srcDir = path.join(tmpDir, 'payload');
     fs.mkdirSync(path.join(srcDir, 'nested'), { recursive: true });
     fs.writeFileSync(path.join(srcDir, 'empty.txt'), '');
-    fs.writeFileSync(path.join(srcDir, '.hidden'), 'skip me');
+    fs.writeFileSync(path.join(srcDir, '.env'), 'DOTENV=1');
+    fs.writeFileSync(path.join(srcDir, '.DS_Store'), 'skip me');
+    fs.writeFileSync(path.join(srcDir, 'Thumbs.db'), 'skip me');
+    fs.writeFileSync(path.join(srcDir, '.airbridge_state.json'), 'skip me');
+    fs.mkdirSync(path.join(srcDir, '.ssh'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, '.ssh', 'id_rsa'), 'skip me');
     const bigBuf = Buffer.alloc(2 * 1024 * 1024, 0x4a);
     fs.writeFileSync(path.join(srcDir, 'nested', 'blob.bin'), bigBuf);
 
     const entries = await collectArchiveEntriesAsync(srcDir, 'payload');
-    assert.equal(entries.length, 2);
+    assert.equal(entries.length, 3);
+    assert.deepEqual(
+      entries.map((e) => e.archiveName),
+      ['payload/.env', 'payload/empty.txt', 'payload/nested/blob.bin'],
+    );
     const { totalBytes } = buildStoredZipPlan(entries);
 
     const srv = http.createServer(async (req, res) => {

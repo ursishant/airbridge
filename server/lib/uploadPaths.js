@@ -8,6 +8,10 @@ const {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  isBlockedPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
+  isSkippedVaultEntry,
   normalizeManifestRelativePath,
   validateFilenameSegment,
 } = require('../security/vaultPaths');
@@ -22,6 +26,10 @@ module.exports = {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  isBlockedPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
+  isSkippedVaultEntry,
   normalizeManifestRelativePath,
   validateFilenameSegment,
 };

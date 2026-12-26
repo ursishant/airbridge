@@ -622,8 +622,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         'one-download-only',
       );
       fs.writeFileSync(
-        path.join(UPLOADS_DIR, '.hidden-secret'),
-        'dotfile-secret',
+        path.join(UPLOADS_DIR, '.airbridge_state.json'),
+        'internal-state',
       );
 
       stateStore.setTargetedFile('MixedTeamDir/bobs-secret.txt', {
@@ -667,7 +667,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           'Content-Type': 'application/json',
           'x-airbridge-host-token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ path: '.hidden-secret' }),
+        body: JSON.stringify({ path: '.airbridge_state.json' }),
       });
       assert.equal(hiddenBypass.status, 403);
 
@@ -998,12 +998,14 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     });
   });
 
-  it('excludes hidden files, Thumbs.db, .part files, and symlinks from shared folder stats', async () => {
+  it('excludes blocked files, .DS_Store, Thumbs.db, .part files, and symlinks from shared folder stats while including user dotfiles', async () => {
     await withServer(async (url) => {
       const folderPath = path.join(UPLOADS_DIR, 'FilteredStatsFolder');
       fs.mkdirSync(folderPath, { recursive: true });
       fs.writeFileSync(path.join(folderPath, 'visible.txt'), 'visible-body');
-      fs.writeFileSync(path.join(folderPath, '.hidden.txt'), 'hidden-body');
+      fs.writeFileSync(path.join(folderPath, '.env'), 'env-body');
+      fs.writeFileSync(path.join(folderPath, '.DS_Store'), 'ds-body');
+      fs.writeFileSync(path.join(folderPath, '.airbridge_state.json'), 'state');
       fs.writeFileSync(path.join(folderPath, 'Thumbs.db'), 'thumbs-body');
       fs.writeFileSync(path.join(folderPath, 'upload.part'), 'partial-body');
       fs.writeFileSync(
@@ -1028,8 +1030,10 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       });
       assert.equal(createRes.status, 201);
       const created = await createRes.json();
-      assert.equal(created.fileCount, 1);
-      assert.equal(created.size, Buffer.byteLength('visible-body'));
+      const expectedBytes =
+        Buffer.byteLength('visible-body') + Buffer.byteLength('env-body');
+      assert.equal(created.fileCount, 2);
+      assert.equal(created.size, expectedBytes);
 
       const metaRes = await fetch(
         `${url}/api/share/${encodeURIComponent(created.token)}/meta`,
@@ -1039,8 +1043,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       );
       assert.equal(metaRes.status, 200);
       const meta = await metaRes.json();
-      assert.equal(meta.fileCount, 1);
-      assert.equal(meta.size, Buffer.byteLength('visible-body'));
+      assert.equal(meta.fileCount, 2);
+      assert.equal(meta.size, expectedBytes);
     });
   });
 
@@ -2214,12 +2218,12 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(verifyRes.status, 200);
       const { accessToken } = await verifyRes.json();
 
-      // Reject hidden dotfile upload
+      // Reject blocked security path upload
       const hiddenForm = new FormData();
       hiddenForm.append(
         'files',
         new Blob(['secret'], { type: 'text/plain' }),
-        '.env',
+        '.airbridge_state.json',
       );
       const hiddenRes = await fetch(
         `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
@@ -4422,7 +4426,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
               path.join(
                 realUploadsRoot,
                 hiddenLink.dropFolder,
-                '.hidden_dir',
+                '.ssh',
                 'slow_hidden.txt',
               ),
             ),
@@ -4448,7 +4452,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         const body = await res.json();
         assert.equal(
           body.error,
-          'Forbidden: hidden dot-prefixed paths are not allowed',
+          'Forbidden: protected path segment is not allowed',
         );
         assert.equal(
           orderUnlinks.length,
@@ -4752,7 +4756,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         {},
         { fileNames: [], totalSize: 0 },
         { fileNames: ['../escape.txt'], totalSize: 5 },
-        { fileNames: ['.env'], totalSize: 5 },
+        { fileNames: ['.ssh/id_rsa'], totalSize: 5 },
+        { fileNames: ['.airbridge_state.json'], totalSize: 5 },
         { fileNames: ['/etc/passwd'], totalSize: 5 },
         { fileNames: ['a.txt'], fileCount: 2, totalSize: 5 },
         { fileNames: ['a.txt'], totalSize: -1 },

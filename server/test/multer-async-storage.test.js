@@ -220,10 +220,10 @@ describe('Async Multer diskStorage', () => {
     fs.writeFileSync(outsideFile, 'outside');
 
     try {
-      // 1. Hidden dotfile rejection -> 403
+      // 1. Blocked security segment rejection -> 403
       const dotForm = new FormData();
-      dotForm.append('paths', JSON.stringify(['safe-folder/.env']));
-      dotForm.append('files', new Blob(['SECRET=1']), '.env');
+      dotForm.append('paths', JSON.stringify(['safe-folder/.ssh/id_rsa']));
+      dotForm.append('files', new Blob(['SECRET=1']), 'id_rsa');
       const dotRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
         body: dotForm,
@@ -461,10 +461,10 @@ describe('Async Multer diskStorage', () => {
       const link = await createReceiveShareLink(baseUrl, 'AsyncSecurityDrop');
       const dropDir = path.join(UPLOADS_DIR, link.dropFolder);
 
-      // 1. Hidden dotfile rejection -> 403
+      // 1. Blocked security segment rejection -> 403
       const dotForm = new FormData();
-      dotForm.append('paths', JSON.stringify(['safe-folder/.env']));
-      dotForm.append('files', new Blob(['SECRET=1']), '.env');
+      dotForm.append('paths', JSON.stringify(['safe-folder/.ssh/id_rsa']));
+      dotForm.append('files', new Blob(['SECRET=1']), 'id_rsa');
       const dotRes = await fetch(
         `${baseUrl}/api/share/${encodeURIComponent(link.token)}/upload`,
         {

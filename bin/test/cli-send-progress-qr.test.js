@@ -421,6 +421,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
       emptyTestDir,
       {
         excludePatterns: ['*.log'],
+        noHidden: true,
         state: filteredState,
       },
     )) {
@@ -435,6 +436,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
         inputPaths: [excludedAndHidden],
         cwd: emptyTestDir,
         excludePatterns: ['*.log'],
+        noHidden: true,
         fetchImpl: unexpectedFetch,
       }),
     );
@@ -445,6 +447,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     const hiddenItems = [];
     const hiddenState = {};
     for await (const item of walkUploadItems([onlyHidden], emptyTestDir, {
+      noHidden: true,
       state: hiddenState,
     })) {
       hiddenItems.push(item);
@@ -457,6 +460,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
         baseUrl: 'http://127.0.0.1:0',
         inputPaths: [onlyHidden],
         cwd: emptyTestDir,
+        noHidden: true,
         fetchImpl: unexpectedFetch,
       }),
     );
@@ -590,9 +594,25 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
 
     // Stdin filename validation
     assert.equal(sanitizeStdinFilename('dump.sql'), 'dump.sql');
+    assert.equal(sanitizeStdinFilename('.env.local'), '.env.local');
     assert.match(sanitizeStdinFilename(null), /^stdin-\d{8}-\d{6}\.bin$/);
     assert.throws(() => sanitizeStdinFilename('../escape.txt'), /Invalid/);
-    assert.throws(() => sanitizeStdinFilename('.hidden'), /Hidden/);
+    assert.throws(() => sanitizeStdinFilename('.ssh'), /Protected/);
+    assert.throws(() => sanitizeStdinFilename('.SSH'), /Protected/);
+    assert.throws(() => sanitizeStdinFilename('.gnupg'), /Protected/);
+    assert.throws(
+      () => sanitizeStdinFilename('.airbridge_state.json'),
+      /Protected/,
+    );
+
+    // --no-hidden CLI flag parsing
+    const sendNoHidden = parseArgs(['send', '--no-hidden', './project'], {});
+    assert.equal(sendNoHidden.command, 'send');
+    assert.equal(sendNoHidden.noHidden, true);
+    assert.throws(
+      () => parseArgs(['ls', '--no-hidden'], {}),
+      /--no-hidden is only supported with "send"/,
+    );
   });
 
   it('resolves qrcode-terminal optionally and falls back cleanly when unavailable', () => {

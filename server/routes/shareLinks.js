@@ -10,7 +10,7 @@ const {
   canonicalizeVaultPathAsync,
   resolveUploadTarget,
   getCachedUploadPaths,
-  hasHiddenPathSegment,
+  hasBlockedPathSegment,
 } = require('../lib/uploadPaths');
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const { mapWithConcurrency } = require('../lib/concurrency');
@@ -357,7 +357,7 @@ async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
   ) {
     return { ok: false, status: 403, error: 'Invalid path' };
   }
-  if (hasHiddenPathSegment(normalizedInput)) {
+  if (hasBlockedPathSegment(normalizedInput)) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   const cleanRel = normalizeCanonicalRelPath(
@@ -366,7 +366,7 @@ async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
   if (!cleanRel || cleanRel === '.' || cleanRel.startsWith('..')) {
     return { ok: false, status: 403, error: 'Invalid path' };
   }
-  if (hasHiddenPathSegment(cleanRel)) {
+  if (hasBlockedPathSegment(cleanRel)) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   const fullPath = path.resolve(ROOT, cleanRel);
@@ -406,7 +406,7 @@ async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
     };
   }
   const canonicalRel = canonical.relFromUploads || rel.replace(/\\/g, '/');
-  if (hasHiddenPathSegment(canonicalRel)) {
+  if (hasBlockedPathSegment(canonicalRel)) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   const result = {
@@ -1251,9 +1251,9 @@ function createShareLinksPublicRouter({
           return cb(err);
         }
 
-        if (hasHiddenPathSegment(rawStr)) {
+        if (hasBlockedPathSegment(rawStr)) {
           const err = new Error(
-            'Access denied: hidden dot-prefixed paths are not allowed',
+            'Access denied: protected path segment is not allowed',
           );
           err.status = 403;
           return cb(err);
@@ -1272,9 +1272,9 @@ function createShareLinksPublicRouter({
         }
 
         const target = resolveUploadTarget(ctx.dropDir, rawStr);
-        if (hasHiddenPathSegment(target.cleanRel)) {
+        if (hasBlockedPathSegment(target.cleanRel)) {
           const err = new Error(
-            'Access denied: hidden dot-prefixed paths are not allowed',
+            'Access denied: protected path segment is not allowed',
           );
           err.status = 403;
           return cb(err);
@@ -2839,10 +2839,10 @@ function createShareLinksPublicRouter({
           const relFromUploads =
             canonical.relFromUploads ||
             path.relative(ROOT, file.path).replace(/\\/g, '/');
-          if (hasHiddenPathSegment(relFromUploads)) {
+          if (hasBlockedPathSegment(relFromUploads)) {
             return {
               ok: false,
-              error: 'Forbidden: hidden dot-prefixed paths are not allowed',
+              error: 'Forbidden: protected path segment is not allowed',
             };
           }
           return { ok: true, file, relFromUploads };

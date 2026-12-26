@@ -85,7 +85,7 @@ describe('Streaming directory walker and small-file batch upload pipeline', () =
         expectedPaths.add(`dataset/${subName}/${fileName}`);
       }
       if (d < 5) {
-        fs.writeFileSync(path.join(subPath, '.hidden'), 'skip');
+        fs.writeFileSync(path.join(subPath, '.DS_Store'), 'skip');
         fs.writeFileSync(path.join(subPath, 'ignore.tmp'), 'excluded');
       }
     }
@@ -621,6 +621,192 @@ describe('Streaming directory walker and small-file batch upload pipeline', () =
       assert.equal(unhandled.length, 0);
     } finally {
       process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('sends explicit dotfiles, --name .env.local stdin, and project dotfiles end-to-end, includes them in folder ZIP, blocks .ssh/.gnupg/.airbridge_*, and honors --no-hidden', async () => {
+    const { Readable } = require('node:stream');
+    const { server, stateStore } = require('../../server/index');
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    stateStore.getState().roomSettings.collisionPolicy = 'overwrite';
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'dot-work-'));
+    const envFile = path.join(workDir, '.env');
+    fs.writeFileSync(envFile, 'SECRET_MODE=dev\n');
+
+    const projectDir = path.join(workDir, 'my-app');
+    fs.mkdirSync(path.join(projectDir, '.github', 'workflows'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(projectDir, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, '.ssh'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, '.GNUPG'), { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'app.js'), 'export default 1;\n');
+    fs.writeFileSync(path.join(projectDir, '.env'), 'APP=1\n');
+    fs.writeFileSync(
+      path.join(projectDir, '.github', 'workflows', 'ci.yml'),
+      'name: CI\n',
+    );
+    fs.writeFileSync(path.join(projectDir, '.git', 'config'), '[core]\n');
+    fs.writeFileSync(path.join(projectDir, '.ssh', 'id_rsa'), 'PRIVATE_KEY');
+    fs.writeFileSync(path.join(projectDir, '.GNUPG', 'secring.gpg'), 'GPG');
+    fs.writeFileSync(
+      path.join(projectDir, '.airbridge_state.json'),
+      '{"internal":true}',
+    );
+    fs.writeFileSync(path.join(projectDir, '.DS_Store'), 'junk');
+    fs.writeFileSync(path.join(projectDir, 'Thumbs.db'), 'junk');
+    fs.writeFileSync(path.join(projectDir, 'partial.part'), 'partial');
+
+    try {
+      // 1. Explicit `airbridge send .env` via HTTP streaming upload
+      const envOut = createCaptureStream();
+      const envErr = createCaptureStream();
+      const envCode = await runCli(
+        ['send', '.env', '--url', baseUrl, '--no-autostart', '--json'],
+        {
+          cwd: workDir,
+          stdout: envOut,
+          stderr: envErr,
+          disableLocalStage: true,
+        },
+      );
+      assert.equal(envCode, 0, envErr.getText());
+      const envPayload = JSON.parse(envOut.getText());
+      assert.equal(envPayload.files[0].name, '.env');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, '.env'), 'utf8'),
+        'SECRET_MODE=dev\n',
+      );
+
+      // 2. Piped stdin `airbridge send --name .env.local -`
+      const stdinOut = createCaptureStream();
+      const stdinErr = createCaptureStream();
+      const stdinStream = Readable.from([Buffer.from('LOCAL_FLAG=true\n')]);
+      stdinStream.isTTY = false;
+      const stdinCode = await runCli(
+        [
+          'send',
+          '--name',
+          '.env.local',
+          '-',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--json',
+        ],
+        {
+          cwd: workDir,
+          stdin: stdinStream,
+          stdout: stdinOut,
+          stderr: stdinErr,
+          disableLocalStage: true,
+        },
+      );
+      assert.equal(stdinCode, 0, stdinErr.getText());
+      const stdinPayload = JSON.parse(stdinOut.getText());
+      assert.equal(stdinPayload.files[0].name, '.env.local');
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, '.env.local'), 'utf8'),
+        'LOCAL_FLAG=true\n',
+      );
+
+      // 3. Explicit blocked path (`airbridge send ./my-app/.ssh`) fails cleanly
+      const blockedOut = createCaptureStream();
+      const blockedErr = createCaptureStream();
+      const blockedCode = await runCli(
+        ['send', './my-app/.ssh', '--url', baseUrl, '--no-autostart'],
+        {
+          cwd: workDir,
+          stdout: blockedOut,
+          stderr: blockedErr,
+          disableLocalStage: true,
+        },
+      );
+      assert.equal(blockedCode, 1);
+      assert.match(blockedErr.getText(), /Protected path segment/i);
+
+      // 4. `airbridge send ./my-app` uploads dotfiles (.env, .github/workflows/ci.yml, .git/config) and skips blocked/noise
+      const projOut = createCaptureStream();
+      const projErr = createCaptureStream();
+      const projCode = await runCli(
+        ['send', './my-app', '--url', baseUrl, '--no-autostart', '--json'],
+        {
+          cwd: workDir,
+          stdout: projOut,
+          stderr: projErr,
+          disableLocalStage: true,
+        },
+      );
+      assert.equal(projCode, 0, projErr.getText());
+      const projPayload = JSON.parse(projOut.getText());
+      assert.deepEqual(projPayload.files.map((f) => f.relativePath).sort(), [
+        'my-app/.env',
+        'my-app/.git/config',
+        'my-app/.github/workflows/ci.yml',
+        'my-app/app.js',
+      ]);
+      assert.deepEqual([...projPayload.skippedHidden].sort(), [
+        'my-app/.DS_Store',
+        'my-app/.GNUPG',
+        'my-app/.airbridge_state.json',
+        'my-app/.ssh',
+        'my-app/Thumbs.db',
+        'my-app/partial.part',
+      ]);
+
+      // 5. Downloading the uploaded folder as a ZIP archive includes .env, .github/workflows/ci.yml, and .git/config
+      const zipRes = await fetch(`${baseUrl}/api/download-folder/my-app`);
+      assert.equal(zipRes.status, 200);
+      const zipBuf = Buffer.from(await zipRes.arrayBuffer());
+      const zipList = [];
+      let offset = 0;
+      while (offset <= zipBuf.length - 46) {
+        if (zipBuf.readUInt32LE(offset) === 0x02014b50) {
+          const nameLen = zipBuf.readUInt16LE(offset + 28);
+          const extraLen = zipBuf.readUInt16LE(offset + 30);
+          const commentLen = zipBuf.readUInt16LE(offset + 32);
+          zipList.push(
+            zipBuf.toString('utf8', offset + 46, offset + 46 + nameLen),
+          );
+          offset += 46 + nameLen + extraLen + commentLen;
+        } else {
+          offset += 1;
+        }
+      }
+      assert.deepEqual(zipList.sort(), [
+        'my-app/.env',
+        'my-app/.git/config',
+        'my-app/.github/workflows/ci.yml',
+        'my-app/app.js',
+      ]);
+
+      // 6. `airbridge send --no-hidden ./my-app` skips all dot-prefixed entries and prints skipped count
+      const noHiddenOut = createCaptureStream();
+      const noHiddenErr = createCaptureStream();
+      const noHiddenCode = await runCli(
+        ['send', '--no-hidden', './my-app', '--url', baseUrl, '--no-autostart'],
+        {
+          cwd: workDir,
+          stdout: noHiddenOut,
+          stderr: noHiddenErr,
+          disableLocalStage: true,
+        },
+      );
+      assert.equal(noHiddenCode, 0, noHiddenErr.getText());
+      const noHiddenText = noHiddenOut.getText();
+      assert.match(noHiddenText, /Uploaded 1 file\(s\)/);
+      assert.match(noHiddenText, /my-app\/app\.js/);
+      assert.match(noHiddenText, /Skipped 9 hidden\/protected item\(s\)\./);
+    } finally {
+      if (typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

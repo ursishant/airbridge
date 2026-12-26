@@ -18,7 +18,9 @@ const {
   resolveUploadTarget,
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
-  hasHiddenPathSegment,
+  isBlockedPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
 } = require('../lib/uploadPaths');
 const { invalidateShareLinksForPaths } = require('../security/shareLinks');
 const { compileExcludeMatcher } = require('../lib/excludePatterns');
@@ -76,6 +78,7 @@ async function walkSourceDirectory(
   runLimited,
   excludeMatcher = null,
   withinRootPrefix = '',
+  noHidden = false,
 ) {
   if (walkState.aborted) {
     return { items: [], skippedHidden: [] };
@@ -95,7 +98,11 @@ async function walkSourceDirectory(
     entries.map(async (entry) => {
       if (walkState.aborted) return null;
 
-      if (entry.name.startsWith('.')) {
+      if (
+        isBlockedPathSegment(entry.name) ||
+        isIgnoredNoiseSegment(entry.name) ||
+        (noHidden && entry.name.startsWith('.'))
+      ) {
         return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
       }
       if (entry.isSymbolicLink()) {
@@ -154,6 +161,7 @@ async function walkSourceDirectory(
             runLimited,
             excludeMatcher,
             relWithinRoot,
+            noHidden,
           );
           return { type: 'dir', sub };
         }
@@ -266,6 +274,7 @@ function createHostStageRouter(options) {
       return res.status(err.httpStatus || 400).json({ error: err.message });
     }
     const hasExcludePatterns = !excludeMatcher.isEmpty;
+    const noHidden = Boolean(body.noHidden);
 
     const activeUploadsDir = path.resolve(getUploadsDir());
     await fs.promises.mkdir(activeUploadsDir, { recursive: true });
@@ -313,9 +322,12 @@ function createHostStageRouter(options) {
           .json({ error: 'Access denied: invalid source path' });
       }
 
-      if (hasHiddenPathSegment(baseName)) {
+      if (
+        hasBlockedPathSegment(resolvedSource) ||
+        isBlockedPathSegment(baseName)
+      ) {
         return res.status(403).json({
-          error: 'Access denied: hidden dot-prefixed paths are not allowed',
+          error: 'Access denied: protected path segment is not allowed',
         });
       }
 
@@ -410,6 +422,10 @@ function createHostStageRouter(options) {
             );
           }
 
+          if (noHidden && baseName.startsWith('.')) {
+            return { ok: true, items: [], skippedHidden: [baseName] };
+          }
+
           if (
             hasExcludePatterns &&
             excludeMatcher.isExcluded(
@@ -469,6 +485,7 @@ function createHostStageRouter(options) {
                 runLimited,
                 excludeMatcher,
                 '',
+                noHidden,
               );
             } catch (err) {
               return recordInputError(idx, err);
@@ -619,13 +636,11 @@ function createHostStageRouter(options) {
           const target = resolveUploadTarget(activeUploadsDir, normalizedRel);
 
           if (
-            hasHiddenPathSegment(normalizedRel) ||
-            hasHiddenPathSegment(target.cleanRel)
+            hasBlockedPathSegment(normalizedRel) ||
+            hasBlockedPathSegment(target.cleanRel)
           ) {
             throw Object.assign(
-              new Error(
-                'Access denied: hidden dot-prefixed paths are not allowed',
-              ),
+              new Error('Access denied: protected path segment is not allowed'),
               { httpStatus: 403 },
             );
           }
@@ -898,6 +913,7 @@ function createHostStageRouter(options) {
             excludedCount: walkState.excludedCount,
           }
         : {}),
+      ...(noHidden ? { noHiddenApplied: true } : {}),
       ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
       ...(skippedHidden.length > 0 ? { skippedHidden } : {}),
     });

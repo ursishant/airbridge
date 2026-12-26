@@ -1,6 +1,6 @@
 const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
-const { hasHiddenPathSegment } = require('../lib/uploadPaths');
+const { hasBlockedPathSegment } = require('../lib/uploadPaths');
 
 const MAX_CHAT_ATTACHMENTS = 20;
 
@@ -27,7 +27,7 @@ function sanitizeChatAttachments(rawAttachments) {
     if (
       segments.some(
         (seg) =>
-          !seg || seg === '.' || seg === '..' || hasHiddenPathSegment(seg),
+          !seg || seg === '.' || seg === '..' || hasBlockedPathSegment(seg),
       )
     ) {
       continue;

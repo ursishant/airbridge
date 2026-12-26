@@ -11,6 +11,11 @@ const {
   createConcurrencyLimiter,
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
+const {
+  isBlockedPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
+} = require('../../server/lib/uploadPaths');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 const { createAbortError } = require('./transferHelpers');
 const {
@@ -97,9 +102,9 @@ function sanitizeStdinFilename(rawName) {
   ) {
     throw new Error(`Invalid filename for --name: "${rawName}"`);
   }
-  if (trimmed.startsWith('.')) {
+  if (isBlockedPathSegment(trimmed)) {
     throw new Error(
-      `Hidden dot-prefixed filenames are not supported by AirBridge: ${rawName}`,
+      `Protected or reserved filename is not allowed for --name: ${rawName}`,
     );
   }
   return trimmed;
@@ -124,20 +129,15 @@ async function resolveInputTarget(rawInput, cwd, runLimited) {
   }
 
   const baseName = path.basename(resolved);
+  if (hasBlockedPathSegment(resolved) || isBlockedPathSegment(baseName)) {
+    throw new Error(
+      `Protected path segment is not allowed by AirBridge: ${rawInput}`,
+    );
+  }
   if (stat.isDirectory()) {
-    if (baseName.startsWith('.')) {
-      throw new Error(
-        `Hidden dot-prefixed directories are not supported by AirBridge: ${rawInput}`,
-      );
-    }
     return { type: 'dir', resolved, baseName, stat };
   }
   if (stat.isFile()) {
-    if (baseName.startsWith('.')) {
-      throw new Error(
-        `Hidden dot-prefixed files are not supported by AirBridge: ${rawInput}`,
-      );
-    }
     return { type: 'file', resolved, baseName, stat };
   }
   throw new Error(`Unsupported file type: ${rawInput}`);
@@ -158,6 +158,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
   const {
     excludePatterns = [],
+    noHidden = false,
     signal = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
@@ -388,7 +389,11 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     for (const entry of entries) {
       if (stopped) return;
 
-      if (entry.name.startsWith('.')) {
+      if (
+        isBlockedPathSegment(entry.name) ||
+        isIgnoredNoiseSegment(entry.name) ||
+        (noHidden && entry.name.startsWith('.'))
+      ) {
         walkState.skippedHidden.push(`${task.prefixPosix}/${entry.name}`);
         continue;
       }
@@ -480,6 +485,11 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
         if (stopped) return;
         const target = await resolveInputTarget(rawInput, cwd, runLimited);
         if (stopped) return;
+
+        if (noHidden && target.baseName.startsWith('.')) {
+          walkState.skippedHidden.push(target.baseName);
+          continue;
+        }
 
         if (target.type === 'dir') {
           if (
@@ -1830,6 +1840,7 @@ async function uploadPathsStreaming(options) {
     inputPaths,
     cwd = process.cwd(),
     excludePatterns = [],
+    noHidden = false,
     recipients = [],
     sender = os.hostname(),
     pin = null,
@@ -2011,6 +2022,7 @@ async function uploadPathsStreaming(options) {
 
     const walker = walkUploadItems(inputPaths, cwd, {
       excludePatterns,
+      noHidden,
       signal: coordinatorAbort.signal,
       fsConcurrency: fsLimit,
       highWaterMark,
@@ -2152,6 +2164,7 @@ async function uploadPathsStreaming(options) {
       excludedCount: walkState.excludedCount,
     };
   } catch (err) {
+    const wasAborted = isAbortError(err, coordinatorAbort.signal);
     coordinatorAbort.abort();
     if (inflightBatches.size > 0) {
       await Promise.allSettled(Array.from(inflightBatches));
@@ -2159,7 +2172,7 @@ async function uploadPathsStreaming(options) {
     if (firstError) {
       throw firstError;
     }
-    if (isAbortError(err, coordinatorAbort.signal)) {
+    if (wasAborted) {
       const abortErr = createAbortError('Upload cancelled.');
       if (err && err.resumablePaused) {
         abortErr.resumablePaused = true;

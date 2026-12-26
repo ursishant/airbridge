@@ -506,6 +506,64 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
 const WINDOWS_RESERVED_NAME_RE =
   /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
+const BLOCKED_PATH_SEGMENTS = new Set(['.', '..', '.ssh', '.gnupg']);
+const BLOCKED_PATH_PREFIXES = ['.airbridge_', '.airbridge-'];
+const IGNORED_OS_METADATA_NAMES = new Set(['.ds_store', 'thumbs.db']);
+
+/**
+ * Returns true if a single path segment matches AirBridge's targeted security
+ * blocklist (traversal segments `.`/`..`, sensitive credential dirs `.ssh`/`.gnupg`,
+ * internal `.airbridge_`/`.airbridge-` prefixes, or internal dot-prefixed `.part`
+ * temporary upload files). Matches case-insensitively on all platforms.
+ */
+function isBlockedPathSegment(segment) {
+  if (typeof segment !== 'string') return false;
+  const trimmed = segment.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (BLOCKED_PATH_SEGMENTS.has(lower)) return true;
+  for (let i = 0; i < BLOCKED_PATH_PREFIXES.length; i += 1) {
+    if (lower.startsWith(BLOCKED_PATH_PREFIXES[i])) return true;
+  }
+  if (lower.startsWith('.') && lower.endsWith('.part')) return true;
+  return false;
+}
+
+/**
+ * Returns true if any normalized path segment matches `isBlockedPathSegment`.
+ * Callers handling URL inputs must decode percent-encoding before calling.
+ */
+function hasBlockedPathSegment(relPath) {
+  if (typeof relPath !== 'string' || !relPath) return false;
+  return relPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .some((segment) => isBlockedPathSegment(segment));
+}
+
+/**
+ * Returns true if a filename is OS metadata noise (`.DS_Store`, `Thumbs.db`)
+ * or an incomplete `.part` file that should be skipped during folder walks,
+ * catalog scanning, vault watching, and ZIP archiving.
+ */
+function isIgnoredNoiseSegment(name) {
+  if (typeof name !== 'string' || !name) return false;
+  const lower = name.trim().toLowerCase();
+  if (!lower) return false;
+  if (IGNORED_OS_METADATA_NAMES.has(lower)) return true;
+  if (lower.endsWith('.part')) return true;
+  return false;
+}
+
+/**
+ * Returns true if a vault directory entry should be skipped during catalog
+ * scanning, folder stats, or ZIP archiving (either security-blocked or OS/temp noise).
+ */
+function isSkippedVaultEntry(name) {
+  return isBlockedPathSegment(name) || isIgnoredNoiseSegment(name);
+}
+
 function hasAsciiControlChar(value) {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -553,13 +611,11 @@ function validateFilenameSegment(rawName, options = {}) {
   if (hasAsciiControlChar(value)) {
     return { ok: false, error: 'Name contains invalid control characters' };
   }
-  if (
-    value === '.' ||
-    value === '..' ||
-    value.startsWith('.') ||
-    value.trimStart().startsWith('.')
-  ) {
-    return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
+  if (isBlockedPathSegment(value)) {
+    return {
+      ok: false,
+      error: 'Protected or reserved path segment is not allowed',
+    };
   }
   if (value.endsWith('.') || value.endsWith(' ')) {
     return { ok: false, error: 'Name cannot end with a dot or space' };
@@ -580,10 +636,6 @@ function sanitizeUploadSegments(relPath) {
         .trim()
         .replace(/[. ]+$/, '');
       if (!cleanSeg || cleanSeg === '.' || cleanSeg === '..') return 'file';
-      // Prevent peers from planting hidden config/hook dotfiles (.env, .htaccess, .git, .ssh)
-      if (cleanSeg.startsWith('.')) {
-        cleanSeg = `_${cleanSeg}`;
-      }
       if (WINDOWS_RESERVED_NAME_RE.test(cleanSeg)) {
         cleanSeg = `_${cleanSeg}`;
       }
@@ -683,7 +735,7 @@ function stripLeadingAndTrailingSlashes(str) {
  * Normalizes and validates a client-supplied upload manifest relative path.
  * Returns a clean POSIX relative path, or '' if the input is empty, contains
  * null bytes, is absolute or Windows drive-prefixed, traverses above root, or
- * includes any hidden dot-prefixed segment.
+ * includes any blocked security path segment.
  */
 function normalizeManifestRelativePath(rawPath) {
   if (typeof rawPath !== 'string') return '';
@@ -702,7 +754,7 @@ function normalizeManifestRelativePath(rawPath) {
     return '';
   }
   const stripped = stripLeadingAndTrailingSlashes(normalized);
-  if (!stripped || hasHiddenPathSegment(stripped)) return '';
+  if (!stripped || hasBlockedPathSegment(stripped)) return '';
   return stripped;
 }
 
@@ -716,6 +768,10 @@ module.exports = {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  isBlockedPathSegment,
+  hasBlockedPathSegment,
+  isIgnoredNoiseSegment,
+  isSkippedVaultEntry,
   normalizeManifestRelativePath,
   validateFilenameSegment,
 };

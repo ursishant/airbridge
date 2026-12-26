@@ -1964,6 +1964,7 @@ async function runCli(argv, io = {}) {
                   hostToken,
                   recipients: parsed.recipients,
                   excludePatterns,
+                  noHidden: parsed.noHidden,
                   sender: parsed.sender || undefined,
                   fetchImpl: effectiveFetchImpl,
                 });
@@ -1974,12 +1975,13 @@ async function runCli(argv, io = {}) {
                   : [];
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale
-                // or if an older server does not recognize excludePatterns.
+                // or if an older server does not recognize excludePatterns or noHidden.
                 if (
                   (stageErr &&
                     stageErr.statusCode === 403 &&
                     /verified host token/i.test(stageErr.message)) ||
-                  (stageErr && stageErr.excludeUnsupported === true)
+                  (stageErr && stageErr.excludeUnsupported === true) ||
+                  (stageErr && stageErr.noHiddenUnsupported === true)
                 ) {
                   response = null;
                 } else {
@@ -1994,6 +1996,7 @@ async function runCli(argv, io = {}) {
                 inputPaths: parsed.paths,
                 cwd,
                 excludePatterns,
+                noHidden: parsed.noHidden,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
                 pin: target.pin,
@@ -2126,7 +2129,7 @@ async function runCli(argv, io = {}) {
         }
         if (skippedHidden.length > 0) {
           stdout.write(
-            `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
+            `Skipped ${skippedHidden.length} hidden/protected item(s).\n`,
           );
         }
         if (shareLink) {
