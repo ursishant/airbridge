@@ -1,13 +1,12 @@
 import React from 'react';
 import { Lock, Loader2, X } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
-import { LiveStatusRegion } from './LiveStatusRegion';
+import { DecryptProgressStatus } from './DecryptProgressStatus';
 import { PassphraseInput } from './PassphraseInput';
-import { ProgressBar } from './ProgressBar';
+import { WebCryptoRequiredNotice } from './WebCryptoRequiredNotice';
 import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
 import type { DownloadProgress } from '../utils/e2ee';
 import type { TransferEncryptedSource } from '../utils/transferManager';
-import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 
 export interface VaultDecryptModalProps {
@@ -70,19 +69,11 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
 
         {!webCryptoReady ? (
           <div className="space-y-4">
-            <div
-              className="rounded-xl p-3.5 text-xs space-y-1.5"
-              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-            >
-              <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('shareDownload.webCryptoRequired')}
-              </p>
-              <p style={{ color: 'var(--text-secondary)' }}>
-                {httpsSwitchUrl
-                  ? t('shareDownload.switchToHttps')
-                  : t('shareDownload.webCryptoRequired')}
-              </p>
-            </div>
+            <WebCryptoRequiredNotice
+              httpsSwitchUrl={httpsSwitchUrl}
+              surfaceBackground="var(--surface-alt)"
+              spacingClassName="space-y-1.5"
+            />
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -114,67 +105,14 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               disabled={isDecrypting}
             />
 
-            <LiveStatusRegion
-              politeness="polite"
-              visuallyHidden
-              active={isDecrypting}
-              data-testid="vault-decrypt-stage-status"
-            >
-              {isDecrypting
-                ? decryptStage === 'decrypting'
-                  ? t('vaultDecrypt.decryptingFile')
-                  : t('shareDownload.downloadingEncrypted')
-                : null}
-            </LiveStatusRegion>
-
-            {isDecrypting && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                  <span>
-                    {decryptStage === 'decrypting'
-                      ? t('vaultDecrypt.decryptingFile')
-                      : decryptProgress && decryptProgress.percent !== null
-                        ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                        : t('vaultDecrypt.downloading')}
-                  </span>
-                  {decryptStage === 'downloading' && decryptProgress && (
-                    <span>
-                      {decryptProgress.total > 0
-                        ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
-                        : formatByteCount(decryptProgress.loaded)}
-                    </span>
-                  )}
-                </div>
-                <ProgressBar
-                  value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                  label={
-                    decryptStage === 'decrypting'
-                      ? t('vaultDecrypt.decryptingProgressAria')
-                      : t('vaultDecrypt.downloadingProgressAria')
-                  }
-                  valueText={
-                    decryptStage === 'decrypting'
-                      ? t('vaultDecrypt.decryptingValueText')
-                      : decryptProgress && decryptProgress.percent !== null
-                        ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                        : t('vaultDecrypt.downloadingValueText')
-                  }
-                  trackStyle={{ background: 'var(--surface-alt)' }}
-                  fillStyle={{ background: 'var(--success)' }}
-                  data-testid="vault-decrypt-progressbar"
-                />
-              </div>
-            )}
-
-            <LiveStatusRegion
-              politeness="assertive"
-              active={Boolean(decryptError)}
-              data-testid="vault-decrypt-error"
-              className="text-xs font-medium"
-              style={{ color: 'var(--status-danger-text)' }}
-            >
-              {decryptError}
-            </LiveStatusRegion>
+            <DecryptProgressStatus
+              isActive={isDecrypting}
+              decryptStage={decryptStage}
+              decryptProgress={decryptProgress}
+              error={decryptError}
+              testIdPrefix="vault-decrypt"
+              trackBackground="var(--surface-alt)"
+            />
 
             <div className="flex items-center justify-end gap-2">
               <button

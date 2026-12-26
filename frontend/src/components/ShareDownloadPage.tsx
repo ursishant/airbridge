@@ -49,6 +49,8 @@ import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { PassphraseInput } from './PassphraseInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
+import { DecryptProgressStatus } from './DecryptProgressStatus';
+import { WebCryptoRequiredNotice } from './WebCryptoRequiredNotice';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
 import { scheduleExpiryTimer } from '../utils/expiryCountdown';
@@ -2364,22 +2366,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               ) : isEncrypted ? (
                 !webCryptoReady ? (
                   <div className="flex flex-col gap-3 text-center">
-                    <div
-                      className="rounded-xl p-3.5 text-start text-xs space-y-1"
-                      style={{
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                      }}
-                    >
-                      <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {t('shareDownload.webCryptoRequired')}
-                      </p>
-                      <p style={{ color: 'var(--text-secondary)' }}>
-                        {httpsSwitchUrl
-                          ? t('shareDownload.switchToHttps')
-                          : t('shareDownload.webCryptoRequired')}
-                      </p>
-                    </div>
+                    <WebCryptoRequiredNotice
+                      httpsSwitchUrl={httpsSwitchUrl}
+                      surfaceBackground="var(--surface)"
+                      spacingClassName="space-y-1"
+                      className="text-start"
+                    />
 
                     {httpsSwitchUrl && (
                       <a
@@ -2436,71 +2428,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       />
                     </div>
 
-                    <LiveStatusRegion
-                      politeness="polite"
-                      visuallyHidden
-                      active={decryptStage !== 'idle'}
-                      data-testid="share-decrypt-stage-status"
-                    >
-                      {decryptStage === 'decrypting'
-                        ? t('vaultDecrypt.decryptingFile')
-                        : decryptStage === 'downloading'
-                          ? t('shareDownload.downloadingEncrypted')
-                          : null}
-                    </LiveStatusRegion>
-
-                    {decryptStage !== 'idle' && (
-                      <div className="space-y-1.5">
-                        <div
-                          className="flex items-center justify-between text-[11px] font-mono tabular-nums"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          <span>
-                            {decryptStage === 'decrypting'
-                              ? t('vaultDecrypt.decryptingFile')
-                              : decryptProgress && decryptProgress.percent !== null
-                                ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                                : t('vaultDecrypt.downloading')}
-                          </span>
-                          {decryptStage === 'downloading' && decryptProgress && (
-                            <span>
-                              {decryptProgress.total > 0
-                                ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
-                                : formatByteCount(decryptProgress.loaded)}
-                            </span>
-                          )}
-                        </div>
-                        <ProgressBar
-                          value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                          label={
-                            decryptStage === 'decrypting'
-                              ? t('vaultDecrypt.decryptingProgressAria')
-                              : t('vaultDecrypt.downloadingProgressAria')
-                          }
-                          valueText={
-                            decryptStage === 'decrypting'
-                              ? t('vaultDecrypt.decryptingValueText')
-                              : decryptProgress && decryptProgress.percent !== null
-                                ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                                : t('vaultDecrypt.downloadingValueText')
-                          }
-                          trackStyle={{ background: 'var(--surface)' }}
-                          fillStyle={{ background: 'var(--success)' }}
-                          data-testid="share-decrypt-progressbar"
-                        />
-                      </div>
-                    )}
-
-                    <LiveStatusRegion
-                      politeness="assertive"
-                      active={Boolean(decryptError || approvalFeedback)}
-                      lang={getFallbackLang(locale, !decryptError && approvalFeedbackIsFallback)}
-                      data-testid="share-decrypt-error"
-                      className="text-xs font-medium"
-                      style={{ color: 'var(--status-danger-text)' }}
-                    >
-                      {decryptError || approvalFeedback}
-                    </LiveStatusRegion>
+                    <DecryptProgressStatus
+                      isActive={decryptStage !== 'idle'}
+                      decryptStage={decryptStage}
+                      decryptProgress={decryptProgress}
+                      error={decryptError || approvalFeedback}
+                      errorLang={getFallbackLang(locale, !decryptError && approvalFeedbackIsFallback)}
+                      testIdPrefix="share-decrypt"
+                      trackBackground="var(--surface)"
+                    />
 
                     <button
                       type="submit"
