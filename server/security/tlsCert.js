@@ -309,17 +309,19 @@ function generateKeyPairAsync(type, options) {
   });
 }
 
+const RSA_KEYPAIR_OPTIONS = Object.freeze({
+  modulusLength: 2048,
+  publicKeyEncoding: Object.freeze({ type: 'spki', format: 'der' }),
+  privateKeyEncoding: Object.freeze({ type: 'pkcs8', format: 'pem' }),
+});
+
 /**
  * Generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process using Node.js crypto.
  * Compatible with Node.js >=20 with zero external or native dependencies.
  */
 function generateSelfSignedCertInProcess(sanList, options = {}) {
   const { publicKey: spkiDer, privateKey: privateKeyPem } =
-    crypto.generateKeyPairSync('rsa', {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'der' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
+    crypto.generateKeyPairSync('rsa', RSA_KEYPAIR_OPTIONS);
   return signSelfSignedCertFromKeyPair(
     spkiDer,
     privateKeyPem,
@@ -334,11 +336,7 @@ function generateSelfSignedCertInProcess(sanList, options = {}) {
  */
 async function generateSelfSignedCertInProcessAsync(sanList, options = {}) {
   const { publicKey: spkiDer, privateKey: privateKeyPem } =
-    await generateKeyPairAsync('rsa', {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'der' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
+    await generateKeyPairAsync('rsa', RSA_KEYPAIR_OPTIONS);
   return signSelfSignedCertFromKeyPair(
     spkiDer,
     privateKeyPem,
@@ -404,13 +402,17 @@ function formatTlsError(err, fallbackReason) {
   };
 }
 
-function writeFileAtomic(filePath, content, mode) {
+function buildAtomicTempPath(filePath) {
   const dir = path.dirname(filePath);
   const base = path.basename(filePath);
-  const tmpPath = path.join(
+  return path.join(
     dir,
     `.${base}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`,
   );
+}
+
+function writeFileAtomic(filePath, content, mode) {
+  const tmpPath = buildAtomicTempPath(filePath);
   try {
     fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode });
     if (process.platform !== 'win32') {
@@ -428,12 +430,7 @@ function writeFileAtomic(filePath, content, mode) {
 }
 
 async function writeFileAtomicAsync(filePath, content, mode) {
-  const dir = path.dirname(filePath);
-  const base = path.basename(filePath);
-  const tmpPath = path.join(
-    dir,
-    `.${base}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`,
-  );
+  const tmpPath = buildAtomicTempPath(filePath);
   try {
     await fs.promises.writeFile(tmpPath, content, { encoding: 'utf8', mode });
     if (process.platform !== 'win32') {
@@ -554,385 +551,19 @@ function buildCertSanList(
   return Array.from(new Set(sanList));
 }
 
-function readCachedGenerator(certMetaPath) {
+const VALID_CERT_GENERATORS = new Set(['openssl', 'in_process_fallback']);
+
+function parseCachedGenerator(rawJson) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(certMetaPath, 'utf8'));
-    if (
-      parsed &&
-      (parsed.generator === 'openssl' ||
-        parsed.generator === 'in_process_fallback')
-    ) {
+    const parsed = JSON.parse(rawJson);
+    if (parsed && VALID_CERT_GENERATORS.has(parsed.generator)) {
       return parsed.generator;
     }
   } catch {}
   return 'cached';
 }
 
-async function readCachedGeneratorAsync(certMetaPath) {
-  try {
-    const parsed = JSON.parse(await fs.promises.readFile(certMetaPath, 'utf8'));
-    if (
-      parsed &&
-      (parsed.generator === 'openssl' ||
-        parsed.generator === 'in_process_fallback')
-    ) {
-      return parsed.generator;
-    }
-  } catch {}
-  return 'cached';
-}
-
-/**
- * Creates or loads a local self-signed X.509 certificate for HTTPS pairing & PWA/Share Target support.
- * Uses OpenSSL as the primary generator and automatically falls back to an in-process Node.js
- * X.509 v3 generator when OpenSSL is missing (ENOENT) or exits with an error.
- */
-function ensureSelfSignedCert(ips, options = {}) {
-  let fallbackReason = null;
-  try {
-    const sslDir = resolveSslDir(options);
-    if (!isSymlinkSafe(sslDir)) {
-      const symlinkErr = new Error('Symlink rejected');
-      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
-      throw symlinkErr;
-    }
-
-    fs.mkdirSync(sslDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(sslDir, 0o700);
-      } catch {}
-    }
-    const keyPath = path.join(sslDir, 'key.pem');
-    const certPath = path.join(sslDir, 'cert.pem');
-    const metaPath = path.join(sslDir, 'ips.txt');
-    const certMetaPath = path.join(sslDir, 'cert-meta.json');
-    if (
-      !isSymlinkSafe(keyPath) ||
-      !isSymlinkSafe(certPath) ||
-      !isSymlinkSafe(metaPath) ||
-      !isSymlinkSafe(certMetaPath)
-    ) {
-      const symlinkErr = new Error('Symlink rejected');
-      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
-      throw symlinkErr;
-    }
-
-    const sanList = buildCertSanList(
-      ips,
-      options.hostname !== undefined ? options.hostname : os.hostname(),
-      options.extraHosts !== undefined
-        ? options.extraHosts
-        : getConfiguredOriginHosts(),
-    );
-    const sanStr = sanList.join(',');
-    let prevSan = '';
-    try {
-      prevSan = fs.readFileSync(metaPath, 'utf8').trim();
-    } catch {}
-    let keyBuf = null;
-    let certBuf = null;
-    let certMeta = null;
-    let generator = null;
-    if (prevSan === sanStr) {
-      try {
-        if (process.platform !== 'win32') {
-          try {
-            fs.chmodSync(keyPath, 0o600);
-          } catch {}
-        }
-        keyBuf = fs.readFileSync(keyPath);
-        certBuf = fs.readFileSync(certPath);
-        certMeta = extractCertMetadata(certBuf);
-        if (!certMeta || certMeta.isExpiringSoon) {
-          keyBuf = null;
-          certBuf = null;
-          certMeta = null;
-        } else {
-          generator = readCachedGenerator(certMetaPath);
-        }
-      } catch {
-        keyBuf = null;
-        certBuf = null;
-        certMeta = null;
-      }
-    }
-    if (!keyBuf || !certBuf) {
-      const execFileSyncImpl =
-        typeof options.execFileSync === 'function'
-          ? options.execFileSync
-          : execFileSync;
-      const opensslBin =
-        typeof options.opensslBin === 'string' && options.opensslBin
-          ? options.opensslBin
-          : 'openssl';
-      const useDefaultOpenssl =
-        execFileSyncImpl === execFileSync && opensslBin === 'openssl';
-      const opensslEnvKey = useDefaultOpenssl
-        ? `${opensslBin}\0${process.env.PATH || ''}`
-        : null;
-
-      let generatedWithOpenssl = false;
-      if (opensslEnvKey && unavailableOpensslKey === opensslEnvKey) {
-        fallbackReason =
-          'ENOENT: openssl executable not found on PATH (cached)';
-      } else {
-        try {
-          execFileSyncImpl(
-            opensslBin,
-            buildOpensslArgs(keyPath, certPath, sanStr),
-            { stdio: 'ignore', timeout: 10000 },
-          );
-          if (process.platform !== 'win32') {
-            try {
-              fs.chmodSync(keyPath, 0o600);
-            } catch {}
-          }
-          generatedWithOpenssl = true;
-          generator = 'openssl';
-        } catch (opensslErr) {
-          if (opensslEnvKey && opensslErr && opensslErr.code === 'ENOENT') {
-            unavailableOpensslKey = opensslEnvKey;
-          }
-          fallbackReason = formatOpensslFailureReason(opensslErr);
-        }
-      }
-
-      if (!generatedWithOpenssl) {
-        const generated = generateSelfSignedCertInProcess(sanList);
-        writeFileAtomic(keyPath, generated.keyPem, 0o600);
-        writeFileAtomic(certPath, generated.certPem, 0o644);
-        generator = 'in_process_fallback';
-      }
-
-      writeFileAtomic(metaPath, sanStr, 0o600);
-      try {
-        writeFileAtomic(certMetaPath, JSON.stringify({ generator }), 0o600);
-      } catch {}
-
-      keyBuf = fs.readFileSync(keyPath);
-      certBuf = fs.readFileSync(certPath);
-      certMeta = extractCertMetadata(certBuf);
-      if (!certMeta) {
-        const parseErr = new Error('Generated TLS certificate is invalid');
-        parseErr.code = 'TLS_CERT_INVALID';
-        parseErr.tlsSafeMessage = 'Generated TLS certificate failed validation';
-        throw parseErr;
-      }
-    }
-
-    cachedCertDir = sslDir;
-    cachedCertInfo = certMeta
-      ? {
-          fingerprint256: certMeta.fingerprint256,
-          validTo: certMeta.validTo,
-          certPem: certMeta.certPem,
-        }
-      : null;
-
-    lastTlsStatus = {
-      status: 'ready',
-      generator,
-      fallbackReason,
-      errorCode: null,
-      errorMessage: null,
-    };
-
-    return {
-      key: keyBuf,
-      cert: certBuf,
-      fingerprint256: cachedCertInfo?.fingerprint256 || null,
-    };
-  } catch (err) {
-    const { errorCode, errorMessage } = formatTlsError(err, fallbackReason);
-    lastTlsStatus = {
-      status: 'error',
-      generator: null,
-      fallbackReason,
-      errorCode,
-      errorMessage,
-    };
-    return null;
-  }
-}
-
-async function ensureSelfSignedCertAsyncImpl(sslDir, sanList, sanStr, options) {
-  let fallbackReason = null;
-  try {
-    if (!(await isSymlinkSafeAsync(sslDir))) {
-      const symlinkErr = new Error('Symlink rejected');
-      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
-      throw symlinkErr;
-    }
-
-    await fs.promises.mkdir(sslDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') {
-      try {
-        await fs.promises.chmod(sslDir, 0o700);
-      } catch {}
-    }
-
-    const keyPath = path.join(sslDir, 'key.pem');
-    const certPath = path.join(sslDir, 'cert.pem');
-    const metaPath = path.join(sslDir, 'ips.txt');
-    const certMetaPath = path.join(sslDir, 'cert-meta.json');
-    const [keySafe, certSafe, metaSafe, certMetaSafe] = await Promise.all([
-      isSymlinkSafeAsync(keyPath),
-      isSymlinkSafeAsync(certPath),
-      isSymlinkSafeAsync(metaPath),
-      isSymlinkSafeAsync(certMetaPath),
-    ]);
-    if (!keySafe || !certSafe || !metaSafe || !certMetaSafe) {
-      const symlinkErr = new Error('Symlink rejected');
-      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
-      throw symlinkErr;
-    }
-
-    let prevSan = '';
-    try {
-      prevSan = (await fs.promises.readFile(metaPath, 'utf8')).trim();
-    } catch {}
-
-    let keyBuf = null;
-    let certBuf = null;
-    let certMeta = null;
-    let generator = null;
-    if (prevSan === sanStr) {
-      try {
-        if (process.platform !== 'win32') {
-          try {
-            await fs.promises.chmod(keyPath, 0o600);
-          } catch {}
-        }
-        [keyBuf, certBuf] = await Promise.all([
-          fs.promises.readFile(keyPath),
-          fs.promises.readFile(certPath),
-        ]);
-        certMeta = extractCertMetadata(certBuf);
-        if (!certMeta || certMeta.isExpiringSoon) {
-          keyBuf = null;
-          certBuf = null;
-          certMeta = null;
-        } else {
-          generator = await readCachedGeneratorAsync(certMetaPath);
-        }
-      } catch {
-        keyBuf = null;
-        certBuf = null;
-        certMeta = null;
-      }
-    }
-
-    if (!keyBuf || !certBuf) {
-      const execFileImpl =
-        typeof options.execFile === 'function' ? options.execFile : execFile;
-      const opensslBin =
-        typeof options.opensslBin === 'string' && options.opensslBin
-          ? options.opensslBin
-          : 'openssl';
-      const useDefaultOpenssl =
-        execFileImpl === execFile && opensslBin === 'openssl';
-      const opensslEnvKey = useDefaultOpenssl
-        ? `${opensslBin}\0${process.env.PATH || ''}`
-        : null;
-
-      let generatedWithOpenssl = false;
-      if (opensslEnvKey && unavailableOpensslKey === opensslEnvKey) {
-        fallbackReason =
-          'ENOENT: openssl executable not found on PATH (cached)';
-      } else {
-        try {
-          await runExecFileAsync(
-            execFileImpl,
-            opensslBin,
-            buildOpensslArgs(keyPath, certPath, sanStr),
-            { timeout: 10000, windowsHide: true },
-          );
-          if (process.platform !== 'win32') {
-            try {
-              await fs.promises.chmod(keyPath, 0o600);
-            } catch {}
-          }
-          generatedWithOpenssl = true;
-          generator = 'openssl';
-        } catch (opensslErr) {
-          if (opensslEnvKey && opensslErr && opensslErr.code === 'ENOENT') {
-            unavailableOpensslKey = opensslEnvKey;
-          }
-          fallbackReason = formatOpensslFailureReason(opensslErr);
-        }
-      }
-
-      if (!generatedWithOpenssl) {
-        const generated = await generateSelfSignedCertInProcessAsync(sanList);
-        await writeFileAtomicAsync(keyPath, generated.keyPem, 0o600);
-        await writeFileAtomicAsync(certPath, generated.certPem, 0o644);
-        generator = 'in_process_fallback';
-      }
-
-      await writeFileAtomicAsync(metaPath, sanStr, 0o600);
-      try {
-        await writeFileAtomicAsync(
-          certMetaPath,
-          JSON.stringify({ generator }),
-          0o600,
-        );
-      } catch {}
-
-      [keyBuf, certBuf] = await Promise.all([
-        fs.promises.readFile(keyPath),
-        fs.promises.readFile(certPath),
-      ]);
-      certMeta = extractCertMetadata(certBuf);
-      if (!certMeta) {
-        const parseErr = new Error('Generated TLS certificate is invalid');
-        parseErr.code = 'TLS_CERT_INVALID';
-        parseErr.tlsSafeMessage = 'Generated TLS certificate failed validation';
-        throw parseErr;
-      }
-    }
-
-    cachedCertDir = sslDir;
-    cachedCertInfo = certMeta
-      ? {
-          fingerprint256: certMeta.fingerprint256,
-          validTo: certMeta.validTo,
-          certPem: certMeta.certPem,
-        }
-      : null;
-
-    lastTlsStatus = {
-      status: 'ready',
-      generator,
-      fallbackReason,
-      errorCode: null,
-      errorMessage: null,
-    };
-
-    return {
-      key: keyBuf,
-      cert: certBuf,
-      fingerprint256: cachedCertInfo?.fingerprint256 || null,
-    };
-  } catch (err) {
-    const { errorCode, errorMessage } = formatTlsError(err, fallbackReason);
-    lastTlsStatus = {
-      status: 'error',
-      generator: null,
-      fallbackReason,
-      errorCode,
-      errorMessage,
-    };
-    return null;
-  }
-}
-
-/**
- * Asynchronously creates or loads a local self-signed X.509 certificate without blocking
- * the Node.js event loop. Concurrent calls for the same certificate directory and SAN list
- * are coalesced onto a single in-flight operation.
- */
-function ensureSelfSignedCertAsync(ips, options = {}) {
+function resolveCertRequest(ips, options = {}) {
   const sslDir = resolveSslDir(options);
   const sanList = buildCertSanList(
     ips,
@@ -942,6 +573,284 @@ function ensureSelfSignedCertAsync(ips, options = {}) {
       : getConfiguredOriginHosts(),
   );
   const sanStr = sanList.join(',');
+  return { sslDir, sanList, sanStr };
+}
+
+const syncIo = {
+  isSymlinkSafe,
+  areSymlinkSafe(paths) {
+    return paths.every((targetPath) => isSymlinkSafe(targetPath));
+  },
+  mkdir(dirPath, mode) {
+    fs.mkdirSync(dirPath, { recursive: true, mode });
+  },
+  chmodBestEffort(targetPath, mode) {
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(targetPath, mode);
+      } catch {}
+    }
+  },
+  readFileUtf8(filePath) {
+    return fs.readFileSync(filePath, 'utf8');
+  },
+  readKeyAndCert(keyPath, certPath) {
+    return [fs.readFileSync(keyPath), fs.readFileSync(certPath)];
+  },
+  writeFileAtomic,
+  usesDefaultOpenssl(options, opensslBin) {
+    const execFileSyncImpl =
+      typeof options.execFileSync === 'function'
+        ? options.execFileSync
+        : execFileSync;
+    return execFileSyncImpl === execFileSync && opensslBin === 'openssl';
+  },
+  execOpenssl(options, opensslBin, args) {
+    const execFileSyncImpl =
+      typeof options.execFileSync === 'function'
+        ? options.execFileSync
+        : execFileSync;
+    execFileSyncImpl(opensslBin, args, { stdio: 'ignore', timeout: 10000 });
+  },
+  generateInProcess(sanList) {
+    return generateSelfSignedCertInProcess(sanList);
+  },
+};
+
+const asyncIo = {
+  isSymlinkSafe: isSymlinkSafeAsync,
+  async areSymlinkSafe(paths) {
+    const results = await Promise.all(
+      paths.map((targetPath) => isSymlinkSafeAsync(targetPath)),
+    );
+    return results.every(Boolean);
+  },
+  mkdir(dirPath, mode) {
+    return fs.promises.mkdir(dirPath, { recursive: true, mode });
+  },
+  async chmodBestEffort(targetPath, mode) {
+    if (process.platform !== 'win32') {
+      try {
+        await fs.promises.chmod(targetPath, mode);
+      } catch {}
+    }
+  },
+  readFileUtf8(filePath) {
+    return fs.promises.readFile(filePath, 'utf8');
+  },
+  readKeyAndCert(keyPath, certPath) {
+    return Promise.all([
+      fs.promises.readFile(keyPath),
+      fs.promises.readFile(certPath),
+    ]);
+  },
+  writeFileAtomic: writeFileAtomicAsync,
+  usesDefaultOpenssl(options, opensslBin) {
+    const execFileImpl =
+      typeof options.execFile === 'function' ? options.execFile : execFile;
+    return execFileImpl === execFile && opensslBin === 'openssl';
+  },
+  execOpenssl(options, opensslBin, args) {
+    const execFileImpl =
+      typeof options.execFile === 'function' ? options.execFile : execFile;
+    return runExecFileAsync(execFileImpl, opensslBin, args, {
+      timeout: 10000,
+      windowsHide: true,
+    });
+  },
+  generateInProcess(sanList) {
+    return generateSelfSignedCertInProcessAsync(sanList);
+  },
+};
+
+function runSync(gen) {
+  let step = gen.next();
+  while (!step.done) {
+    step = gen.next(step.value);
+  }
+  return step.value;
+}
+
+async function runAsync(gen) {
+  let step = gen.next();
+  while (!step.done) {
+    try {
+      const resolved = await step.value;
+      step = gen.next(resolved);
+    } catch (err) {
+      step = gen.throw(err);
+    }
+  }
+  return step.value;
+}
+
+function* ensureSelfSignedCertPipeline(io, sslDir, sanList, sanStr, options) {
+  let fallbackReason = null;
+  try {
+    if (!(yield io.isSymlinkSafe(sslDir))) {
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
+    }
+
+    yield io.mkdir(sslDir, 0o700);
+    yield io.chmodBestEffort(sslDir, 0o700);
+
+    const keyPath = path.join(sslDir, 'key.pem');
+    const certPath = path.join(sslDir, 'cert.pem');
+    const metaPath = path.join(sslDir, 'ips.txt');
+    const certMetaPath = path.join(sslDir, 'cert-meta.json');
+    if (
+      !(yield io.areSymlinkSafe([keyPath, certPath, metaPath, certMetaPath]))
+    ) {
+      const symlinkErr = new Error('Symlink rejected');
+      symlinkErr.code = 'TLS_SYMLINK_REJECTED';
+      throw symlinkErr;
+    }
+
+    let prevSan = '';
+    try {
+      prevSan = (yield io.readFileUtf8(metaPath)).trim();
+    } catch {}
+
+    let keyBuf = null;
+    let certBuf = null;
+    let certMeta = null;
+    let generator = null;
+    if (prevSan === sanStr) {
+      try {
+        yield io.chmodBestEffort(keyPath, 0o600);
+        [keyBuf, certBuf] = yield io.readKeyAndCert(keyPath, certPath);
+        certMeta = extractCertMetadata(certBuf);
+        if (!certMeta || certMeta.isExpiringSoon) {
+          keyBuf = null;
+          certBuf = null;
+          certMeta = null;
+        } else {
+          let rawCertMeta = null;
+          try {
+            rawCertMeta = yield io.readFileUtf8(certMetaPath);
+          } catch {}
+          generator = parseCachedGenerator(rawCertMeta);
+        }
+      } catch {
+        keyBuf = null;
+        certBuf = null;
+        certMeta = null;
+      }
+    }
+
+    if (!keyBuf || !certBuf) {
+      const opensslBin =
+        typeof options.opensslBin === 'string' && options.opensslBin
+          ? options.opensslBin
+          : 'openssl';
+      const opensslEnvKey = io.usesDefaultOpenssl(options, opensslBin)
+        ? `${opensslBin}\0${process.env.PATH || ''}`
+        : null;
+
+      let generatedWithOpenssl = false;
+      if (opensslEnvKey && unavailableOpensslKey === opensslEnvKey) {
+        fallbackReason =
+          'ENOENT: openssl executable not found on PATH (cached)';
+      } else {
+        try {
+          yield io.execOpenssl(
+            options,
+            opensslBin,
+            buildOpensslArgs(keyPath, certPath, sanStr),
+          );
+          yield io.chmodBestEffort(keyPath, 0o600);
+          generatedWithOpenssl = true;
+          generator = 'openssl';
+        } catch (opensslErr) {
+          if (opensslEnvKey && opensslErr && opensslErr.code === 'ENOENT') {
+            unavailableOpensslKey = opensslEnvKey;
+          }
+          fallbackReason = formatOpensslFailureReason(opensslErr);
+        }
+      }
+
+      if (!generatedWithOpenssl) {
+        const generated = yield io.generateInProcess(sanList);
+        yield io.writeFileAtomic(keyPath, generated.keyPem, 0o600);
+        yield io.writeFileAtomic(certPath, generated.certPem, 0o644);
+        generator = 'in_process_fallback';
+      }
+
+      yield io.writeFileAtomic(metaPath, sanStr, 0o600);
+      try {
+        yield io.writeFileAtomic(
+          certMetaPath,
+          JSON.stringify({ generator }),
+          0o600,
+        );
+      } catch {}
+
+      [keyBuf, certBuf] = yield io.readKeyAndCert(keyPath, certPath);
+      certMeta = extractCertMetadata(certBuf);
+      if (!certMeta) {
+        const parseErr = new Error('Generated TLS certificate is invalid');
+        parseErr.code = 'TLS_CERT_INVALID';
+        parseErr.tlsSafeMessage = 'Generated TLS certificate failed validation';
+        throw parseErr;
+      }
+    }
+
+    cachedCertDir = sslDir;
+    cachedCertInfo = certMeta
+      ? {
+          fingerprint256: certMeta.fingerprint256,
+          validTo: certMeta.validTo,
+          certPem: certMeta.certPem,
+        }
+      : null;
+
+    lastTlsStatus = {
+      status: 'ready',
+      generator,
+      fallbackReason,
+      errorCode: null,
+      errorMessage: null,
+    };
+
+    return {
+      key: keyBuf,
+      cert: certBuf,
+      fingerprint256: cachedCertInfo?.fingerprint256 || null,
+    };
+  } catch (err) {
+    const { errorCode, errorMessage } = formatTlsError(err, fallbackReason);
+    lastTlsStatus = {
+      status: 'error',
+      generator: null,
+      fallbackReason,
+      errorCode,
+      errorMessage,
+    };
+    return null;
+  }
+}
+
+/**
+ * Creates or loads a local self-signed X.509 certificate for HTTPS pairing & PWA/Share Target support.
+ * Uses OpenSSL as the primary generator and automatically falls back to an in-process Node.js
+ * X.509 v3 generator when OpenSSL is missing (ENOENT) or exits with an error.
+ */
+function ensureSelfSignedCert(ips, options = {}) {
+  const { sslDir, sanList, sanStr } = resolveCertRequest(ips, options);
+  return runSync(
+    ensureSelfSignedCertPipeline(syncIo, sslDir, sanList, sanStr, options),
+  );
+}
+
+/**
+ * Asynchronously creates or loads a local self-signed X.509 certificate without blocking
+ * the Node.js event loop. Concurrent calls for the same certificate directory and SAN list
+ * are coalesced onto a single in-flight operation.
+ */
+function ensureSelfSignedCertAsync(ips, options = {}) {
+  const { sslDir, sanList, sanStr } = resolveCertRequest(ips, options);
   const inflightKey = `${sslDir}\0${sanStr}`;
 
   const existing = inFlightCertPromises.get(inflightKey);
@@ -949,11 +858,8 @@ function ensureSelfSignedCertAsync(ips, options = {}) {
     return existing;
   }
 
-  const promise = ensureSelfSignedCertAsyncImpl(
-    sslDir,
-    sanList,
-    sanStr,
-    options,
+  const promise = runAsync(
+    ensureSelfSignedCertPipeline(asyncIo, sslDir, sanList, sanStr, options),
   ).finally(() => {
     if (inFlightCertPromises.get(inflightKey) === promise) {
       inFlightCertPromises.delete(inflightKey);
