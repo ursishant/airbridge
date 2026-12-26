@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "تم تفعيل وضع صورة داخل صورة",
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
-  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة"
+  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
+  "nearbyHosts.title": "مضيفو AirBridge القريبون",
+  "nearbyHosts.subtitle": "تم العثور عليهم تلقائياً على شبكة Wi-Fi المحلية",
+  "nearbyHosts.rescan": "إعادة الفحص",
+  "nearbyHosts.scanning": "جارٍ الفحص...",
+  "nearbyHosts.retryScan": "إعادة محاولة الفحص",
+  "nearbyHosts.open": "فتح",
+  "nearbyHosts.openHostAria": "فتح {name} ({address})",
+  "nearbyHosts.empty": "لم يتم العثور على مضيفي AirBridge آخرين على شبكة Wi-Fi هذه بعد.",
+  "nearbyHosts.multicastRestricted": "اكتشاف البث المتعدد عبر الشبكة المحلية (UDP 5353) مقيد أو معطل على هذه الشبكة. أدخل عنوان المضيف يدوياً أو أعد الفحص.",
+  "nearbyHosts.manualToggle": "الاتصال عبر عنوان IP يدوي",
+  "nearbyHosts.manualHide": "إخفاء العنوان اليدوي",
+  "nearbyHosts.manualLabel": "عنوان المضيف اليدوي",
+  "nearbyHosts.manualPlaceholder": "مثال: 192.168.1.42:5050 أو studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "اتصال",
+  "nearbyHosts.manualInvalid": "أدخل عنوان IP محلي أو اسم مضيف .local صالحاً.",
+  "nearbyHosts.rateLimited": "يرجى الانتظار لحظة قبل إعادة الفحص."
 }

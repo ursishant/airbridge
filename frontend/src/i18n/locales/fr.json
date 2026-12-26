@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "Image dans l’image activée",
   "filePreview.statusPipExited": "Image dans l’image désactivée",
   "filePreview.statusFullscreenEntered": "Mode plein écran activé",
-  "filePreview.statusFullscreenExited": "Mode plein écran désactivé"
+  "filePreview.statusFullscreenExited": "Mode plein écran désactivé",
+  "nearbyHosts.title": "Hôtes AirBridge à proximité",
+  "nearbyHosts.subtitle": "Détectés automatiquement sur votre Wi-Fi local",
+  "nearbyHosts.rescan": "Rechercher",
+  "nearbyHosts.scanning": "Recherche...",
+  "nearbyHosts.retryScan": "Relancer la recherche",
+  "nearbyHosts.open": "Ouvrir",
+  "nearbyHosts.openHostAria": "Ouvrir {name} ({address})",
+  "nearbyHosts.empty": "Aucun autre hôte AirBridge trouvé sur ce Wi-Fi pour le moment.",
+  "nearbyHosts.multicastRestricted": "La découverte multicast LAN (UDP 5353) est restreinte ou désactivée sur ce réseau. Saisissez une adresse manuellement ou relancez la recherche.",
+  "nearbyHosts.manualToggle": "Se connecter par adresse IP manuelle",
+  "nearbyHosts.manualHide": "Masquer l'adresse manuelle",
+  "nearbyHosts.manualLabel": "Adresse manuelle de l'hôte",
+  "nearbyHosts.manualPlaceholder": "ex. 192.168.1.42:5050 ou studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "Connecter",
+  "nearbyHosts.manualInvalid": "Saisissez une adresse IP locale ou un nom .local valide.",
+  "nearbyHosts.rateLimited": "Veuillez patienter un instant avant de relancer la recherche."
 }

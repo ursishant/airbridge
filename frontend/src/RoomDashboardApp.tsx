@@ -364,6 +364,8 @@ const RoomDashboardContent: React.FC = () => {
     deviceName,
     updateDeviceName,
     serverInfo,
+    nearbyHostsState,
+    refreshNearbyHosts,
     refreshInfo,
     roomSettings,
     roomFullInfo,
@@ -1928,6 +1930,8 @@ const RoomDashboardContent: React.FC = () => {
               >
                 <FirstRunPairingStage
                   serverInfo={serverInfo}
+                  nearbyHostsState={nearbyHostsState}
+                  onRefreshNearbyHosts={refreshNearbyHosts}
                   officeSecurityEnabled={officeSecurityEnabled}
                   officePin={officePin}
                   onSkipToDropzone={() => setPairingStageDismissed(true)}
@@ -1943,6 +1947,8 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
+                nearbyHostsState={nearbyHostsState}
+                onRefreshNearbyHosts={refreshNearbyHosts}
                 lastUploadSummary={lastUploadSummary}
                 selectedTargetIds={selectedTargetIds}
                 onToggleTargetDevice={(id) =>

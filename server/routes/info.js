@@ -312,6 +312,8 @@ function createInfoRouter(options) {
     spawnImpl = spawn,
     execPath = process.execPath,
     relaunchArgs = process.argv.slice(2),
+    getNearbyHosts,
+    refreshNearbyHosts,
   } = options;
 
   let updateCheckInFlight = null;
@@ -527,6 +529,39 @@ function createInfoRouter(options) {
   router.get('/battery', async (req, res) => {
     const battery = await getHostBattery();
     res.json({ battery });
+  });
+
+  router.get('/nearby-hosts', requireOfficeAuth, (_req, res) => {
+    const snapshot =
+      typeof getNearbyHosts === 'function'
+        ? getNearbyHosts()
+        : {
+            hosts: [],
+            lastScanAt: null,
+            mdnsActive: false,
+            mdnsAvailable: false,
+            mdnsDisabled: true,
+            status: 'disabled',
+          };
+    res.json(snapshot);
+  });
+
+  router.post('/nearby-hosts/refresh', requireOfficeAuth, (_req, res) => {
+    const result =
+      typeof refreshNearbyHosts === 'function'
+        ? refreshNearbyHosts()
+        : {
+            hosts: [],
+            lastScanAt: null,
+            mdnsActive: false,
+            mdnsAvailable: false,
+            mdnsDisabled: true,
+            status: 'disabled',
+            triggered: false,
+            rateLimited: false,
+            retryAfterMs: 0,
+          };
+    res.json(result);
   });
 
   router.get('/update/status', (_req, res) => {

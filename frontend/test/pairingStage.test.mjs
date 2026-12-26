@@ -37,6 +37,7 @@ const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
 const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const nearbyMode = params.get('nearby') || 'empty';
 const hostToken = params.get('hostToken') || '';
 if (hostToken) {
   sessionStorage.setItem('airbridge_host_token', hostToken);
@@ -64,6 +65,69 @@ const serverInfo = {
     { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
   ],
 };
+
+const nearbyHostsState = nearbyMode === 'populated'
+  ? {
+      status: 'active',
+      mdnsActive: true,
+      mdnsAvailable: true,
+      mdnsDisabled: false,
+      lastScanAt: Date.now(),
+      hosts: [
+        {
+          id: '192.168.1.21:5050',
+          displayName: 'Studio Mac',
+          roomName: 'Studio MacBook Pro',
+          hostname: 'studio-mac.local',
+          ip: '192.168.1.21',
+          httpPort: 5050,
+          httpsPort: null,
+          url: 'http://192.168.1.21:5050',
+          httpsUrl: null,
+          platform: 'darwin',
+          reachable: true,
+          lastSeenAt: Date.now(),
+        },
+        {
+          id: '192.168.1.42:5050',
+          displayName: 'Office PC',
+          roomName: 'Office Windows PC',
+          hostname: null,
+          ip: '192.168.1.42',
+          httpPort: 5050,
+          httpsPort: null,
+          url: 'http://192.168.1.42:5050',
+          httpsUrl: null,
+          platform: 'win32',
+          reachable: true,
+          lastSeenAt: Date.now(),
+        },
+        {
+          id: '192.168.1.88:5050',
+          displayName: 'Linux Box',
+          roomName: 'Linux Workstation',
+          hostname: null,
+          ip: '192.168.1.88',
+          httpPort: 5050,
+          httpsPort: null,
+          url: 'http://192.168.1.88:5050',
+          httpsUrl: null,
+          platform: 'linux',
+          reachable: true,
+          lastSeenAt: Date.now(),
+        },
+      ],
+    }
+  : nearbyMode === 'disabled'
+    ? {
+        status: 'disabled',
+        mdnsActive: false,
+        mdnsAvailable: false,
+        mdnsDisabled: true,
+        lastScanAt: null,
+        hosts: [],
+      }
+    : undefined;
 
 window.__pairingEvents = [];
 
@@ -97,6 +161,14 @@ function Harness() {
       { className: 'min-h-screen p-6 max-w-4xl mx-auto', style: { background: 'var(--bg-canvas)', color: 'var(--text-primary)' } },
       React.createElement(FirstRunPairingStage, {
         serverInfo,
+        nearbyHostsState,
+        onRefreshNearbyHosts: async () => {
+          window.__pairingEvents.push('nearby:refresh');
+          return { triggered: true, rateLimited: false, retryAfterMs: 0 };
+        },
+        onNavigateToHost: (url) => {
+          window.__pairingEvents.push('nearby:open:' + url);
+        },
         officeSecurityEnabled: true,
         officePin: '1234',
         onSkipToDropzone: () => window.__pairingEvents.push('skip'),
@@ -512,8 +584,52 @@ try {
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
+  // 6. Test Nearby AirBridge Hosts panel (populated LAN hosts, Open links, Rescan, manual IP, and multicast-blocked fallback)
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&nearby=populated`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="nearby-hosts-grid"]');
+  const tiles = page.locator('[data-testid="nearby-host-tile"]');
+  assert.equal(await tiles.count(), 3, 'Expected 3 discovered nearby host tiles');
+  const firstOpenLink = page.locator('[data-testid="nearby-host-open-link"]').first();
+  assert.equal(await firstOpenLink.getAttribute('href'), 'http://192.168.1.21:5050');
+  await firstOpenLink.click();
+  await page.locator('[data-testid="nearby-hosts-rescan-btn"]').click();
+  await page.locator('[data-testid="nearby-hosts-manual-toggle"]').click();
+  await page.locator('[data-testid="nearby-hosts-manual-input"]').fill('192.168.1.99:5050');
+  await page.locator('[data-testid="nearby-hosts-manual-submit"]').click();
+  const nearbyEvents = await page.evaluate(() => window.__pairingEvents);
+  assert.ok(nearbyEvents.includes('nearby:open:http://192.168.1.21:5050'), 'Expected clicking Open link to navigate to host URL');
+  assert.ok(nearbyEvents.includes('nearby:refresh'), 'Expected Rescan button to invoke onRefreshNearbyHosts');
+  assert.ok(nearbyEvents.includes('nearby:open:http://192.168.1.99:5050'), 'Expected manual IP form to navigate to normalized URL');
+
+  const nearbyAxeDark = await new AxeBuilder({ page }).analyze();
+  assert.equal(nearbyAxeDark.violations.length, 0, `Expected 0 axe violations on populated Nearby Hosts (dark): ${JSON.stringify(nearbyAxeDark.violations)}`);
+  if (SCREENSHOT_DIR) {
+    // Collapse manual form for clean screenshot matching approved Stitch layout
+    await page.locator('[data-testid="nearby-hosts-manual-toggle"]').click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'nearby-hosts-dark.png'), fullPage: true });
+  }
+
+  // Light mode screenshot + axe check
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light&nearby=populated`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="nearby-hosts-grid"]');
+  const nearbyAxeLight = await new AxeBuilder({ page }).analyze();
+  assert.equal(nearbyAxeLight.violations.length, 0, `Expected 0 axe violations on populated Nearby Hosts (light): ${JSON.stringify(nearbyAxeLight.violations)}`);
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'nearby-hosts-light.png'), fullPage: true });
+  }
+
+  // Multicast disabled/restricted fallback state
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&nearby=disabled`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="nearby-hosts-multicast-fallback"]');
+  assert.equal(await page.locator('[data-testid="nearby-hosts-manual-form"]').isVisible(), true, 'Expected manual address input to be visible when mDNS is disabled');
+  assert.match((await page.locator('[data-testid="nearby-hosts-rescan-btn"]').textContent()) || '', /Retry Scan/i);
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'nearby-hosts-fallback-dark.png'), fullPage: true });
+  }
+
   await context.close();
-  console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');
+  console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code, guided recovery drawer, and Nearby Hosts tests');
 } finally {
   await browser.close();
   await vite.close();

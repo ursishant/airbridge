@@ -1,6 +1,7 @@
 import React, { useState, useRef, Suspense } from 'react';
 import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import type { ConnectedDevice, NearbyHostsState, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import { NearbyHostsPanel } from './NearbyHostsPanel';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import {
@@ -36,6 +37,9 @@ interface AirDropRadarProps {
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId: string;
   serverInfo: ServerInfo | null;
+  nearbyHostsState?: NearbyHostsState;
+  onRefreshNearbyHosts?: () => Promise<{ triggered: boolean; rateLimited: boolean; retryAfterMs: number } | void> | void;
+  onNavigateToHost?: (url: string) => void;
   lastUploadSummary?: {
     label: string;
     totalBytes: number;
@@ -92,6 +96,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   roomDirectory = [],
   myDeviceId,
   serverInfo,
+  nearbyHostsState,
+  onRefreshNearbyHosts,
+  onNavigateToHost,
   lastUploadSummary = null,
   selectedTargetIds = [],
   onToggleTargetDevice,
@@ -486,6 +493,16 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onOpenDiagnostics={onOpenDiagnostics}
         />
       )}
+
+      {/* Inline Nearby AirBridge Hosts Strip */}
+      <NearbyHostsPanel
+        className="mt-3"
+        nearbyHostsState={nearbyHostsState}
+        onRefresh={onRefreshNearbyHosts}
+        onNavigateToHost={onNavigateToHost}
+        showToast={showToast}
+        variant="compact"
+      />
     </div>
   );
 };

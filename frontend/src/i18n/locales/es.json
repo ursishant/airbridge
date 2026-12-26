@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "Imagen en imagen activada",
   "filePreview.statusPipExited": "Imagen en imagen desactivada",
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
-  "filePreview.statusFullscreenExited": "Pantalla completa desactivada"
+  "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
+  "nearbyHosts.title": "Hosts de AirBridge cercanos",
+  "nearbyHosts.subtitle": "Detectados automáticamente en tu Wi-Fi local",
+  "nearbyHosts.rescan": "Volver a buscar",
+  "nearbyHosts.scanning": "Buscando...",
+  "nearbyHosts.retryScan": "Reintentar búsqueda",
+  "nearbyHosts.open": "Abrir",
+  "nearbyHosts.openHostAria": "Abrir {name} ({address})",
+  "nearbyHosts.empty": "Aún no se encontraron otros hosts de AirBridge en esta red Wi-Fi.",
+  "nearbyHosts.multicastRestricted": "El descubrimiento multicast LAN (UDP 5353) está restringido o desactivado en esta red. Ingresa una dirección manualmente o reintenta la búsqueda.",
+  "nearbyHosts.manualToggle": "Conectar por dirección IP manual",
+  "nearbyHosts.manualHide": "Ocultar dirección manual",
+  "nearbyHosts.manualLabel": "Dirección manual del host",
+  "nearbyHosts.manualPlaceholder": "ej. 192.168.1.42:5050 o studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "Conectar",
+  "nearbyHosts.manualInvalid": "Ingresa una dirección IP LAN o un nombre .local válido.",
+  "nearbyHosts.rateLimited": "Espera un momento antes de volver a buscar."
 }

@@ -78,8 +78,14 @@ import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
   type PairingCredentialConsumedDetail,
 } from '../utils/pairing';
+import {
+  DEFAULT_NEARBY_HOSTS_STATE,
+  sanitizeNearbyHostsPayload,
+  type NearbyHost,
+  type NearbyHostsState,
+} from '../utils/nearbyHosts';
 
-export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
+export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget, NearbyHost, NearbyHostsState };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -559,6 +565,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const toastStackRef = useRef<QueuedToastEntry[]>([]);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const [nearbyHostsState, setNearbyHostsState] = useState<NearbyHostsState>(DEFAULT_NEARBY_HOSTS_STATE);
 
   // Persistent Clipboard history hydrated asynchronously from IndexedDB
   const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
@@ -1239,6 +1246,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
                 ...(typeof data.httpsUrl === 'string' ? { httpsUrl: data.httpsUrl } : {}),
               } : prev);
+              break;
+            }
+
+            case 'nearby_hosts_updated': {
+              const nextNearby = sanitizeNearbyHostsPayload(data);
+              setNearbyHostsState((prev) => ({
+                ...prev,
+                ...nextNearby,
+                isRefreshing: false,
+              }));
               break;
             }
 
@@ -3364,6 +3381,90 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     connect();
   }, [connect, markDirectoryOffline]);
 
+  const fetchNearbyHosts = useCallback(async () => {
+    try {
+      const res = await fetch(serverUrl('/api/nearby-hosts'), {
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const nextNearby = sanitizeNearbyHostsPayload(data);
+      setNearbyHostsState((prev) => ({
+        ...prev,
+        ...nextNearby,
+        isRefreshing: false,
+      }));
+    } catch {
+      // Ignore transient network errors; WebSocket or manual refresh will update
+    }
+  }, []);
+
+  const refreshNearbyHosts = useCallback(async (): Promise<{
+    triggered: boolean;
+    rateLimited: boolean;
+    retryAfterMs: number;
+  }> => {
+    setNearbyHostsState((prev) => ({ ...prev, isRefreshing: true }));
+    try {
+      const res = await fetch(serverUrl('/api/nearby-hosts/refresh'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) {
+        setNearbyHostsState((prev) => ({ ...prev, isRefreshing: false }));
+        return { triggered: false, rateLimited: false, retryAfterMs: 0 };
+      }
+      const data = await res.json();
+      const nextNearby = sanitizeNearbyHostsPayload(data);
+      const rateLimited = Boolean(data?.rateLimited);
+      const retryAfterMs = typeof data?.retryAfterMs === 'number' ? data.retryAfterMs : 0;
+      setNearbyHostsState((prev) => ({
+        ...prev,
+        ...nextNearby,
+        isRefreshing: false,
+        rateLimitedUntil: rateLimited && retryAfterMs > 0 ? Date.now() + retryAfterMs : null,
+      }));
+      return {
+        triggered: Boolean(data?.triggered),
+        rateLimited,
+        retryAfterMs,
+      };
+    } catch {
+      setNearbyHostsState((prev) => ({ ...prev, isRefreshing: false }));
+      return { triggered: false, rateLimited: false, retryAfterMs: 0 };
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isConnected || isOfficeLocked) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await fetch(serverUrl('/api/nearby-hosts'), {
+          credentials: 'include',
+          headers: getAuthHeaders(),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled) return;
+        const nextNearby = sanitizeNearbyHostsPayload(data);
+        setNearbyHostsState((prev) => ({
+          ...prev,
+          ...nextNearby,
+          isRefreshing: false,
+        }));
+      } catch {
+        // Ignore transient fetch errors
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, isOfficeLocked]);
+
   return {
     isConnected,
     connectionState,
@@ -3379,6 +3480,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deviceName,
     updateDeviceName,
     serverInfo,
+    nearbyHostsState,
+    fetchNearbyHosts,
+    refreshNearbyHosts,
     refreshInfo,
     roomSettings,
     roomFullInfo,

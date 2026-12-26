@@ -2591,6 +2591,12 @@ const mdnsResponder = createMdnsResponder({
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getDisplayName: () => getSanitizedHostname(),
+  onNearbyHostsChanged: (snapshot) => {
+    broadcast({
+      type: 'nearby_hosts_updated',
+      ...snapshot,
+    });
+  },
 });
 
 const sharedInfoOptions = {
@@ -2722,6 +2728,8 @@ app.use(
     getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
     getUpdateStatus: () => autoUpdater.getStatus(),
     checkForUpdates: () => autoUpdater.checkForUpdates(),
+    getNearbyHosts: () => mdnsResponder.getNearbyHostsStatus(),
+    refreshNearbyHosts: () => mdnsResponder.refreshNearbyHosts(),
     serverLifecycle,
   }),
 );

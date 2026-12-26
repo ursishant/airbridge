@@ -15,8 +15,9 @@ import {
   Shield,
   Wifi,
 } from 'lucide-react';
-import type { ServerInfo } from '../hooks/useWebSocket';
+import type { NearbyHostsState, ServerInfo } from '../hooks/useWebSocket';
 import type { OnTheGoTab } from './OnTheGoModal';
+import { NearbyHostsPanel } from './NearbyHostsPanel';
 import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
@@ -39,6 +40,9 @@ const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
 
 interface FirstRunPairingStageProps {
   serverInfo: ServerInfo | null;
+  nearbyHostsState?: NearbyHostsState;
+  onRefreshNearbyHosts?: () => Promise<{ triggered: boolean; rateLimited: boolean; retryAfterMs: number } | void> | void;
+  onNavigateToHost?: (url: string) => void;
   officeSecurityEnabled?: boolean;
   officePin?: string;
   onSkipToDropzone: () => void;
@@ -49,6 +53,9 @@ interface FirstRunPairingStageProps {
 
 export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   serverInfo,
+  nearbyHostsState,
+  onRefreshNearbyHosts,
+  onNavigateToHost,
   officeSecurityEnabled = false,
   officePin = '',
   onSkipToDropzone,
@@ -138,10 +145,11 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   };
 
   return (
-    <section
-      aria-label={t('pairing.sectionLabel')}
-      className="ab-card relative p-5 sm:p-7 transition-colors"
-    >
+    <div className="space-y-4">
+      <section
+        aria-label={t('pairing.sectionLabel')}
+        className="ab-card relative p-5 sm:p-6 transition-colors"
+      >
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-7 items-stretch">
         {/* Left Column: Tabbed Pairing Card (Scan QR / 6-Digit Code), Protocol & Copy Controls */}
         <div className="md:col-span-5 flex flex-col justify-between gap-3.5">
@@ -701,6 +709,15 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           </div>
         </div>
       </div>
-    </section>
+      </section>
+
+      <NearbyHostsPanel
+        nearbyHostsState={nearbyHostsState}
+        onRefresh={onRefreshNearbyHosts}
+        onNavigateToHost={onNavigateToHost}
+        showToast={showToast}
+        variant="stage"
+      />
+    </div>
   );
 };

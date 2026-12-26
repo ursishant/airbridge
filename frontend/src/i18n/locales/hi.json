@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "पिक्चर-इन-पिक्चर चालू किया गया",
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
-  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया"
+  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
+  "nearbyHosts.title": "आस-पास के AirBridge होस्ट",
+  "nearbyHosts.subtitle": "आपके लोकल Wi-Fi पर अपने-आप मिले",
+  "nearbyHosts.rescan": "फिर से स्कैन करें",
+  "nearbyHosts.scanning": "स्कैन हो रहा है...",
+  "nearbyHosts.retryScan": "स्कैन पुनः प्रयास करें",
+  "nearbyHosts.open": "खोलें",
+  "nearbyHosts.openHostAria": "{name} ({address}) खोलें",
+  "nearbyHosts.empty": "इस Wi-Fi पर अभी तक कोई अन्य AirBridge होस्ट नहीं मिला।",
+  "nearbyHosts.multicastRestricted": "इस नेटवर्क पर LAN मल्टीकास्ट खोज (UDP 5353) प्रतिबंधित या बंद है। मैन्युअल रूप से पता दर्ज करें या फिर से स्कैन करें।",
+  "nearbyHosts.manualToggle": "मैन्युअल IP पते से कनेक्ट करें",
+  "nearbyHosts.manualHide": "मैन्युअल पता छिपाएँ",
+  "nearbyHosts.manualLabel": "मैन्युअल होस्ट पता",
+  "nearbyHosts.manualPlaceholder": "जैसे 192.168.1.42:5050 या studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "कनेक्ट करें",
+  "nearbyHosts.manualInvalid": "एक मान्य LAN IP पता या .local होस्टनाम दर्ज करें।",
+  "nearbyHosts.rateLimited": "कृपया फिर से स्कैन करने से पहले थोड़ा प्रतीक्षा करें।"
 }

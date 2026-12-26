@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "Picture in picture enabled",
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
-  "filePreview.statusFullscreenExited": "Exited fullscreen"
+  "filePreview.statusFullscreenExited": "Exited fullscreen",
+  "nearbyHosts.title": "Nearby AirBridge Hosts",
+  "nearbyHosts.subtitle": "Found automatically on your local Wi-Fi",
+  "nearbyHosts.rescan": "Rescan",
+  "nearbyHosts.scanning": "Scanning...",
+  "nearbyHosts.retryScan": "Retry Scan",
+  "nearbyHosts.open": "Open",
+  "nearbyHosts.openHostAria": "Open {name} ({address})",
+  "nearbyHosts.empty": "No other AirBridge hosts found on this Wi-Fi yet.",
+  "nearbyHosts.multicastRestricted": "LAN multicast discovery (UDP 5353) is restricted or disabled on this network. Enter a host address manually or retry scanning.",
+  "nearbyHosts.manualToggle": "Connect by manual IP address",
+  "nearbyHosts.manualHide": "Hide manual address",
+  "nearbyHosts.manualLabel": "Manual host address",
+  "nearbyHosts.manualPlaceholder": "e.g. 192.168.1.42:5050 or studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "Connect",
+  "nearbyHosts.manualInvalid": "Enter a valid LAN IP address or .local hostname.",
+  "nearbyHosts.rateLimited": "Please wait a moment before scanning again."
 }

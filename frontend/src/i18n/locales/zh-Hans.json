@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "已开启画中画",
   "filePreview.statusPipExited": "已关闭画中画",
   "filePreview.statusFullscreenEntered": "已进入全屏",
-  "filePreview.statusFullscreenExited": "已退出全屏"
+  "filePreview.statusFullscreenExited": "已退出全屏",
+  "nearbyHosts.title": "附近的 AirBridge 主机",
+  "nearbyHosts.subtitle": "已在本地 Wi-Fi 中自动发现",
+  "nearbyHosts.rescan": "重新扫描",
+  "nearbyHosts.scanning": "正在扫描...",
+  "nearbyHosts.retryScan": "重试扫描",
+  "nearbyHosts.open": "打开",
+  "nearbyHosts.openHostAria": "打开 {name} ({address})",
+  "nearbyHosts.empty": "暂未在此 Wi-Fi 上发现其他 AirBridge 主机。",
+  "nearbyHosts.multicastRestricted": "此网络限制或禁用了局域网多播发现（UDP 5353）。请手动输入主机地址或重试扫描。",
+  "nearbyHosts.manualToggle": "通过手动 IP 地址连接",
+  "nearbyHosts.manualHide": "隐藏手动地址",
+  "nearbyHosts.manualLabel": "手动主机地址",
+  "nearbyHosts.manualPlaceholder": "例如 192.168.1.42:5050 或 studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "连接",
+  "nearbyHosts.manualInvalid": "请输入有效的局域网 IP 地址或 .local 主机名。",
+  "nearbyHosts.rateLimited": "请稍候再重新扫描。"
 }

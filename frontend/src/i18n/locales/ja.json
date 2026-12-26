@@ -1368,5 +1368,21 @@
   "filePreview.statusPipEntered": "ピクチャーインピクチャーをオンにしました",
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
-  "filePreview.statusFullscreenExited": "全画面表示を終了しました"
+  "filePreview.statusFullscreenExited": "全画面表示を終了しました",
+  "nearbyHosts.title": "近くの AirBridge ホスト",
+  "nearbyHosts.subtitle": "ローカル Wi-Fi で自動検出されました",
+  "nearbyHosts.rescan": "再スキャン",
+  "nearbyHosts.scanning": "スキャン中...",
+  "nearbyHosts.retryScan": "スキャンを再試行",
+  "nearbyHosts.open": "開く",
+  "nearbyHosts.openHostAria": "{name} ({address}) を開く",
+  "nearbyHosts.empty": "この Wi-Fi 上に他の AirBridge ホストはまだ見つかっていません。",
+  "nearbyHosts.multicastRestricted": "このネットワークでは LAN マルチキャスト検出（UDP 5353）が制限または無効になっています。手動でアドレスを入力するか、再スキャンしてください。",
+  "nearbyHosts.manualToggle": "手動 IP アドレスで接続",
+  "nearbyHosts.manualHide": "手動アドレスを隠す",
+  "nearbyHosts.manualLabel": "手動ホストアドレス",
+  "nearbyHosts.manualPlaceholder": "例: 192.168.1.42:5050 または studio-mac.local:5050",
+  "nearbyHosts.manualConnect": "接続",
+  "nearbyHosts.manualInvalid": "有効な LAN IP アドレスまたは .local ホスト名を入力してください。",
+  "nearbyHosts.rateLimited": "少し待ってから再スキャンしてください。"
 }
