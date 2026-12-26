@@ -65,7 +65,9 @@ const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   createTrayController,
   parseServerCliFlags,
+  shouldEnableTray,
 } = require('./lib/trayController');
+const { createHostNotifier } = require('./lib/hostNotifier');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
 const autostart = require('../bin/lib/autostart');
 const { migrateLegacyMacLaunchAgent } = autostart;
@@ -133,7 +135,10 @@ const {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
 } = require('./routes/shareLinks');
-const { setShareLinksChangeListener } = require('./security/shareLinks');
+const {
+  setShareLinksChangeListener,
+  listShareLinks,
+} = require('./security/shareLinks');
 const {
   createAutoUpdater,
   isAutoUpdateWorkerArgv,
@@ -890,6 +895,119 @@ const connectedClients = new Map();
 const MAX_WS_CLIENTS = 200;
 const MAX_WS_PER_IP = 25;
 
+function hasConnectedHostClient(
+  clients = wss.clients,
+  openReadyState = WebSocket.OPEN,
+) {
+  for (const clientWs of clients) {
+    if (clientWs.readyState === openReadyState && clientWs.isHost) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatUploadSummary(sender, files) {
+  const safeSender =
+    typeof sender === 'string' && sender.trim()
+      ? sender.trim()
+      : 'Unknown Device';
+  if (files.length === 1) {
+    const fileName = files[0]?.originalName || files[0]?.name || '1 file';
+    return `${safeSender} sent ${fileName}`;
+  }
+  return `${safeSender} sent ${files.length} files`;
+}
+
+function handleHostBroadcastNotification(message, deps = {}) {
+  if (!message || typeof message !== 'object') return;
+  const clients = deps.clients ?? wss.clients;
+  const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const notifier =
+    deps.hostNotifier !== undefined ? deps.hostNotifier : hostNotifier;
+  const tray =
+    deps.trayController !== undefined ? deps.trayController : trayController;
+
+  if (message.type === 'incoming_transfer_review') {
+    tray?.scheduleRefresh?.();
+    if (!hasConnectedHostClient(clients, openReadyState)) {
+      const session = message.session || {};
+      const sender =
+        typeof session.sender === 'string' && session.sender.trim()
+          ? session.sender.trim()
+          : 'Unknown Device';
+      const fileCount = Array.isArray(session.files)
+        ? session.files.length
+        : Number.isInteger(session.fileCount)
+          ? session.fileCount
+          : 0;
+      const body =
+        fileCount === 1
+          ? `${sender} wants to send 1 file`
+          : fileCount > 1
+            ? `${sender} wants to send ${fileCount} files`
+            : `${sender} requested transfer approval`;
+      notifier?.notify?.({
+        title: 'Transfer Approval Needed',
+        body,
+        senderKey: session.deviceId || session.sender || 'transfer-review',
+      });
+      notifier?.maybeAutoOpenForApproval?.({ hasConnectedHost: false });
+    }
+    return;
+  }
+
+  if (message.type === 'device_approval_requested') {
+    tray?.scheduleRefresh?.();
+    if (!hasConnectedHostClient(clients, openReadyState)) {
+      const device = message.device || {};
+      const deviceName =
+        typeof device.name === 'string' && device.name.trim()
+          ? device.name.trim()
+          : 'A device';
+      notifier?.notify?.({
+        title: 'Device Approval Needed',
+        body: `${deviceName} wants to join AirBridge`,
+        senderKey: device.id || deviceName,
+      });
+      notifier?.maybeAutoOpenForApproval?.({ hasConnectedHost: false });
+    }
+    return;
+  }
+
+  if (message.type === 'share_links_updated') {
+    tray?.scheduleRefresh?.();
+    if (
+      message.pendingRequest &&
+      !hasConnectedHostClient(clients, openReadyState)
+    ) {
+      const reqInfo = message.pendingRequest;
+      const label =
+        typeof reqInfo.deviceLabel === 'string' && reqInfo.deviceLabel.trim()
+          ? reqInfo.deviceLabel.trim()
+          : 'Guest Device';
+      const summary =
+        typeof reqInfo.summary === 'string' && reqInfo.summary.trim()
+          ? reqInfo.summary.trim()
+          : 'requested share link access';
+      notifier?.notify?.({
+        title: 'Share Link Approval Needed',
+        body: `${label}: ${summary}`,
+        senderKey: reqInfo.requestId || message.id || label,
+      });
+      notifier?.maybeAutoOpenForApproval?.({ hasConnectedHost: false });
+    }
+    return;
+  }
+
+  if (
+    message.type === 'incoming_transfer_review_resolved' ||
+    message.type === 'device_approval_resolved'
+  ) {
+    tray?.scheduleRefresh?.();
+  }
+}
+
 // Helper to broadcast WebSocket messages respecting auth, host-only events, and targeted privacy
 function broadcast(message, excludeWs = null) {
   if (!message || typeof message !== 'object') return;
@@ -897,6 +1015,7 @@ function broadcast(message, excludeWs = null) {
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
 
   if (message.type === 'device_approval_resolved') {
+    handleHostBroadcastNotification(message);
     for (const [clientWs, info] of connectedClients.entries()) {
       if (info && info.id === message.deviceId) {
         clientWs.isAuthenticated = Boolean(
@@ -1019,6 +1138,7 @@ function broadcast(message, excludeWs = null) {
     message.type === 'incoming_transfer_review_resolved' ||
     message.type === 'pairing_credential_consumed'
   ) {
+    handleHostBroadcastNotification(message);
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
       if (
@@ -1032,6 +1152,10 @@ function broadcast(message, excludeWs = null) {
     return;
   }
 
+  if (message.type === 'share_links_updated') {
+    handleHostBroadcastNotification(message);
+  }
+
   const data = JSON.stringify(message);
   wss.clients.forEach((client) => {
     if (client === excludeWs || client.readyState !== WebSocket.OPEN) return;
@@ -1041,6 +1165,8 @@ function broadcast(message, excludeWs = null) {
     client.send(data);
   });
 }
+
+broadcast.handleHostNotification = handleHostBroadcastNotification;
 
 // Coalescing broadcast for file uploads (grouped by senderDeviceId and filtered per recipient)
 const pendingUploadBatches = new Map();
@@ -1063,9 +1189,49 @@ function flushUploadBatches(batches, deps = {}) {
   const clientInfoMap = deps.connectedClients ?? connectedClients;
   const store = deps.stateStore ?? stateStore;
   const openReadyState = deps.openReadyState ?? WebSocket.OPEN;
+  const notifier =
+    deps.hostNotifier !== undefined ? deps.hostNotifier : hostNotifier;
+  const tray =
+    deps.trayController !== undefined ? deps.trayController : trayController;
 
   const state = store.getState ? store.getState() : {};
   const isSecEnabled = Boolean(state?.officeSecurity?.enabled);
+
+  const hostConnected = hasConnectedHostClient(clients, openReadyState);
+  if (!hostConnected) {
+    const knownHostDeviceIds = new Set();
+    for (const clientWs of clients) {
+      if (clientWs.isHost) {
+        const info = clientInfoMap.get(clientWs);
+        if (info?.id) {
+          knownHostDeviceIds.add(info.id);
+        }
+      }
+    }
+    for (const batchEntry of batches) {
+      if (
+        !batchEntry ||
+        !Array.isArray(batchEntry.files) ||
+        batchEntry.files.length === 0
+      ) {
+        continue;
+      }
+      if (
+        batchEntry.isHostSender ||
+        (batchEntry.senderDeviceId &&
+          knownHostDeviceIds.has(batchEntry.senderDeviceId))
+      ) {
+        continue;
+      }
+      const summary = formatUploadSummary(batchEntry.sender, batchEntry.files);
+      notifier?.notify?.({
+        title: 'Incoming Files',
+        body: summary,
+        senderKey: batchEntry.senderDeviceId || batchEntry.sender || 'upload',
+      });
+      tray?.setRecentTransferSummary?.(summary);
+    }
+  }
 
   const eligibleClients = [];
   for (const clientWs of clients) {
@@ -1254,7 +1420,12 @@ function flushUploadBatches(batches, deps = {}) {
   }
 }
 
-function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
+function broadcastFilesUploaded(
+  files,
+  sender,
+  senderDeviceId = null,
+  options = {},
+) {
   if (!Array.isArray(files) || files.length === 0) return;
 
   const sanitizedFiles = files.map((file) => {
@@ -1271,6 +1442,7 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
     typeof sender === 'string' && sender.trim().length > 0
       ? sender.trim()
       : 'Unknown Device';
+  const isHostSender = Boolean(options?.isHostSender);
   const groupKey = normalizedDeviceId
     ? `id:${normalizedDeviceId}`
     : `name:${senderLabel.toLowerCase()}`;
@@ -1281,10 +1453,16 @@ function broadcastFilesUploaded(files, sender, senderDeviceId = null) {
       files: [],
       sender: senderLabel,
       senderDeviceId: normalizedDeviceId,
+      isHostSender,
     };
     pendingUploadBatches.set(groupKey, bucket);
-  } else if (sender && sender.trim()) {
-    bucket.sender = sender.trim();
+  } else {
+    if (sender && sender.trim()) {
+      bucket.sender = sender.trim();
+    }
+    if (isHostSender) {
+      bucket.isHostSender = true;
+    }
   }
   bucket.files.push(...sanitizedFiles);
 
@@ -2614,6 +2792,26 @@ const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
 let writtenRuntimeTokenPort = null;
 const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
 
+function getPendingApprovalsCount() {
+  const state = stateStore.getState();
+  const devicePending = Array.isArray(state.pendingApprovalRequests)
+    ? state.pendingApprovalRequests.length
+    : 0;
+  const transferPending =
+    typeof uploadPreflightManager.getPendingCount === 'function'
+      ? uploadPreflightManager.getPendingCount()
+      : 0;
+  let sharePending = 0;
+  if (typeof listShareLinks === 'function') {
+    for (const link of listShareLinks({ isHost: true })) {
+      if (Array.isArray(link?.pendingRequests)) {
+        sharePending += link.pendingRequests.length;
+      }
+    }
+  }
+  return devicePending + transferPending + sharePending;
+}
+
 function getTrayStateSnapshot() {
   const net = getNetworkIps();
   const state = stateStore.getState();
@@ -2625,6 +2823,7 @@ function getTrayStateSnapshot() {
     url: `http://${net.primaryIp}:${httpPort}`,
     httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
     connectedCount: getUniqueDevices().length,
+    pendingApprovalsCount: getPendingApprovalsCount(),
     officeSecurity: {
       enabled: isSecEnabled,
       pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
@@ -2632,11 +2831,38 @@ function getTrayStateSnapshot() {
   };
 }
 
+const trayEligibility = shouldEnableTray({
+  platform: process.platform,
+  env: process.env,
+  argv: process.argv.slice(2),
+});
+const initialNotificationsEnabled =
+  trayEligibility.enabled &&
+  process.env.AIRBRIDGE_DISABLE_NOTIFICATIONS !== '1';
+
+const hostNotifier = createHostNotifier({
+  getPort: () => activeHttpPort,
+  getSecrets: () =>
+    [stateStore.getState()?.officeSecurity?.pin, BOOT_HOST_SECRET].filter(
+      Boolean,
+    ),
+  enabled: initialNotificationsEnabled,
+  autoOpenOnApproval: false,
+});
+
 const trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
   env: process.env,
   argv: process.argv.slice(2),
+  initialNotificationsEnabled,
+  initialAutoOpenOnApproval: false,
+  onNotificationsChanged: (enabled) => {
+    hostNotifier.setEnabled(enabled);
+  },
+  onAutoOpenOnApprovalChanged: (enabled) => {
+    hostNotifier.setAutoOpenOnApproval(enabled);
+  },
   getStateSnapshot: getTrayStateSnapshot,
   getAutostartStatus: () => autostart.getAutostartStatus(),
   getHostToken: () => BOOT_HOST_SECRET,

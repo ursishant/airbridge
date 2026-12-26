@@ -1663,10 +1663,14 @@ function createFilesRouter(options) {
       if (inActiveVault.length > 0) {
         invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
         const senderDeviceId = getClientDeviceId(req);
+        const isHostSender =
+          isHostRequest(req) &&
+          !(req.headers && req.headers['x-airbridge-simulated-peer']);
         broadcastFilesUploaded(
           inActiveVault,
           req.body.sender || 'Unknown Device',
           senderDeviceId,
+          { isHostSender },
         );
       }
 
@@ -3263,10 +3267,14 @@ function createFilesRouter(options) {
 
           if (path.resolve(resolveUploadsDir()) === uploadsRoot) {
             invalidateCache(topFolder ? [topFolder] : []);
+            const isHostSender =
+              isHostRequest(req) &&
+              !(req.headers && req.headers['x-airbridge-simulated-peer']);
             broadcastFilesUploaded(
               [fileInfo],
               transfer.sender,
               transfer.senderDeviceId || getClientDeviceId(req),
+              { isHostSender },
             );
           }
 
@@ -3625,10 +3633,14 @@ function createFilesRouter(options) {
           false,
         );
         invalidateCache(snapTopFolder ? [snapTopFolder] : []);
+        const isHostSender =
+          isHostRequest(req) &&
+          !(req.headers && req.headers['x-airbridge-simulated-peer']);
         broadcastFilesUploaded(
           [fileInfo],
           req.body.sender || 'Mobile Camera',
           getClientDeviceId(req),
+          { isHostSender },
         );
 
         res.json({ success: true, file: fileInfo });

@@ -1271,3 +1271,115 @@ describe('createTrayController event-driven in-process updates and coalescing', 
     }
   });
 });
+
+describe('trayController notifications, auto-open checkboxes, pending approvals, and transfer summaries', () => {
+  it('renders pending approval counts, recent transfer summary, and notification/auto-open checkboxes with secret redaction', () => {
+    const modelPending = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 2,
+        pendingApprovalsCount: 2,
+        officeSecurity: { enabled: true, pin: '445566' },
+      },
+      notificationsEnabled: true,
+      autoOpenOnApproval: false,
+      hostToken: 'secret-host-tok',
+    });
+
+    assert.match(modelPending.tooltip, /2 pending approvals/);
+    const statusHeader = modelPending.items.find(
+      (i) => i.id === 'status_header',
+    );
+    assert.equal(statusHeader.label, 'AirBridge — 2 pending approvals');
+
+    const notifyBox = modelPending.items.find(
+      (i) => i.id === 'toggle_notifications',
+    );
+    assert.equal(notifyBox.type, 'checkbox');
+    assert.equal(notifyBox.label, 'Desktop Notifications');
+    assert.equal(notifyBox.checked, true);
+
+    const autoOpenBox = modelPending.items.find(
+      (i) => i.id === 'toggle_auto_open_approval',
+    );
+    assert.equal(autoOpenBox.type, 'checkbox');
+    assert.equal(autoOpenBox.label, 'Auto-open on Approval');
+    assert.equal(autoOpenBox.checked, false);
+
+    const modelTransfer = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        officeSecurity: { enabled: true, pin: '445566' },
+      },
+      recentTransferSummary: 'Pixel\n9 sent 445566_secret-host-tok_report.pdf',
+      hostToken: 'secret-host-tok',
+    });
+    assert.equal(modelTransfer.tooltip.includes('445566'), false);
+    assert.equal(modelTransfer.tooltip.includes('secret-host-tok'), false);
+    assert.equal(modelTransfer.tooltip.includes('\n'), false);
+    assert.match(modelTransfer.tooltip, /Pixel 9 sent/);
+  });
+
+  it('handles toggle_notifications, toggle_auto_open_approval, and setRecentTransferSummary via existing update command', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const notifyChanges = [];
+    const autoOpenChanges = [];
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      helperPath: '/tmp/fake-tray',
+      pollIntervalMs: 0,
+      recentTransferDurationMs: 0,
+      initialNotificationsEnabled: true,
+      initialAutoOpenOnApproval: false,
+      onNotificationsChanged: (enabled) => notifyChanges.push(enabled),
+      onAutoOpenOnApprovalChanged: (enabled) => autoOpenChanges.push(enabled),
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.10:5050',
+        connectedCount: 1,
+        pendingApprovalsCount: 0,
+        officeSecurity: { enabled: false },
+      }),
+      getHostToken: () => 'tok-abc',
+      spawnImpl: () => fakeProc,
+    });
+
+    const startRes = controller.start();
+    assert.equal(startRes.started, true);
+    await new Promise((r) => setTimeout(r, 20));
+
+    await controller.handleAction('toggle_notifications');
+    assert.equal(controller.isNotificationsEnabled(), false);
+    assert.deepEqual(notifyChanges, [false]);
+
+    await controller.handleAction('toggle_auto_open_approval');
+    assert.equal(controller.isAutoOpenOnApproval(), true);
+    assert.deepEqual(autoOpenChanges, [true]);
+
+    controller.setRecentTransferSummary('Phone sent deck.pdf');
+    await new Promise((r) => setTimeout(r, 20));
+
+    const lastUpdate = [...fakeProc.receivedCommands]
+      .reverse()
+      .find((cmd) => cmd.type === 'update');
+    assert.ok(lastUpdate);
+    assert.match(lastUpdate.tooltip, /Phone sent deck\.pdf/);
+    const notifyItem = lastUpdate.items.find(
+      (i) => i.id === 'toggle_notifications',
+    );
+    const wakeItem = lastUpdate.items.find(
+      (i) => i.id === 'toggle_auto_open_approval',
+    );
+    assert.equal(notifyItem.checked, false);
+    assert.equal(wakeItem.checked, true);
+
+    controller.stop();
+  });
+});

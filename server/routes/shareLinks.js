@@ -2913,7 +2913,9 @@ function createShareLinksPublicRouter({
           : `Guest (${parseDeviceLabelFromUserAgent(req.headers['user-agent'])})`;
 
       if (typeof broadcastFilesUploaded === 'function') {
-        broadcastFilesUploaded(uploadedFiles, senderLabel, null);
+        broadcastFilesUploaded(uploadedFiles, senderLabel, null, {
+          isHostSender: false,
+        });
       }
 
       emitShareLinksChanged({

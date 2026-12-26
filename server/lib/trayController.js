@@ -10,6 +10,7 @@ const {
 const { readHostRuntimeToken } = require('../security/hostRuntimeToken');
 const { openBrowserUrl } = require('./openBrowserUrl');
 const { writeOsClipboard } = require('./osClipboard');
+const { sanitizeNotificationText } = require('./hostNotifier');
 
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
@@ -17,6 +18,8 @@ const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
+const DEFAULT_RECENT_TRANSFER_DURATION_MS = 30000;
+const MAX_TRAY_STATUS_TEXT_LENGTH = 140;
 
 const ACTION_FAILURE_MESSAGES = {
   open_dashboard: 'Failed to open AirBridge',
@@ -192,9 +195,14 @@ function resolveTrayHelperPath({
 function buildTrayMenuModel({
   info = null,
   autostartEnabled = false,
+  notificationsEnabled = true,
+  autoOpenOnApproval = false,
   restarting = false,
   port = 5050,
   feedbackMessage = null,
+  pendingApprovalsCount = null,
+  recentTransferSummary = null,
+  hostToken = null,
 } = {}) {
   const safePort = normalizePort(info?.port) || normalizePort(port) || 5050;
   const lanUrl =
@@ -214,28 +222,63 @@ function buildTrayMenuModel({
     info.officeSecurity.pin.length > 0
       ? info.officeSecurity.pin
       : null;
-
-  let normalizedFeedback =
-    typeof feedbackMessage === 'string' && feedbackMessage.trim()
-      ? feedbackMessage.trim()
-      : null;
-  if (normalizedFeedback && roomPin) {
-    normalizedFeedback = normalizedFeedback.split(roomPin).join('[redacted]');
+  const secrets = [];
+  if (roomPin) secrets.push(roomPin);
+  if (typeof hostToken === 'string' && hostToken.length > 0) {
+    secrets.push(hostToken);
   }
+
+  const normalizedFeedback =
+    typeof feedbackMessage === 'string' && feedbackMessage.trim()
+      ? sanitizeNotificationText(feedbackMessage, {
+          maxLength: MAX_TRAY_STATUS_TEXT_LENGTH,
+          secrets,
+        }) || null
+      : null;
+
+  const rawPendingCount =
+    Number.isInteger(pendingApprovalsCount) && pendingApprovalsCount >= 0
+      ? pendingApprovalsCount
+      : Number.isInteger(info?.pendingApprovalsCount) &&
+          info.pendingApprovalsCount >= 0
+        ? info.pendingApprovalsCount
+        : 0;
+  const pendingLabel =
+    rawPendingCount === 1
+      ? '1 pending approval'
+      : rawPendingCount > 1
+        ? `${rawPendingCount} pending approvals`
+        : null;
+
+  const normalizedTransferSummary =
+    typeof recentTransferSummary === 'string' && recentTransferSummary.trim()
+      ? sanitizeNotificationText(recentTransferSummary, {
+          maxLength: MAX_TRAY_STATUS_TEXT_LENGTH,
+          secrets,
+        }) || null
+      : null;
 
   const peerLabel = connectedCount === 1 ? '1 peer' : `${connectedCount} peers`;
   const statusLabel = restarting
     ? 'AirBridge Restarting...'
     : normalizedFeedback
       ? `AirBridge — ${normalizedFeedback}`
-      : 'AirBridge Running';
+      : pendingLabel
+        ? `AirBridge — ${pendingLabel}`
+        : normalizedTransferSummary
+          ? `AirBridge — ${normalizedTransferSummary}`
+          : 'AirBridge Running';
 
-  // Never include the room PIN in the top-level tooltip or menu item labels.
+  // Never include the room PIN or host token in the top-level tooltip or menu item labels.
   const tooltip = restarting
     ? 'AirBridge — Restarting...'
     : normalizedFeedback
       ? `AirBridge — ${normalizedFeedback}`
-      : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+      : pendingLabel
+        ? `AirBridge — ${pendingLabel} (${lanUrl}, ${peerLabel})`
+        : normalizedTransferSummary
+          ? `AirBridge — ${normalizedTransferSummary}`
+          : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
 
   const items = [
     { type: 'item', id: 'status_header', label: statusLabel, enabled: false },
@@ -289,6 +332,20 @@ function buildTrayMenuModel({
 
   items.push(
     { type: 'separator' },
+    {
+      type: 'checkbox',
+      id: 'toggle_notifications',
+      label: 'Desktop Notifications',
+      enabled: true,
+      checked: Boolean(notificationsEnabled),
+    },
+    {
+      type: 'checkbox',
+      id: 'toggle_auto_open_approval',
+      label: 'Auto-open on Approval',
+      enabled: true,
+      checked: Boolean(autoOpenOnApproval),
+    },
     {
       type: 'checkbox',
       id: 'toggle_autostart',
@@ -509,8 +566,13 @@ function createTrayController(options = {}) {
     projectRoot = path.resolve(__dirname, '../..'),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     feedbackDurationMs = DEFAULT_FEEDBACK_DURATION_MS,
+    recentTransferDurationMs = DEFAULT_RECENT_TRANSFER_DURATION_MS,
     fallbackPollIntervalMs,
     refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS,
+    initialNotificationsEnabled = true,
+    initialAutoOpenOnApproval = false,
+    onNotificationsChanged = null,
+    onAutoOpenOnApprovalChanged = null,
     getStateSnapshot = null,
     getAutostartStatus = null,
     getHostToken = null,
@@ -536,6 +598,7 @@ function createTrayController(options = {}) {
   let child = null;
   let pollTimer = null;
   let feedbackTimer = null;
+  let recentTransferTimer = null;
   let debounceTimer = null;
   let retryTimer = null;
   let stopped = false;
@@ -549,7 +612,10 @@ function createTrayController(options = {}) {
   let currentPort = normalizePort(getPort()) || 5050;
   let lastInfo = null;
   let autostartEnabled = false;
+  let notificationsEnabled = Boolean(initialNotificationsEnabled);
+  let autoOpenOnApproval = Boolean(initialAutoOpenOnApproval);
   let feedbackMessage = null;
+  let recentTransferSummary = null;
   let stdoutBuffer = '';
   let lastSentPayload = '';
 
@@ -661,13 +727,87 @@ function createTrayController(options = {}) {
     }
   }
 
+  function setRecentTransferSummary(summary) {
+    if (recentTransferTimer) {
+      clearTimeout(recentTransferTimer);
+      recentTransferTimer = null;
+    }
+    const secrets = [];
+    if (lastInfo?.officeSecurity?.pin) {
+      secrets.push(lastInfo.officeSecurity.pin);
+    }
+    const hostToken =
+      typeof getHostToken === 'function'
+        ? (() => {
+            try {
+              return getHostToken();
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+    if (hostToken) {
+      secrets.push(hostToken);
+    }
+    recentTransferSummary =
+      typeof summary === 'string' && summary.trim()
+        ? sanitizeNotificationText(summary, {
+            maxLength: MAX_TRAY_STATUS_TEXT_LENGTH,
+            secrets,
+          }) || null
+        : null;
+    if (!stopped && child) {
+      pushMenuUpdate();
+    }
+    if (
+      recentTransferSummary &&
+      Number.isFinite(recentTransferDurationMs) &&
+      recentTransferDurationMs > 0
+    ) {
+      recentTransferTimer = setTimeout(() => {
+        recentTransferTimer = null;
+        if (recentTransferSummary !== null) {
+          recentTransferSummary = null;
+          if (!stopped && child) {
+            pushMenuUpdate();
+          }
+        }
+      }, recentTransferDurationMs);
+      recentTransferTimer.unref?.();
+    }
+  }
+
+  function setNotificationsEnabled(enabled) {
+    notificationsEnabled = Boolean(enabled);
+    if (!stopped && child) {
+      pushMenuUpdate();
+    }
+  }
+
+  function setAutoOpenOnApproval(enabled) {
+    autoOpenOnApproval = Boolean(enabled);
+    if (!stopped && child) {
+      pushMenuUpdate();
+    }
+  }
+
   function pushMenuUpdate() {
+    let hostToken = null;
+    if (typeof getHostToken === 'function') {
+      try {
+        hostToken = getHostToken();
+      } catch {}
+    }
     const model = buildTrayMenuModel({
       info: lastInfo,
       autostartEnabled,
+      notificationsEnabled,
+      autoOpenOnApproval,
       restarting,
       port: getActivePort(),
       feedbackMessage,
+      recentTransferSummary,
+      hostToken,
     });
     sendCommand({
       type: 'update',
@@ -819,6 +959,30 @@ function createTrayController(options = {}) {
           platform,
           execFile: execFileImpl,
         });
+        return;
+      }
+
+      if (actionId === 'toggle_notifications') {
+        notificationsEnabled = !notificationsEnabled;
+        if (typeof onNotificationsChanged === 'function') {
+          try {
+            onNotificationsChanged(notificationsEnabled);
+          } catch {}
+        }
+        clearFeedback();
+        pushMenuUpdate();
+        return;
+      }
+
+      if (actionId === 'toggle_auto_open_approval') {
+        autoOpenOnApproval = !autoOpenOnApproval;
+        if (typeof onAutoOpenOnApprovalChanged === 'function') {
+          try {
+            onAutoOpenOnApprovalChanged(autoOpenOnApproval);
+          } catch {}
+        }
+        clearFeedback();
+        pushMenuUpdate();
         return;
       }
 
@@ -1191,6 +1355,10 @@ function createTrayController(options = {}) {
       clearTimeout(feedbackTimer);
       feedbackTimer = null;
     }
+    if (recentTransferTimer) {
+      clearTimeout(recentTransferTimer);
+      recentTransferTimer = null;
+    }
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
@@ -1248,6 +1416,11 @@ function createTrayController(options = {}) {
     refresh,
     scheduleRefresh,
     setAutostartEnabled,
+    setNotificationsEnabled,
+    isNotificationsEnabled: () => notificationsEnabled,
+    setAutoOpenOnApproval,
+    isAutoOpenOnApproval: () => autoOpenOnApproval,
+    setRecentTransferSummary,
     updatePort,
     handleAction,
     isRunning: () => Boolean(child && !stopped),

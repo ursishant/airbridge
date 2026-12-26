@@ -935,6 +935,17 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
+  function getPendingCount() {
+    const now = Date.now();
+    let count = 0;
+    for (const session of sessionsById.values()) {
+      if (session.status === 'pending' && session.expiresAt > now) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   function dispose() {
     clearInterval(cleanupInterval);
     for (const session of sessionsById.values()) {
@@ -952,6 +963,7 @@ function createUploadPreflightManager(options = {}) {
     getSessionStatus,
     verifyTransferToken,
     resolveApprovedUploadFile,
+    getPendingCount,
     dispose,
   };
 }
