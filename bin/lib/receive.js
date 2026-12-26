@@ -10,6 +10,7 @@ const {
   mapWithConcurrency,
   createConcurrencyLimiter,
 } = require('../../server/lib/concurrency');
+const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
 const {
   DEFAULT_MAX_RENAME_ATTEMPTS,
   buildRenamedCandidatePath,
@@ -43,6 +44,32 @@ function resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec) {
   if (bandwidthLimiter) return bandwidthLimiter;
   const rate = Number(throttleBytesPerSec) || 0;
   return rate > 0 ? createBandwidthLimiter(rate) : null;
+}
+
+function resolveExcludeMatcher(excludeMatcher, excludePatterns) {
+  if (excludeMatcher) return excludeMatcher;
+  if (Array.isArray(excludePatterns) && excludePatterns.length > 0) {
+    return compileExcludeMatcher(excludePatterns);
+  }
+  return null;
+}
+
+function validateCollisionFlags({ overwrite, rename, skip, resume }) {
+  if (rename && overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+  if (rename && resume) {
+    throw new Error('Cannot combine --rename with --resume.');
+  }
+  if (skip && overwrite) {
+    throw new Error('Cannot combine --skip with --overwrite.');
+  }
+  if (skip && rename) {
+    throw new Error('Cannot combine --skip with --rename.');
+  }
+  if (skip && resume) {
+    throw new Error('Cannot combine --skip with --resume.');
+  }
 }
 
 function getResumeSidecarPath(destPath) {
@@ -434,11 +461,11 @@ async function commitTempFile(
   tempPath,
   destPath,
   overwrite,
-  { rename = false } = {},
+  { rename = false, skip = false } = {},
 ) {
   if (overwrite) {
     await fs.promises.rename(tempPath, destPath);
-    return { path: destPath, renamed: false };
+    return { path: destPath, renamed: false, skipped: false };
   }
   const maxAttempts = rename ? DEFAULT_MAX_RENAME_ATTEMPTS : 0;
   for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
@@ -447,16 +474,20 @@ async function commitTempFile(
     try {
       await fs.promises.link(tempPath, candidatePath);
       await unlinkQuietly(tempPath);
-      return { path: candidatePath, renamed: attempt > 0 };
+      return { path: candidatePath, renamed: attempt > 0, skipped: false };
     } catch (err) {
       if (err && err.code === 'EEXIST') {
+        if (skip) {
+          await unlinkQuietly(tempPath);
+          return { path: destPath, renamed: false, skipped: true };
+        }
         if (rename && attempt < maxAttempts) {
           continue;
         }
         const existsErr = new Error(
           rename
             ? `Unable to allocate unique filename for ${destPath} after ${maxAttempts} rename attempts.`
-            : `File already exists: ${destPath} (pass --overwrite to replace or --rename to save with a numbered suffix)`,
+            : `File already exists: ${destPath} (pass --overwrite to replace, --rename to save with a numbered suffix, or --skip to skip existing files)`,
         );
         existsErr.code = 'EEXIST';
         throw existsErr;
@@ -828,6 +859,7 @@ async function downloadUrlToFile(options) {
     destPath,
     overwrite = false,
     rename = false,
+    skip = false,
     resume = false,
     pin = null,
     extraHeaders: callerExtraHeaders = {},
@@ -843,11 +875,25 @@ async function downloadUrlToFile(options) {
     signal = null,
   } = options;
 
-  if (rename && overwrite) {
-    throw new Error('Cannot combine --rename with --overwrite.');
-  }
-  if (rename && resume) {
-    throw new Error('Cannot combine --rename with --resume.');
+  validateCollisionFlags({ overwrite, rename, skip, resume });
+
+  if (skip) {
+    try {
+      await fs.promises.stat(destPath);
+      if (progress) {
+        progress.incrementFiles(label);
+      }
+      return {
+        path: destPath,
+        bytesWritten: 0,
+        contentLength: null,
+        skipped: true,
+      };
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        throw err;
+      }
+    }
   }
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -1056,11 +1102,31 @@ async function downloadUrlToFile(options) {
 
   const flags =
     isPartialAppend || isZeroByteResume206 ? 'a' : overwrite ? 'w' : 'wx';
-  const { fileStream, createdFile, localPath } = await openOutputFileStream(
-    destPath,
-    overwrite,
-    { flags, isAppend: isPartialAppend || isZeroByteResume206, rename },
-  );
+  let openResult;
+  try {
+    openResult = await openOutputFileStream(destPath, overwrite, {
+      flags,
+      isAppend: isPartialAppend || isZeroByteResume206,
+      rename,
+    });
+  } catch (err) {
+    if (skip && err && err.code === 'EEXIST') {
+      if (response.body && typeof response.body.cancel === 'function') {
+        response.body.cancel().catch(() => {});
+      }
+      if (progress) {
+        progress.incrementFiles(label);
+      }
+      return {
+        path: destPath,
+        bytesWritten: 0,
+        contentLength: null,
+        skipped: true,
+      };
+    }
+    throw err;
+  }
+  const { fileStream, createdFile, localPath } = openResult;
   let hasher = null;
   let bytesWrittenThisAttempt = 0;
   try {
@@ -1563,7 +1629,10 @@ async function downloadFolderViaManifest(options) {
     outDir,
     overwrite = false,
     rename = false,
+    skip = false,
     resume = false,
+    excludePatterns = [],
+    excludeMatcher = null,
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     createdDirs = new Set(),
@@ -1579,6 +1648,12 @@ async function downloadFolderViaManifest(options) {
     decryptConcurrency = null,
   } = options;
 
+  validateCollisionFlags({ overwrite, rename, skip, resume });
+  const activeExcludeMatcher = resolveExcludeMatcher(
+    excludeMatcher,
+    excludePatterns,
+  );
+
   const manifest = await fetchFolderManifest({
     baseUrl,
     remotePath,
@@ -1586,20 +1661,11 @@ async function downloadFolderViaManifest(options) {
     fetchImpl,
   });
 
-  if (progress) {
-    if (manifest.totalBytes > 0) {
-      progress.addTotalBytes(manifest.totalBytes);
-    }
-    if (manifest.files.length > 0) {
-      progress.update({ totalFiles: manifest.files.length }, false);
-    }
-  }
-
   const safeFolderName = normalizeSafeRelativePath(
     manifest.folderName || remotePath,
   );
 
-  const normalizedEntries = manifest.files.map((entry) => {
+  const allNormalizedEntries = manifest.files.map((entry) => {
     const safeEntryRel = normalizeSafeRelativePath(entry && entry.relativePath);
     const combinedRel =
       safeEntryRel === safeFolderName ||
@@ -1615,8 +1681,43 @@ async function downloadFolderViaManifest(options) {
       decrypt,
       keepEncrypted,
     });
-    return { combinedRel, destPath, fileUrl, needsDecrypt };
+    const size = Number(entry && entry.size) || 0;
+    return {
+      safeEntryRel,
+      combinedRel,
+      destPath,
+      fileUrl,
+      needsDecrypt,
+      size,
+    };
   });
+
+  const normalizedEntries =
+    activeExcludeMatcher && !activeExcludeMatcher.isEmpty
+      ? allNormalizedEntries.filter(
+          (item) =>
+            !activeExcludeMatcher.isExcluded(
+              item.combinedRel,
+              path.posix.basename(item.combinedRel),
+              false,
+              item.safeEntryRel,
+            ),
+        )
+      : allNormalizedEntries;
+
+  const filteredTotalBytes =
+    activeExcludeMatcher && !activeExcludeMatcher.isEmpty
+      ? normalizedEntries.reduce((sum, item) => sum + item.size, 0)
+      : manifest.totalBytes;
+
+  if (progress) {
+    if (filteredTotalBytes > 0) {
+      progress.addTotalBytes(filteredTotalBytes);
+    }
+    if (normalizedEntries.length > 0) {
+      progress.update({ totalFiles: normalizedEntries.length }, false);
+    }
+  }
 
   if (
     resume &&
@@ -1671,6 +1772,7 @@ async function downloadFolderViaManifest(options) {
             destPath,
             overwrite,
             rename,
+            skip,
             resume,
             pin,
             createdDirs,
@@ -1678,7 +1780,7 @@ async function downloadFolderViaManifest(options) {
             fetchImpl,
             progress,
             label: combinedRel,
-            addTotalFromHeader: manifest.totalBytes <= 0,
+            addTotalFromHeader: filteredTotalBytes <= 0,
             bandwidthLimiter,
             signal: folderController.signal,
           });
@@ -1688,6 +1790,7 @@ async function downloadFolderViaManifest(options) {
             size: res.bytesWritten,
             ...(res.resumed ? { resumed: true } : {}),
             ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
+            ...(res.skipped ? { skipped: true } : {}),
           };
         }
 
@@ -1707,7 +1810,7 @@ async function downloadFolderViaManifest(options) {
             fetchImpl,
             progress,
             label: combinedRel,
-            addTotalFromHeader: manifest.totalBytes <= 0,
+            addTotalFromHeader: filteredTotalBytes <= 0,
             bandwidthLimiter,
             signal: folderController.signal,
           });
@@ -1724,6 +1827,8 @@ async function downloadFolderViaManifest(options) {
               outDir,
               fallbackName: path.basename(destPath),
               overwrite,
+              rename,
+              skip,
               passphrase,
               createdDirs,
               inFlightDirs,
@@ -1736,6 +1841,8 @@ async function downloadFolderViaManifest(options) {
             localPath: decrypted.localPath,
             size: decrypted.size,
             decrypted: true,
+            ...(decrypted.renamed ? { renamed: true } : {}),
+            ...(decrypted.skipped ? { skipped: true } : {}),
           };
         } catch (err) {
           await unlinkQuietly(tempEncPath);
@@ -1763,7 +1870,10 @@ async function downloadFolder(options) {
     outDir,
     overwrite = false,
     rename = false,
+    skip = false,
     resume = false,
+    excludePatterns = [],
+    excludeMatcher = null,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -1781,7 +1891,16 @@ async function downloadFolder(options) {
     maxPendingDecryptions = null,
   } = options;
 
-  if (archiveStream && !resume) {
+  validateCollisionFlags({ overwrite, rename, skip, resume });
+  const activeExcludeMatcher = resolveExcludeMatcher(
+    excludeMatcher,
+    excludePatterns,
+  );
+  const hasExcludes = Boolean(
+    activeExcludeMatcher && !activeExcludeMatcher.isEmpty,
+  );
+
+  if (archiveStream && !resume && !skip && !hasExcludes) {
     const archiveUrl = `${baseUrl}/api/download-folder/${encodeRemotePath(remotePath)}?compress=0`;
     try {
       return await downloadArchiveToDir({
@@ -1816,7 +1935,9 @@ async function downloadFolder(options) {
     outDir,
     overwrite,
     rename,
+    skip,
     resume,
+    excludeMatcher: activeExcludeMatcher,
     concurrency,
     pin,
     createdDirs,
@@ -1842,6 +1963,7 @@ async function decryptDownloadedFile(options) {
     fallbackName,
     overwrite = false,
     rename = false,
+    skip = false,
     passphrase,
     createdDirs = null,
     inFlightDirs = null,
@@ -1887,7 +2009,7 @@ async function decryptDownloadedFile(options) {
       tempDecryptedPath,
       finalDestPath,
       overwrite,
-      { rename },
+      { rename, skip },
     );
 
     if (removeEncryptedSource) {
@@ -1902,10 +2024,11 @@ async function decryptDownloadedFile(options) {
     return {
       remotePath: committedRelativeFromOut.split(path.sep).join('/'),
       localPath: committed.path,
-      size: decrypted.bytesWritten,
+      size: committed.skipped ? 0 : decrypted.bytesWritten,
       mimeType: decrypted.mimeType,
       decrypted: true,
       renamed: committed.renamed,
+      skipped: Boolean(committed.skipped),
     };
   } catch (err) {
     await unlinkQuietly(tempDecryptedPath);
@@ -1997,6 +2120,7 @@ async function downloadAndMaybeDecryptFile(options) {
     outDir,
     overwrite = false,
     rename = false,
+    skip = false,
     resume = false,
     pin = null,
     extraHeaders = {},
@@ -2013,6 +2137,8 @@ async function downloadAndMaybeDecryptFile(options) {
     signal = null,
   } = options;
 
+  validateCollisionFlags({ overwrite, rename, skip, resume });
+
   const shouldDecrypt = shouldDecryptTarget(remotePath, {
     decrypt,
     keepEncrypted,
@@ -2024,6 +2150,7 @@ async function downloadAndMaybeDecryptFile(options) {
       destPath,
       overwrite,
       rename,
+      skip,
       resume,
       pin,
       extraHeaders,
@@ -2042,6 +2169,7 @@ async function downloadAndMaybeDecryptFile(options) {
       size: res.bytesWritten,
       ...(res.resumed ? { resumed: true } : {}),
       ...(res.alreadyComplete ? { alreadyComplete: true } : {}),
+      ...(res.skipped ? { skipped: true } : {}),
     };
   }
 
@@ -2080,6 +2208,7 @@ async function downloadAndMaybeDecryptFile(options) {
       fallbackName: path.basename(destPath),
       overwrite,
       rename,
+      skip,
       passphrase,
       createdDirs,
       inFlightDirs,
@@ -2092,6 +2221,7 @@ async function downloadAndMaybeDecryptFile(options) {
       size: decrypted.size,
       decrypted: true,
       ...(decrypted.renamed ? { renamed: true } : {}),
+      ...(decrypted.skipped ? { skipped: true } : {}),
     };
   } catch (err) {
     await unlinkQuietly(tempEncPath);
@@ -2457,6 +2587,7 @@ async function downloadShareLink(options) {
     zip = false,
     overwrite = false,
     rename = false,
+    skip = false,
     resume = false,
     pin = null,
     sender = null,
@@ -2577,6 +2708,7 @@ async function downloadShareLink(options) {
         destPath,
         overwrite,
         rename,
+        skip,
         resume: false,
         extraHeaders: shareHeaders,
         createdDirs,
@@ -2593,6 +2725,7 @@ async function downloadShareLink(options) {
           remotePath: zipFilename,
           localPath: res.path,
           size: res.bytesWritten,
+          ...(res.skipped ? { skipped: true } : {}),
         },
       ];
     }
@@ -2688,6 +2821,7 @@ async function downloadShareLink(options) {
     outDir,
     overwrite,
     rename,
+    skip,
     resume,
     extraHeaders: shareHeaders,
     decrypt,
@@ -2716,7 +2850,9 @@ async function downloadTargets(options) {
     all = false,
     overwrite = false,
     rename = false,
+    skip = false,
     resume = false,
+    excludePatterns = [],
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -2743,13 +2879,9 @@ async function downloadTargets(options) {
     signal = null,
   } = options;
 
-  if (rename && overwrite) {
-    throw new Error('Cannot combine --rename with --overwrite.');
-  }
-
-  if (rename && resume) {
-    throw new Error('Cannot combine --rename with --resume.');
-  }
+  validateCollisionFlags({ overwrite, rename, skip, resume });
+  const excludeMatcher = resolveExcludeMatcher(null, excludePatterns);
+  const hasExcludes = Boolean(excludeMatcher && !excludeMatcher.isEmpty);
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
 
@@ -2856,7 +2988,9 @@ async function downloadTargets(options) {
       outDir,
       overwrite,
       rename,
+      skip,
       resume,
+      excludeMatcher,
       concurrency,
       archiveStream: useArchiveStream,
       pin,
@@ -2923,6 +3057,7 @@ async function downloadTargets(options) {
           zip,
           overwrite,
           rename,
+          skip,
           resume,
           pin,
           sender,
@@ -2994,6 +3129,7 @@ async function downloadTargets(options) {
           destPath,
           overwrite,
           rename,
+          skip,
           resume,
           pin,
           createdDirs,
@@ -3009,6 +3145,7 @@ async function downloadTargets(options) {
           remotePath: 'AirBridge_Files.zip',
           localPath: res.path,
           size: res.bytesWritten,
+          ...(res.skipped ? { skipped: true } : {}),
         });
         return {
           mode: 'files',
@@ -3018,7 +3155,7 @@ async function downloadTargets(options) {
         };
       }
 
-      if (archiveStream && !resume) {
+      if (archiveStream && !resume && !skip && !hasExcludes) {
         try {
           const processed = await downloadArchiveToDir({
             url: `${baseUrl}/api/download-zip?compress=0`,
@@ -3056,8 +3193,18 @@ async function downloadTargets(options) {
       }
 
       const { files } = await listRemoteFiles({ baseUrl, pin, fetchImpl });
+      const filteredFiles = hasExcludes
+        ? files.filter((item) => {
+            const safeName = normalizeSafeRelativePath(item.name);
+            return !excludeMatcher.isExcluded(
+              safeName,
+              path.posix.basename(safeName),
+              Boolean(item.isDirectory),
+            );
+          })
+        : files;
       const perItemResults = await mapWithConcurrency(
-        files,
+        filteredFiles,
         normalizeConcurrency(concurrency),
         async (item) => {
           const safeName = normalizeSafeRelativePath(item.name);
@@ -3073,6 +3220,7 @@ async function downloadTargets(options) {
             outDir,
             overwrite,
             rename,
+            skip,
             resume,
             pin,
             decrypt,
@@ -3228,6 +3376,16 @@ async function downloadTargets(options) {
         const encodedTarget = encodeRemotePath(safeTarget);
 
         if (zip) {
+          if (
+            hasExcludes &&
+            excludeMatcher.isExcluded(
+              safeTarget,
+              path.posix.basename(safeTarget),
+              true,
+            )
+          ) {
+            return [];
+          }
           const url = `${baseUrl}/api/download-folder/${encodedTarget}`;
           const zipName = `${path.posix.basename(safeTarget)}.zip`;
           const { destPath } = resolveSafeOutputPath(outDir, zipName);
@@ -3236,6 +3394,7 @@ async function downloadTargets(options) {
             destPath,
             overwrite,
             rename,
+            skip,
             resume,
             pin,
             createdDirs,
@@ -3252,6 +3411,7 @@ async function downloadTargets(options) {
               remotePath: safeTarget,
               localPath: res.path,
               size: res.bytesWritten,
+              ...(res.skipped ? { skipped: true } : {}),
             },
           ];
         }
@@ -3260,6 +3420,17 @@ async function downloadTargets(options) {
         const isKnownDir = Boolean(
           statEntry && statEntry.exists && statEntry.isDirectory,
         );
+
+        if (
+          hasExcludes &&
+          excludeMatcher.isExcluded(
+            safeTarget,
+            path.posix.basename(safeTarget),
+            isKnownDir,
+          )
+        ) {
+          return [];
+        }
 
         if (isKnownDir) {
           return downloadTargetFolder(safeTarget);
@@ -3283,6 +3454,7 @@ async function downloadTargets(options) {
             outDir,
             overwrite,
             rename,
+            skip,
             resume,
             pin,
             decrypt,
@@ -3304,6 +3476,16 @@ async function downloadTargets(options) {
             err.statusCode === 400 &&
             /not a file/i.test(err.message)
           ) {
+            if (
+              hasExcludes &&
+              excludeMatcher.isExcluded(
+                safeTarget,
+                path.posix.basename(safeTarget),
+                true,
+              )
+            ) {
+              return [];
+            }
             return downloadTargetFolder(safeTarget);
           }
           throw err;

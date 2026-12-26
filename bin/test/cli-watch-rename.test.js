@@ -1155,4 +1155,208 @@ describe('End-to-end CLI --rename and watch against live AirBridge server', () =
       await new Promise((resolve) => slowServer.close(resolve));
     }
   });
+
+  it('supports watch --once, --count mid-batch cutoff, --skip, --exclude, --quiet, and --exec hooks', async () => {
+    const mockServer = http.createServer((req, res) => {
+      if (req.url === '/api/health' || req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            hostname: 'test-host',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Test Room' },
+          }),
+        );
+        return;
+      }
+      const match = /^\/api\/files\/(.+)$/.exec(req.url || '');
+      if (match) {
+        const name = decodeURIComponent(match[1]);
+        const body = `content:${name}`;
+        res.writeHead(200, {
+          'Content-Type': 'text/plain',
+          'Content-Length': String(Buffer.byteLength(body)),
+        });
+        res.end(body);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    let onWsConnect = null;
+    const mockWss = new WebSocketServer({ server: mockServer, path: '/ws' });
+    mockWss.on('connection', (ws) => {
+      ws.send(
+        JSON.stringify({ type: 'init', clientId: 'watch-auto', devices: [] }),
+      );
+      if (typeof onWsConnect === 'function') {
+        onWsConnect(ws);
+      }
+    });
+
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. --count 2 mid-batch cutoff + --exclude + --skip + --exec + --quiet
+      const outDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'watch-auto-exec-'),
+      );
+      fs.writeFileSync(path.join(outDir, 'already.txt'), 'original');
+      const hookLogPath = path.join(outDir, 'hook-log.jsonl');
+      const hookScript = path.join(outDir, 'record-hook.js');
+      fs.writeFileSync(
+        hookScript,
+        [
+          "const fs = require('node:fs');",
+          'setTimeout(() => {',
+          '  const entry = {',
+          '    file: process.env.AIRBRIDGE_FILE,',
+          '    remote: process.env.AIRBRIDGE_REMOTE_PATH,',
+          '    sender: process.env.AIRBRIDGE_SENDER,',
+          '  };',
+          `  fs.appendFileSync(${JSON.stringify(hookLogPath)}, JSON.stringify(entry) + '\\n');`,
+          '}, 40);',
+        ].join('\n'),
+      );
+
+      onWsConnect = (ws) => {
+        ws.send(
+          JSON.stringify({
+            type: 'files_uploaded',
+            isSelfUpload: false,
+            sender: 'Pixel Phone',
+            files: [
+              { name: 'ignored.tmp', relativePath: 'ignored.tmp' },
+              { name: 'already.txt', relativePath: 'already.txt' },
+              { name: 'first file.txt', relativePath: 'first file.txt' },
+              { name: 'second;file.txt', relativePath: 'second;file.txt' },
+              { name: 'third.txt', relativePath: 'third.txt' },
+            ],
+          }),
+        );
+      };
+
+      const stdout = createCaptureStream();
+      const stderr = createCaptureStream();
+      const code = await runCli(
+        [
+          'watch',
+          '--count',
+          '2',
+          '--skip',
+          '--quiet',
+          '--exclude',
+          '*.tmp',
+          '--exec',
+          `"${process.execPath}" "${hookScript}"`,
+          '--out',
+          outDir,
+          '--no-autostart',
+          '--url',
+          baseUrl,
+        ],
+        {
+          stdout,
+          stderr,
+          WebSocketImpl: WsPackageWebSocket,
+        },
+      );
+
+      assert.equal(code, 0, stderr.getText());
+      assert.equal(stdout.getText(), '');
+      assert.equal(stderr.getText(), '');
+
+      // Excluded and 3rd file (past --count 2) were not downloaded; existing file was untouched
+      assert.equal(fs.existsSync(path.join(outDir, 'ignored.tmp')), false);
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'already.txt'), 'utf8'),
+        'original',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'first file.txt'), 'utf8'),
+        'content:first file.txt',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'second;file.txt'), 'utf8'),
+        'content:second;file.txt',
+      );
+      assert.equal(fs.existsSync(path.join(outDir, 'third.txt')), false);
+
+      // Active --exec hooks were awaited before watch exited and received env vars safely
+      const hookLines = fs
+        .readFileSync(hookLogPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      assert.equal(hookLines.length, 2);
+      const byRemote = new Map(hookLines.map((h) => [h.remote, h]));
+      assert.equal(
+        byRemote.get('first file.txt').file,
+        path.join(outDir, 'first file.txt'),
+      );
+      assert.equal(byRemote.get('first file.txt').sender, 'Pixel Phone');
+      assert.equal(
+        byRemote.get('second;file.txt').file,
+        path.join(outDir, 'second;file.txt'),
+      );
+      assert.equal(byRemote.get('second;file.txt').sender, 'Pixel Phone');
+
+      // 2. --once with non-zero --exec hook reports via onFileError without crashing watch
+      const failDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'watch-once-failhook-'),
+      );
+      onWsConnect = (ws) => {
+        ws.send(
+          JSON.stringify({
+            type: 'files_uploaded',
+            isSelfUpload: false,
+            sender: 'Laptop',
+            files: [{ name: 'one.txt', relativePath: 'one.txt' }],
+          }),
+        );
+      };
+
+      const failOut = createCaptureStream();
+      const failErr = createCaptureStream();
+      const failCode = await runCli(
+        [
+          'watch',
+          '--once',
+          '--exec',
+          `"${process.execPath}" -e "process.exit(7)"`,
+          '--out',
+          failDir,
+          '--no-autostart',
+          '--url',
+          baseUrl,
+        ],
+        {
+          stdout: failOut,
+          stderr: failErr,
+          WebSocketImpl: WsPackageWebSocket,
+        },
+      );
+
+      assert.equal(failCode, 0);
+      assert.equal(
+        fs.readFileSync(path.join(failDir, 'one.txt'), 'utf8'),
+        'content:one.txt',
+      );
+      assert.match(failErr.getText(), /exited with code 7/);
+    } finally {
+      for (const client of mockWss.clients) {
+        client.terminate();
+      }
+      await new Promise((resolve) => mockWss.close(resolve));
+      mockServer.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+  });
 });

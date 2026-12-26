@@ -3400,4 +3400,255 @@ describe('Batch target metadata endpoint and metadata-bypass behavior', () => {
       );
     }
   });
+
+  it('supports --skip on existing files without fetching them, including with --decrypt against final decrypted filename', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'skip-existing-'));
+    fs.writeFileSync(path.join(outDir, 'existing.txt'), 'keep-me');
+
+    const requestedUrls = [];
+    const res = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['existing.txt', 'fresh.txt'],
+      outDir,
+      skip: true,
+      fetchImpl: async (url, init = {}) => {
+        requestedUrls.push(`${init.method || 'GET'} ${url}`);
+        if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+          return createFakeResponse(
+            200,
+            {
+              entries: [
+                {
+                  path: 'existing.txt',
+                  exists: true,
+                  isDirectory: false,
+                  size: 12,
+                },
+                {
+                  path: 'fresh.txt',
+                  exists: true,
+                  isDirectory: false,
+                  size: 9,
+                },
+              ],
+            },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (url.endsWith('/api/files/fresh.txt')) {
+          return createFakeResponse(200, 'new-bytes', {
+            'content-type': 'text/plain',
+            'content-length': '9',
+          });
+        }
+        throw new Error(`Unexpected request: ${init.method || 'GET'} ${url}`);
+      },
+    });
+
+    assert.equal(res.files.length, 2);
+    const byRemote = new Map(res.files.map((f) => [f.remotePath, f]));
+    assert.equal(byRemote.get('existing.txt').skipped, true);
+    assert.equal(byRemote.get('existing.txt').size, 0);
+    assert.equal(byRemote.get('fresh.txt').skipped, undefined);
+    assert.equal(byRemote.get('fresh.txt').size, 9);
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'existing.txt'), 'utf8'),
+      'keep-me',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'fresh.txt'), 'utf8'),
+      'new-bytes',
+    );
+    assert.ok(
+      !requestedUrls.some((u) => u.endsWith('/api/files/existing.txt')),
+      'Expected --skip to avoid fetching already-existing file',
+    );
+
+    // Evaluate --skip against final decrypted filename when --decrypt is active
+    const { encryptBufferAesGcm } = require('../lib/e2ee');
+    const { bytes: encryptedBytes } = await encryptBufferAesGcm(
+      Buffer.from('new-secret-payload'),
+      'test-password',
+      { name: 'secret.txt' },
+    );
+
+    const decOutDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'skip-decrypt-out-'),
+    );
+    fs.writeFileSync(path.join(decOutDir, 'secret.txt'), 'existing-decrypted');
+
+    const decRes = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['secret.txt.abenc'],
+      outDir: decOutDir,
+      skip: true,
+      decrypt: true,
+      passphrase: 'test-password',
+      fetchImpl: async (url) => {
+        if (url.endsWith('/api/files/secret.txt.abenc')) {
+          return createFakeResponse(200, encryptedBytes, {
+            'content-type': 'application/octet-stream',
+            'content-length': String(encryptedBytes.length),
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+
+    assert.equal(decRes.files.length, 1);
+    assert.equal(decRes.files[0].skipped, true);
+    assert.equal(decRes.files[0].decrypted, true);
+    assert.equal(decRes.files[0].remotePath, 'secret.txt');
+    assert.equal(
+      fs.readFileSync(path.join(decOutDir, 'secret.txt'), 'utf8'),
+      'existing-decrypted',
+    );
+  });
+
+  it('supports --exclude and --exclude-file on get (--all and folder manifests) and --quiet output suppression', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'get-exclude-'));
+    const excludeFile = path.join(outDir, 'excludes.txt');
+    fs.writeFileSync(excludeFile, '# ignore logs\n*.log\nnode_modules/\n');
+
+    const fetched = [];
+    const probeImpl = async () => ({
+      status: 'ready',
+      info: {
+        hostname: 'test-host',
+        primaryIp: '127.0.0.1',
+        allIps: ['127.0.0.1'],
+        platform: 'linux',
+        officeSecurity: { enabled: false },
+        roomSettings: { roomName: 'Test Room' },
+      },
+    });
+
+    const fetchImpl = async (url) => {
+      fetched.push(url);
+      if (url.endsWith('/api/files')) {
+        return createFakeResponse(
+          200,
+          {
+            files: [
+              { name: 'keep.txt', isDirectory: false, size: 4 },
+              { name: 'skip.tmp', isDirectory: false, size: 4 },
+              { name: 'debug.log', isDirectory: false, size: 4 },
+              { name: 'node_modules', isDirectory: true, size: 10 },
+              { name: 'proj', isDirectory: true, size: 10 },
+            ],
+          },
+          { 'content-type': 'application/json' },
+        );
+      }
+      if (url.endsWith('/api/folder-manifest/proj')) {
+        return createFakeResponse(
+          200,
+          {
+            folderName: 'proj',
+            totalBytes: 12,
+            files: [
+              { relativePath: 'index.js', size: 6 },
+              { relativePath: 'trace.log', size: 6 },
+              { relativePath: 'cache.tmp', size: 6 },
+            ],
+          },
+          { 'content-type': 'application/json' },
+        );
+      }
+      if (url.endsWith('/api/files/keep.txt')) {
+        return createFakeResponse(200, 'keep', {
+          'content-type': 'text/plain',
+          'content-length': '4',
+        });
+      }
+      if (url.endsWith('/api/files/proj/index.js')) {
+        return createFakeResponse(200, 'export', {
+          'content-type': 'text/javascript',
+          'content-length': '6',
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const stdout = createCaptureStream();
+    const stderr = createCaptureStream();
+    const code = await runCli(
+      [
+        'get',
+        '--all',
+        '--quiet',
+        '--exclude',
+        '*.tmp',
+        '--exclude-file',
+        excludeFile,
+        '--out',
+        outDir,
+        '--no-autostart',
+        '--url',
+        'http://127.0.0.1:5050',
+      ],
+      {
+        stdout,
+        stderr,
+        probeImpl,
+        fetchImpl,
+      },
+    );
+
+    assert.equal(code, 0, stderr.getText());
+    assert.equal(stdout.getText(), '');
+    assert.equal(stderr.getText(), '');
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'keep.txt'), 'utf8'),
+      'keep',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'proj', 'index.js'), 'utf8'),
+      'export',
+    );
+    assert.equal(fs.existsSync(path.join(outDir, 'skip.tmp')), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'debug.log')), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'proj', 'trace.log')), false);
+    assert.ok(
+      !fetched.some(
+        (u) =>
+          u.includes('skip.tmp') ||
+          u.includes('debug.log') ||
+          u.includes('node_modules') ||
+          u.includes('trace.log') ||
+          u.includes('cache.tmp'),
+      ),
+      `Excluded items should not have been fetched: ${fetched.join(', ')}`,
+    );
+
+    // Fatal errors in --quiet mode still print to stderr and exit 1
+    const errOut = createCaptureStream();
+    const errErr = createCaptureStream();
+    const errCode = await runCli(
+      [
+        'get',
+        '--quiet',
+        'missing.txt',
+        '--out',
+        outDir,
+        '--no-autostart',
+        '--url',
+        'http://127.0.0.1:5050',
+      ],
+      {
+        stdout: errOut,
+        stderr: errErr,
+        probeImpl,
+        fetchImpl: async () =>
+          createFakeResponse(
+            404,
+            { error: 'File not found' },
+            { 'content-type': 'application/json' },
+          ),
+      },
+    );
+    assert.equal(errCode, 1);
+    assert.equal(errOut.getText(), '');
+    assert.match(errErr.getText(), /Error:/);
+  });
 });

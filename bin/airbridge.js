@@ -42,17 +42,42 @@ function formatCliUpdateStatus(updateStatus) {
   }
 }
 
-function hasSendOnlyFlags(parsed) {
+function hasTransferFlagsRequiringCommand(parsed) {
   return Boolean(
     parsed.qr ||
     parsed.qrPin !== null ||
     parsed.qrMaxDownloads !== null ||
     parsed.qrSingleUse ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
+    parsed.sender !== null ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
-    (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
-    parsed.sender !== null,
+    (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0),
   );
+}
+
+async function resolveExcludePatterns(parsed, cwd) {
+  const rawExclude = Array.isArray(parsed.exclude) ? parsed.exclude : [];
+  const rawExcludeFiles = Array.isArray(parsed.excludeFiles)
+    ? parsed.excludeFiles
+    : [];
+  if (rawExclude.length === 0 && rawExcludeFiles.length === 0) {
+    return [];
+  }
+  const {
+    validateExcludePatterns,
+    loadExcludePatternsFromFile,
+  } = require('../server/lib/excludePatterns');
+  const combined = [...rawExclude];
+  for (const excludeFile of rawExcludeFiles) {
+    const resolvedExcludeFile = path.resolve(cwd, excludeFile);
+    const filePatterns = await loadExcludePatternsFromFile(resolvedExcludeFile);
+    combined.push(...filePatterns);
+  }
+  const validation = validateExcludePatterns(combined);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  return validation.patterns;
 }
 
 function buildProfileOptions(io, env) {
@@ -169,7 +194,7 @@ async function ensureTargetServerRunning(
     profileOptions,
     stdin,
     stderr,
-    json: parsed.json,
+    json: parsed.json || parsed.quiet,
     probeImpl: io.probeImpl || undefined,
     httpsAgent,
     discoverHostsImpl: io.discoverHostsImpl || undefined,
@@ -268,7 +293,10 @@ async function runCli(argv, io = {}) {
   if (!parsed.command) {
     const hasNonTtyStdin = Boolean(stdin && !stdin.isTTY);
     const hasFlags = Array.isArray(argv) && argv.length > 0;
-    if (hasSendOnlyFlags(parsed) || (hasNonTtyStdin && hasFlags)) {
+    if (
+      hasTransferFlagsRequiringCommand(parsed) ||
+      (hasNonTtyStdin && hasFlags)
+    ) {
       stderr.write(
         'Error: No command or upload target specified. To upload piped stdin, use "airbridge send" or "airbridge -" (for example: "airbridge send --qr" or "airbridge - --qr").\n',
       );
@@ -336,7 +364,7 @@ async function runCli(argv, io = {}) {
         });
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
+        } else if (!parsed.quiet) {
           let contextMenuStatus;
           if (result.contextMenu && result.contextMenu.skipped) {
             contextMenuStatus = 'Skipped (--no-context-menu)';
@@ -401,7 +429,7 @@ async function runCli(argv, io = {}) {
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
+      } else if (!parsed.quiet) {
         if (result.autostart && result.autostart.removed) {
           stdout.write(
             `[OK] Removed background auto-start service (${result.autostart.path}).\n`,
@@ -473,7 +501,7 @@ async function runCli(argv, io = {}) {
         const result = await enableAutostart(autostartOptions);
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
+        } else if (!parsed.quiet) {
           stdout.write(
             `Enabled launch at startup (${result.label}):\n  ${result.path}\n`,
           );
@@ -484,17 +512,19 @@ async function runCli(argv, io = {}) {
         const result = await disableAutostart(autostartOptions);
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else if (result.removed) {
-          stdout.write(`Disabled launch at startup:\n  ${result.path}\n`);
-        } else {
-          stdout.write(`Launch at startup was already disabled.\n`);
+        } else if (!parsed.quiet) {
+          if (result.removed) {
+            stdout.write(`Disabled launch at startup:\n  ${result.path}\n`);
+          } else {
+            stdout.write(`Launch at startup was already disabled.\n`);
+          }
         }
         return 0;
       }
       const status = await getAutostartStatus(autostartOptions);
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
-      } else {
+      } else if (!parsed.quiet) {
         stdout.write(
           `Launch at startup (${status.platform}/${status.method || 'none'}): ${status.enabled ? 'enabled' : 'disabled'}\n${status.path ? `  ${status.path}\n` : ''}`,
         );
@@ -553,10 +583,10 @@ async function runCli(argv, io = {}) {
           const interactive = isInteractiveTty({
             stdin,
             stderr,
-            json: parsed.json,
+            json: parsed.json || parsed.quiet,
           });
           if (!interactive) {
-            rememberSkippedReason = `Multiple AirBridge servers (${hosts.length}) were discovered; --remember requires a single host (skipping in ${parsed.json ? '--json' : 'non-interactive'} mode).`;
+            rememberSkippedReason = `Multiple AirBridge servers (${hosts.length}) were discovered; --remember requires a single host (skipping in ${parsed.json ? '--json' : parsed.quiet ? '--quiet' : 'non-interactive'} mode).`;
           }
         }
       }
@@ -584,6 +614,10 @@ async function runCli(argv, io = {}) {
             2,
           )}\n`,
         );
+        return 0;
+      }
+
+      if (parsed.quiet) {
         return 0;
       }
 
@@ -741,6 +775,9 @@ async function runCli(argv, io = {}) {
           stdout.write(`${JSON.stringify(listed, null, 2)}\n`);
           return 0;
         }
+        if (parsed.quiet) {
+          return 0;
+        }
         if (listed.hosts.length === 0) {
           stdout.write('No saved AirBridge host profiles.\n');
           stdout.write(
@@ -835,7 +872,7 @@ async function runCli(argv, io = {}) {
               2,
             )}\n`,
           );
-        } else {
+        } else if (!parsed.quiet) {
           stdout.write(
             `Saved host profile "${saved.redacted.alias}" (${saved.redacted.baseUrl})${saved.redacted.isDefault ? ' [default]' : ''}.\n`,
           );
@@ -865,7 +902,7 @@ async function runCli(argv, io = {}) {
         }
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
+        } else if (!parsed.quiet) {
           stdout.write(`Removed host profile "${result.alias}".\n`);
           if (result.clearedDefault) {
             stdout.write(
@@ -886,7 +923,7 @@ async function runCli(argv, io = {}) {
           const result = setDefaultHostProfile(null, profileOptions);
           if (parsed.json) {
             stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-          } else {
+          } else if (!parsed.quiet) {
             stdout.write(
               'Cleared default host (CLI will fall back to local 127.0.0.1:5050).\n',
             );
@@ -909,14 +946,16 @@ async function runCli(argv, io = {}) {
                 2,
               )}\n`,
             );
-          } else if (current) {
-            stdout.write(
-              `Default host: ${current.alias} (${current.baseUrl})\n`,
-            );
-          } else {
-            stdout.write(
-              'Default host: none (falling back to local 127.0.0.1:5050)\n',
-            );
+          } else if (!parsed.quiet) {
+            if (current) {
+              stdout.write(
+                `Default host: ${current.alias} (${current.baseUrl})\n`,
+              );
+            } else {
+              stdout.write(
+                'Default host: none (falling back to local 127.0.0.1:5050)\n',
+              );
+            }
           }
           return 0;
         }
@@ -924,7 +963,7 @@ async function runCli(argv, io = {}) {
         const result = setDefaultHostProfile(targetArg, profileOptions);
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
+        } else if (!parsed.quiet) {
           stdout.write(
             `Default host set to "${result.defaultHost}" (${result.profile.baseUrl}).\n`,
           );
@@ -958,66 +997,68 @@ async function runCli(argv, io = {}) {
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
-      } else if (status.running) {
-        stdout.write('AirBridge server: running\n');
-        if (status.isRemote && status.hostAlias) {
-          stdout.write(`  Host Alias: ${status.hostAlias}\n`);
-        }
-        if (status.version) {
+      } else if (!parsed.quiet) {
+        if (status.running) {
+          stdout.write('AirBridge server: running\n');
+          if (status.isRemote && status.hostAlias) {
+            stdout.write(`  Host Alias: ${status.hostAlias}\n`);
+          }
+          if (status.version) {
+            stdout.write(
+              `  Version:    v${String(status.version).replace(/^v/, '')}\n`,
+            );
+          }
+          const updateSummary = formatCliUpdateStatus(status.updateStatus);
+          if (updateSummary) {
+            stdout.write(`  Update:     ${updateSummary}\n`);
+          }
+          if (status.pid) {
+            stdout.write(`  PID:        ${status.pid}\n`);
+          }
+          stdout.write(`  HTTP Port:  ${status.httpPort}\n`);
           stdout.write(
-            `  Version:    v${String(status.version).replace(/^v/, '')}\n`,
+            `  HTTPS Port: ${status.httpsPort ? status.httpsPort : 'disabled'}\n`,
+          );
+          if (status.isRemote) {
+            stdout.write(`  Target URL: ${status.targetUrl}\n`);
+          } else {
+            stdout.write(`  Local URL:  ${status.localUrl}\n`);
+          }
+          stdout.write(`  LAN URL:    ${status.url}\n`);
+          if (status.httpsUrl) {
+            stdout.write(`  HTTPS URL:  ${status.httpsUrl}\n`);
+          }
+        } else if (status.status === 'tls_error') {
+          const targetLabel = status.hostAlias
+            ? `"${status.hostAlias}" (${status.targetUrl})`
+            : status.targetUrl;
+          const codeSuffix = status.errorCode ? ` — ${status.errorCode}` : '';
+          stdout.write(
+            `AirBridge server: TLS verification failed (${targetLabel}${codeSuffix})\n`,
+          );
+          if (status.hint) {
+            stdout.write(`  ${status.hint}\n`);
+          }
+        } else if (status.isRemote) {
+          const targetLabel = status.hostAlias
+            ? `"${status.hostAlias}" (${status.targetUrl})`
+            : status.targetUrl;
+          const reason =
+            status.status === 'timeout'
+              ? ' — timed out'
+              : status.status === 'dns_error'
+                ? ' — DNS lookup failed'
+                : status.status === 'occupied'
+                  ? ' — non-AirBridge service responded'
+                  : '';
+          stdout.write(
+            `AirBridge server: unreachable (${targetLabel}${reason})\n`,
+          );
+        } else {
+          stdout.write(
+            `AirBridge server: stopped (configured HTTP port ${status.httpPort})\n`,
           );
         }
-        const updateSummary = formatCliUpdateStatus(status.updateStatus);
-        if (updateSummary) {
-          stdout.write(`  Update:     ${updateSummary}\n`);
-        }
-        if (status.pid) {
-          stdout.write(`  PID:        ${status.pid}\n`);
-        }
-        stdout.write(`  HTTP Port:  ${status.httpPort}\n`);
-        stdout.write(
-          `  HTTPS Port: ${status.httpsPort ? status.httpsPort : 'disabled'}\n`,
-        );
-        if (status.isRemote) {
-          stdout.write(`  Target URL: ${status.targetUrl}\n`);
-        } else {
-          stdout.write(`  Local URL:  ${status.localUrl}\n`);
-        }
-        stdout.write(`  LAN URL:    ${status.url}\n`);
-        if (status.httpsUrl) {
-          stdout.write(`  HTTPS URL:  ${status.httpsUrl}\n`);
-        }
-      } else if (status.status === 'tls_error') {
-        const targetLabel = status.hostAlias
-          ? `"${status.hostAlias}" (${status.targetUrl})`
-          : status.targetUrl;
-        const codeSuffix = status.errorCode ? ` — ${status.errorCode}` : '';
-        stdout.write(
-          `AirBridge server: TLS verification failed (${targetLabel}${codeSuffix})\n`,
-        );
-        if (status.hint) {
-          stdout.write(`  ${status.hint}\n`);
-        }
-      } else if (status.isRemote) {
-        const targetLabel = status.hostAlias
-          ? `"${status.hostAlias}" (${status.targetUrl})`
-          : status.targetUrl;
-        const reason =
-          status.status === 'timeout'
-            ? ' — timed out'
-            : status.status === 'dns_error'
-              ? ' — DNS lookup failed'
-              : status.status === 'occupied'
-                ? ' — non-AirBridge service responded'
-                : '';
-        stdout.write(
-          `AirBridge server: unreachable (${targetLabel}${reason})\n`,
-        );
-      } else {
-        stdout.write(
-          `AirBridge server: stopped (configured HTTP port ${status.httpPort})\n`,
-        );
       }
       return 0;
     }
@@ -1048,7 +1089,7 @@ async function runCli(argv, io = {}) {
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
+      } else if (!parsed.quiet) {
         const prefix = result.alreadyRunning
           ? 'AirBridge server is already running'
           : 'Started AirBridge server';
@@ -1090,14 +1131,16 @@ async function runCli(argv, io = {}) {
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else if (result.stopped) {
-        stdout.write(
-          `Stopped AirBridge server (HTTP port ${result.httpPort}${result.pid ? `, PID ${result.pid}` : ''}).\n`,
-        );
-      } else {
-        stdout.write(
-          `AirBridge server is not running on HTTP port ${result.httpPort}.\n`,
-        );
+      } else if (!parsed.quiet) {
+        if (result.stopped) {
+          stdout.write(
+            `Stopped AirBridge server (HTTP port ${result.httpPort}${result.pid ? `, PID ${result.pid}` : ''}).\n`,
+          );
+        } else {
+          stdout.write(
+            `AirBridge server is not running on HTTP port ${result.httpPort}.\n`,
+          );
+        }
       }
       return 0;
     }
@@ -1129,7 +1172,7 @@ async function runCli(argv, io = {}) {
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
+      } else if (!parsed.quiet) {
         stdout.write(`Restarted AirBridge server at ${result.localUrl}\n`);
         if (result.pid) {
           stdout.write(`  PID:        ${result.pid}\n`);
@@ -1168,7 +1211,7 @@ async function runCli(argv, io = {}) {
         });
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
+        } else if (!parsed.quiet) {
           stdout.write(`Installed ${result.label}:\n  ${result.path}\n`);
         }
         return 0;
@@ -1182,10 +1225,14 @@ async function runCli(argv, io = {}) {
         });
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else if (result.removed) {
-          stdout.write(`Removed context menu action:\n  ${result.path}\n`);
-        } else {
-          stdout.write(`No context menu action found at:\n  ${result.path}\n`);
+        } else if (!parsed.quiet) {
+          if (result.removed) {
+            stdout.write(`Removed context menu action:\n  ${result.path}\n`);
+          } else {
+            stdout.write(
+              `No context menu action found at:\n  ${result.path}\n`,
+            );
+          }
         }
         return 0;
       }
@@ -1196,7 +1243,7 @@ async function runCli(argv, io = {}) {
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
-      } else {
+      } else if (!parsed.quiet) {
         stdout.write(
           `Context menu (${status.platform}): ${status.installed ? 'enabled' : 'disabled'}\n  ${status.path}\n`,
         );
@@ -1238,7 +1285,7 @@ async function runCli(argv, io = {}) {
             2,
           )}\n`,
         );
-      } else {
+      } else if (!parsed.quiet) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -1305,10 +1352,13 @@ async function runCli(argv, io = {}) {
         ));
       }
 
+      const excludePatterns = await resolveExcludePatterns(parsed, cwd);
+
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
       const progress = createProgressReporter({
         stderr,
-        enabled: parsed.progress && !parsed.json && !parsed.stdout,
+        enabled:
+          parsed.progress && !parsed.json && !parsed.stdout && !parsed.quiet,
         ...io.progressOptions,
       });
       const result = await runWithTransferAbortSignal(io.signal, (signal) =>
@@ -1321,7 +1371,9 @@ async function runCli(argv, io = {}) {
           all: parsed.all,
           overwrite: parsed.overwrite,
           rename: parsed.rename,
+          skip: parsed.skip,
           resume: parsed.resume,
+          excludePatterns,
           concurrency: parsed.concurrency,
           throttleBytesPerSec: parsed.throttleBytesPerSec,
           archiveStream: parsed.archiveStream,
@@ -1353,7 +1405,7 @@ async function runCli(argv, io = {}) {
         : maybeRememberTarget(parsed, target, serverState, profileOptions);
 
       if (parsed.stdout) {
-        if (rememberedHost) {
+        if (rememberedHost && !parsed.quiet) {
           stderr.write(
             `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
           );
@@ -1373,7 +1425,7 @@ async function runCli(argv, io = {}) {
             2,
           )}\n`,
         );
-      } else {
+      } else if (!parsed.quiet) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -1382,10 +1434,13 @@ async function runCli(argv, io = {}) {
         } else {
           let downloadedCount = 0;
           let resumedCount = 0;
-          let skippedCount = 0;
+          let alreadyCompleteCount = 0;
+          let skippedExistingCount = 0;
           for (const file of result.files) {
             if (file.alreadyComplete) {
-              skippedCount += 1;
+              alreadyCompleteCount += 1;
+            } else if (file.skipped) {
+              skippedExistingCount += 1;
             } else if (file.resumed) {
               resumedCount += 1;
             } else {
@@ -1393,7 +1448,11 @@ async function runCli(argv, io = {}) {
             }
           }
 
-          if (resumedCount > 0 || skippedCount > 0) {
+          if (
+            resumedCount > 0 ||
+            alreadyCompleteCount > 0 ||
+            skippedExistingCount > 0
+          ) {
             const summaryParts = [];
             if (downloadedCount > 0) {
               summaryParts.push(`${downloadedCount} downloaded`);
@@ -1401,8 +1460,13 @@ async function runCli(argv, io = {}) {
             if (resumedCount > 0) {
               summaryParts.push(`${resumedCount} resumed`);
             }
-            if (skippedCount > 0) {
-              summaryParts.push(`${skippedCount} already complete (skipped)`);
+            if (alreadyCompleteCount > 0) {
+              summaryParts.push(
+                `${alreadyCompleteCount} already complete (skipped)`,
+              );
+            }
+            if (skippedExistingCount > 0) {
+              summaryParts.push(`${skippedExistingCount} skipped`);
             }
             stdout.write(
               `Processed ${result.files.length} file(s) (${summaryParts.join(', ')}; ${formatBytes(result.totalBytes)}) in ${result.outDir}:\n`,
@@ -1426,11 +1490,13 @@ async function runCli(argv, io = {}) {
                 : file.remotePath;
             const statusSuffix = file.alreadyComplete
               ? ', already complete'
-              : file.resumed
-                ? ', resumed'
-                : file.decrypted
-                  ? ', decrypted'
-                  : '';
+              : file.skipped
+                ? ', skipped'
+                : file.resumed
+                  ? ', resumed'
+                  : file.decrypted
+                    ? ', decrypted'
+                    : '';
             stdout.write(
               `  - ${renamedLabel} (${formatBytes(file.size)}${statusSuffix})\n`,
             );
@@ -1463,9 +1529,11 @@ async function runCli(argv, io = {}) {
         { projectRoot, env, io, stdin, stderr, httpsAgent },
       );
 
+      const excludePatterns = await resolveExcludePatterns(parsed, cwd);
+      const maxFiles = parsed.once ? 1 : parsed.count;
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
 
-      if (!parsed.json && serverState.started) {
+      if (!parsed.json && !parsed.quiet && serverState.started) {
         stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
       }
 
@@ -1495,6 +1563,10 @@ async function runCli(argv, io = {}) {
           outDir,
           overwrite: parsed.overwrite,
           rename: parsed.rename,
+          skip: parsed.skip,
+          excludePatterns,
+          maxFiles,
+          execCommand: parsed.exec,
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
@@ -1510,6 +1582,7 @@ async function runCli(argv, io = {}) {
           promptPassphrase: io.promptPassphrase || undefined,
           fetchImpl: effectiveFetchImpl,
           WebSocketImpl: io.WebSocketImpl || undefined,
+          spawnImpl: io.spawnImpl || undefined,
           tlsOptions: wsTlsOptions,
           signal: abortController.signal,
           initialReconnectDelayMs: io.initialReconnectDelayMs,
@@ -1526,12 +1599,14 @@ async function runCli(argv, io = {}) {
                   serverStarted: serverState.started,
                 })}\n`,
               );
-            } else if (reconnected) {
-              stderr.write(`Reconnected to ${target.baseUrl}\n`);
-            } else {
-              stdout.write(
-                `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
-              );
+            } else if (!parsed.quiet) {
+              if (reconnected) {
+                stderr.write(`Reconnected to ${target.baseUrl}\n`);
+              } else {
+                stdout.write(
+                  `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
+                );
+              }
             }
           },
           onFileReceived: ({
@@ -1539,6 +1614,7 @@ async function runCli(argv, io = {}) {
             localPath,
             size,
             renamed,
+            skipped,
             decrypted,
             sender,
             senderDeviceId,
@@ -1554,23 +1630,30 @@ async function runCli(argv, io = {}) {
                   localPath,
                   size,
                   renamed,
+                  ...(skipped ? { skipped: true } : {}),
                   ...(decrypted ? { decrypted: true } : {}),
                   sender,
                   senderDeviceId,
                 })}\n`,
               );
-            } else {
+            } else if (!parsed.quiet) {
               const namePart =
                 renamed || (decrypted && relLocal !== remotePath)
                   ? `${remotePath} -> ${relLocal}`
                   : remotePath;
-              const statusSuffix = decrypted ? ', decrypted' : '';
+              const statusSuffix = skipped
+                ? decrypted
+                  ? ', decrypted, skipped'
+                  : ', skipped'
+                : decrypted
+                  ? ', decrypted'
+                  : '';
               const fromPart = sender ? ` from ${sender}` : '';
               stdout.write(
                 `Received ${namePart} (${formatBytes(size)}${statusSuffix})${fromPart}\n`,
               );
             }
-            if (parsed.notify) {
+            if (parsed.notify && !skipped) {
               const { sendDesktopNotification } = require('./lib/notify');
               sendDesktopNotification(
                 'AirBridge',
@@ -1604,7 +1687,7 @@ async function runCli(argv, io = {}) {
                   reason,
                 })}\n`,
               );
-            } else {
+            } else if (!parsed.quiet) {
               stderr.write(
                 `Disconnected (${reason}); reconnecting in ${delayMs}ms (attempt ${attempt})...\n`,
               );
@@ -1658,7 +1741,7 @@ async function runCli(argv, io = {}) {
             2,
           )}\n`,
         );
-      } else {
+      } else if (!parsed.quiet) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -1741,7 +1824,7 @@ async function runCli(argv, io = {}) {
         }
 
         stdout.write(latest.text);
-        if (rememberedHost) {
+        if (rememberedHost && !parsed.quiet) {
           stderr.write(
             `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
           );
@@ -1796,7 +1879,7 @@ async function runCli(argv, io = {}) {
             2,
           )}\n`,
         );
-      } else {
+      } else if (!parsed.quiet) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -1823,10 +1906,6 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'send') {
       const { isLoopbackHost } = require('./lib/serverControl');
-      const {
-        validateExcludePatterns,
-        loadExcludePatternsFromFile,
-      } = require('../server/lib/excludePatterns');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
       const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
       const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
@@ -1885,21 +1964,7 @@ async function runCli(argv, io = {}) {
         });
       }
 
-      const combinedExcludePatterns = [...(parsed.exclude || [])];
-      for (const excludeFile of parsed.excludeFiles || []) {
-        const resolvedExcludeFile = path.resolve(cwd, excludeFile);
-        const filePatterns =
-          await loadExcludePatternsFromFile(resolvedExcludeFile);
-        combinedExcludePatterns.push(...filePatterns);
-      }
-
-      const excludeValidation = validateExcludePatterns(
-        combinedExcludePatterns,
-      );
-      if (!excludeValidation.ok) {
-        throw new Error(excludeValidation.error);
-      }
-      const excludePatterns = excludeValidation.patterns;
+      const excludePatterns = await resolveExcludePatterns(parsed, cwd);
 
       const serverState = await ensureTargetServerRunning(target, parsed, {
         projectRoot,
@@ -1913,7 +1978,8 @@ async function runCli(argv, io = {}) {
 
       const progress = createProgressReporter({
         stderr,
-        enabled: parsed.progress && !parsed.json && !parsed.stdout,
+        enabled:
+          parsed.progress && !parsed.json && !parsed.stdout && !parsed.quiet,
         ...io.progressOptions,
       });
 
@@ -2110,7 +2176,7 @@ async function runCli(argv, io = {}) {
             2,
           )}\n`,
         );
-      } else {
+      } else if (!parsed.quiet) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }

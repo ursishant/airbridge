@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawn } = require('node:child_process');
 const path = require('node:path');
 const {
   resolveWebSocketCtor,
@@ -10,6 +11,7 @@ const {
   closeSocketSafely,
 } = require('./wsPeers');
 const { mapWithConcurrency } = require('../../server/lib/concurrency');
+const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
 const {
   DEFAULT_CONCURRENCY,
   normalizeSafeRelativePath,
@@ -85,12 +87,84 @@ function isAbortError(err) {
   );
 }
 
+function runExecHook({
+  execCommand,
+  localPath,
+  remotePath,
+  sender,
+  cwd,
+  env,
+  spawnImpl = spawn,
+}) {
+  return new Promise((resolve, reject) => {
+    const hookEnv = {
+      ...env,
+      AIRBRIDGE_FILE: localPath,
+      AIRBRIDGE_REMOTE_PATH: remotePath,
+      AIRBRIDGE_SENDER: sender || '',
+    };
+    let child;
+    try {
+      child = spawnImpl(execCommand, {
+        shell: true,
+        cwd,
+        env: hookEnv,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    let stderrTail = '';
+    if (child.stderr && typeof child.stderr.on === 'function') {
+      child.stderr.on('data', (chunk) => {
+        if (stderrTail.length < 1024) {
+          stderrTail += String(chunk).slice(0, 1024 - stderrTail.length);
+        }
+      });
+    }
+
+    let settled = false;
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+    child.once('close', (code, signalName) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const trimmedErr = stderrTail.trim();
+      const suffix = trimmedErr ? `: ${trimmedErr}` : '';
+      if (signalName) {
+        reject(
+          new Error(
+            `Post-receive hook terminated by signal ${signalName}${suffix}`,
+          ),
+        );
+      } else {
+        reject(
+          new Error(`Post-receive hook exited with code ${code}${suffix}`),
+        );
+      }
+    });
+  });
+}
+
 function watchFiles(options) {
   const {
     baseUrl,
     outDir = process.cwd(),
     overwrite = false,
     rename = false,
+    skip = false,
+    excludePatterns = [],
+    maxFiles = null,
+    execCommand = null,
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     name = 'AirBridge CLI',
@@ -106,6 +180,7 @@ function watchFiles(options) {
     promptPassphrase = null,
     fetchImpl = fetch,
     WebSocketImpl = null,
+    spawnImpl = spawn,
     tlsOptions = null,
     signal = null,
     initialReconnectDelayMs = DEFAULT_INITIAL_RECONNECT_DELAY_MS,
@@ -124,10 +199,39 @@ function watchFiles(options) {
     );
   }
 
+  if (skip && overwrite) {
+    return Promise.reject(new Error('Cannot combine --skip with --overwrite.'));
+  }
+
+  if (skip && rename) {
+    return Promise.reject(new Error('Cannot combine --skip with --rename.'));
+  }
+
   if (decrypt && keepEncrypted) {
     return Promise.reject(
       new Error('Cannot combine --decrypt with --keep-encrypted.'),
     );
+  }
+
+  let normalizedMaxFiles = null;
+  if (maxFiles !== null && maxFiles !== undefined) {
+    if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) {
+      return Promise.reject(
+        new Error(
+          `Invalid maxFiles value: ${maxFiles} (expected positive integer >= 1)`,
+        ),
+      );
+    }
+    normalizedMaxFiles = maxFiles;
+  }
+
+  let excludeMatcher = null;
+  try {
+    if (Array.isArray(excludePatterns) && excludePatterns.length > 0) {
+      excludeMatcher = compileExcludeMatcher(excludePatterns);
+    }
+  } catch (err) {
+    return Promise.reject(err);
   }
 
   let WebSocketCtor;
@@ -155,6 +259,7 @@ function watchFiles(options) {
   const createdDirs = new Set();
   const inFlightDirs = new Map();
   const inFlightBatches = new Set();
+  const inFlightHooks = new Set();
 
   let cachedPassphrasePromise = null;
   const getPassphrase = () => {
@@ -186,6 +291,34 @@ function watchFiles(options) {
     let reconnectAttempt = 0;
     let hasConnectedOnce = false;
     let downloadsCompleted = 0;
+    let downloadsInFlight = 0;
+    let limitReached = false;
+    const slotWaiters = [];
+
+    const notifySlotWaiters = () => {
+      while (slotWaiters.length > 0) {
+        const wake = slotWaiters.shift();
+        wake();
+      }
+    };
+
+    const acquireDownloadSlot = async () => {
+      if (normalizedMaxFiles === null) {
+        return true;
+      }
+      while (true) {
+        if (stopping || settled || limitReached || (signal && signal.aborted)) {
+          return false;
+        }
+        if (downloadsCompleted + downloadsInFlight < normalizedMaxFiles) {
+          downloadsInFlight += 1;
+          return true;
+        }
+        await new Promise((resolveWait) => {
+          slotWaiters.push(resolveWait);
+        });
+      }
+    };
 
     const detachActiveSocket = (forceClose = false) => {
       for (const unsub of activeUnsubscribers.splice(0)) {
@@ -221,22 +354,26 @@ function watchFiles(options) {
       if (settled) return;
       settled = true;
       stopping = true;
+      notifySlotWaiters();
       removeAbortListener();
       clearReconnectTimer();
       detachActiveSocket(false);
-      Promise.allSettled(inFlightBatches).then(() => {
-        resolve({
-          stopped: true,
-          outDir: resolvedOutDir,
-          downloadsCompleted,
+      Promise.allSettled(inFlightBatches)
+        .then(() => Promise.allSettled(inFlightHooks))
+        .then(() => {
+          resolve({
+            stopped: true,
+            outDir: resolvedOutDir,
+            downloadsCompleted,
+          });
         });
-      });
     };
 
     const finishReject = (err) => {
       if (settled) return;
       settled = true;
       stopping = true;
+      notifySlotWaiters();
       removeAbortListener();
       clearReconnectTimer();
       detachActiveSocket(true);
@@ -275,11 +412,51 @@ function watchFiles(options) {
         rawPaths,
         concurrency,
         async (rawPath) => {
-          if (stopping || settled || (signal && signal.aborted)) {
+          if (
+            stopping ||
+            settled ||
+            limitReached ||
+            (signal && signal.aborted)
+          ) {
             return;
           }
+          let safeRel;
           try {
-            const safeRel = normalizeSafeRelativePath(rawPath);
+            safeRel = normalizeSafeRelativePath(rawPath);
+          } catch (err) {
+            if (typeof onFileError === 'function') {
+              onFileError({
+                remotePath: rawPath,
+                error: err instanceof Error ? err : new Error(String(err)),
+                sender,
+                senderDeviceId,
+              });
+            }
+            return;
+          }
+
+          if (
+            excludeMatcher &&
+            !excludeMatcher.isEmpty &&
+            excludeMatcher.isExcluded(
+              safeRel,
+              path.posix.basename(safeRel),
+              false,
+            )
+          ) {
+            return;
+          }
+
+          let reservedSlot = false;
+          if (normalizedMaxFiles !== null) {
+            const acquired = await acquireDownloadSlot();
+            if (!acquired) {
+              return;
+            }
+            reservedSlot = true;
+          }
+
+          try {
             const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
             const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
             const res = await downloadAndMaybeDecryptFile({
@@ -289,6 +466,7 @@ function watchFiles(options) {
               outDir: resolvedOutDir,
               overwrite,
               rename,
+              skip,
               resume: false,
               pin,
               decrypt,
@@ -299,6 +477,31 @@ function watchFiles(options) {
               fetchImpl,
               signal,
             });
+            if (res.skipped) {
+              if (reservedSlot) {
+                downloadsInFlight = Math.max(0, downloadsInFlight - 1);
+                reservedSlot = false;
+                notifySlotWaiters();
+              }
+              if (typeof onFileReceived === 'function') {
+                onFileReceived({
+                  remotePath: safeRel,
+                  localPath: res.localPath,
+                  size: res.size,
+                  renamed: false,
+                  skipped: true,
+                  ...(res.decrypted ? { decrypted: true } : {}),
+                  sender,
+                  senderDeviceId,
+                });
+              }
+              return;
+            }
+
+            if (reservedSlot) {
+              downloadsInFlight = Math.max(0, downloadsInFlight - 1);
+              reservedSlot = false;
+            }
             downloadsCompleted += 1;
             if (typeof onFileReceived === 'function') {
               onFileReceived({
@@ -313,7 +516,56 @@ function watchFiles(options) {
                 senderDeviceId,
               });
             }
+
+            let hookPromise = null;
+            if (execCommand) {
+              hookPromise = runExecHook({
+                execCommand,
+                localPath: res.localPath,
+                remotePath: safeRel,
+                sender,
+                cwd,
+                env,
+                spawnImpl,
+              }).catch((hookErr) => {
+                if (typeof onFileError === 'function') {
+                  onFileError({
+                    remotePath: safeRel,
+                    error:
+                      hookErr instanceof Error
+                        ? hookErr
+                        : new Error(String(hookErr)),
+                    sender,
+                    senderDeviceId,
+                  });
+                }
+              });
+              inFlightHooks.add(hookPromise);
+              hookPromise.finally(() => {
+                inFlightHooks.delete(hookPromise);
+              });
+            }
+
+            if (
+              normalizedMaxFiles !== null &&
+              downloadsCompleted >= normalizedMaxFiles
+            ) {
+              limitReached = true;
+              notifySlotWaiters();
+              finishResolve();
+            } else if (normalizedMaxFiles !== null) {
+              notifySlotWaiters();
+            }
+
+            if (hookPromise) {
+              await hookPromise;
+            }
           } catch (err) {
+            if (reservedSlot) {
+              downloadsInFlight = Math.max(0, downloadsInFlight - 1);
+              reservedSlot = false;
+              notifySlotWaiters();
+            }
             if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
               return;
             }

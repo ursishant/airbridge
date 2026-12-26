@@ -14,7 +14,12 @@ const MAX_DISCOVER_TIMEOUT_MS = 60000;
 const QR_EXPIRE_PRESETS = Object.freeze(['15m', '1h', '24h', '3d', '7d']);
 const VALID_QR_EXPIRE_PRESETS = new Set(QR_EXPIRE_PRESETS);
 const MAX_QR_DOWNLOADS = 1000;
-const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
+const SUPPORTED_COMPLETION_SHELLS = Object.freeze([
+  'bash',
+  'zsh',
+  'fish',
+  'powershell',
+]);
 const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
 const VALID_TOGGLE_ACTIONS = new Set([
   'on',
@@ -145,7 +150,8 @@ const CLI_SPEC = Object.freeze({
     Object.freeze({
       name: 'completions',
       aliases: Object.freeze([]),
-      description: 'Generate shell completion script (bash, zsh, fish)',
+      description:
+        'Generate shell completion script (bash, zsh, fish, powershell)',
       positionalType: 'enum',
       values: SUPPORTED_COMPLETION_SHELLS,
     }),
@@ -202,6 +208,33 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       description:
         'Save colliding downloads as "name (1).ext" instead of failing',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--skip']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Skip existing local files when downloading instead of failing',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--once']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Exit "watch" automatically after receiving 1 file',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--count']),
+      valueType: 'number',
+      valueHint: '<n>',
+      repeatable: false,
+      description: 'Exit "watch" automatically after receiving <n> files',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--exec']),
+      valueType: 'string',
+      valueHint: '<cmd>',
+      repeatable: false,
+      description: 'Run shell command after each received file in "watch"',
     }),
     Object.freeze({
       flags: Object.freeze(['--resume']),
@@ -343,6 +376,12 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       description: 'Disable live progress bars on stderr',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-q', '--quiet']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Suppress non-error stdout output and progress bars',
     }),
     Object.freeze({
       flags: Object.freeze(['--timeout']),
@@ -517,6 +556,22 @@ function parsePort(value, flagName) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
     throw new Error(`Invalid port for ${flagName}: ${value}`);
+  }
+  return num;
+}
+
+function parseWatchCount(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid count for ${flagName}: ${value} (expected positive integer >= 1)`,
+    );
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 1) {
+    throw new Error(
+      `Invalid count for ${flagName}: ${value} (expected positive integer >= 1)`,
+    );
   }
   return num;
 }
@@ -746,6 +801,22 @@ const VALUE_OPTION_HANDLERS = new Map([
     },
   ],
   [
+    '--count',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.count = parseWatchCount(value, flagName);
+      },
+    },
+  ],
+  [
+    '--exec',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.exec = requireTrimmedValue(value, flagName);
+      },
+    },
+  ],
+  [
     '--throttle',
     {
       apply(value, { parsed, flagName }) {
@@ -923,7 +994,7 @@ function getHelpText() {
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
     '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
-    '  airbridge completions <bash|zsh|fish>',
+    '  airbridge completions <bash|zsh|fish|powershell>',
     '',
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
@@ -934,6 +1005,10 @@ function getHelpText() {
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
+    '  --skip                      Skip existing local files when downloading instead of failing',
+    '  --once                      Exit "watch" automatically after receiving 1 file',
+    '  --count <n>                 Exit "watch" automatically after receiving <n> files',
+    '  --exec <cmd>                Run shell command after each received file in "watch"',
     '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
@@ -956,6 +1031,7 @@ function getHelpText() {
     `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
     '  --qr-single-use             Limit the --qr share link to a single download',
     '  --no-progress               Disable live progress bars on stderr',
+    '  -q, --quiet                 Suppress non-error stdout output and progress bars',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
     '  --remember                  Save the remote host profile after a successful command (or --remember=<alias>)',
@@ -1057,6 +1133,10 @@ function parseArgs(argv, env = process.env) {
     all: false,
     overwrite: false,
     rename: false,
+    skip: false,
+    once: false,
+    count: null,
+    exec: null,
     resume: false,
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
@@ -1097,6 +1177,7 @@ function parseArgs(argv, env = process.env) {
     autoStart: true,
     contextMenu: true,
     json: false,
+    quiet: false,
     platform: null,
     help: false,
     version: false,
@@ -1151,6 +1232,11 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '-q' || arg === '--quiet') {
+      parsed.quiet = true;
+      continue;
+    }
+
     if (arg === '--get') {
       parsed.get = true;
       continue;
@@ -1179,6 +1265,16 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--rename') {
       parsed.rename = true;
+      continue;
+    }
+
+    if (arg === '--skip') {
+      parsed.skip = true;
+      continue;
+    }
+
+    if (arg === '--once') {
+      parsed.once = true;
       continue;
     }
 
@@ -1492,6 +1588,38 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.rename && parsed.resume) {
     throw new Error('Cannot combine --rename with --resume.');
+  }
+
+  if (parsed.skip && parsed.overwrite) {
+    throw new Error('Cannot combine --skip with --overwrite.');
+  }
+
+  if (parsed.skip && parsed.rename) {
+    throw new Error('Cannot combine --skip with --rename.');
+  }
+
+  if (parsed.skip && parsed.resume) {
+    throw new Error('Cannot combine --skip with --resume.');
+  }
+
+  if (parsed.once && parsed.count !== null) {
+    throw new Error('Cannot combine --once with --count.');
+  }
+
+  if (parsed.quiet && parsed.json) {
+    throw new Error('Cannot combine --quiet with --json.');
+  }
+
+  if (parsed.once && parsed.command && parsed.command !== 'watch') {
+    throw new Error('--once is only supported with "watch".');
+  }
+
+  if (parsed.count !== null && parsed.command && parsed.command !== 'watch') {
+    throw new Error('--count is only supported with "watch".');
+  }
+
+  if (parsed.exec !== null && parsed.command && parsed.command !== 'watch') {
+    throw new Error('--exec is only supported with "watch".');
   }
 
   if (

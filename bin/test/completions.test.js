@@ -14,6 +14,7 @@ const {
   generateBashCompletion,
   generateZshCompletion,
   generateFishCompletion,
+  generatePowerShellCompletion,
   generateCompletionScript,
 } = require('../lib/completions');
 const { runCli } = require('../airbridge');
@@ -39,8 +40,8 @@ function createCaptureIo(extra = {}) {
 }
 
 describe('CLI completions argument parsing', () => {
-  it('parses bash, zsh, and fish shells (case-insensitively)', () => {
-    for (const shell of ['bash', 'zsh', 'fish']) {
+  it('parses bash, zsh, fish, and powershell shells (case-insensitively)', () => {
+    for (const shell of ['bash', 'zsh', 'fish', 'powershell']) {
       const parsed = parseArgs(['completions', shell], {});
       assert.equal(parsed.command, 'completions');
       assert.equal(parsed.completionShell, shell);
@@ -49,6 +50,10 @@ describe('CLI completions argument parsing', () => {
     const upper = parseArgs(['completions', 'ZSH'], {});
     assert.equal(upper.command, 'completions');
     assert.equal(upper.completionShell, 'zsh');
+
+    const mixedPs = parseArgs(['completions', 'PowerShell'], {});
+    assert.equal(mixedPs.command, 'completions');
+    assert.equal(mixedPs.completionShell, 'powershell');
   });
 
   it('allows --help and --version with completions without requiring a shell', () => {
@@ -64,11 +69,11 @@ describe('CLI completions argument parsing', () => {
   it('throws on missing, unsupported, or extra arguments', () => {
     assert.throws(
       () => parseArgs(['completions'], {}),
-      /Missing shell name for completions.*bash, zsh, fish/,
+      /Missing shell name for completions.*bash, zsh, fish, powershell/,
     );
     assert.throws(
-      () => parseArgs(['completions', 'powershell'], {}),
-      /Unsupported shell "powershell" for completions.*bash, zsh, fish/,
+      () => parseArgs(['completions', 'nushell'], {}),
+      /Unsupported shell "nushell" for completions.*bash, zsh, fish, powershell/,
     );
     assert.throws(
       () => parseArgs(['completions', 'bash', 'extra'], {}),
@@ -77,7 +82,10 @@ describe('CLI completions argument parsing', () => {
   });
 
   it('documents completions subcommand in help text', () => {
-    assert.match(getHelpText(), /airbridge completions <bash\|zsh\|fish>/);
+    assert.match(
+      getHelpText(),
+      /airbridge completions <bash\|zsh\|fish\|powershell>/,
+    );
   });
 });
 
@@ -105,24 +113,24 @@ describe('CLI completions execution (runCli)', () => {
     const missingCode = await runCli(['completions'], missingIo);
     assert.equal(missingCode, 1);
     assert.equal(missingIo.getOut(), '');
-    assert.match(missingIo.getErr(), /bash, zsh, fish/);
+    assert.match(missingIo.getErr(), /bash, zsh, fish, powershell/);
 
     const invalidIo = createCaptureIo();
     const invalidCode = await runCli(['completions', 'tcsh'], invalidIo);
     assert.equal(invalidCode, 1);
     assert.equal(invalidIo.getOut(), '');
     assert.match(invalidIo.getErr(), /Unsupported shell "tcsh"/);
-    assert.match(invalidIo.getErr(), /bash, zsh, fish/);
+    assert.match(invalidIo.getErr(), /bash, zsh, fish, powershell/);
   });
 
   it('throws from generateCompletionScript when called directly with an invalid shell', () => {
     assert.throws(
       () => generateCompletionScript('nushell'),
-      /Unsupported shell "nushell".*bash, zsh, fish/,
+      /Unsupported shell "nushell".*bash, zsh, fish, powershell/,
     );
     assert.throws(
       () => generateCompletionScript(''),
-      /Unsupported shell "".*bash, zsh, fish/,
+      /Unsupported shell "".*bash, zsh, fish, powershell/,
     );
   });
 });
@@ -131,6 +139,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
   const bashScript = generateBashCompletion(CLI_SPEC);
   const zshScript = generateZshCompletion(CLI_SPEC);
   const fishScript = generateFishCompletion(CLI_SPEC);
+  const psScript = generatePowerShellCompletion(CLI_SPEC);
 
   const allCommandNames = CLI_SPEC.commands.flatMap((cmd) => [
     cmd.name,
@@ -138,7 +147,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
   ]);
   const allOptionFlags = CLI_SPEC.options.flatMap((opt) => opt.flags);
 
-  it('includes every command and alias from CLI_SPEC in Bash, Zsh, and Fish scripts', () => {
+  it('includes every command and alias from CLI_SPEC in Bash, Zsh, Fish, and PowerShell scripts', () => {
     for (const cmdName of allCommandNames) {
       assert.ok(
         bashScript.includes(cmdName),
@@ -152,10 +161,14 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
         fishScript.includes(`-a '${cmdName}'`),
         `Fish completion missing command: ${cmdName}`,
       );
+      assert.ok(
+        psScript.includes(`Name = '${cmdName}'`),
+        `PowerShell completion missing command: ${cmdName}`,
+      );
     }
   });
 
-  it('includes every short and long flag from CLI_SPEC in Bash, Zsh, and Fish scripts', () => {
+  it('includes every short and long flag from CLI_SPEC in Bash, Zsh, Fish, and PowerShell scripts', () => {
     for (const flag of allOptionFlags) {
       assert.ok(
         bashScript.includes(flag),
@@ -164,6 +177,10 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
       assert.ok(
         zshScript.includes(flag),
         `Zsh completion missing flag: ${flag}`,
+      );
+      assert.ok(
+        psScript.includes(`Name = '${flag}'`),
+        `PowerShell completion missing flag: ${flag}`,
       );
 
       if (flag.startsWith('--')) {
@@ -233,14 +250,14 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.equal(rememberOpt.valueType, 'boolean');
   });
 
-  it('includes enum presets and subcommand actions in all three shells', () => {
+  it('includes enum presets and subcommand actions in all four shells', () => {
     const enumGroups = [
       ['15m', '1h', '24h', '3d', '7d'],
       ['darwin', 'win32', 'linux'],
       ['list', 'add', 'remove', 'default'],
       ['install', 'uninstall', 'port'],
       ['on', 'off', 'status'],
-      ['bash', 'zsh', 'fish'],
+      ['bash', 'zsh', 'fish', 'powershell'],
     ];
 
     for (const values of enumGroups) {
@@ -256,6 +273,11 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
       assert.ok(
         fishScript.includes(joined),
         `Fish completion missing enum values: ${joined}`,
+      );
+      const psJoined = values.map((v) => `'${v}'`).join(', ');
+      assert.ok(
+        psScript.includes(psJoined),
+        `PowerShell completion missing enum values: ${psJoined}`,
       );
     }
   });
@@ -285,6 +307,15 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
       'Fish completion missing implicit-send -F rule',
     );
     assert.doesNotMatch(fishScript, /-l remember -r\b/);
+
+    assert.match(
+      psScript,
+      /Register-ArgumentCompleter -Native -CommandName airbridge -ScriptBlock/,
+    );
+    assert.match(psScript, /\$dirFlags = @\('-o', '--out'\)/);
+    assert.match(psScript, /'--exclude-file'/);
+    assert.match(psScript, /\$fileCommands = @\('send'\)/);
+    assert.match(psScript, /Get-ChildItem -Path \$search -Directory/);
   });
 
   it('generates valid Bash syntax and resolves completions when bash is available', (t) => {
@@ -346,7 +377,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     );
     assert.equal(probe.status, 0, probe.stderr);
     assert.match(probe.stdout, /CMD:completions/);
-    assert.match(probe.stdout, /SHELLS:bash zsh fish/);
+    assert.match(probe.stdout, /SHELLS:bash zsh fish powershell/);
     assert.match(probe.stdout, /EXPIRE:15m 1h 24h 3d 7d/);
     assert.match(probe.stdout, /AUTO:on off status/);
     assert.match(probe.stdout, /SERVICE:install uninstall port/);

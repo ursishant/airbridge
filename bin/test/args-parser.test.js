@@ -322,4 +322,93 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
         'Invalid autostart action "bogus". Expected one of: on, off, status.',
     });
   });
+
+  it('parses automation flags -q/--quiet, --skip, --once, --count, --exec and download excludes', () => {
+    const quietShort = parseArgs(['get', '-q', '--skip', 'a.txt'], {});
+    assert.equal(quietShort.command, 'get');
+    assert.equal(quietShort.quiet, true);
+    assert.equal(quietShort.skip, true);
+
+    const quietLong = parseArgs(
+      [
+        'get',
+        '--quiet',
+        '--exclude',
+        '*.tmp',
+        '--exclude-file=ex.txt',
+        '--all',
+      ],
+      {},
+    );
+    assert.equal(quietLong.quiet, true);
+    assert.deepEqual(quietLong.exclude, ['*.tmp']);
+    assert.deepEqual(quietLong.excludeFiles, ['ex.txt']);
+
+    const watchOnce = parseArgs(
+      ['watch', '--once', '--skip', '--exec', 'echo received'],
+      {},
+    );
+    assert.equal(watchOnce.command, 'watch');
+    assert.equal(watchOnce.once, true);
+    assert.equal(watchOnce.count, null);
+    assert.equal(watchOnce.skip, true);
+    assert.equal(watchOnce.exec, 'echo received');
+
+    const watchCount = parseArgs(
+      ['watch', '--count=3', '--exec=node hook.js', '--exclude', '*.log'],
+      {},
+    );
+    assert.equal(watchCount.command, 'watch');
+    assert.equal(watchCount.once, false);
+    assert.equal(watchCount.count, 3);
+    assert.equal(watchCount.exec, 'node hook.js');
+    assert.deepEqual(watchCount.exclude, ['*.log']);
+  });
+
+  it('rejects conflicting automation flags and invalid --count/--exec values', () => {
+    assert.throws(
+      () => parseArgs(['get', '--skip', '--overwrite', 'a.txt'], {}),
+      {
+        message: 'Cannot combine --skip with --overwrite.',
+      },
+    );
+    assert.throws(() => parseArgs(['get', '--skip', '--rename', 'a.txt'], {}), {
+      message: 'Cannot combine --skip with --rename.',
+    });
+    assert.throws(() => parseArgs(['get', '--skip', '--resume', 'a.txt'], {}), {
+      message: 'Cannot combine --skip with --resume.',
+    });
+    assert.throws(() => parseArgs(['watch', '--once', '--count', '2'], {}), {
+      message: 'Cannot combine --once with --count.',
+    });
+    assert.throws(() => parseArgs(['get', '--quiet', '--json', 'a.txt'], {}), {
+      message: 'Cannot combine --quiet with --json.',
+    });
+    assert.throws(() => parseArgs(['ls', '-q', '--json'], {}), {
+      message: 'Cannot combine --quiet with --json.',
+    });
+    assert.throws(() => parseArgs(['get', '--once', 'a.txt'], {}), {
+      message: '--once is only supported with "watch".',
+    });
+    assert.throws(() => parseArgs(['get', '--count', '2', 'a.txt'], {}), {
+      message: '--count is only supported with "watch".',
+    });
+    assert.throws(() => parseArgs(['get', '--exec', 'echo hi', 'a.txt'], {}), {
+      message: '--exec is only supported with "watch".',
+    });
+
+    for (const badCount of ['0', '-1', '1.5', 'abc', '']) {
+      assert.throws(
+        () => parseArgs(['watch', '--count', badCount], {}),
+        /Invalid count for --count/,
+      );
+    }
+
+    assert.throws(() => parseArgs(['watch', '--exec', '   '], {}), {
+      message: 'Missing value for --exec',
+    });
+    assert.throws(() => parseArgs(['watch', '--exec='], {}), {
+      message: 'Missing value for --exec',
+    });
+  });
 });
