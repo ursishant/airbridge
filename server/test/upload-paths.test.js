@@ -843,6 +843,263 @@ describe('canonicalizeVaultPath and canonicalizeVaultPathAsync', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('caches parent realpaths and deduplicates concurrent ancestor realpath calls with resolvedDirRealpaths', async () => {
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-canon-realpath-cache-'),
+    );
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const nestedDir = path.join(vaultDir, 'a', 'b', 'c');
+    fs.mkdirSync(nestedDir, { recursive: true });
+
+    try {
+      const realRoot = await fs.promises.realpath(vaultDir);
+      const expectedRealNested = await fs.promises.realpath(nestedDir);
+      const verifiedDirs = new Set();
+      const resolvedDirRealpaths = new Map();
+      let lstatCalls = 0;
+      let realpathCalls = 0;
+      const instrumentedFs = {
+        promises: {
+          lstat: async (p) => {
+            lstatCalls += 1;
+            return fs.promises.lstat(p);
+          },
+          realpath: async (p) => {
+            realpathCalls += 1;
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            return fs.promises.realpath(p);
+          },
+        },
+      };
+
+      const missingFiles = Array.from({ length: 6 }, (_, i) =>
+        path.join(nestedDir, `candidate_${i}.txt`),
+      );
+
+      // Concurrent missing candidates share one in-flight parent realpath call
+      const concurrentResults = await Promise.all(
+        missingFiles.map((file) =>
+          canonicalizeVaultPathAsync(vaultDir, file, {
+            fsImpl: instrumentedFs,
+            realRoot,
+            verifiedDirs,
+            resolvedDirRealpaths,
+          }),
+        ),
+      );
+
+      for (let i = 0; i < concurrentResults.length; i++) {
+        assert.equal(concurrentResults[i].ok, true);
+        assert.equal(concurrentResults[i].exists, false);
+        assert.equal(
+          concurrentResults[i].relFromUploads,
+          `a/b/c/candidate_${i}.txt`,
+        );
+      }
+      assert.equal(realpathCalls, 1);
+      assert.equal(resolvedDirRealpaths.get(nestedDir), expectedRealNested);
+
+      // Subsequent missing candidates reuse the cached parent realpath while still running leaf lstat
+      const lstatBeforeReuse = lstatCalls;
+      const reuse1 = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(nestedDir, 'candidate_6.txt'),
+        {
+          fsImpl: instrumentedFs,
+          realRoot,
+          verifiedDirs,
+          resolvedDirRealpaths,
+        },
+      );
+      const reuse2 = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(nestedDir, 'candidate_7.txt'),
+        {
+          fsImpl: instrumentedFs,
+          realRoot,
+          verifiedDirs,
+          resolvedDirRealpaths,
+        },
+      );
+      assert.equal(reuse1.ok, true);
+      assert.equal(reuse1.exists, false);
+      assert.equal(reuse2.ok, true);
+      assert.equal(reuse2.exists, false);
+      assert.equal(realpathCalls, 1);
+      assert.equal(lstatCalls, lstatBeforeReuse + 2);
+
+      // Omitting resolvedDirRealpaths preserves existing uncached behavior
+      const uncached = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(nestedDir, 'candidate_8.txt'),
+        {
+          fsImpl: instrumentedFs,
+          realRoot,
+          verifiedDirs,
+        },
+      );
+      assert.equal(uncached.ok, true);
+      assert.equal(uncached.exists, false);
+      assert.equal(realpathCalls, 2);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinks and escapes without poisoning resolvedDirRealpaths and cleans up in-flight ENOENT/ENOTDIR entries', async () => {
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-canon-realpath-sec-'),
+    );
+    const vaultDir = path.join(tmpRoot, 'vault');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    const nestedDir = path.join(vaultDir, 'sub');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const outsideSecret = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideSecret, 'secret');
+
+    try {
+      const realRoot = await fs.promises.realpath(vaultDir);
+      const verifiedDirs = new Set();
+      const resolvedDirRealpaths = new Map();
+
+      // Warm cache for nestedDir
+      const warm = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(nestedDir, 'missing.txt'),
+        { realRoot, verifiedDirs, resolvedDirRealpaths },
+      );
+      assert.equal(warm.ok, true);
+      assert.equal(resolvedDirRealpaths.has(nestedDir), true);
+
+      // 1. Symlink planted at leaf under cached parent is still rejected by leaf lstat
+      let symlinkCreated = true;
+      const leafSym = path.join(nestedDir, 'sym-leaf.txt');
+      try {
+        fs.symlinkSync(outsideSecret, leafSym, 'file');
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES')
+          symlinkCreated = false;
+        else throw err;
+      }
+      if (symlinkCreated) {
+        const symRes = await canonicalizeVaultPathAsync(vaultDir, leafSym, {
+          realRoot,
+          verifiedDirs,
+          resolvedDirRealpaths,
+        });
+        assert.equal(symRes.ok, false);
+        assert.equal(symRes.symlinkBlocked, true);
+        assert.equal(symRes.reason, 'symlink');
+      }
+
+      // 2. Escape after realpath is rejected without poisoning resolvedDirRealpaths
+      const escapeDir = path.join(vaultDir, 'raced_dir');
+      const escapeCache = new Map();
+      const escapeFs = {
+        promises: {
+          lstat: async (p) => {
+            if (p === escapeDir) {
+              return { isSymbolicLink: () => false, isDirectory: () => true };
+            }
+            const err = new Error(`ENOENT: ${p}`);
+            err.code = 'ENOENT';
+            throw err;
+          },
+          realpath: async (p) => {
+            if (p === escapeDir) {
+              return outsideDir;
+            }
+            return realRoot;
+          },
+        },
+      };
+      const escapeRes = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(escapeDir, 'new.txt'),
+        {
+          fsImpl: escapeFs,
+          realRoot,
+          resolvedDirRealpaths: escapeCache,
+        },
+      );
+      assert.equal(escapeRes.ok, false);
+      assert.equal(escapeRes.symlinkBlocked, true);
+      assert.equal(escapeRes.reason, 'escape_after_realpath');
+      assert.equal(escapeCache.has(escapeDir), false);
+
+      // 3. ENOENT / ENOTDIR on deeper ancestor falls back safely and cleans up in-flight entry
+      const dirA = path.join(vaultDir, 'dirA');
+      const dirVanished = path.join(dirA, 'vanished');
+      const fallbackCache = new Map();
+      let failVanished = true;
+      let vanishedRealpathCalls = 0;
+      const fallbackFs = {
+        promises: {
+          lstat: async (p) => {
+            if (p === dirA || p === dirVanished) {
+              return { isSymbolicLink: () => false, isDirectory: () => true };
+            }
+            const err = new Error(`ENOENT: ${p}`);
+            err.code = 'ENOENT';
+            throw err;
+          },
+          realpath: async (p) => {
+            if (p === dirVanished) {
+              vanishedRealpathCalls += 1;
+              if (failVanished) {
+                const err = new Error(`ENOTDIR: ${p}`);
+                err.code = 'ENOTDIR';
+                throw err;
+              }
+              return path.join(realRoot, 'dirA', 'vanished');
+            }
+            if (p === dirA) {
+              return path.join(realRoot, 'dirA');
+            }
+            return realRoot;
+          },
+        },
+      };
+
+      const fallbackRes = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(dirVanished, 'file.txt'),
+        {
+          fsImpl: fallbackFs,
+          realRoot,
+          resolvedDirRealpaths: fallbackCache,
+        },
+      );
+      assert.equal(fallbackRes.ok, true);
+      assert.equal(fallbackRes.exists, false);
+      assert.equal(fallbackRes.relFromUploads, 'dirA/vanished/file.txt');
+      assert.equal(fallbackCache.has(dirVanished), false);
+      assert.equal(fallbackCache.get(dirA), path.join(realRoot, 'dirA'));
+
+      // After recovery, dirVanished is not stuck in in-flight map and resolves normally
+      failVanished = false;
+      const recoveredRes = await canonicalizeVaultPathAsync(
+        vaultDir,
+        path.join(dirVanished, 'file2.txt'),
+        {
+          fsImpl: fallbackFs,
+          realRoot,
+          resolvedDirRealpaths: fallbackCache,
+        },
+      );
+      assert.equal(recoveredRes.ok, true);
+      assert.equal(recoveredRes.exists, false);
+      assert.equal(vanishedRealpathCalls, 2);
+      assert.equal(
+        fallbackCache.get(dirVanished),
+        path.join(realRoot, 'dirA', 'vanished'),
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('validateFilenameSegment', () => {

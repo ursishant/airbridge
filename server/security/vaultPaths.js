@@ -268,6 +268,7 @@ function canonicalizeVaultPath(root, target, options = {}) {
 }
 
 const inFlightDirLstats = new WeakMap();
+const inFlightDirRealpaths = new WeakMap();
 
 function lstatAncestorDeduped(dirPath, fsImpl, verifiedDirs) {
   let inFlight = inFlightDirLstats.get(verifiedDirs);
@@ -285,6 +286,22 @@ function lstatAncestorDeduped(dirPath, fsImpl, verifiedDirs) {
   return pending;
 }
 
+function realpathAncestorDeduped(dirPath, fsImpl, resolvedDirRealpaths) {
+  let inFlight = inFlightDirRealpaths.get(resolvedDirRealpaths);
+  if (!inFlight) {
+    inFlight = new Map();
+    inFlightDirRealpaths.set(resolvedDirRealpaths, inFlight);
+  }
+  let pending = inFlight.get(dirPath);
+  if (!pending) {
+    pending = realpathNativeAsync(dirPath, fsImpl).finally(() => {
+      inFlight.delete(dirPath);
+    });
+    inFlight.set(dirPath, pending);
+  }
+  return pending;
+}
+
 /**
  * Async equivalent of canonicalizeVaultPath using fs.realpath.native after
  * verifying vault containment and rejecting symbolic links in a single pass.
@@ -292,6 +309,7 @@ function lstatAncestorDeduped(dirPath, fsImpl, verifiedDirs) {
  * - fsImpl: custom fs implementation for testing
  * - realRoot: pre-resolved canonical root path (skips realpathNativeAsync(base))
  * - verifiedDirs: request-scoped Set of already-verified non-symlink directory paths
+ * - resolvedDirRealpaths: request-scoped Map of verified ancestor directory paths to canonical realpaths
  * - includeStat: when true, includes the target's lstat result (or null if missing)
  */
 async function canonicalizeVaultPathAsync(root, target, options = {}) {
@@ -299,6 +317,10 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
   const verifiedDirs =
     options && options.verifiedDirs instanceof Set
       ? options.verifiedDirs
+      : null;
+  const resolvedDirRealpaths =
+    options && options.resolvedDirRealpaths instanceof Map
+      ? options.resolvedDirRealpaths
       : null;
   const includeStat = Boolean(options && options.includeStat);
   const base = path.resolve(root);
@@ -446,7 +468,19 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
   for (let i = startAncestorIdx; i >= 1; i--) {
     const ancestorPath = path.join(base, ...segments.slice(0, i));
     try {
-      const realAncestor = await realpathNativeAsync(ancestorPath, fsImpl);
+      const cachedRealAncestor = resolvedDirRealpaths
+        ? resolvedDirRealpaths.get(ancestorPath)
+        : undefined;
+      const realAncestor =
+        typeof cachedRealAncestor === 'string' && cachedRealAncestor
+          ? cachedRealAncestor
+          : resolvedDirRealpaths
+            ? await realpathAncestorDeduped(
+                ancestorPath,
+                fsImpl,
+                resolvedDirRealpaths,
+              )
+            : await realpathNativeAsync(ancestorPath, fsImpl);
       const ancestorRelNative = path.relative(realRoot, realAncestor);
       if (isRelativeOutsideBase(ancestorRelNative)) {
         return {
@@ -454,6 +488,9 @@ async function canonicalizeVaultPathAsync(root, target, options = {}) {
           symlinkBlocked: true,
           reason: 'escape_after_realpath',
         };
+      }
+      if (resolvedDirRealpaths && !cachedRealAncestor) {
+        resolvedDirRealpaths.set(ancestorPath, realAncestor);
       }
       const missingSuffix = segments.slice(i);
       const realPath = path.join(realAncestor, ...missingSuffix);

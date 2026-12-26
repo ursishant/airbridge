@@ -1089,4 +1089,156 @@ describe('POST /api/host/stage security & local staging', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('reuses cached parent realpaths in parallel auto_suffix verification, keeps deterministic order, and retries on concurrent writer races', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    const prevPolicy = stateStore.getState().roomSettings.collisionPolicy;
+
+    const batchRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'parallel-auto-suffix-'),
+    );
+    const outsideDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'parallel-outside-'),
+    );
+    const srcTree = path.join(batchRoot, 'multi_sub_tree');
+    const subNames = ['sub_0', 'sub_1', 'sub_2', 'sub_3'];
+    for (const sub of subNames) {
+      const subDir = path.join(srcTree, sub);
+      fs.mkdirSync(subDir, { recursive: true });
+      for (let i = 0; i < 15; i++) {
+        const idx = String(i).padStart(2, '0');
+        fs.writeFileSync(path.join(subDir, `item_${idx}.txt`), `${sub}-${idx}`);
+      }
+    }
+
+    const origRealpathNative = fs.realpath.native;
+    const origLstat = fs.promises.lstat;
+
+    try {
+      stateStore.getState().roomSettings.collisionPolicy = 'auto_suffix';
+
+      // Initial staging populates uploadsDir/multi_sub_tree/sub_0..3
+      const initialRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [srcTree] }),
+      });
+      assert.equal(initialRes.status, 200);
+      const initialData = await initialRes.json();
+      assert.equal(initialData.files.length, 60);
+
+      // 1. Re-stage all 60 colliding files and verify parent directory realpath calls are cached per request
+      const destSubDirs = new Set(
+        subNames.map((sub) => path.resolve(uploadsDir, 'multi_sub_tree', sub)),
+      );
+      let parentDirRealpathCalls = 0;
+      fs.realpath.native = function countingRealpathNative(target, ...args) {
+        if (destSubDirs.has(path.resolve(String(target)))) {
+          parentDirRealpathCalls += 1;
+        }
+        return origRealpathNative.call(this, target, ...args);
+      };
+
+      const expectedSuffixedRelPaths = [];
+      for (const sub of subNames) {
+        for (let i = 0; i < 15; i++) {
+          const idx = String(i).padStart(2, '0');
+          expectedSuffixedRelPaths.push(
+            `multi_sub_tree/${sub}/item_${idx} (2).txt`,
+          );
+        }
+      }
+
+      const collideRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [srcTree] }),
+      });
+      assert.equal(collideRes.status, 200);
+      const collideData = await collideRes.json();
+      assert.deepEqual(
+        collideData.files.map((f) => f.relativePath),
+        expectedSuffixedRelPaths,
+      );
+      assert.ok(
+        parentDirRealpathCalls <= subNames.length,
+        `Expected at most ${subNames.length} parent dir realpath calls across 60 colliding files, got ${parentDirRealpathCalls}`,
+      );
+      fs.realpath.native = origRealpathNative;
+
+      // 2. Concurrent writer creates the provisionally allocated candidate before Phase 2 verification -> retry allocates (3)
+      const raceFile = path.join(batchRoot, 'race_doc.txt');
+      fs.writeFileSync(raceFile, 'staged-v2');
+      fs.writeFileSync(path.join(uploadsDir, 'race_doc.txt'), 'original-v1');
+
+      const racedCandidatePath = path.resolve(uploadsDir, 'race_doc (2).txt');
+      let injectedRace = false;
+      fs.promises.lstat = async function raceInjectingLstat(target, ...args) {
+        if (
+          !injectedRace &&
+          path.resolve(String(target)) === racedCandidatePath
+        ) {
+          injectedRace = true;
+          fs.writeFileSync(racedCandidatePath, 'concurrent-writer-payload');
+        }
+        return origLstat.call(this, target, ...args);
+      };
+
+      const raceRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [raceFile] }),
+      });
+      fs.promises.lstat = origLstat;
+      assert.equal(raceRes.status, 200);
+      const raceData = await raceRes.json();
+      assert.equal(injectedRace, true);
+      assert.equal(raceData.files.length, 1);
+      assert.equal(raceData.files[0].name, 'race_doc (3).txt');
+      assert.equal(
+        fs.readFileSync(racedCandidatePath, 'utf8'),
+        'concurrent-writer-payload',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, 'race_doc (3).txt'), 'utf8'),
+        'staged-v2',
+      );
+
+      // 3. Cache is strictly request-scoped: replacing a cached subdir with a symlink between requests returns 403
+      const swappedSub = path.join(uploadsDir, 'multi_sub_tree', 'sub_0');
+      fs.rmSync(swappedSub, { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, swappedSub, 'dir');
+
+      const afterSwapRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [srcTree] }),
+      });
+      assert.equal(afterSwapRes.status, 403);
+      assert.deepEqual(fs.readdirSync(outsideDir), []);
+    } finally {
+      fs.realpath.native = origRealpathNative;
+      fs.promises.lstat = origLstat;
+      stateStore.getState().roomSettings.collisionPolicy = prevPolicy;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

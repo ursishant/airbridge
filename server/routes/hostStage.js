@@ -573,6 +573,7 @@ function createHostStageRouter(options) {
       caseInsensitive ? destPath.normalize('NFC').toLowerCase() : destPath;
 
     const verifiedDirs = new Set();
+    const resolvedDirRealpaths = new Map();
     const createdDirs = new Set([activeUploadsDir]);
     const inFlightMkdirs = new Map();
 
@@ -647,6 +648,7 @@ function createHostStageRouter(options) {
             {
               realRoot: realUploadsDir,
               verifiedDirs,
+              resolvedDirRealpaths,
               includeStat: true,
             },
           );
@@ -679,13 +681,35 @@ function createHostStageRouter(options) {
         { abortOnError: true },
       );
 
-      // Phase 2: Deterministic collision planning in input order before concurrent copies
+      // Phase 2: Deterministic collision planning in input order before concurrent verification & copies
       const claimedPaths = new Set();
       const nameAllocator = createDirectoryNameAllocator({
         uploadsRoot: activeUploadsDir,
         caseInsensitive,
       });
       const copyPlans = [];
+      const suffixedPlans = [];
+
+      const assertCanonicalCandidateOk = (candidateCanonical) => {
+        if (!candidateCanonical.ok) {
+          if (candidateCanonical.reason === 'outside_vault') {
+            throw Object.assign(
+              new Error('Access denied: Path traversal detected'),
+              { httpStatus: 403 },
+            );
+          }
+          if (candidateCanonical.symlinkBlocked) {
+            throw Object.assign(
+              new Error('Access denied: symbolic links are not allowed'),
+              { httpStatus: 403 },
+            );
+          }
+          throw (
+            candidateCanonical.error ||
+            new Error('Failed to verify destination path')
+          );
+        }
+      };
 
       for (const prepared of preparedItems) {
         const { item, target, initialDestPath, existsOnDisk } = prepared;
@@ -710,49 +734,13 @@ function createHostStageRouter(options) {
         let suffixed = false;
 
         if (policy === 'auto_suffix' && initialCollides) {
-          let selectedCandidate = null;
-          for (let attempt = 0; attempt < 16; attempt++) {
-            const candidate = await nameAllocator.allocateCandidate(
-              resolvedTargetDir,
-              target.fileName,
-              { rejectSymlinkCandidates: true },
-            );
-            const candidateCanonical = await canonicalizeVaultPathAsync(
-              activeUploadsDir,
-              candidate.fullPath,
-              {
-                realRoot: realUploadsDir,
-                verifiedDirs,
-              },
-            );
-            if (!candidateCanonical.ok) {
-              if (candidateCanonical.reason === 'outside_vault') {
-                throw Object.assign(
-                  new Error('Access denied: Path traversal detected'),
-                  { httpStatus: 403 },
-                );
-              }
-              if (candidateCanonical.symlinkBlocked) {
-                throw Object.assign(
-                  new Error('Access denied: symbolic links are not allowed'),
-                  { httpStatus: 403 },
-                );
-              }
-              throw (
-                candidateCanonical.error ||
-                new Error('Failed to verify destination path')
-              );
-            }
-            if (!candidateCanonical.exists) {
-              selectedCandidate = candidate;
-              break;
-            }
-          }
-          if (!selectedCandidate) {
-            throw new Error('Failed to allocate an available destination path');
-          }
-          finalName = selectedCandidate.fileName;
-          resolvedDestPath = selectedCandidate.fullPath;
+          const candidate = await nameAllocator.allocateCandidate(
+            resolvedTargetDir,
+            target.fileName,
+            { rejectSymlinkCandidates: true },
+          );
+          finalName = candidate.fileName;
+          resolvedDestPath = candidate.fullPath;
           suffixed = true;
         }
 
@@ -771,14 +759,86 @@ function createHostStageRouter(options) {
         claimedPaths.add(finalClaimKey);
         nameAllocator.reserve(resolvedTargetDir, finalName);
 
-        copyPlans.push({
+        const plan = {
           item,
+          baseFileName: target.fileName,
           finalName,
           resolvedTargetDir,
           resolvedDestPath,
           destKey: finalClaimKey,
           suffixed,
-        });
+        };
+        copyPlans.push(plan);
+        if (suffixed) {
+          suffixedPlans.push(plan);
+        }
+      }
+
+      if (suffixedPlans.length > 0) {
+        await mapWithConcurrency(
+          suffixedPlans,
+          BATCH_FS_CONCURRENCY,
+          async (plan) => {
+            const candidateCanonical = await canonicalizeVaultPathAsync(
+              activeUploadsDir,
+              plan.resolvedDestPath,
+              {
+                realRoot: realUploadsDir,
+                verifiedDirs,
+                resolvedDirRealpaths,
+              },
+            );
+            assertCanonicalCandidateOk(candidateCanonical);
+            if (!candidateCanonical.exists) {
+              return;
+            }
+
+            let selectedCandidate = null;
+            for (let attempt = 1; attempt < 16; attempt++) {
+              const candidate = await nameAllocator.allocateCandidate(
+                plan.resolvedTargetDir,
+                plan.baseFileName,
+                { rejectSymlinkCandidates: true },
+              );
+              if (!candidate.fullPath.startsWith(activeUploadsDir + path.sep)) {
+                throw Object.assign(
+                  new Error('Access denied: Path traversal detected'),
+                  { httpStatus: 403 },
+                );
+              }
+              const retryCanonical = await canonicalizeVaultPathAsync(
+                activeUploadsDir,
+                candidate.fullPath,
+                {
+                  realRoot: realUploadsDir,
+                  verifiedDirs,
+                  resolvedDirRealpaths,
+                },
+              );
+              assertCanonicalCandidateOk(retryCanonical);
+              if (!retryCanonical.exists) {
+                selectedCandidate = candidate;
+                break;
+              }
+            }
+            if (!selectedCandidate) {
+              throw new Error(
+                'Failed to allocate an available destination path',
+              );
+            }
+
+            const nextClaimKey = normalizeClaimKey(selectedCandidate.fullPath);
+            claimedPaths.add(nextClaimKey);
+            nameAllocator.reserve(
+              plan.resolvedTargetDir,
+              selectedCandidate.fileName,
+            );
+            plan.finalName = selectedCandidate.fileName;
+            plan.resolvedDestPath = selectedCandidate.fullPath;
+            plan.destKey = nextClaimKey;
+          },
+          { abortOnError: true },
+        );
       }
 
       // Phase 3: Bounded-concurrent directory creation, copy, and post-copy canonical verification
@@ -793,6 +853,7 @@ function createHostStageRouter(options) {
           {
             realRoot: realUploadsDir,
             verifiedDirs,
+            resolvedDirRealpaths,
           },
         );
         if (!canonical.ok) {
