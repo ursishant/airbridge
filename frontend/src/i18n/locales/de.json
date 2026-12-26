@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "Bild-in-Bild aktiviert",
   "filePreview.statusPipExited": "Bild-in-Bild deaktiviert",
   "filePreview.statusFullscreenEntered": "Vollbildmodus aktiviert",
-  "filePreview.statusFullscreenExited": "Vollbildmodus beendet"
+  "filePreview.statusFullscreenExited": "Vollbildmodus beendet",
+  "shareDownload.itemStatusFailed": "Fehlgeschlagen",
+  "shareDownload.retryFile": "Wiederholen",
+  "shareDownload.retryFileAria": "Upload für {name} wiederholen",
+  "shareDownload.connectionDropped": "Verbindung unterbrochen",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "Upload unterbrochen. 1 Datei im Tresor gespeichert, 1 Datei muss wiederholt werden.",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "Upload unterbrochen. 1 Datei im Tresor gespeichert, {remaining} Dateien müssen wiederholt werden.",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "Upload unterbrochen. {saved} Dateien im Tresor gespeichert, 1 Datei muss wiederholt werden.",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "Upload unterbrochen. {saved} Dateien im Tresor gespeichert, {remaining} Dateien müssen wiederholt werden.",
+  "shareDownload.uploadInterruptedNoneSavedOne": "Upload unterbrochen. 1 Datei muss wiederholt werden.",
+  "shareDownload.uploadInterruptedNoneSavedMany": "Upload unterbrochen. {remaining} Dateien müssen wiederholt werden.",
+  "shareDownload.retryFailedOne": "Fehlgeschlagene wiederholen (1 Datei · {size})",
+  "shareDownload.retryFailedMany": "Fehlgeschlagene wiederholen ({count} Dateien · {size})",
+  "shareDownload.clearAndStartOver": "Abgeschlossene löschen & neu starten"
 }

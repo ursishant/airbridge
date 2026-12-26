@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "ピクチャーインピクチャーをオンにしました",
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
-  "filePreview.statusFullscreenExited": "全画面表示を終了しました"
+  "filePreview.statusFullscreenExited": "全画面表示を終了しました",
+  "shareDownload.itemStatusFailed": "失敗",
+  "shareDownload.retryFile": "再試行",
+  "shareDownload.retryFileAria": "{name} のアップロードを再試行",
+  "shareDownload.connectionDropped": "接続が切断されました",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "アップロードが中断されました。1件を保存済み、1件の再試行が必要です。",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "アップロードが中断されました。1件を保存済み、{remaining}件の再試行が必要です。",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "アップロードが中断されました。{saved}件を保存済み、1件の再試行が必要です。",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "アップロードが中断されました。{saved}件を保存済み、{remaining}件の再試行が必要です。",
+  "shareDownload.uploadInterruptedNoneSavedOne": "アップロードが中断されました。1件の再試行が必要です。",
+  "shareDownload.uploadInterruptedNoneSavedMany": "アップロードが中断されました。{remaining}件の再試行が必要です。",
+  "shareDownload.retryFailedOne": "失敗分を再試行（1件 · {size}）",
+  "shareDownload.retryFailedMany": "失敗分を再試行（{count}件 · {size}）",
+  "shareDownload.clearAndStartOver": "完了分をクリアしてやり直す"
 }

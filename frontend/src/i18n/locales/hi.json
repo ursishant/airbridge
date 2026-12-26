@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "पिक्चर-इन-पिक्चर चालू किया गया",
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
-  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया"
+  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
+  "shareDownload.itemStatusFailed": "विफल",
+  "shareDownload.retryFile": "पुनः प्रयास",
+  "shareDownload.retryFileAria": "{name} अपलोड पुनः प्रयास करें",
+  "shareDownload.connectionDropped": "कनेक्शन टूट गया",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "अपलोड बाधित हुआ। 1 फ़ाइल होस्ट वॉल्ट में सहेजी गई, 1 फ़ाइल को पुनः प्रयास चाहिए।",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "अपलोड बाधित हुआ। 1 फ़ाइल होस्ट वॉल्ट में सहेजी गई, {remaining} फ़ाइलों को पुनः प्रयास चाहिए।",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "अपलोड बाधित हुआ। {saved} फ़ाइलें होस्ट वॉल्ट में सहेजी गईं, 1 फ़ाइल को पुनः प्रयास चाहिए।",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "अपलोड बाधित हुआ। {saved} फ़ाइलें होस्ट वॉल्ट में सहेजी गईं, {remaining} फ़ाइलों को पुनः प्रयास चाहिए।",
+  "shareDownload.uploadInterruptedNoneSavedOne": "अपलोड बाधित हुआ। 1 फ़ाइल को पुनः प्रयास चाहिए।",
+  "shareDownload.uploadInterruptedNoneSavedMany": "अपलोड बाधित हुआ। {remaining} फ़ाइलों को पुनः प्रयास चाहिए।",
+  "shareDownload.retryFailedOne": "विफल पुनः प्रयास करें (1 फ़ाइल · {size})",
+  "shareDownload.retryFailedMany": "विफल पुनः प्रयास करें ({count} फ़ाइलें · {size})",
+  "shareDownload.clearAndStartOver": "पूर्ण साफ़ करें और फिर से शुरू करें"
 }

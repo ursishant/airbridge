@@ -2,7 +2,7 @@ import { chunkFileArray, partitionHiddenFiles, type TraversedFile } from './fold
 
 export const MAX_GUEST_UPLOAD_FILES = 200;
 
-export type GuestUploadItemStatus = 'staged' | 'queued' | 'uploading' | 'completed' | 'canceled';
+export type GuestUploadItemStatus = 'staged' | 'queued' | 'uploading' | 'completed' | 'failed' | 'canceled';
 
 export interface GuestUploadProgress {
   loaded: number;
@@ -33,7 +33,15 @@ export type GuestUploadOutcome =
   | { status: 'ok'; uploadedCount: number }
   | { status: 'aborted'; uploadedCount?: number }
   | { status: 'gone'; errorStatus: 'not_found' | 'revoked' | 'expired' | 'exhausted' | 'unavailable' | 'error'; message: string }
-  | { status: 'error'; message: string };
+  | {
+      status: 'error';
+      message: string;
+      retryable?: boolean;
+      httpStatus?: number;
+      uploadedCount?: number;
+      failedIndex?: number;
+      itemStatuses?: GuestUploadItemStatus[];
+    };
 
 export interface GuestUploadXhrHandle {
   promise: Promise<GuestUploadOutcome>;
@@ -45,6 +53,8 @@ export interface UploadGuestFilesXhrParams {
   items: TraversedFile[];
   accessToken?: string;
   approvalToken?: string;
+  sessionId?: string;
+  isFinal?: boolean;
   onProgress?: (progress: GuestUploadProgress) => void;
   now?: () => number;
 }
@@ -54,8 +64,12 @@ export interface UploadGuestFilesBatchedXhrParams {
   items: TraversedFile[];
   accessToken?: string;
   approvalToken?: string;
+  sessionId?: string;
+  isFinalBatch?: boolean;
   resolveApprovalToken?: (batch: TraversedFile[], batchIndex: number, totalBatches: number) => Promise<string | null>;
   batchSize?: number;
+  maxRetries?: number;
+  retryDelayMs?: (attempt: number) => number;
   onProgress?: (progress: GuestUploadProgress) => void;
   onItemStatuses?: (statuses: GuestUploadItemStatus[]) => void;
   now?: () => number;
@@ -279,6 +293,17 @@ export function formatGuestUploadEta(remainingSeconds: number | null): string {
   return remMins > 0 ? `${hours}h ${remMins}m left` : `${hours}h left`;
 }
 
+function isRetryableUploadHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+export function createGuestUploadSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
 /**
  * Uploads staged guest files in a single multipart XMLHttpRequest to /api/share/:token/upload.
  * Appends JSON-encoded relative paths before files so multer's shareDropStorage preserves nested folders.
@@ -288,6 +313,8 @@ export function uploadGuestFilesXhr({
   items,
   accessToken,
   approvalToken,
+  sessionId,
+  isFinal,
   onProgress,
   now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
 }: UploadGuestFilesXhrParams): GuestUploadXhrHandle {
@@ -313,6 +340,10 @@ export function uploadGuestFilesXhr({
     }
     if (approvalToken) {
       xhr.setRequestHeader('x-airbridge-share-approval', approvalToken);
+    }
+    if (sessionId) {
+      xhr.setRequestHeader('x-airbridge-upload-session', sessionId);
+      xhr.setRequestHeader('x-airbridge-upload-final', isFinal === false ? 'false' : 'true');
     }
 
     if (xhr.upload) {
@@ -376,9 +407,11 @@ export function uploadGuestFilesXhr({
       }
 
       if (xhr.status < 200 || xhr.status >= 300) {
+        const retryable = isRetryableUploadHttpStatus(xhr.status);
         finish({
           status: 'error',
           message: typeof data.error === 'string' && data.error ? data.error : 'Upload failed',
+          ...(retryable ? { retryable: true } : {}),
         });
         return;
       }
@@ -388,7 +421,11 @@ export function uploadGuestFilesXhr({
     };
 
     xhr.onerror = () => {
-      finish({ status: 'error', message: 'Upload failed. Check your connection and try again.' });
+      finish({
+        status: 'error',
+        message: 'Upload failed. Check your connection and try again.',
+        retryable: true,
+      });
     };
 
     xhr.onabort = () => {
@@ -415,33 +452,52 @@ export function uploadGuestFilesXhr({
 }
 
 /**
- * Uploads staged guest files across 200-file batches via chunkFileArray while
- * aggregating byte progress, smoothed transfer speed, ETA, and per-item status
- * under one unified progress bar and single abort handle.
+ * Uploads staged guest files across batches (default 200-file batches; pass batchSize: 1
+ * for per-file isolation) with automatic retry on transient XHR errors, unified progress,
+ * smoothed transfer speed, ETA, per-item status tracking, and a single abort handle.
  */
 export function uploadGuestFilesBatchedXhr({
   url,
   items,
   accessToken,
   approvalToken,
+  sessionId,
+  isFinalBatch = true,
   resolveApprovalToken,
   batchSize = MAX_GUEST_UPLOAD_FILES,
+  maxRetries = 2,
+  retryDelayMs = (attempt) => (attempt === 1 ? 600 : 1500),
   onProgress,
   onItemStatuses,
   now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
 }: UploadGuestFilesBatchedXhrParams): GuestUploadXhrHandle {
   const safeBatchSize = Math.max(1, batchSize);
+  const safeMaxRetries = Math.max(0, Math.floor(maxRetries));
   const batches = chunkFileArray(items, safeBatchSize);
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0);
   const startedAt = now();
 
   let aborted = false;
   let activeAbort: (() => void) | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryCancelResolve: (() => void) | null = null;
   let completedBytes = 0;
   let totalUploadedCount = 0;
   let smoothedSpeed: number | null = null;
   let lastSampleLoaded = 0;
   let lastSampleTime = startedAt;
+
+  const waitForRetryDelay = (ms: number): Promise<void> => {
+    if (aborted || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      retryCancelResolve = resolve;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        retryCancelResolve = null;
+        resolve();
+      }, ms);
+    });
+  };
 
   const promise = (async (): Promise<GuestUploadOutcome> => {
     if (batches.length === 0) {
@@ -454,7 +510,10 @@ export function uploadGuestFilesBatchedXhr({
       }
 
       const batch = batches[batchIndex];
+      const batchStartIndex = batchIndex * safeBatchSize;
+      const batchEndIndex = Math.min(items.length, batchStartIndex + batch.length);
       const batchBytes = batch.reduce((sum, item) => sum + item.file.size, 0);
+      const isFinalRequest = isFinalBatch && batchIndex === batches.length - 1;
 
       let activeApprovalToken = approvalToken;
       if (resolveApprovalToken) {
@@ -470,73 +529,111 @@ export function uploadGuestFilesBatchedXhr({
 
       onItemStatuses?.(deriveGuestUploadItemStatuses(items, batchIndex, safeBatchSize, 0, batchBytes));
 
-      const handle = uploadGuestFilesXhr({
-        url,
-        items: batch,
-        accessToken,
-        approvalToken: activeApprovalToken,
-        now,
-        onProgress: (batchProgress) => {
-          if (aborted) return;
-          const currentTime = now();
-          const scaledBatchLoaded =
-            batchProgress.total > 0 && batchBytes > 0
-              ? Math.min(batchBytes, (batchProgress.loaded / batchProgress.total) * batchBytes)
-              : Math.min(batchBytes, batchProgress.loaded);
-          const aggregateLoaded = Math.min(totalBytes, completedBytes + scaledBatchLoaded);
+      let outcome: GuestUploadOutcome = { status: 'error', message: 'Upload failed' };
 
-          const deltaBytes = aggregateLoaded - lastSampleLoaded;
-          const deltaMs = currentTime - lastSampleTime;
-          const nextSpeed = computeSmoothedSpeedBytesPerSec(
-            smoothedSpeed,
-            deltaBytes,
-            deltaMs,
-            aggregateLoaded,
-            currentTime - startedAt
-          );
-          if (nextSpeed !== null) {
-            smoothedSpeed = nextSpeed;
+      for (let attempt = 0; attempt <= safeMaxRetries; attempt++) {
+        if (aborted) {
+          return { status: 'aborted', uploadedCount: totalUploadedCount };
+        }
+        if (attempt > 0) {
+          await waitForRetryDelay(retryDelayMs(attempt));
+          if (aborted) {
+            return { status: 'aborted', uploadedCount: totalUploadedCount };
           }
-          if (deltaMs >= 100 && deltaBytes > 0) {
-            lastSampleLoaded = aggregateLoaded;
-            lastSampleTime = currentTime;
-          }
+          onItemStatuses?.(deriveGuestUploadItemStatuses(items, batchIndex, safeBatchSize, 0, batchBytes));
+        }
 
-          const aggregateProgress = computeGuestUploadProgress(
-            aggregateLoaded,
-            totalBytes,
-            currentTime - startedAt,
-            smoothedSpeed
-          );
+        const handle = uploadGuestFilesXhr({
+          url,
+          items: batch,
+          accessToken,
+          approvalToken: activeApprovalToken,
+          sessionId,
+          isFinal: isFinalRequest,
+          now,
+          onProgress: (batchProgress) => {
+            if (aborted) return;
+            const currentTime = now();
+            const scaledBatchLoaded =
+              batchProgress.total > 0 && batchBytes > 0
+                ? Math.min(batchBytes, (batchProgress.loaded / batchProgress.total) * batchBytes)
+                : Math.min(batchBytes, batchProgress.loaded);
+            const aggregateLoaded = Math.min(totalBytes, completedBytes + scaledBatchLoaded);
 
-          onProgress?.({
-            ...aggregateProgress,
-            batchIndex,
-            totalBatches: batches.length,
-          });
-          onItemStatuses?.(
-            deriveGuestUploadItemStatuses(
-              items,
+            const deltaBytes = aggregateLoaded - lastSampleLoaded;
+            const deltaMs = currentTime - lastSampleTime;
+            const nextSpeed = computeSmoothedSpeedBytesPerSec(
+              smoothedSpeed,
+              deltaBytes,
+              deltaMs,
+              aggregateLoaded,
+              currentTime - startedAt
+            );
+            if (nextSpeed !== null) {
+              smoothedSpeed = nextSpeed;
+            }
+            if (deltaMs >= 100 && deltaBytes > 0) {
+              lastSampleLoaded = aggregateLoaded;
+              lastSampleTime = currentTime;
+            }
+
+            const aggregateProgress = computeGuestUploadProgress(
+              aggregateLoaded,
+              totalBytes,
+              currentTime - startedAt,
+              smoothedSpeed
+            );
+
+            onProgress?.({
+              ...aggregateProgress,
               batchIndex,
-              safeBatchSize,
-              batchProgress.loaded,
-              batchProgress.total
-            )
-          );
-        },
-      });
+              totalBatches: batches.length,
+            });
+            onItemStatuses?.(
+              deriveGuestUploadItemStatuses(
+                items,
+                batchIndex,
+                safeBatchSize,
+                batchProgress.loaded,
+                batchProgress.total
+              )
+            );
+          },
+        });
 
-      activeAbort = handle.abort;
-      const outcome = await handle.promise;
-      if (activeAbort === handle.abort) {
-        activeAbort = null;
+        activeAbort = handle.abort;
+        outcome = await handle.promise;
+        if (activeAbort === handle.abort) {
+          activeAbort = null;
+        }
+
+        if (outcome.status === 'aborted' || aborted) {
+          return { status: 'aborted', uploadedCount: totalUploadedCount };
+        }
+        if (outcome.status === 'ok' || outcome.status === 'gone') {
+          break;
+        }
+        if (!outcome.retryable || attempt >= safeMaxRetries) {
+          break;
+        }
       }
 
-      if (outcome.status === 'aborted' || aborted) {
-        return { status: 'aborted', uploadedCount: totalUploadedCount };
+      if (outcome.status === 'gone') {
+        return outcome;
       }
       if (outcome.status !== 'ok') {
-        return outcome;
+        const failedStatuses: GuestUploadItemStatus[] = items.map((_, idx) => {
+          if (idx < batchStartIndex) return 'completed';
+          if (idx < batchEndIndex) return 'failed';
+          return 'queued';
+        });
+        onItemStatuses?.(failedStatuses);
+        return {
+          ...outcome,
+          uploadedCount: totalUploadedCount,
+          failedIndex: batchStartIndex,
+          itemStatuses: failedStatuses,
+        };
       }
 
       totalUploadedCount += outcome.uploadedCount;
@@ -572,6 +669,15 @@ export function uploadGuestFilesBatchedXhr({
     promise,
     abort: () => {
       aborted = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (retryCancelResolve) {
+        const resolve = retryCancelResolve;
+        retryCancelResolve = null;
+        resolve();
+      }
       activeAbort?.();
     },
   };

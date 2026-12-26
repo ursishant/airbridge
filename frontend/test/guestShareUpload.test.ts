@@ -434,4 +434,181 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
     assert.equal(startedRequests, 1, 'remaining batches must not start after cancel');
     assert.equal(outcome.status, 'aborted');
   });
+
+  it('uploads files individually with session headers and automatic transient retry before marking failed', async () => {
+    const requests: Array<{
+      path: string;
+      session: string | undefined;
+      isFinal: string | undefined;
+    }> = [];
+    let attemptForFile2 = 0;
+
+    class RetryMockXHR {
+      status = 0;
+      responseText = '';
+      headers: Record<string, string> = {};
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader(key: string, value: string) {
+        this.headers[key.toLowerCase()] = value;
+      }
+      send(body: FormData) {
+        const paths = JSON.parse(String(body.get('paths') || '[]')) as string[];
+        const currentPath = paths[0] || '';
+        requests.push({
+          path: currentPath,
+          session: this.headers['x-airbridge-upload-session'],
+          isFinal: this.headers['x-airbridge-upload-final'],
+        });
+
+        if (currentPath === 'IMG_4022.MOV') {
+          attemptForFile2 += 1;
+          if (attemptForFile2 === 1) {
+            this.onerror?.();
+            return;
+          }
+        }
+
+        this.status = 201;
+        this.responseText = JSON.stringify({ uploadedCount: 1 });
+        this.onload?.();
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = RetryMockXHR;
+
+    const items = [
+      makeItem('IMG_4021.MOV', 100),
+      makeItem('IMG_4022.MOV', 200),
+      makeItem('IMG_4023.JPG', 50),
+    ];
+
+    const outcome = await guestMod.uploadGuestFilesBatchedXhr({
+      url: '/api/share/tok-retry/upload',
+      items,
+      sessionId: 'sess_test_12345678',
+      batchSize: 1,
+      maxRetries: 2,
+      retryDelayMs: () => 0,
+    }).promise;
+
+    assert.deepEqual(outcome, { status: 'ok', uploadedCount: 3 });
+    assert.equal(requests.length, 4, 'file 2 fails once then succeeds on retry');
+    assert.deepEqual(requests, [
+      { path: 'IMG_4021.MOV', session: 'sess_test_12345678', isFinal: 'false' },
+      { path: 'IMG_4022.MOV', session: 'sess_test_12345678', isFinal: 'false' },
+      { path: 'IMG_4022.MOV', session: 'sess_test_12345678', isFinal: 'false' },
+      { path: 'IMG_4023.JPG', session: 'sess_test_12345678', isFinal: 'true' },
+    ]);
+  });
+
+  it('retains completed, failed, and queued statuses after exhausting retries on a file', async () => {
+    let file2Attempts = 0;
+
+    class PersistentDropMockXHR {
+      status = 0;
+      responseText = '';
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send(body: FormData) {
+        const paths = JSON.parse(String(body.get('paths') || '[]')) as string[];
+        if (paths[0] === 'IMG_4022.MOV') {
+          file2Attempts += 1;
+          this.onerror?.();
+          return;
+        }
+        this.status = 201;
+        this.responseText = JSON.stringify({ uploadedCount: 1 });
+        this.onload?.();
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = PersistentDropMockXHR;
+
+    const statusSnapshots: Array<import('../src/utils/guestShareUpload.ts').GuestUploadItemStatus[]> = [];
+    const items = [
+      makeItem('IMG_4021.MOV', 100),
+      makeItem('IMG_4022.MOV', 200),
+      makeItem('IMG_4023.JPG', 50),
+    ];
+
+    const outcome = await guestMod.uploadGuestFilesBatchedXhr({
+      url: '/api/share/tok-drop/upload',
+      items,
+      sessionId: 'sess_drop_12345678',
+      batchSize: 1,
+      maxRetries: 2,
+      retryDelayMs: () => 0,
+      onItemStatuses: (s) => statusSnapshots.push([...s]),
+    }).promise;
+
+    assert.equal(file2Attempts, 3, '1 initial attempt + 2 automatic retries');
+    assert.equal(outcome.status, 'error');
+    if (outcome.status === 'error') {
+      assert.equal(outcome.uploadedCount, 1);
+      assert.equal(outcome.failedIndex, 1);
+      assert.equal(outcome.retryable, true);
+      assert.deepEqual(outcome.itemStatuses, ['completed', 'failed', 'queued']);
+    }
+    assert.deepEqual(statusSnapshots[statusSnapshots.length - 1], ['completed', 'failed', 'queued']);
+  });
+
+  it('does not retry non-retryable 403 errors and sends isFinal=false when isFinalBatch is false', async () => {
+    const seenFinalHeaders: Array<string | undefined> = [];
+
+    class ForbiddenMockXHR {
+      status = 403;
+      responseText = JSON.stringify({ error: 'Host approval required before uploading' });
+      headers: Record<string, string> = {};
+      upload = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader(key: string, value: string) {
+        this.headers[key.toLowerCase()] = value;
+      }
+      send() {
+        seenFinalHeaders.push(this.headers['x-airbridge-upload-final']);
+        this.onload?.();
+      }
+      abort() {}
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = ForbiddenMockXHR;
+
+    const outcome = await guestMod.uploadGuestFilesBatchedXhr({
+      url: '/api/share/tok-403/upload',
+      items: [makeItem('IMG_4022.MOV', 200)],
+      sessionId: 'sess_single_123456',
+      isFinalBatch: false,
+      batchSize: 1,
+      maxRetries: 2,
+      retryDelayMs: () => 0,
+    }).promise;
+
+    assert.equal(seenFinalHeaders.length, 1, '403 must not be retried');
+    assert.equal(seenFinalHeaders[0], 'false');
+    assert.equal(outcome.status, 'error');
+    if (outcome.status === 'error') {
+      assert.equal(outcome.message, 'Host approval required before uploading');
+      assert.deepEqual(outcome.itemStatuses, ['failed']);
+    }
+  });
 });

@@ -63,6 +63,206 @@ const ABENC2_MAX_PREFIX_BYTES =
   ABENC2_FIXED_PREFIX_BYTES + ABENC2_MAX_METADATA_BYTES + ABENC2_GCM_TAG_BYTES; // 65594 bytes
 const shareUploadContextMap = new WeakMap();
 const shareUploadFileTargetMap = new WeakMap();
+const MAX_SHARE_UPLOAD_FILES = 200;
+const SHARE_UPLOAD_SESSION_TTL_MS = 30 * 60 * 1000;
+const MAX_UPLOAD_SESSIONS_PER_LINK = 100;
+const UPLOAD_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
+
+function normalizeUploadSessionIp(ip) {
+  if (!ip) return '';
+  return String(ip)
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:/, '');
+}
+
+function getShareUploadLimit(link) {
+  if (!link) return null;
+  if (typeof link.maxDownloads === 'number') return link.maxDownloads;
+  return link.singleUse ? 1 : null;
+}
+
+function pruneExpiredUploadSessionsLocal(link, now = Date.now()) {
+  if (!link || !(link.uploadSessions instanceof Map)) return;
+  for (const [id, session] of link.uploadSessions.entries()) {
+    if (session.finalized || (!session.inFlight && session.expiresAt <= now)) {
+      if (session.committedFiles > 0 && !session.finalized) {
+        session.finalized = true;
+        consumeShareUpload(link);
+      }
+      link.uploadSessions.delete(id);
+    }
+  }
+}
+
+function countActiveUploadSessions(link, now = Date.now()) {
+  if (!link || !(link.uploadSessions instanceof Map)) return 0;
+  pruneExpiredUploadSessionsLocal(link, now);
+  let active = 0;
+  for (const session of link.uploadSessions.values()) {
+    if (!session.finalized) {
+      active += 1;
+    }
+  }
+  return active;
+}
+
+function claimShareUploadSession(link, sessionId, clientIp) {
+  if (!link || link.mode !== 'receive') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'This share link does not accept uploads',
+    };
+  }
+  if (
+    typeof sessionId !== 'string' ||
+    !UPLOAD_SESSION_ID_REGEX.test(sessionId)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Invalid upload session identifier',
+    };
+  }
+
+  if (!(link.uploadSessions instanceof Map)) {
+    link.uploadSessions = new Map();
+  }
+
+  const now = Date.now();
+  pruneExpiredUploadSessionsLocal(link, now);
+
+  const normalizedIp = normalizeUploadSessionIp(clientIp);
+  const uploadLimit = getShareUploadLimit(link);
+  const isLimitedLink = uploadLimit !== null;
+  let session = link.uploadSessions.get(sessionId);
+
+  if (session) {
+    if (session.clientIp && normalizedIp && session.clientIp !== normalizedIp) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Upload session belongs to another client',
+      };
+    }
+    if (session.finalized) {
+      return {
+        ok: false,
+        status: 410,
+        exhausted: true,
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit',
+      };
+    }
+    if (session.inFlight) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Another file in this upload session is already in progress',
+      };
+    }
+    if (isLimitedLink && session.committedFiles >= MAX_SHARE_UPLOAD_FILES) {
+      session.finalized = true;
+      link.uploadSessions.delete(sessionId);
+      consumeShareUpload(link);
+      return {
+        ok: false,
+        status: 410,
+        exhausted: true,
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit',
+      };
+    }
+    session.inFlight = true;
+    session.expiresAt = now + SHARE_UPLOAD_SESSION_TTL_MS;
+  } else {
+    if (isLimitedLink) {
+      const activeCount = countActiveUploadSessions(link, now);
+      if ((link.uploadCount || 0) + activeCount >= uploadLimit) {
+        return {
+          ok: false,
+          status: 410,
+          exhausted: true,
+          error:
+            link.maxDownloads === 1
+              ? 'This single-use receive link has already been used'
+              : 'This receive link has reached its upload limit',
+        };
+      }
+    }
+    if (link.uploadSessions.size >= MAX_UPLOAD_SESSIONS_PER_LINK) {
+      for (const [existingId, existing] of link.uploadSessions.entries()) {
+        if (!existing.inFlight && existing.committedFiles === 0) {
+          link.uploadSessions.delete(existingId);
+          break;
+        }
+      }
+      if (link.uploadSessions.size >= MAX_UPLOAD_SESSIONS_PER_LINK) {
+        return {
+          ok: false,
+          status: 429,
+          error: 'Too many active upload sessions on this receive link',
+        };
+      }
+    }
+    session = {
+      id: sessionId,
+      clientIp: normalizedIp,
+      committedFiles: 0,
+      inFlight: true,
+      finalized: false,
+      createdAt: now,
+      expiresAt: now + SHARE_UPLOAD_SESSION_TTL_MS,
+    };
+    link.uploadSessions.set(sessionId, session);
+  }
+
+  let settled = false;
+  const remainingFileBudget = isLimitedLink
+    ? Math.max(0, MAX_SHARE_UPLOAD_FILES - session.committedFiles)
+    : Number.POSITIVE_INFINITY;
+
+  return {
+    ok: true,
+    sessionId,
+    isLimitedLink,
+    remainingFileBudget,
+    complete(uploadedFileCount, finalize) {
+      if (settled) {
+        return { ok: true, consumed: false };
+      }
+      settled = true;
+      const count = Math.max(0, Number(uploadedFileCount) || 0);
+      session.committedFiles += count;
+      session.inFlight = false;
+      session.expiresAt = Date.now() + SHARE_UPLOAD_SESSION_TTL_MS;
+
+      const shouldFinalize =
+        Boolean(finalize) ||
+        (isLimitedLink && session.committedFiles >= MAX_SHARE_UPLOAD_FILES);
+      if (shouldFinalize) {
+        session.finalized = true;
+        link.uploadSessions.delete(sessionId);
+        const consumedOk = consumeShareUpload(link);
+        return { ok: consumedOk, consumed: consumedOk };
+      }
+      return { ok: true, consumed: false };
+    },
+    release() {
+      if (settled) return;
+      settled = true;
+      session.inFlight = false;
+      if (session.committedFiles === 0) {
+        link.uploadSessions.delete(sessionId);
+      }
+    },
+  };
+}
 
 function formatBytesCompact(bytes) {
   const num = Number(bytes) || 0;
@@ -2618,6 +2818,61 @@ function createShareLinksPublicRouter({
         return;
       }
 
+      const rawSessionHeader = req.headers['x-airbridge-upload-session'];
+      const uploadSessionId =
+        typeof rawSessionHeader === 'string' && rawSessionHeader.trim()
+          ? rawSessionHeader.trim()
+          : null;
+      const rawFinalHeader = req.headers['x-airbridge-upload-final'];
+      const isFinalUpload =
+        typeof rawFinalHeader === 'string'
+          ? rawFinalHeader.trim().toLowerCase() !== 'false'
+          : true;
+
+      let uploadSessionClaim = null;
+      if (uploadSessionId) {
+        const sessionResult = claimShareUploadSession(
+          link,
+          uploadSessionId,
+          clientIp,
+        );
+        if (!sessionResult.ok) {
+          return res.status(sessionResult.status || 400).json({
+            error: sessionResult.error || 'Upload session rejected',
+            ...(sessionResult.exhausted
+              ? { status: 'exhausted', mode: 'receive' }
+              : {}),
+          });
+        }
+        uploadSessionClaim = sessionResult;
+        res.once('close', () => {
+          if (!res.writableEnded) {
+            uploadSessionClaim.release();
+          }
+        });
+      } else {
+        const uploadLimit =
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null;
+        if (
+          uploadLimit !== null &&
+          (link.uploadCount || 0) + countActiveUploadSessions(link) >=
+            uploadLimit
+        ) {
+          return res.status(410).json({
+            error:
+              link.maxDownloads === 1
+                ? 'This single-use receive link has already been used'
+                : 'This receive link has reached its upload limit',
+            status: 'exhausted',
+            mode: 'receive',
+          });
+        }
+      }
+
       const requireApproval = !link.autoAccept || requireReceiveReview;
       let approvalClaim = null;
       if (requireApproval) {
@@ -2628,9 +2883,11 @@ function createShareLinksPublicRouter({
           clientIp,
           {
             requireHostApproval: requireReceiveReview,
+            sequential: Boolean(uploadSessionId),
           },
         );
         if (!claimResult.ok) {
+          if (uploadSessionClaim) uploadSessionClaim.release();
           return res.status(403).json({
             error:
               claimResult.error || 'Host approval required before uploading',
@@ -2648,13 +2905,18 @@ function createShareLinksPublicRouter({
       const contentLength =
         parseInt(req.headers['content-length'] || '0', 10) || 0;
       if (approvalClaim) {
-        const maxMultipartOverhead =
-          64 * 1024 + approvalClaim.manifest.fileCount * 4096;
-        if (
-          contentLength >
-          approvalClaim.manifest.totalSize + maxMultipartOverhead
-        ) {
+        const allowedFiles =
+          typeof approvalClaim.remainingFiles === 'number'
+            ? approvalClaim.remainingFiles
+            : approvalClaim.manifest.fileCount;
+        const allowedBytes =
+          typeof approvalClaim.remainingBytes === 'number'
+            ? approvalClaim.remainingBytes
+            : approvalClaim.manifest.totalSize;
+        const maxMultipartOverhead = 64 * 1024 + allowedFiles * 4096;
+        if (contentLength > allowedBytes + maxMultipartOverhead) {
           approvalClaim.consume();
+          if (uploadSessionClaim) uploadSessionClaim.release();
           return res.status(403).json({
             error: 'Uploaded payload exceeds the approved manifest size',
           });
@@ -2666,6 +2928,7 @@ function createShareLinksPublicRouter({
         !(await hasSufficientDiskSpace(contentLength))
       ) {
         if (approvalClaim) approvalClaim.release();
+        if (uploadSessionClaim) uploadSessionClaim.release();
         return res
           .status(507)
           .json({ error: 'Insufficient disk space on host storage' });
@@ -2679,6 +2942,7 @@ function createShareLinksPublicRouter({
         !(await isSafeVaultPathAsync(ROOT, dropDir, { verifiedDirs }))
       ) {
         if (approvalClaim) approvalClaim.release();
+        if (uploadSessionClaim) uploadSessionClaim.release();
         return res
           .status(403)
           .json({ error: 'Forbidden: invalid drop folder' });
@@ -2691,6 +2955,8 @@ function createShareLinksPublicRouter({
         fileCounter: 0,
         verifiedDirs,
         approvalClaim,
+        uploadSessionClaim,
+        isFinalUpload,
         addedUploadedNames: [],
         writtenPaths: new Set(),
         aborted: false,
@@ -2698,11 +2964,16 @@ function createShareLinksPublicRouter({
       };
       shareUploadContextMap.set(req, uploadCtx);
 
+      // On client disconnect, only clean up the interrupted request's partial files
+      // and release in-flight session/approval claims without rolling back prior completed files.
       const handleClientAbort = () => {
         if (uploadCtx.completed || uploadCtx.aborted) return;
         uploadCtx.aborted = true;
         if (approvalClaim) {
           approvalClaim.release();
+        }
+        if (uploadSessionClaim) {
+          uploadSessionClaim.release();
         }
         void cleanupShareUploadFiles(req.files, ROOT, uploadCtx);
       };
@@ -2713,16 +2984,37 @@ function createShareLinksPublicRouter({
         }
       });
 
+      const sessionMaxFiles =
+        uploadSessionClaim &&
+        Number.isFinite(uploadSessionClaim.remainingFileBudget)
+          ? Math.max(1, uploadSessionClaim.remainingFileBudget)
+          : 200;
       const activeUpload = approvalClaim
         ? multer({
             storage: shareDropStorage,
             limits: {
               fieldSize: 10 * 1024 * 1024,
-              files: approvalClaim.manifest.fileCount,
-              fileSize: approvalClaim.manifest.totalSize,
+              files: Math.min(
+                typeof approvalClaim.remainingFiles === 'number'
+                  ? approvalClaim.remainingFiles
+                  : approvalClaim.manifest.fileCount,
+                sessionMaxFiles,
+              ),
+              fileSize:
+                typeof approvalClaim.remainingBytes === 'number'
+                  ? approvalClaim.remainingBytes
+                  : approvalClaim.manifest.totalSize,
             },
           })
-        : shareDropUpload;
+        : uploadSessionClaim && uploadSessionClaim.isLimitedLink
+          ? multer({
+              storage: shareDropStorage,
+              limits: {
+                fieldSize: 10 * 1024 * 1024,
+                files: sessionMaxFiles,
+              },
+            })
+          : shareDropUpload;
 
       return activeUpload.array('files')(req, res, async (err) => {
         if (
@@ -2737,6 +3029,9 @@ function createShareLinksPublicRouter({
           if (approvalClaim) {
             approvalClaim.release();
           }
+          if (uploadSessionClaim) {
+            uploadSessionClaim.release();
+          }
           if (!res.writableEnded && !res.destroyed) {
             return res.status(499).json({ error: 'Upload canceled' });
           }
@@ -2744,6 +3039,9 @@ function createShareLinksPublicRouter({
         }
         if (err) {
           await cleanupShareUploadFiles(req.files, ROOT, uploadCtx);
+          if (uploadSessionClaim) {
+            uploadSessionClaim.release();
+          }
           if (approvalClaim) {
             if (
               err.manifestMismatch ||
@@ -2779,7 +3077,8 @@ function createShareLinksPublicRouter({
           .json({ error: 'Upload session context unavailable' });
       }
 
-      const { link, ROOT, approvalClaim } = ctx;
+      const { link, ROOT, approvalClaim, uploadSessionClaim, isFinalUpload } =
+        ctx;
       const cleanupUploadedFiles = () =>
         cleanupShareUploadFiles(req.files, ROOT, ctx);
 
@@ -2792,6 +3091,7 @@ function createShareLinksPublicRouter({
         ctx.aborted = true;
         await cleanupUploadedFiles();
         if (approvalClaim) approvalClaim.release();
+        if (uploadSessionClaim) uploadSessionClaim.release();
         return;
       }
 
@@ -2800,11 +3100,13 @@ function createShareLinksPublicRouter({
         if (!batchCheck.ok) {
           await cleanupUploadedFiles();
           approvalClaim.consume();
+          if (uploadSessionClaim) uploadSessionClaim.release();
           return res.status(403).json({ error: batchCheck.error });
         }
       }
 
       if (!Array.isArray(req.files) || req.files.length === 0) {
+        if (uploadSessionClaim) uploadSessionClaim.release();
         return res.status(400).json({ error: 'No files uploaded' });
       }
 
@@ -2814,6 +3116,7 @@ function createShareLinksPublicRouter({
       ) {
         await cleanupUploadedFiles();
         if (approvalClaim) approvalClaim.release();
+        if (uploadSessionClaim) uploadSessionClaim.release();
         return res
           .status(507)
           .json({ error: 'Insufficient disk space on host storage' });
@@ -2854,6 +3157,7 @@ function createShareLinksPublicRouter({
         if (!outcome.ok) {
           await cleanupUploadedFiles();
           if (approvalClaim) approvalClaim.consume();
+          if (uploadSessionClaim) uploadSessionClaim.release();
           return res.status(403).json({ error: outcome.error });
         }
         const { file, relFromUploads } = outcome;
@@ -2879,26 +3183,53 @@ function createShareLinksPublicRouter({
         ctx.aborted = true;
         await cleanupUploadedFiles();
         if (approvalClaim) approvalClaim.release();
+        if (uploadSessionClaim) uploadSessionClaim.release();
         return;
       }
 
-      if (!consumeShareUpload(link)) {
-        await cleanupUploadedFiles();
-        if (approvalClaim) approvalClaim.consume();
-        return res.status(410).json({
-          error:
-            link.maxDownloads === 1
-              ? 'This single-use receive link has already been used'
-              : 'This receive link has reached its upload limit',
-          status: 'exhausted',
-          mode: 'receive',
-        });
+      let linkConsumed = false;
+      if (uploadSessionClaim) {
+        const sessionComplete = uploadSessionClaim.complete(
+          req.files.length,
+          isFinalUpload,
+        );
+        if (!sessionComplete.ok) {
+          await cleanupUploadedFiles();
+          if (approvalClaim) approvalClaim.consume();
+          return res.status(410).json({
+            error:
+              link.maxDownloads === 1
+                ? 'This single-use receive link has already been used'
+                : 'This receive link has reached its upload limit',
+            status: 'exhausted',
+            mode: 'receive',
+          });
+        }
+        linkConsumed = sessionComplete.consumed;
+      } else {
+        if (!consumeShareUpload(link)) {
+          await cleanupUploadedFiles();
+          if (approvalClaim) approvalClaim.consume();
+          return res.status(410).json({
+            error:
+              link.maxDownloads === 1
+                ? 'This single-use receive link has already been used'
+                : 'This receive link has reached its upload limit',
+            status: 'exhausted',
+            mode: 'receive',
+          });
+        }
+        linkConsumed = true;
       }
 
       ctx.completed = true;
 
       if (approvalClaim) {
-        approvalClaim.consume();
+        if (typeof approvalClaim.commit === 'function') {
+          approvalClaim.commit(req.files, { finalize: isFinalUpload });
+        } else {
+          approvalClaim.consume();
+        }
       }
 
       if (typeof invalidateCache === 'function') {
@@ -2916,36 +3247,38 @@ function createShareLinksPublicRouter({
         broadcastFilesUploaded(uploadedFiles, senderLabel, null);
       }
 
-      emitShareLinksChanged({
-        type: 'share_links_updated',
-        action: 'consumed',
-        id: link.id,
-        path: link.relPath,
-        uploadCount: link.uploadCount,
-      });
-      const uploadLimit =
-        typeof link.maxDownloads === 'number'
-          ? link.maxDownloads
-          : link.singleUse
-            ? 1
-            : null;
-      if (uploadLimit !== null && link.uploadCount >= uploadLimit) {
-        notifyShareLinkSubscribers(
-          link.id,
-          {
-            status: 'exhausted',
-            mode: 'receive',
+      if (linkConsumed) {
+        emitShareLinksChanged({
+          type: 'share_links_updated',
+          action: 'consumed',
+          id: link.id,
+          path: link.relPath,
+          uploadCount: link.uploadCount,
+        });
+        const uploadLimit =
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null;
+        if (uploadLimit !== null && link.uploadCount >= uploadLimit) {
+          notifyShareLinkSubscribers(
+            link.id,
+            {
+              status: 'exhausted',
+              mode: 'receive',
+              uploadCount: link.uploadCount,
+              maxDownloads: uploadLimit,
+            },
+            { close: true },
+          );
+        } else if (uploadLimit !== null) {
+          notifyShareLinkSubscribers(link.id, {
+            status: 'updated',
             uploadCount: link.uploadCount,
             maxDownloads: uploadLimit,
-          },
-          { close: true },
-        );
-      } else if (uploadLimit !== null) {
-        notifyShareLinkSubscribers(link.id, {
-          status: 'updated',
-          uploadCount: link.uploadCount,
-          maxDownloads: uploadLimit,
-        });
+          });
+        }
       }
 
       return res.status(201).json({

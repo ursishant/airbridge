@@ -454,12 +454,13 @@ function pruneExpiredDownloadLeases(now = Date.now()) {
   compactLeaseFifoOrder();
 }
 
-// Periodic cleanup of expired download leases and pending approval requests
+// Periodic cleanup of expired download leases, upload sessions, and pending approval requests
 setInterval(() => {
   const now = Date.now();
   pruneExpiredDownloadLeases(now);
   for (const link of shareLinksById.values()) {
     prunePendingRequestsForLink(link, now);
+    pruneExpiredUploadSessions(link, now);
   }
 }, 30 * 1000).unref?.();
 
@@ -826,6 +827,7 @@ function createShareLink({
     downloadCount: 0,
     uploadCount: 0,
     uploadedNames: new Set(),
+    uploadSessions: new Map(),
     pendingRequests: new Map(),
     revoked: false,
     revokedReason: null,
@@ -1283,6 +1285,19 @@ function consumeShareUpload(link) {
   return true;
 }
 
+function pruneExpiredUploadSessions(link, now = Date.now()) {
+  if (!link || !(link.uploadSessions instanceof Map)) return;
+  for (const [id, session] of link.uploadSessions.entries()) {
+    if (session.finalized || (!session.inFlight && session.expiresAt <= now)) {
+      if (session.committedFiles > 0 && !session.finalized) {
+        session.finalized = true;
+        consumeShareUpload(link);
+      }
+      link.uploadSessions.delete(id);
+    }
+  }
+}
+
 /**
  * Issues a short-lived signed host-approval token scoped strictly to one share link,
  * request, client IP, action, and optional bundle item index.
@@ -1377,7 +1392,7 @@ function claimShareUploadApproval(
   link,
   approvalToken,
   clientIp,
-  { requireHostApproval = false } = {},
+  { requireHostApproval = false, sequential = false } = {},
 ) {
   if (!link || !(link.pendingRequests instanceof Map)) {
     return { ok: false, error: 'Host approval required before uploading' };
@@ -1431,16 +1446,30 @@ function claimShareUploadApproval(
   reqRec.inUse = true;
 
   const manifest = reqRec.uploadManifest;
-  const remainingCounts = new Map();
-  for (const relPath of manifest.files) {
-    remainingCounts.set(relPath, (remainingCounts.get(relPath) || 0) + 1);
+  if (!reqRec.manifestState) {
+    const initialCounts = new Map();
+    for (const relPath of manifest.files) {
+      initialCounts.set(relPath, (initialCounts.get(relPath) || 0) + 1);
+    }
+    reqRec.manifestState = {
+      remainingCounts: initialCounts,
+      remainingFiles: manifest.fileCount,
+      remainingBytes: manifest.totalSize,
+    };
   }
+
+  const workingCounts = new Map(reqRec.manifestState.remainingCounts);
+  const startingRemainingFiles = reqRec.manifestState.remainingFiles;
+  const startingRemainingBytes = reqRec.manifestState.remainingBytes;
   let matchedCount = 0;
+  let settled = false;
 
   return {
     ok: true,
     requestId: reqRec.id,
     manifest,
+    remainingFiles: startingRemainingFiles,
+    remainingBytes: startingRemainingBytes,
     matchFilePath(rawRelPath) {
       const normalized = normalizeManifestRelativePath(rawRelPath);
       if (!normalized) {
@@ -1449,20 +1478,38 @@ function claimShareUploadApproval(
           error: 'Uploaded file path does not match the approved manifest',
         };
       }
-      const remaining = remainingCounts.get(normalized) || 0;
+      const remaining = workingCounts.get(normalized) || 0;
       if (remaining <= 0) {
         return {
           ok: false,
           error: 'Uploaded file is not in the approved manifest',
         };
       }
-      remainingCounts.set(normalized, remaining - 1);
+      workingCounts.set(normalized, remaining - 1);
       matchedCount += 1;
       return { ok: true, normalizedPath: normalized };
     },
     verifyUploadedBatch(files) {
-      if (
-        !Array.isArray(files) ||
+      if (!Array.isArray(files) || files.length === 0) {
+        return {
+          ok: false,
+          error: 'Uploaded file count does not match the approved manifest',
+        };
+      }
+      if (files.length !== matchedCount) {
+        return {
+          ok: false,
+          error: 'Uploaded file count does not match the approved manifest',
+        };
+      }
+      if (sequential) {
+        if (files.length > startingRemainingFiles) {
+          return {
+            ok: false,
+            error: 'Uploaded file count does not match the approved manifest',
+          };
+        }
+      } else if (
         files.length !== manifest.fileCount ||
         matchedCount !== manifest.fileCount
       ) {
@@ -1471,14 +1518,18 @@ function claimShareUploadApproval(
           error: 'Uploaded file count does not match the approved manifest',
         };
       }
-      for (const count of remainingCounts.values()) {
-        if (count !== 0) {
-          return {
-            ok: false,
-            error: 'Uploaded files do not match the approved manifest',
-          };
+
+      if (!sequential || files.length === startingRemainingFiles) {
+        for (const count of workingCounts.values()) {
+          if (count !== 0) {
+            return {
+              ok: false,
+              error: 'Uploaded files do not match the approved manifest',
+            };
+          }
         }
       }
+
       let actualTotalSize = 0;
       for (const f of files) {
         const size = Number(f && f.size);
@@ -1487,21 +1538,73 @@ function claimShareUploadApproval(
         }
         actualTotalSize += size;
       }
-      if (actualTotalSize !== manifest.totalSize) {
+      if (sequential) {
+        if (actualTotalSize > startingRemainingBytes) {
+          return {
+            ok: false,
+            error: 'Uploaded total size does not match the approved manifest',
+          };
+        }
+      } else if (actualTotalSize !== manifest.totalSize) {
         return {
           ok: false,
           error: 'Uploaded total size does not match the approved manifest',
         };
       }
-      return { ok: true };
+      return { ok: true, batchSize: actualTotalSize };
+    },
+    commit(files, { finalize = false } = {}) {
+      if (settled) return;
+      settled = true;
+      let batchSize = 0;
+      if (Array.isArray(files)) {
+        for (const f of files) {
+          batchSize += Math.max(0, Number(f && f.size) || 0);
+        }
+      }
+      const nextRemainingFiles = Math.max(
+        0,
+        startingRemainingFiles - (Array.isArray(files) ? files.length : 0),
+      );
+      const nextRemainingBytes = Math.max(
+        0,
+        startingRemainingBytes - batchSize,
+      );
+      reqRec.manifestState = {
+        remainingCounts: workingCounts,
+        remainingFiles: nextRemainingFiles,
+        remainingBytes: nextRemainingBytes,
+      };
+      if (!sequential || finalize || nextRemainingFiles === 0) {
+        if (!reqRec.consumedAt) {
+          reqRec.consumedAt = Date.now();
+        }
+        reqRec.inUse = false;
+      } else {
+        reqRec.inUse = false;
+        const extendedExp = Math.min(
+          link.expiresAt,
+          Date.now() + SHARE_APPROVAL_GRANT_TTL_MS,
+        );
+        if (
+          typeof reqRec.grantExpiresAt !== 'number' ||
+          extendedExp > reqRec.grantExpiresAt
+        ) {
+          reqRec.grantExpiresAt = extendedExp;
+        }
+      }
     },
     consume() {
+      if (settled) return;
+      settled = true;
       if (!reqRec.consumedAt) {
         reqRec.consumedAt = Date.now();
       }
       reqRec.inUse = false;
     },
     release() {
+      if (settled) return;
+      settled = true;
       if (!reqRec.consumedAt) {
         reqRec.inUse = false;
       }
@@ -1785,6 +1888,9 @@ function revokeShareLink(
   }
   link.revoked = true;
   link.revokedReason = reason;
+  if (link.uploadSessions instanceof Map) {
+    link.uploadSessions.clear();
+  }
   clearLeasesForLink(link.id);
   const status = reason === 'target_removed' ? 'unavailable' : 'revoked';
   notifyShareLinkSubscribers(link.id, { status }, { close: true });

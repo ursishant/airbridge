@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "Picture in picture enabled",
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
-  "filePreview.statusFullscreenExited": "Exited fullscreen"
+  "filePreview.statusFullscreenExited": "Exited fullscreen",
+  "shareDownload.itemStatusFailed": "Failed",
+  "shareDownload.retryFile": "Retry",
+  "shareDownload.retryFileAria": "Retry uploading {name}",
+  "shareDownload.connectionDropped": "Connection dropped",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "Upload interrupted. 1 file saved to host vault, 1 file needs retry.",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "Upload interrupted. 1 file saved to host vault, {remaining} files need retry.",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "Upload interrupted. {saved} files saved to host vault, 1 file needs retry.",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "Upload interrupted. {saved} files saved to host vault, {remaining} files need retry.",
+  "shareDownload.uploadInterruptedNoneSavedOne": "Upload interrupted. 1 file needs retry.",
+  "shareDownload.uploadInterruptedNoneSavedMany": "Upload interrupted. {remaining} files need retry.",
+  "shareDownload.retryFailedOne": "Retry Failed (1 file · {size})",
+  "shareDownload.retryFailedMany": "Retry Failed ({count} files · {size})",
+  "shareDownload.clearAndStartOver": "Clear completed & start over"
 }

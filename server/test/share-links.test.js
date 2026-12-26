@@ -7429,4 +7429,309 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(limitedRes.status, 429);
     });
   });
+
+  it('preserves completed files on disconnect and locks single-use receive link only after final sequential file succeeds', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      const linkRec = getShareLinkById(created.id);
+      const dropDir = path.join(UPLOADS_DIR, linkRec.dropFolder);
+      const sessionId = 'sess_single_use_seq_01';
+
+      // File 1 succeeds with x-airbridge-upload-final: false -> persisted on disk, link NOT exhausted yet
+      const form1 = new FormData();
+      form1.append('paths', JSON.stringify(['IMG_4021.MOV']));
+      form1.append(
+        'files',
+        new Blob(['first-video-bytes'], { type: 'video/quicktime' }),
+        'IMG_4021.MOV',
+      );
+      const res1 = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'false',
+          },
+          body: form1,
+        },
+      );
+      assert.equal(res1.status, 201);
+      assert.equal(
+        fs.readFileSync(path.join(dropDir, 'IMG_4021.MOV'), 'utf8'),
+        'first-video-bytes',
+      );
+      assert.equal(
+        linkRec.uploadCount,
+        0,
+        'Single-use link must remain open until final file completes',
+      );
+
+      // File 2 disconnects mid-stream -> only file 2 partial is removed; file 1 stays intact
+      const boundary = '----AirBridgeSeqAbortBoundary1';
+      const part2 =
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="paths"\r\n\r\n` +
+        `${JSON.stringify(['IMG_4022.MOV'])}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="files"; filename="IMG_4022.MOV"\r\n` +
+        `Content-Type: video/quicktime\r\n\r\n` +
+        `${'B'.repeat(32 * 1024)}`;
+      const parsedUrl = new URL(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+      );
+      await new Promise((resolve) => {
+        const req = http.request({
+          hostname: parsedUrl.hostname,
+          port: parsedUrl.port,
+          path: parsedUrl.pathname,
+          method: 'POST',
+          headers: {
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'Content-Length': String(Buffer.byteLength(part2) + 256 * 1024),
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'false',
+          },
+        });
+        req.on('error', () => resolve());
+        req.on('close', () => resolve());
+        req.write(part2, () => {
+          setTimeout(() => req.destroy(), 60);
+        });
+      });
+
+      const file2Path = path.join(dropDir, 'IMG_4022.MOV');
+      for (let i = 0; i < 20; i++) {
+        if (!fs.existsSync(file2Path)) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(
+        fs.existsSync(file2Path),
+        false,
+        'Partial file 2 must be unlinked on disconnect',
+      );
+      assert.equal(
+        fs.readFileSync(path.join(dropDir, 'IMG_4021.MOV'), 'utf8'),
+        'first-video-bytes',
+        'Completed file 1 must remain preserved on host',
+      );
+      assert.equal(linkRec.uploadCount, 0);
+
+      // Retrying file 2 succeeds
+      const form2 = new FormData();
+      form2.append('paths', JSON.stringify(['IMG_4022.MOV']));
+      form2.append(
+        'files',
+        new Blob(['second-video-bytes'], { type: 'video/quicktime' }),
+        'IMG_4022.MOV',
+      );
+      const res2 = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'false',
+          },
+          body: form2,
+        },
+      );
+      assert.equal(res2.status, 201);
+      assert.equal(fs.readFileSync(file2Path, 'utf8'), 'second-video-bytes');
+      assert.equal(linkRec.uploadCount, 0);
+
+      // Final file 3 succeeds and locks the single-use link
+      const form3 = new FormData();
+      form3.append('paths', JSON.stringify(['IMG_4023.JPG']));
+      form3.append(
+        'files',
+        new Blob(['third-photo-bytes'], { type: 'image/jpeg' }),
+        'IMG_4023.JPG',
+      );
+      const res3 = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'true',
+          },
+          body: form3,
+        },
+      );
+      assert.equal(res3.status, 201);
+      assert.equal(
+        fs.readFileSync(path.join(dropDir, 'IMG_4023.JPG'), 'utf8'),
+        'third-photo-bytes',
+      );
+      assert.equal(linkRec.uploadCount, 1);
+
+      // Subsequent upload after finalization returns 410 exhausted
+      const extraForm = new FormData();
+      extraForm.append('paths', JSON.stringify(['extra.txt']));
+      extraForm.append(
+        'files',
+        new Blob(['extra'], { type: 'text/plain' }),
+        'extra.txt',
+      );
+      const extraRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'true',
+          },
+          body: extraForm,
+        },
+      );
+      assert.equal(extraRes.status, 410);
+    });
+  });
+
+  it('allows sequential per-file uploads and retries within one host-approved manifest before consuming the approval token', async () => {
+    await withServer(async (url) => {
+      const hostHeaders = {
+        'Content-Type': 'application/json',
+        'x-airbridge-host-token': BOOT_HOST_SECRET,
+      };
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'ApprovedSeqDrop',
+          expiresIn: '1h',
+          singleUse: true,
+          autoAccept: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const link = await createRes.json();
+      const dropDir = path.join(UPLOADS_DIR, link.dropFolder);
+
+      // Request host approval for 2 files (total 11 bytes)
+      const reqRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/request-access`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({
+            fileNames: ['a.txt', 'b.txt'],
+            fileCount: 2,
+            totalSize: 11,
+          }),
+        },
+      );
+      assert.equal(reqRes.status, 202);
+      const { requestId } = await reqRes.json();
+
+      const approveRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(link.id)}/requests/${encodeURIComponent(requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({ decision: 'accept' }),
+        },
+      );
+      assert.equal(approveRes.status, 200);
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/request-status/${encodeURIComponent(requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      const { approvalToken } = await statusRes.json();
+      assert.ok(approvalToken);
+
+      const sessionId = 'sess_approved_seq_01';
+
+      // Upload file 1 (5 bytes)
+      const f1 = new FormData();
+      f1.append('paths', JSON.stringify(['a.txt']));
+      f1.append('files', new Blob(['hello'], { type: 'text/plain' }), 'a.txt');
+      const r1 = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': approvalToken,
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'false',
+          },
+          body: f1,
+        },
+      );
+      assert.equal(r1.status, 201);
+      assert.equal(
+        fs.readFileSync(path.join(dropDir, 'a.txt'), 'utf8'),
+        'hello',
+      );
+
+      // Upload file 2 (6 bytes) with same approvalToken -> completes manifest & consumes token + single-use link
+      const f2 = new FormData();
+      f2.append('paths', JSON.stringify(['b.txt']));
+      f2.append('files', new Blob(['world!'], { type: 'text/plain' }), 'b.txt');
+      const r2 = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': approvalToken,
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'true',
+          },
+          body: f2,
+        },
+      );
+      assert.equal(r2.status, 201);
+      assert.equal(
+        fs.readFileSync(path.join(dropDir, 'b.txt'), 'utf8'),
+        'world!',
+      );
+
+      // Replay must be rejected (410 exhausted on single-use link)
+      const f3 = new FormData();
+      f3.append('paths', JSON.stringify(['b.txt']));
+      f3.append('files', new Blob(['world!'], { type: 'text/plain' }), 'b.txt');
+      const r3 = await fetch(
+        `${url}/api/share/${encodeURIComponent(link.token)}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-approval': approvalToken,
+            'x-airbridge-upload-session': sessionId,
+            'x-airbridge-upload-final': 'true',
+          },
+          body: f3,
+        },
+      );
+      assert.equal(r3.status, 410);
+    });
+  });
 });

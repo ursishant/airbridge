@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "Image dans l’image activée",
   "filePreview.statusPipExited": "Image dans l’image désactivée",
   "filePreview.statusFullscreenEntered": "Mode plein écran activé",
-  "filePreview.statusFullscreenExited": "Mode plein écran désactivé"
+  "filePreview.statusFullscreenExited": "Mode plein écran désactivé",
+  "shareDownload.itemStatusFailed": "Échec",
+  "shareDownload.retryFile": "Réessayer",
+  "shareDownload.retryFileAria": "Réessayer l'envoi de {name}",
+  "shareDownload.connectionDropped": "Connexion interrompue",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "Envoi interrompu. 1 fichier enregistré dans le coffre, 1 fichier à réessayer.",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "Envoi interrompu. 1 fichier enregistré dans le coffre, {remaining} fichiers à réessayer.",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "Envoi interrompu. {saved} fichiers enregistrés dans le coffre, 1 fichier à réessayer.",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "Envoi interrompu. {saved} fichiers enregistrés dans le coffre, {remaining} fichiers à réessayer.",
+  "shareDownload.uploadInterruptedNoneSavedOne": "Envoi interrompu. 1 fichier à réessayer.",
+  "shareDownload.uploadInterruptedNoneSavedMany": "Envoi interrompu. {remaining} fichiers à réessayer.",
+  "shareDownload.retryFailedOne": "Réessayer les échecs (1 fichier · {size})",
+  "shareDownload.retryFailedMany": "Réessayer les échecs ({count} fichiers · {size})",
+  "shareDownload.clearAndStartOver": "Effacer les terminés et recommencer"
 }

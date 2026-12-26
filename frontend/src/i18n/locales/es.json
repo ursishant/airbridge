@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "Imagen en imagen activada",
   "filePreview.statusPipExited": "Imagen en imagen desactivada",
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
-  "filePreview.statusFullscreenExited": "Pantalla completa desactivada"
+  "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
+  "shareDownload.itemStatusFailed": "Error",
+  "shareDownload.retryFile": "Reintentar",
+  "shareDownload.retryFileAria": "Reintentar subir {name}",
+  "shareDownload.connectionDropped": "Conexión perdida",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "Subida interrumpida. 1 archivo guardado en la bóveda, 1 archivo requiere reintento.",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "Subida interrumpida. 1 archivo guardado en la bóveda, {remaining} archivos requieren reintento.",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "Subida interrumpida. {saved} archivos guardados en la bóveda, 1 archivo requiere reintento.",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "Subida interrumpida. {saved} archivos guardados en la bóveda, {remaining} archivos requieren reintento.",
+  "shareDownload.uploadInterruptedNoneSavedOne": "Subida interrumpida. 1 archivo requiere reintento.",
+  "shareDownload.uploadInterruptedNoneSavedMany": "Subida interrumpida. {remaining} archivos requieren reintento.",
+  "shareDownload.retryFailedOne": "Reintentar fallidos (1 archivo · {size})",
+  "shareDownload.retryFailedMany": "Reintentar fallidos ({count} archivos · {size})",
+  "shareDownload.clearAndStartOver": "Borrar completados y empezar de nuevo"
 }

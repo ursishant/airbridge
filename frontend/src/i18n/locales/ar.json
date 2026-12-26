@@ -1368,5 +1368,18 @@
   "filePreview.statusPipEntered": "تم تفعيل وضع صورة داخل صورة",
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
-  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة"
+  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
+  "shareDownload.itemStatusFailed": "فشل",
+  "shareDownload.retryFile": "إعادة المحاولة",
+  "shareDownload.retryFileAria": "إعادة محاولة رفع {name}",
+  "shareDownload.connectionDropped": "انقطع الاتصال",
+  "shareDownload.uploadInterruptedOneSavedOneRemaining": "توقف الرفع. تم حفظ ملف واحد في الخزينة، ويحتاج ملف واحد لإعادة المحاولة.",
+  "shareDownload.uploadInterruptedOneSavedManyRemaining": "توقف الرفع. تم حفظ ملف واحد في الخزينة، وتحتاج {remaining} ملفات لإعادة المحاولة.",
+  "shareDownload.uploadInterruptedManySavedOneRemaining": "توقف الرفع. تم حفظ {saved} ملفات في الخزينة، ويحتاج ملف واحد لإعادة المحاولة.",
+  "shareDownload.uploadInterruptedManySavedManyRemaining": "توقف الرفع. تم حفظ {saved} ملفات في الخزينة، وتحتاج {remaining} ملفات لإعادة المحاولة.",
+  "shareDownload.uploadInterruptedNoneSavedOne": "توقف الرفع. يحتاج ملف واحد لإعادة المحاولة.",
+  "shareDownload.uploadInterruptedNoneSavedMany": "توقف الرفع. تحتاج {remaining} ملفات لإعادة المحاولة.",
+  "shareDownload.retryFailedOne": "إعادة محاولة الفاشل (ملف واحد · {size})",
+  "shareDownload.retryFailedMany": "إعادة محاولة الفاشل ({count} ملفات · {size})",
+  "shareDownload.clearAndStartOver": "مسح المكتمل والبدء من جديد"
 }
