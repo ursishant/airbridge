@@ -1,3 +1,4 @@
+import { isAbortError } from './abortError.ts';
 import { getAuthHeaders } from './device.ts';
 import { isEmptyFileRangeResponse } from './filePreview.ts';
 
@@ -98,7 +99,7 @@ export async function preflightPreviewUrl(
       error: formatHttpPreviewError(headRes.status, headErr),
     };
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (isAbortError(err)) {
       throw err;
     }
     const detail = err instanceof Error && err.message ? err.message : undefined;

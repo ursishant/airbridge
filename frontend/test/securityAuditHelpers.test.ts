@@ -4,7 +4,6 @@ import {
   INITIAL_SECURITY_AUDIT_STATE,
   createInitialSecurityAuditState,
   getAuditLogViewState,
-  isAbortError,
   securityAuditReducer,
   toggleExpandedAuditId,
   type SecurityAuditEvent,
@@ -103,16 +102,6 @@ describe('securityAuditHelpers state reducer and view states', () => {
     });
     assert.equal(getAuditLogViewState(retryOk), 'list');
     assert.equal(retryOk.events.length, 1);
-  });
-
-  it('detects AbortError instances and DOMException-like abort objects', () => {
-    const abortErr = new Error('The operation was aborted.');
-    abortErr.name = 'AbortError';
-    assert.equal(isAbortError(abortErr), true);
-    assert.equal(isAbortError({ name: 'AbortError' }), true);
-    assert.equal(isAbortError(new TypeError('Failed to fetch')), false);
-    assert.equal(isAbortError(null), false);
-    assert.equal(isAbortError('AbortError'), false);
   });
 
   it('toggles expanded audit event IDs immutably', () => {

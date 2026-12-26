@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { isAbortError } from '../utils/abortError';
 import { serverUrl } from '../utils/serverUrl';
 import { getAuthHeaders } from '../utils/device';
 import type { UploadedFileItem } from './useWebSocket';
@@ -105,7 +106,7 @@ export function useVaultFiles(
             setVaultState(transitionVaultFetchSuccess(filesList));
           }
         } catch (err) {
-          if (err instanceof Error && err.name === 'AbortError') {
+          if (isAbortError(err)) {
             return;
           }
           const errMsg = err instanceof Error && err.message ? err.message : 'Network error';

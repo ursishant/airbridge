@@ -49,6 +49,7 @@ import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
+import { isAbortError } from '../utils/abortError';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
 import { scheduleExpiryTimer } from '../utils/expiryCountdown';
@@ -444,7 +445,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               setPinErrorIsFallback(resolved.isFallback);
             }
           } catch (verifyErr) {
-            if (cancelled || (verifyErr instanceof Error && verifyErr.name === 'AbortError')) return;
+            if (cancelled || isAbortError(verifyErr)) return;
             setPinError(t('shareDownload.pinVerifyNetworkError'));
             setPinErrorIsFallback(false);
           } finally {
@@ -455,7 +456,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setErrorState({
           status: 'error',
           message: t('shareDownload.hostUnreachable'),
@@ -749,7 +750,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         if (!cancelled) setPreviewCodeContent(content);
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setPreviewCodeError(err?.message || t('shareDownload.previewLoadError'));
       })
       .finally(() => {
@@ -1588,7 +1589,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setInlineTextError(err?.message || t('shareDownload.previewLoadError'));
       })
       .finally(() => {

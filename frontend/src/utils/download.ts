@@ -1047,7 +1047,7 @@ async function downloadFolderDirect(
   try {
     pickedDir = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
   } catch (err: any) {
-    if (err?.name === 'AbortError') return { status: 'cancelled', totalBytes: 0 };
+    if (isAbortError(err)) return { status: 'cancelled', totalBytes: 0 };
     return { status: 'unsupported', totalBytes: 0 };
   }
 

@@ -20,6 +20,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import type { UploadedFileItem } from '../hooks/useWebSocket';
+import { isAbortError } from '../utils/abortError';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
@@ -111,7 +112,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         if (!cancelled) setTextContent(content);
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setTextError(err?.message || 'Unable to load preview');
       })
       .finally(() => {
