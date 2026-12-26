@@ -11,6 +11,7 @@ const { PassThrough } = require('node:stream');
 const { spawn, spawnSync } = require('node:child_process');
 
 const {
+  DEFAULT_FALLBACK_POLL_INTERVAL_MS,
   parseServerCliFlags,
   shouldEnableTray,
   buildTrayMenuModel,
@@ -1269,5 +1270,53 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  it('defaults in-process fallback polling to 10 seconds instead of 60 seconds', () => {
+    assert.equal(DEFAULT_FALLBACK_POLL_INTERVAL_MS, 10000);
+
+    const fakeProc = createFakeTrayProcess();
+    const originalSetInterval = global.setInterval;
+    const originalClearInterval = global.clearInterval;
+    const scheduledIntervals = [];
+    let clearedCount = 0;
+
+    global.setInterval = (fn, ms, ...args) => {
+      const handle = { fn, ms, args, unref() {} };
+      scheduledIntervals.push(handle);
+      return handle;
+    };
+    global.clearInterval = (handle) => {
+      if (scheduledIntervals.includes(handle)) {
+        clearedCount += 1;
+      }
+    };
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 0,
+        officeSecurity: { enabled: false },
+      }),
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      assert.equal(scheduledIntervals.length, 1);
+      assert.equal(scheduledIntervals[0].ms, 10000);
+    } finally {
+      controller.stop();
+      global.setInterval = originalSetInterval;
+      global.clearInterval = originalClearInterval;
+    }
+
+    assert.equal(clearedCount, 1);
   });
 });

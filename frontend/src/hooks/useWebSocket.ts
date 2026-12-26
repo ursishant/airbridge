@@ -462,6 +462,102 @@ export function applyRoomDirectoryUpdate(
   return { changed: true, nextEntries: next };
 }
 
+export const INFO_POLL_INTERVAL_MS = 10000;
+
+export interface NetworkInformationLike {
+  addEventListener?: (type: 'change', listener: () => void) => void;
+  removeEventListener?: (type: 'change', listener: () => void) => void;
+}
+
+export interface InfoRefreshWindowTarget {
+  addEventListener: (type: 'focus', listener: () => void) => void;
+  removeEventListener: (type: 'focus', listener: () => void) => void;
+}
+
+export interface InfoRefreshDocumentTarget {
+  readonly visibilityState: DocumentVisibilityState;
+  addEventListener: (type: 'visibilitychange', listener: () => void) => void;
+  removeEventListener: (type: 'visibilitychange', listener: () => void) => void;
+}
+
+export interface InfoRefreshNavigatorTarget {
+  readonly onLine?: boolean;
+  readonly connection?: NetworkInformationLike | null;
+}
+
+export interface AttachInfoRefreshTriggersOptions {
+  refreshInfo: () => unknown;
+  isLockedOut: () => boolean;
+  isPendingRestart: () => boolean;
+  pollIntervalMs?: number;
+  windowTarget?: InfoRefreshWindowTarget;
+  documentTarget?: InfoRefreshDocumentTarget;
+  navigatorTarget?: InfoRefreshNavigatorTarget;
+  setIntervalFn?: (callback: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearIntervalFn?: (id: ReturnType<typeof setInterval>) => void;
+}
+
+export function attachInfoRefreshTriggers(options: AttachInfoRefreshTriggersOptions): () => void {
+  const {
+    refreshInfo,
+    isLockedOut,
+    isPendingRestart,
+    pollIntervalMs = INFO_POLL_INTERVAL_MS,
+    windowTarget = window,
+    documentTarget = document,
+    navigatorTarget = navigator as InfoRefreshNavigatorTarget,
+    setIntervalFn = (callback, ms) => setInterval(callback, ms),
+    clearIntervalFn = (id) => clearInterval(id),
+  } = options;
+
+  const canRefresh = () => !isLockedOut() && !isPendingRestart() && navigatorTarget.onLine !== false;
+
+  const onFocus = () => {
+    if (canRefresh()) {
+      void refreshInfo();
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (documentTarget.visibilityState === 'visible' && canRefresh()) {
+      void refreshInfo();
+    }
+  };
+
+  const onConnectionChange = () => {
+    if (canRefresh()) {
+      void refreshInfo();
+    }
+  };
+
+  const connection = navigatorTarget.connection;
+  const hasConnectionListener =
+    Boolean(connection) &&
+    typeof connection?.addEventListener === 'function' &&
+    typeof connection?.removeEventListener === 'function';
+
+  windowTarget.addEventListener('focus', onFocus);
+  documentTarget.addEventListener('visibilitychange', onVisibilityChange);
+  if (hasConnectionListener) {
+    connection?.addEventListener?.('change', onConnectionChange);
+  }
+
+  const infoPoll = setIntervalFn(() => {
+    if (documentTarget.visibilityState === 'visible' && canRefresh()) {
+      void refreshInfo();
+    }
+  }, pollIntervalMs);
+
+  return () => {
+    windowTarget.removeEventListener('focus', onFocus);
+    documentTarget.removeEventListener('visibilitychange', onVisibilityChange);
+    if (hasConnectionListener) {
+      connection?.removeEventListener?.('change', onConnectionChange);
+    }
+    clearIntervalFn(infoPoll);
+  };
+}
+
 export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
   onChatMessage?: (message: ChatMessage) => void;
@@ -2299,36 +2395,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         wsRef.current = null;
       }
     };
-    const onFocus = () => {
-      if (!isWsOpen() && !lockoutStateRef.current && navigator.onLine !== false) {
-        void refreshInfo();
-      }
-    };
     const onPageHide = () => {
       deferredRemovalQueueRef.current?.flushAll();
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
-    const infoPoll = setInterval(() => {
-      if (
-        document.visibilityState === 'visible' &&
-        !isWsOpen() &&
-        !lockoutStateRef.current &&
-        !pendingRestartRef.current &&
-        navigator.onLine !== false
-      ) {
-        void refreshInfo();
-      }
-    }, 10000);
+    const detachInfoRefresh = attachInfoRefreshTriggers({
+      refreshInfo,
+      isLockedOut: () => Boolean(lockoutStateRef.current),
+      isPendingRestart: () => Boolean(pendingRestartRef.current),
+    });
 
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
-      window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
-      clearInterval(infoPoll);
+      detachInfoRefresh();
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (toastTimeoutRef.current) {
         clearTimeout(toastTimeoutRef.current);

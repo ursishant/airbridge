@@ -245,6 +245,123 @@ describe('mDNS responder lifecycle', () => {
     assert.equal(created[0].destroyed, true);
   });
 
+  it('recovers after mdns socket errors using bounded exponential backoff and resets after ready', async () => {
+    const originalSetTimeout = global.setTimeout;
+    const originalClearTimeout = global.clearTimeout;
+    const scheduled = [];
+    let nextTimerId = 1;
+
+    global.setTimeout = (fn, ms) => {
+      const entry = {
+        id: nextTimerId++,
+        fn,
+        ms,
+        cleared: false,
+        unref() {},
+      };
+      scheduled.push(entry);
+      return entry;
+    };
+    global.clearTimeout = (handle) => {
+      if (handle && typeof handle === 'object') {
+        handle.cleared = true;
+      }
+    };
+
+    try {
+      const { factory, created } = createMockMdnsFactory();
+      const errors = [];
+      let activeIp = '192.168.1.42';
+
+      const responder = createMdnsResponder({
+        hostname: 'Backoff-Mac.local',
+        getDisplayName: () => 'Backoff Mac',
+        getNetworkIps: () => ({
+          primaryIp: activeIp,
+          allIps: [{ address: activeIp }],
+        }),
+        getHttpPort: () => 5050,
+        pollIntervalMs: 0,
+        createMdns: factory,
+        onError: (err) => errors.push(err),
+      });
+
+      assert.equal(responder.start(), true);
+      assert.equal(created.length, 1);
+      created[0].emit('ready');
+      assert.equal(responder.isActive(), true);
+
+      // Trigger consecutive socket errors to verify bounded exponential backoff:
+      // 2000 -> 4000 -> 8000 -> 16000 -> 30000 -> 30000
+      const expectedDelays = [2000, 4000, 8000, 16000, 30000, 30000];
+      for (let i = 0; i < expectedDelays.length; i += 1) {
+        const currentSocket = created[created.length - 1];
+        currentSocket.emit('error', new Error(`transient error ${i}`));
+        assert.equal(responder.isActive(), false);
+        assert.equal(currentSocket.destroyed, true);
+
+        const retryTimer = scheduled[scheduled.length - 1];
+        assert.equal(retryTimer.ms, expectedDelays[i]);
+        assert.equal(retryTimer.cleared, false);
+
+        // Fire the scheduled retry timer to re-bind
+        retryTimer.fn();
+        assert.equal(created.length, i + 2);
+      }
+
+      // Now simulate network recovery with a new IP and socket ready
+      activeIp = '10.0.0.55';
+      const recoveredSocket = created[created.length - 1];
+      recoveredSocket.emit('ready');
+      assert.equal(responder.isActive(), true);
+      assert.equal(responder.getStatus().ip, '10.0.0.55');
+      assert.ok(
+        recoveredSocket.responses[0].packet.answers.some(
+          (r) => r.type === 'A' && r.data === '10.0.0.55',
+        ),
+      );
+
+      // A subsequent error after recovery starts backoff fresh at 2000ms
+      recoveredSocket.emit('error', new Error('post-recovery error'));
+      assert.equal(responder.isActive(), false);
+      assert.equal(scheduled[scheduled.length - 1].ms, 2000);
+      assert.equal(errors.length, expectedDelays.length + 1);
+
+      await responder.stop();
+      assert.equal(scheduled[scheduled.length - 1].cleared, true);
+    } finally {
+      global.setTimeout = originalSetTimeout;
+      global.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  it('clears pending retry timer on stop() and does not rebind afterwards', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    const responder = createMdnsResponder({
+      hostname: 'Stop-Mac.local',
+      getNetworkIps: () => ({
+        primaryIp: '192.168.1.50',
+        allIps: [{ address: '192.168.1.50' }],
+      }),
+      pollIntervalMs: 0,
+      retryInitialDelayMs: 25,
+      retryMaxDelayMs: 100,
+      createMdns: factory,
+    });
+
+    assert.equal(responder.start(), true);
+    created[0].emit('ready');
+    created[0].emit('error', new Error('sleep-wake socket drop'));
+    assert.equal(responder.isActive(), false);
+    assert.equal(created.length, 1);
+
+    await responder.stop();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    assert.equal(created.length, 1);
+    assert.equal(responder.isActive(), false);
+  });
+
   it('skips getNetworkIps on unrelated, unsupported, empty, and malformed queries', async () => {
     const { factory, created } = createMockMdnsFactory();
     let ipScanCount = 0;

@@ -5,6 +5,8 @@ const DNS_SD_ENUM_NAME = '_services._dns-sd._udp.local';
 const SERVICE_TYPE = '_airbridge._tcp.local';
 const DEFAULT_TTL_SECONDS = 120;
 const DEFAULT_POLL_INTERVAL_MS = 10000;
+const DEFAULT_RETRY_INITIAL_DELAY_MS = 2000;
+const DEFAULT_RETRY_MAX_DELAY_MS = 30000;
 const IPV4_REGEX =
   /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
@@ -105,6 +107,8 @@ function createMdnsResponder(options = {}) {
     getDisplayName = () => os.hostname(),
     hostname = os.hostname(),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    retryInitialDelayMs = DEFAULT_RETRY_INITIAL_DELAY_MS,
+    retryMaxDelayMs = DEFAULT_RETRY_MAX_DELAY_MS,
     createMdns = multicastDns,
     disabled = process.env.DISABLE_MDNS === '1',
     onError = null,
@@ -129,6 +133,8 @@ function createMdnsResponder(options = {}) {
   let currentHttpsPort = null;
   let cachedRecords = null;
   let pollTimer = null;
+  let retryTimer = null;
+  let retryAttempt = 0;
 
   function resolveCurrentTarget() {
     let primaryIp = null;
@@ -454,6 +460,13 @@ function createMdnsResponder(options = {}) {
     return true;
   }
 
+  function clearRetryTimer() {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
   function deactivate(err) {
     active = false;
     if (pollTimer) {
@@ -474,41 +487,64 @@ function createMdnsResponder(options = {}) {
     }
   }
 
-  function start() {
-    if (disabled || started) {
+  function scheduleRetry() {
+    if (!started || disabled || retryTimer || retryInitialDelayMs <= 0) {
+      return;
+    }
+    const maxDelay = Math.max(retryInitialDelayMs, retryMaxDelayMs);
+    const delay = Math.min(maxDelay, retryInitialDelayMs * 2 ** retryAttempt);
+    retryAttempt += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!started || disabled) return;
+      bindSocket();
+    }, delay);
+    retryTimer.unref?.();
+  }
+
+  function bindSocket() {
+    if (!started || disabled || mdns) {
       return false;
     }
-    started = true;
 
     const initial = resolveCurrentTarget();
     currentIp = initial.primaryIp;
     currentHttpPort = initial.httpPort;
     currentHttpsPort = initial.httpsPort;
 
+    let instance;
     try {
-      mdns = createMdns({ reuseAddr: true });
+      instance = createMdns({ reuseAddr: true });
     } catch (err) {
       deactivate(err);
+      scheduleRetry();
       return false;
     }
 
-    mdns.on('error', (err) => {
+    mdns = instance;
+
+    instance.on('error', (err) => {
+      if (mdns !== instance) return;
       deactivate(err);
+      scheduleRetry();
     });
 
-    mdns.on('warning', () => {
+    instance.on('warning', () => {
       // Non-fatal multicast membership warnings on disconnected interfaces are ignored
     });
 
-    mdns.on('query', handleQuery);
+    instance.on('query', handleQuery);
 
-    mdns.on('networkInterface', () => {
+    instance.on('networkInterface', () => {
+      if (mdns !== instance) return;
       refresh();
     });
 
-    mdns.on('ready', () => {
-      if (!mdns) return;
+    instance.on('ready', () => {
+      if (mdns !== instance) return;
       active = true;
+      retryAttempt = 0;
+      clearRetryTimer();
       announce();
       if (pollIntervalMs > 0 && !pollTimer) {
         pollTimer = setInterval(() => {
@@ -521,7 +557,19 @@ function createMdnsResponder(options = {}) {
     return true;
   }
 
+  function start() {
+    if (disabled || started) {
+      return false;
+    }
+    started = true;
+    retryAttempt = 0;
+    clearRetryTimer();
+    return bindSocket();
+  }
+
   function stop() {
+    clearRetryTimer();
+    retryAttempt = 0;
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

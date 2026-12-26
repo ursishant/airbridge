@@ -13,7 +13,7 @@ const { writeOsClipboard } = require('./osClipboard');
 
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
-const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
+const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 10000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
