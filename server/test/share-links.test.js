@@ -4479,6 +4479,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       createShareLinksManagementRouter,
       createShareLinksPublicRouter,
     } = require('../routes/shareLinks');
+    const { createFilesRouter } = require('../routes/files');
     const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 
     const bundleRoot = path.join(UPLOADS_DIR, 'parallel-bundle-check');
@@ -4516,6 +4517,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     let statsInFlight = 0;
     let maxStatsInFlight = 0;
     let injectSymlinkPath = null;
+    let injectEscapingPath = null;
 
     const trackedGetDirectoryStatsAsync = async (dirPath) => {
       statsInFlight += 1;
@@ -4524,6 +4526,19 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
         const entries = await collectArchiveEntriesAsync(dirPath, '');
         entries.sort((a, b) => a.archiveName.localeCompare(b.archiveName));
+        if (
+          injectEscapingPath &&
+          dirPath ===
+            path.join(UPLOADS_DIR, 'parallel-bundle-check', 'folder_01')
+        ) {
+          entries.push({
+            fullPath: injectEscapingPath,
+            archiveName: 'nested/escaped.txt',
+            relFromUploads: '../outside.txt',
+            size: 6,
+            mtimeMs: Date.now(),
+          });
+        }
         if (
           injectSymlinkPath &&
           dirPath === path.dirname(path.dirname(injectSymlinkPath))
@@ -4534,7 +4549,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
             relFromUploads: path
               .relative(UPLOADS_DIR, injectSymlinkPath)
               .replace(/\\/g, '/'),
-            size: 6,
+            size: 22,
             mtimeMs: Date.now(),
           });
         }
@@ -4548,6 +4563,14 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     };
 
+    const noopMiddleware = (_req, _res, next) => next();
+    const realFilesRouter = createFilesRouter({
+      UPLOADS_DIR,
+      stateStore,
+      upload: { array: () => noopMiddleware, single: () => noopMiddleware },
+      chunkUpload: { single: () => noopMiddleware },
+    });
+    let useRealBundleStreamer = false;
     let capturedExplicitEntries = null;
     const customApp = express();
     customApp.use(express.json());
@@ -4565,8 +4588,17 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         UPLOADS_DIR,
         stateStore,
         getDirectoryStatsAsync: trackedGetDirectoryStatsAsync,
-        streamScopedBundleZip: (req, res, explicitEntries) => {
+        streamScopedBundleZip: (req, res, explicitEntries, filename, opts) => {
           capturedExplicitEntries = explicitEntries;
+          if (useRealBundleStreamer) {
+            return realFilesRouter.streamScopedBundleZip(
+              req,
+              res,
+              explicitEntries,
+              filename,
+              opts,
+            );
+          }
           return res
             .status(200)
             .json({ entries: explicitEntries.map((e) => e.archiveName) });
@@ -4627,13 +4659,15 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(meta.items[folderCount].fileCount, null);
       assert.equal(meta.fileCount, folderCount * 2 - 1 + 1);
 
-      // 2. GET /download resolves folder stats and flat safety checks with bounded concurrency (<= 16),
-      // preserves exact archive entry order, excludes targeted files, and skips unsafe symlinks
+      // 2. GET /download resolves folder stats with bounded concurrency (<= 16), skips pre-ZIP per-leaf lstat
+      // calls via synchronous lexical boundary validation, preserves exact archive entry order, excludes
+      // targeted files, and rejects synthetic symlinks at open time through streamScopedBundleZip + fastZip
       const outsideDir = fs.mkdtempSync(
         path.join(os.tmpdir(), 'airbridge-bundle-sym-'),
       );
+      const outsideSecretPayload = 'secret-outside-payload';
       const outsideSecret = path.join(outsideDir, 'outside.txt');
-      fs.writeFileSync(outsideSecret, 'secret');
+      fs.writeFileSync(outsideSecret, outsideSecretPayload);
       const symlinkFile = path.join(
         UPLOADS_DIR,
         'parallel-bundle-check',
@@ -4644,7 +4678,6 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       let symlinkCreated = true;
       try {
         fs.symlinkSync(outsideSecret, symlinkFile, 'file');
-        injectSymlinkPath = symlinkFile;
       } catch (err) {
         if (err.code === 'EPERM' || err.code === 'EACCES')
           symlinkCreated = false;
@@ -4652,30 +4685,24 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
 
       const origLstat = fs.promises.lstat;
-      let lstatInFlight = 0;
-      let maxLstatInFlight = 0;
-      fs.promises.lstat = async (...args) => {
-        const trackSafetyPass = statsInFlight === 0;
-        if (trackSafetyPass) {
-          lstatInFlight += 1;
-          if (lstatInFlight > maxLstatInFlight)
-            maxLstatInFlight = lstatInFlight;
+      const nestedLstatPaths = [];
+      fs.promises.lstat = async (targetPath, ...args) => {
+        if (
+          statsInFlight === 0 &&
+          typeof targetPath === 'string' &&
+          targetPath.includes(`${path.sep}nested${path.sep}`)
+        ) {
+          nestedLstatPaths.push(targetPath);
         }
-        try {
-          if (trackSafetyPass) {
-            await new Promise((resolve) => setTimeout(resolve, 4));
-          }
-          return await origLstat(...args);
-        } finally {
-          if (trackSafetyPass) {
-            lstatInFlight -= 1;
-          }
-        }
+        return origLstat(targetPath, ...args);
       };
 
       statsInFlight = 0;
       maxStatsInFlight = 0;
       capturedExplicitEntries = null;
+      injectEscapingPath = outsideSecret;
+      injectSymlinkPath = null;
+      useRealBundleStreamer = false;
       try {
         const dlRes = await fetch(
           `${url}/api/share/${encodeURIComponent(created.token)}/download`,
@@ -4691,13 +4718,10 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           maxStatsInFlight <= 16,
           `Expected /download folder stats concurrency <= 16, got ${maxStatsInFlight}`,
         );
-        assert.ok(
-          maxLstatInFlight > 1,
-          `Expected parallel /download safety checks, got maxLstatInFlight=${maxLstatInFlight}`,
-        );
-        assert.ok(
-          maxLstatInFlight <= 16,
-          `Expected flat safety check concurrency <= 16, got ${maxLstatInFlight}`,
+        assert.equal(
+          nestedLstatPaths.length,
+          0,
+          `Expected zero pre-ZIP per-leaf lstat calls, got ${nestedLstatPaths.length}`,
         );
 
         const filteredExpected = expectedArchiveOrder.filter(
@@ -4710,10 +4734,53 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
             'parallel-bundle-check/folder_00/nested/b.txt',
           ),
         );
+        assert.ok(
+          !dlBody.entries.some((name) => name.includes('escaped.txt')),
+          'Expected lexically escaping nested entry to be filtered synchronously',
+        );
+
+        // 3. Verify open-time symlink rejection through streamScopedBundleZip + fastZip
         if (symlinkCreated) {
-          assert.ok(
-            !dlBody.entries.some((name) => name.includes('evil_sym.txt')),
+          injectEscapingPath = null;
+          injectSymlinkPath = symlinkFile;
+          useRealBundleStreamer = true;
+          nestedLstatPaths.length = 0;
+
+          let rejectedByStream = false;
+          let leakedSecret = false;
+          try {
+            const symRes = await fetch(
+              `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+            );
+            const rawBody = Buffer.from(await symRes.arrayBuffer());
+            if (rawBody.includes(Buffer.from(outsideSecretPayload))) {
+              leakedSecret = true;
+            }
+            if (symRes.status >= 400) {
+              rejectedByStream = true;
+            }
+          } catch {
+            // Stream destroyed/aborted mid-response after headers were sent
+            rejectedByStream = true;
+          }
+
+          assert.equal(
+            leakedSecret,
+            false,
+            'Symlink target bytes must never be leaked by streamScopedBundleZip/fastZip',
           );
+          assert.equal(
+            rejectedByStream,
+            true,
+            'Expected streamScopedBundleZip + fastZip to reject injected symlink at open time',
+          );
+          if (fs.constants.O_NOFOLLOW) {
+            assert.equal(
+              nestedLstatPaths.length,
+              0,
+              `Expected zero per-leaf lstat calls on POSIX with O_NOFOLLOW, got ${nestedLstatPaths.length}`,
+            );
+          }
         }
       } finally {
         fs.promises.lstat = origLstat;

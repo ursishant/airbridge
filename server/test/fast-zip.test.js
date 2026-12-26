@@ -10,6 +10,7 @@ const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 const {
   HAS_NATIVE_CRC32,
+  openRegularFileNoFollow,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
   crc32Combine,
@@ -1240,6 +1241,298 @@ describe('Fast Stored ZIP Streamer', () => {
           `Expected prompt cancellation on throttled ZIP abort, took ${elapsedMs.toFixed(0)}ms`,
         );
       }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinks with ELOOP across all fastZip read paths without leaking target bytes', async (t) => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-fastzip-symlink-'),
+    );
+    const outsideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-fastzip-outside-'),
+    );
+
+    try {
+      const secretSmall = Buffer.from('TOP-SECRET-SMALL-PAYLOAD');
+      const secretLarge = Buffer.alloc(5 * 1024 * 1024, 0x53);
+      Buffer.from('TOP-SECRET-LARGE-MARKER').copy(secretLarge, 0);
+
+      const outsideSmall = path.join(outsideDir, 'secret-small.txt');
+      const outsideLarge = path.join(outsideDir, 'secret-large.bin');
+      fs.writeFileSync(outsideSmall, secretSmall);
+      fs.writeFileSync(outsideLarge, secretLarge);
+
+      const symSmall = path.join(tmpDir, 'sym-small.txt');
+      const symLarge = path.join(tmpDir, 'sym-large.bin');
+      try {
+        fs.symlinkSync(outsideSmall, symSmall, 'file');
+        fs.symlinkSync(outsideLarge, symLarge, 'file');
+      } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') {
+          t.skip('Symlink creation unavailable on this platform');
+          return;
+        }
+        throw err;
+      }
+
+      const lstatMock = t.mock.method(fs.promises, 'lstat');
+
+      // 1. computeEntryCrcAsync rejects symlink with ELOOP
+      await assert.rejects(
+        () =>
+          computeEntryCrcAsync({
+            fullPath: symSmall,
+            sizeNum: secretSmall.length,
+            mtimeMs: Date.now(),
+            crc: 0,
+            crcComputed: false,
+          }),
+        (err) => err && err.code === 'ELOOP',
+      );
+
+      const runStreamExpectEloop = async (
+        streamer,
+        entries,
+        secretMarker,
+        rangeHeader = null,
+      ) => {
+        const req = new EventEmitter();
+        req.method = 'GET';
+        req.headers = rangeHeader ? { range: rangeHeader } : {};
+
+        const chunks = [];
+        const res = new EventEmitter();
+        res.headersSent = false;
+        res.destroyed = false;
+        res.writableEnded = false;
+        res.setHeader = () => {};
+        res.write = (chunk) => {
+          res.headersSent = true;
+          chunks.push(Buffer.from(chunk));
+          return true;
+        };
+        res.end = () => {
+          res.writableEnded = true;
+        };
+        res.destroy = () => {
+          res.destroyed = true;
+        };
+
+        await assert.rejects(
+          () => streamer(entries, req, res),
+          (err) => err && err.code === 'ELOOP',
+        );
+        const written = Buffer.concat(chunks);
+        assert.equal(
+          written.includes(Buffer.from(secretMarker)),
+          false,
+          'Symlink target bytes must never be written to response',
+        );
+        assert.equal(res.writableEnded, false);
+      };
+
+      const smallSymEntry = {
+        fullPath: symSmall,
+        archiveName: 'bundle/sym-small.txt',
+        size: secretSmall.length,
+        mtimeMs: Date.now(),
+      };
+      const largeSymEntry = {
+        fullPath: symLarge,
+        archiveName: 'bundle/sym-large.bin',
+        size: secretLarge.length,
+        mtimeMs: Date.now(),
+      };
+
+      // 2. streamStoredZipResponse (full small prefetched + full large streamed)
+      await runStreamExpectEloop(
+        streamStoredZipResponse,
+        [smallSymEntry],
+        'TOP-SECRET-SMALL-PAYLOAD',
+      );
+      await runStreamExpectEloop(
+        streamStoredZipResponse,
+        [largeSymEntry],
+        'TOP-SECRET-LARGE-MARKER',
+      );
+
+      // 3. streamStoredZipResponse (HTTP 206 range mode: prefetched small + partial unprefetched slice)
+      const smallPlan = buildStoredZipPlan([smallSymEntry]);
+      await runStreamExpectEloop(
+        streamStoredZipResponse,
+        smallPlan,
+        'TOP-SECRET-SMALL-PAYLOAD',
+        `bytes=0-${(smallPlan.totalBytes - 1n).toString()}`,
+      );
+      const largePlan = buildStoredZipPlan([largeSymEntry]);
+      await runStreamExpectEloop(
+        streamStoredZipResponse,
+        largePlan,
+        'TOP-SECRET-LARGE-MARKER',
+        `bytes=${largePlan.plan[0].dataStart.toString()}-${(largePlan.plan[0].dataStart + 1023n).toString()}`,
+      );
+
+      // 4. streamCompressedZipResponse (small prefetched + large streamed)
+      await runStreamExpectEloop(
+        streamCompressedZipResponse,
+        [smallSymEntry],
+        'TOP-SECRET-SMALL-PAYLOAD',
+      );
+      await runStreamExpectEloop(
+        streamCompressedZipResponse,
+        [largeSymEntry],
+        'TOP-SECRET-LARGE-MARKER',
+      );
+
+      // 5. Post-cache symlink swap (regular file replaced with symlink after entry collection)
+      const swapDir = path.join(tmpDir, 'swap');
+      fs.mkdirSync(swapDir, { recursive: true });
+      const swapFile = path.join(swapDir, 'swapped.txt');
+      fs.writeFileSync(swapFile, 'A'.repeat(secretSmall.length));
+      const cachedEntries = await collectArchiveEntriesAsync(swapDir, 'swap');
+      fs.unlinkSync(swapFile);
+      fs.symlinkSync(outsideSmall, swapFile, 'file');
+
+      const lstatCallsBeforeSwapStream = lstatMock.mock.callCount();
+      await runStreamExpectEloop(
+        streamStoredZipResponse,
+        cachedEntries,
+        'TOP-SECRET-SMALL-PAYLOAD',
+      );
+      await runStreamExpectEloop(
+        streamCompressedZipResponse,
+        cachedEntries,
+        'TOP-SECRET-SMALL-PAYLOAD',
+      );
+
+      // On POSIX where O_NOFOLLOW is supported, zero extra lstat syscalls should occur during streaming
+      if (fs.constants.O_NOFOLLOW) {
+        assert.equal(
+          lstatMock.mock.callCount(),
+          lstatCallsBeforeSwapStream,
+          'Expected zero lstat calls during POSIX O_NOFOLLOW streaming',
+        );
+      }
+
+      // 6. Platform fallback when O_NOFOLLOW is 0 (e.g. Windows) still rejects symlinks via lstat
+      await assert.rejects(
+        () => openRegularFileNoFollow(symSmall, { noFollowFlag: 0 }),
+        (err) => err && err.code === 'ELOOP',
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects non-regular files via fstat and closes all descriptors without leaking on abort', async (t) => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-fastzip-fstat-'),
+    );
+
+    try {
+      const subDir = path.join(tmpDir, 'not-a-file');
+      fs.mkdirSync(subDir, { recursive: true });
+
+      const openedHandles = [];
+      const origOpen = fs.promises.open;
+      const openMock = t.mock.method(fs.promises, 'open', async (...args) => {
+        const handle = await origOpen.apply(fs.promises, args);
+        openedHandles.push(handle);
+        return handle;
+      });
+
+      // 1. Direct helper rejects directory on both POSIX (fstat) and no-O_NOFOLLOW fallback (lstat)
+      await assert.rejects(
+        () => openRegularFileNoFollow(subDir),
+        (err) => err && err.code === 'ENOTSUP',
+      );
+      await assert.rejects(
+        () => openRegularFileNoFollow(subDir, { noFollowFlag: 0 }),
+        (err) => err && err.code === 'ENOTSUP',
+      );
+
+      const dirEntry = {
+        fullPath: subDir,
+        archiveName: 'bundle/not-a-file',
+        size: 16,
+        mtimeMs: Date.now(),
+      };
+
+      // 2. computeEntryCrcAsync rejects non-regular file
+      await assert.rejects(
+        () =>
+          computeEntryCrcAsync({
+            fullPath: subDir,
+            sizeNum: 16,
+            mtimeMs: Date.now(),
+            crc: 0,
+            crcComputed: false,
+          }),
+        (err) => err && err.code === 'ENOTSUP',
+      );
+
+      // 3. Multi-file stored and compressed streams abort cleanly when a non-regular entry is hit mid-prefetch
+      const regularFiles = [];
+      for (let i = 0; i < 8; i++) {
+        const p = path.join(tmpDir, `reg_${i}.txt`);
+        fs.writeFileSync(p, `regular-file-body-${i}`.repeat(200));
+        const st = fs.statSync(p);
+        regularFiles.push({
+          fullPath: p,
+          archiveName: `bundle/reg_${i}.txt`,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+        });
+      }
+      const mixedEntries = [
+        regularFiles[0],
+        regularFiles[1],
+        dirEntry,
+        ...regularFiles.slice(2),
+      ];
+
+      for (const streamer of [
+        streamStoredZipResponse,
+        streamCompressedZipResponse,
+      ]) {
+        const req = new EventEmitter();
+        req.method = 'GET';
+        const res = new EventEmitter();
+        res.headersSent = false;
+        res.destroyed = false;
+        res.writableEnded = false;
+        res.setHeader = () => {};
+        res.write = () => {
+          res.headersSent = true;
+          return true;
+        };
+        res.end = () => {
+          res.writableEnded = true;
+        };
+        res.destroy = () => {
+          res.destroyed = true;
+        };
+
+        await assert.rejects(
+          () => streamer(mixedEntries, req, res),
+          (err) => err && err.code === 'ENOTSUP',
+        );
+        assert.equal(res.writableEnded, false);
+        assert.equal(res.listenerCount('close'), 0);
+      }
+
+      openMock.mock.restore();
+      assert.ok(
+        openedHandles.length > 0,
+        'Expected fs.promises.open to be exercised',
+      );
+      assert.ok(
+        openedHandles.every((fh) => fh.fd === -1),
+        `Expected all opened FileHandles to be closed (fd === -1), leaked ${openedHandles.filter((fh) => fh.fd !== -1).length}`,
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

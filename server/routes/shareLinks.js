@@ -2192,8 +2192,6 @@ function createShareLinksPublicRouter({
     }
 
     if (link.isBundle && live.items.length > 1) {
-      const verifiedDirs =
-        live.verifiedDirs instanceof Set ? live.verifiedDirs : new Set();
       const itemDescriptors = await mapWithConcurrency(
         live.items,
         SHARE_BUNDLE_FS_CONCURRENCY,
@@ -2215,40 +2213,39 @@ function createShareLinksPublicRouter({
         },
       );
 
-      const nestedChecks = [];
-      for (const desc of itemDescriptors) {
-        if (!desc.isDirectory) continue;
-        for (const nested of desc.entries) {
-          nestedChecks.push({
-            rootDir: desc.entry.resolved.ROOT,
-            fullPath: nested.fullPath,
-          });
-        }
-      }
-
-      const safetyFlags = await mapWithConcurrency(
-        nestedChecks,
-        SHARE_BUNDLE_FS_CONCURRENCY,
-        (check) =>
-          isSafeVaultPathAsync(check.rootDir, check.fullPath, { verifiedDirs }),
-      );
+      const isLexicallyInsideBase = (base, target) => {
+        const rel = path.relative(base, target);
+        return (
+          Boolean(rel) &&
+          rel !== '..' &&
+          !rel.startsWith('..' + path.sep) &&
+          !path.isAbsolute(rel)
+        );
+      };
 
       const explicitEntries = [];
-      let safetyIndex = 0;
       for (const desc of itemDescriptors) {
         const { entry } = desc;
         if (desc.isDirectory) {
+          const resolvedRoot = path.resolve(entry.resolved.ROOT);
+          const resolvedFolder = path.resolve(entry.resolved.fullPath);
           for (const nested of desc.entries) {
-            const isSafe = safetyFlags[safetyIndex++];
-            if (!isSafe) continue;
+            if (!nested || typeof nested.fullPath !== 'string') continue;
+            const resolvedNested = path.resolve(nested.fullPath);
+            if (
+              !isLexicallyInsideBase(resolvedRoot, resolvedNested) ||
+              !isLexicallyInsideBase(resolvedFolder, resolvedNested)
+            ) {
+              continue;
+            }
             const nestedRel =
               nested.relFromUploads ||
               `${entry.item.relPath}/${nested.archiveName}`;
             explicitEntries.push({
-              fullPath: nested.fullPath,
+              fullPath: resolvedNested,
               archiveName: `${entry.item.relPath}/${nested.archiveName}`,
               relFromUploads: nestedRel,
-              filename: path.basename(nested.fullPath),
+              filename: path.basename(resolvedNested),
               size: nested.size,
               mtimeMs: nested.mtimeMs,
             });

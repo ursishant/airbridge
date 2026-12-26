@@ -18,6 +18,95 @@ const FLAG_UTF8 = 0x0800;
 const FLAG_DATA_DESCRIPTOR = 0x0008;
 
 /**
+ * Opens a regular file without following symbolic links, verifying via fstat (handle.stat()).
+ * On POSIX, O_NOFOLLOW is enforced atomically by the kernel (rejecting symlinks with ELOOP)
+ * without an extra lstat syscall. On platforms where O_NOFOLLOW is unavailable (e.g. Windows),
+ * falls back to an lstat check before opening.
+ */
+async function openRegularFileNoFollow(filePath, options = {}) {
+  const noFollowFlag =
+    options && typeof options.noFollowFlag === 'number'
+      ? options.noFollowFlag
+      : fs.constants.O_NOFOLLOW || 0;
+
+  if (!noFollowFlag) {
+    const lst = await fs.promises.lstat(filePath);
+    if (lst.isSymbolicLink()) {
+      const err = new Error(
+        `Refusing to follow symbolic link during ZIP stream: ${filePath}`,
+      );
+      err.code = 'ELOOP';
+      throw err;
+    }
+    if (!lst.isFile()) {
+      const err = new Error(
+        `Refusing to read non-regular file during ZIP stream: ${filePath}`,
+      );
+      err.code = 'ENOTSUP';
+      throw err;
+    }
+  }
+
+  const openFlags =
+    fs.constants.O_RDONLY | noFollowFlag | (fs.constants.O_NONBLOCK || 0);
+  const handle = await fs.promises.open(filePath, openFlags);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      const err = new Error(
+        `Refusing to read non-regular file during ZIP stream: ${filePath}`,
+      );
+      err.code = 'ENOTSUP';
+      throw err;
+    }
+    return { handle, stat };
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+async function readRegularFileNoFollow(filePath, signal = null) {
+  if (signal?.aborted) {
+    throw new Error('Stream aborted');
+  }
+  const { handle } = await openRegularFileNoFollow(filePath);
+  try {
+    if (signal?.aborted) {
+      throw new Error('Stream aborted');
+    }
+    return await fs.promises.readFile(handle);
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+async function createRegularFileReadStreamNoFollow(
+  filePath,
+  streamOptions = {},
+  signal = null,
+) {
+  if (signal?.aborted) {
+    throw new Error('Stream aborted');
+  }
+  const { handle } = await openRegularFileNoFollow(filePath);
+  if (signal?.aborted) {
+    await handle.close().catch(() => {});
+    throw new Error('Stream aborted');
+  }
+  try {
+    return fs.createReadStream('', {
+      ...streamOptions,
+      fd: handle,
+      autoClose: true,
+    });
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+/**
  * Formats already strongly compressed or dense media/archive containers where DEFLATE
  * wastes CPU for negligible savings. Everything else compresses losslessly.
  */
@@ -746,15 +835,21 @@ async function computeEntryCrcAsync(item) {
   const inflightToken = Symbol('inflight');
   const promise = (async () => {
     let crc = 0;
-    const rs = fs.createReadStream(item.fullPath, {
+    const rs = await createRegularFileReadStreamNoFollow(item.fullPath, {
       start: 0,
       end: item.sizeNum - 1,
       highWaterMark: ZIP_STREAM_HWM,
     });
     let readBytes = 0;
-    for await (const chunk of rs) {
-      crc = zlib.crc32(chunk, crc);
-      readBytes += chunk.length;
+    try {
+      for await (const chunk of rs) {
+        crc = zlib.crc32(chunk, crc);
+        readBytes += chunk.length;
+      }
+    } finally {
+      if (!rs.destroyed) {
+        rs.destroy();
+      }
     }
     if (readBytes !== item.sizeNum) {
       throw new Error(`Entry size changed during ZIP stream: ${item.fullPath}`);
@@ -876,6 +971,7 @@ function sliceForRange(buf, bufStart, rangeStart, rangeEnd) {
  */
 function createStoredZipPrefetcher({ startIdx, plan, signal, shouldPrefetch }) {
   const inflight = new Map();
+  const activePromises = new Set();
   let nextIdx = startIdx;
   let queuedBytes = 0;
 
@@ -899,16 +995,22 @@ function createStoredZipPrefetcher({ startIdx, plan, signal, shouldPrefetch }) {
       const idx = nextIdx++;
       queuedBytes += candidate.sizeNum;
       const entrySize = candidate.sizeNum;
-      const p = fs.promises.readFile(candidate.fullPath).then((buf) => {
-        if (buf.length !== entrySize) {
-          throw new Error(
-            `Entry size changed during ZIP stream: ${candidate.fullPath}`,
-          );
-        }
-        const crc = zlib.crc32(buf) >>> 0;
-        return { buf, crc };
-      });
-      p.catch(() => {});
+      const p = readRegularFileNoFollow(candidate.fullPath, signal).then(
+        (buf) => {
+          if (buf.length !== entrySize) {
+            throw new Error(
+              `Entry size changed during ZIP stream: ${candidate.fullPath}`,
+            );
+          }
+          const crc = zlib.crc32(buf) >>> 0;
+          return { buf, crc };
+        },
+      );
+      activePromises.add(p);
+      p.then(
+        () => activePromises.delete(p),
+        () => activePromises.delete(p),
+      );
       inflight.set(idx, { promise: p, bytes: entrySize });
     }
   };
@@ -917,18 +1019,32 @@ function createStoredZipPrefetcher({ startIdx, plan, signal, shouldPrefetch }) {
     const slot = inflight.get(idx);
     if (!slot) return null;
     inflight.delete(idx);
+    let failed = false;
     try {
       return await slot.promise;
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
       queuedBytes = Math.max(0, queuedBytes - slot.bytes);
-      pump();
+      if (!failed && !signal.aborted) {
+        pump();
+      }
     }
+  };
+
+  const dispose = async () => {
+    inflight.clear();
+    queuedBytes = 0;
+    if (activePromises.size === 0) return;
+    await Promise.allSettled(Array.from(activePromises));
   };
 
   return {
     pump,
     has: (idx) => inflight.has(idx),
     take,
+    dispose,
   };
 }
 
@@ -956,7 +1072,8 @@ function createLargeEntryHeadPrefetcher(plan, signal) {
     prefetchedPromise = (async () => {
       let fh = null;
       try {
-        fh = await fs.promises.open(candidate.fullPath, 'r');
+        const opened = await openRegularFileNoFollow(candidate.fullPath);
+        fh = opened.handle;
         const buf = Buffer.allocUnsafe(headLen);
         let totalRead = 0;
         while (totalRead < headLen && !signal.aborted) {
@@ -1088,6 +1205,11 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
     abortController.signal,
   );
 
+  let rangePrefetch = null;
+  let storedPrefetch = null;
+  let largeHeadPrefetch = null;
+  let streamFailed = false;
+
   try {
     if (rangeSpec) {
       const { start: rStart, end: rEnd } = rangeSpec;
@@ -1110,7 +1232,7 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
 
       try {
         const firstIdx = findFirstOverlappingIndex(plan, rStart);
-        const rangePrefetch = createStoredZipPrefetcher({
+        rangePrefetch = createStoredZipPrefetcher({
           startIdx: firstIdx,
           plan,
           signal,
@@ -1159,21 +1281,31 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
               if (expected >= COALESCE_WRITE_BYTES) {
                 await flushCoalesced();
               }
-              const rs = fs.createReadStream(item.fullPath, {
-                start: fStart,
-                end: fEnd,
-                highWaterMark: ZIP_STREAM_HWM,
-              });
+              const rs = await createRegularFileReadStreamNoFollow(
+                item.fullPath,
+                {
+                  start: fStart,
+                  end: fEnd,
+                  highWaterMark: ZIP_STREAM_HWM,
+                },
+                signal,
+              );
               activeReadStream = rs;
               let streamedBytes = 0;
               let sliceCrc = 0;
-              for await (const chunk of rs) {
-                if (signal.aborted) break;
-                sliceCrc = zlib.crc32(chunk, sliceCrc);
-                streamedBytes += chunk.length;
-                await writeCoalesced(chunk);
+              try {
+                for await (const chunk of rs) {
+                  if (signal.aborted) break;
+                  sliceCrc = zlib.crc32(chunk, sliceCrc);
+                  streamedBytes += chunk.length;
+                  await writeCoalesced(chunk);
+                }
+              } finally {
+                activeReadStream = null;
+                if (!rs.destroyed) {
+                  rs.destroy();
+                }
               }
-              activeReadStream = null;
               if (signal.aborted) break;
               if (streamedBytes !== expected) {
                 throw new Error(
@@ -1252,14 +1384,14 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
     }
 
     // Sliding-window parallel prefetch for <=4MB files plus lookahead head read for >4MB files
-    const storedPrefetch = createStoredZipPrefetcher({
+    storedPrefetch = createStoredZipPrefetcher({
       startIdx: 0,
       plan,
       signal,
       shouldPrefetch: (candidate) =>
         candidate.sizeNum > 0 && candidate.sizeNum <= STORED_PREFETCH_MAX_BYTES,
     });
-    const largeHeadPrefetch = createLargeEntryHeadPrefetcher(plan, signal);
+    largeHeadPrefetch = createLargeEntryHeadPrefetcher(plan, signal);
 
     storedPrefetch.pump();
 
@@ -1295,19 +1427,29 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
             await writeCoalesced(headPrefetched.headBuf);
           }
           if (!signal.aborted && startOffset < item.sizeNum) {
-            const rs = fs.createReadStream(item.fullPath, {
-              start: startOffset,
-              end: item.sizeNum - 1,
-              highWaterMark: ZIP_STREAM_HWM,
-            });
+            const rs = await createRegularFileReadStreamNoFollow(
+              item.fullPath,
+              {
+                start: startOffset,
+                end: item.sizeNum - 1,
+                highWaterMark: ZIP_STREAM_HWM,
+              },
+              signal,
+            );
             activeReadStream = rs;
-            for await (const chunk of rs) {
-              if (signal.aborted) break;
-              crc = zlib.crc32(chunk, crc);
-              bytesReadForEntry += chunk.length;
-              await writeCoalesced(chunk);
+            try {
+              for await (const chunk of rs) {
+                if (signal.aborted) break;
+                crc = zlib.crc32(chunk, crc);
+                bytesReadForEntry += chunk.length;
+                await writeCoalesced(chunk);
+              }
+            } finally {
+              activeReadStream = null;
+              if (!rs.destroyed) {
+                rs.destroy();
+              }
             }
-            activeReadStream = null;
           }
           if (signal.aborted) break;
           if (bytesReadForEntry !== item.sizeNum) {
@@ -1328,16 +1470,38 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
       await flushCoalesced();
       res.end();
     }
+  } catch (err) {
+    streamFailed = true;
+    throw err;
   } finally {
+    signal.aborted = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
     releaseCoalesced();
     res.off('close', onAbort);
     if (activeReadStream) {
       try {
         activeReadStream.destroy();
       } catch {}
+      activeReadStream = null;
     }
-    if (typeof largeHeadPrefetch !== 'undefined') {
+    if (rangePrefetch) {
+      await rangePrefetch.dispose().catch(() => {});
+    }
+    if (storedPrefetch) {
+      await storedPrefetch.dispose().catch(() => {});
+    }
+    if (largeHeadPrefetch) {
       await largeHeadPrefetch.dispose().catch(() => {});
+    }
+    if (
+      streamFailed &&
+      res.headersSent &&
+      !res.destroyed &&
+      typeof res.destroy === 'function'
+    ) {
+      res.destroy();
     }
   }
 }
@@ -1351,7 +1515,7 @@ async function preparePrefetchEntry(entry, offsetGuess = 0n, signal = null) {
   const cleanName = String(entry.archiveName || 'file').replace(/^\/+/, '');
   const nameBuf = Buffer.from(cleanName, 'utf8');
   const dos = toDosTimeDate(entry.mtimeMs);
-  let rawBuf = await fs.promises.readFile(entry.fullPath);
+  let rawBuf = await readRegularFileNoFollow(entry.fullPath, signal);
   if (signal?.aborted) {
     rawBuf = null;
     return null;
@@ -1413,6 +1577,7 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
   let activeStreams = [];
   // Launch sliding prefetch window of small/medium files across CPU cores, bounded by entry count and bytes
   const prefetchPromises = new Map();
+  const activePrefetchPromises = new Set();
   let nextPrefetchIdx = 0;
   let queuedBytes = 0;
 
@@ -1472,11 +1637,16 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
       const idx = nextPrefetchIdx++;
       queuedBytes += sz;
       const p = preparePrefetchEntry(entry, cursorOffset, signal);
-      p.catch(() => {}); // handled when awaited in order
+      activePrefetchPromises.add(p);
+      p.then(
+        () => activePrefetchPromises.delete(p),
+        () => activePrefetchPromises.delete(p),
+      );
       prefetchPromises.set(idx, { promise: p, bytes: sz });
     }
   };
 
+  let streamFailed = false;
   try {
     pumpPrefetch();
 
@@ -1566,47 +1736,62 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
         needZip64,
       };
 
-      const lfh = buildLocalFileHeader(item);
-      await writeCoalesced(lfh);
-      await flushCoalesced();
-      cursorOffset += BigInt(lfh.length);
+      const rs = await createRegularFileReadStreamNoFollow(
+        entry.fullPath,
+        {
+          start: 0,
+          end: sizeNum - 1,
+          highWaterMark: useDeflate ? 2 * 1024 * 1024 : ZIP_STREAM_HWM,
+        },
+        signal,
+      );
 
+      const lfh = buildLocalFileHeader(item);
       let crc = 0;
       let compBytes = 0n;
-      const rs = fs.createReadStream(entry.fullPath, {
-        start: 0,
-        end: sizeNum - 1,
-        highWaterMark: useDeflate ? 2 * 1024 * 1024 : ZIP_STREAM_HWM,
-      });
+      try {
+        await writeCoalesced(lfh);
+        await flushCoalesced();
+        cursorOffset += BigInt(lfh.length);
 
-      if (useDeflate) {
-        const deflater = zlib.createDeflateRaw({
-          level: DEFLATE_LEVEL,
-          chunkSize: 1024 * 1024,
-        });
-        activeStreams = [rs, deflater];
-        rs.on('data', (rawChunk) => {
-          crc = zlib.crc32(rawChunk, crc);
-        });
-        rs.on('error', (err) => deflater.destroy(err));
-        rs.pipe(deflater);
+        if (useDeflate) {
+          const deflater = zlib.createDeflateRaw({
+            level: DEFLATE_LEVEL,
+            chunkSize: 1024 * 1024,
+          });
+          activeStreams = [rs, deflater];
+          rs.on('data', (rawChunk) => {
+            crc = zlib.crc32(rawChunk, crc);
+          });
+          rs.on('error', (err) => deflater.destroy(err));
+          rs.pipe(deflater);
 
-        for await (const compChunk of deflater) {
-          if (signal.aborted) break;
-          compBytes += BigInt(compChunk.length);
-          await writeWithBackpressure(res, compChunk, signal);
+          for await (const compChunk of deflater) {
+            if (signal.aborted) break;
+            compBytes += BigInt(compChunk.length);
+            await writeWithBackpressure(res, compChunk, signal);
+          }
+        } else {
+          activeStreams = [rs];
+          for await (const chunk of rs) {
+            if (signal.aborted) break;
+            crc = zlib.crc32(chunk, crc);
+            compBytes += BigInt(chunk.length);
+            await writeWithBackpressure(res, chunk, signal);
+          }
         }
-      } else {
-        activeStreams = [rs];
-        for await (const chunk of rs) {
-          if (signal.aborted) break;
-          crc = zlib.crc32(chunk, crc);
-          compBytes += BigInt(chunk.length);
-          await writeWithBackpressure(res, chunk, signal);
+      } finally {
+        for (const s of activeStreams) {
+          try {
+            s.destroy();
+          } catch {}
+        }
+        activeStreams = [];
+        if (!rs.destroyed) {
+          rs.destroy();
         }
       }
 
-      activeStreams = [];
       if (signal.aborted) break;
 
       item.crc = crc >>> 0;
@@ -1627,8 +1812,14 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
       await flushCoalesced();
       res.end();
     }
+  } catch (err) {
+    streamFailed = true;
+    throw err;
   } finally {
     signal.aborted = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
     releaseCoalesced();
     res.off('close', onAbort);
     clearPrefetchState();
@@ -1638,12 +1829,24 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
       } catch {}
     }
     activeStreams = [];
+    if (activePrefetchPromises.size > 0) {
+      await Promise.allSettled(Array.from(activePrefetchPromises));
+    }
+    if (
+      streamFailed &&
+      res.headersSent &&
+      !res.destroyed &&
+      typeof res.destroy === 'function'
+    ) {
+      res.destroy();
+    }
   }
 }
 
 module.exports = {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
+  openRegularFileNoFollow,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
   crc32Combine,
