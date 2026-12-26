@@ -1,4 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
+import { bindWsResumeLifecycle } from '../utils/wsResumeLifecycle';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -2265,6 +2266,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
 
     const isWsOpen = () => wsRef.current?.readyState === WebSocket.OPEN;
+    const isWsActive = () =>
+      wsRef.current?.readyState === WebSocket.OPEN ||
+      wsRef.current?.readyState === WebSocket.CONNECTING;
 
     // Auto-refresh IPs and manage reconnects when network availability changes
     const onOnline = () => {
@@ -2299,17 +2303,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         wsRef.current = null;
       }
     };
-    const onFocus = () => {
-      if (!isWsOpen() && !lockoutStateRef.current && navigator.onLine !== false) {
-        void refreshInfo();
-      }
-    };
     const onPageHide = () => {
       deferredRemovalQueueRef.current?.flushAll();
     };
+    const resumeLifecycle = bindWsResumeLifecycle({
+      isLockedOut: () => Boolean(lockoutStateRef.current),
+      isPendingRestart: () => Boolean(pendingRestartRef.current),
+      isWsActive,
+      clearReconnectTimeout: () => {
+        if (reconnectTimeoutRef.current) {
+          clearTimeout(reconnectTimeoutRef.current);
+          reconnectTimeoutRef.current = null;
+        }
+      },
+      resetReconnectAttempt: () => {
+        reconnectAttemptRef.current = 0;
+        setReconnectAttempt(0);
+      },
+      refreshInfo: () => {
+        void refreshInfo();
+      },
+      connect,
+    });
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    window.addEventListener('focus', onFocus);
     window.addEventListener('pagehide', onPageHide);
     const infoPoll = setInterval(() => {
       if (
@@ -2326,8 +2343,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
-      window.removeEventListener('focus', onFocus);
       window.removeEventListener('pagehide', onPageHide);
+      resumeLifecycle.cleanup();
       clearInterval(infoPoll);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (toastTimeoutRef.current) {

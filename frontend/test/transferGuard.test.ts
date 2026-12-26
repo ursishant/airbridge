@@ -299,4 +299,249 @@ describe('transferGuard', () => {
     assert.equal(getActiveTransferCount(), 0);
     assert.equal(windowListeners.get('beforeunload')?.size, 0);
   });
+
+  describe('silent video wake-lock fallback', () => {
+    interface MockVideoElement {
+      muted: boolean;
+      loop: boolean;
+      playsInline: boolean;
+      tabIndex: number;
+      paused: boolean;
+      src: string;
+      style: Record<string, string>;
+      attributes: Map<string, string>;
+      playCalls: number;
+      pauseCalls: number;
+      loadCalls: number;
+      removed: boolean;
+      setAttribute: (name: string, value: string) => void;
+      removeAttribute: (name: string) => void;
+      play: () => Promise<void>;
+      pause: () => void;
+      load: () => void;
+      remove: () => void;
+    }
+
+    let createdVideos: MockVideoElement[];
+    let appendedChildren: MockVideoElement[];
+    let videoPlayBehavior: (video: MockVideoElement) => Promise<void>;
+
+    function createMockVideo(): MockVideoElement {
+      const video: MockVideoElement = {
+        muted: false,
+        loop: false,
+        playsInline: false,
+        tabIndex: 0,
+        paused: true,
+        src: '',
+        style: {},
+        attributes: new Map(),
+        playCalls: 0,
+        pauseCalls: 0,
+        loadCalls: 0,
+        removed: false,
+        setAttribute(name: string, value: string) {
+          this.attributes.set(name, value);
+        },
+        removeAttribute(name: string) {
+          this.attributes.delete(name);
+          if (name === 'src') {
+            this.src = '';
+          }
+        },
+        play() {
+          this.playCalls += 1;
+          return videoPlayBehavior(this);
+        },
+        pause() {
+          this.pauseCalls += 1;
+          this.paused = true;
+        },
+        load() {
+          this.loadCalls += 1;
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
+      return video;
+    }
+
+    function dispatchDocumentEvent(type: string) {
+      for (const fn of [...(documentListeners.get(type) ?? [])]) {
+        fn({});
+      }
+    }
+
+    beforeEach(() => {
+      createdVideos = [];
+      appendedChildren = [];
+      videoPlayBehavior = async (video) => {
+        video.paused = false;
+      };
+
+      const doc = (globalThis as any).document;
+      doc.createElement = (tagName: string) => {
+        assert.equal(tagName, 'video');
+        const video = createMockVideo();
+        createdVideos.push(video);
+        return video;
+      };
+      doc.body = {
+        appendChild(el: MockVideoElement) {
+          appendedChildren.push(el);
+          return el;
+        },
+      };
+    });
+
+    it('starts hidden muted looping video when navigator.wakeLock is missing and cleans up on completion', async () => {
+      setMockNavigator({});
+      const task = createDeferred<void>();
+
+      const guardPromise = withTransferGuard(() => task.promise);
+      await Promise.resolve();
+
+      assert.equal(createdVideos.length, 1);
+      const video = createdVideos[0];
+      assert.equal(video.muted, true);
+      assert.equal(video.loop, true);
+      assert.equal(video.playsInline, true);
+      assert.equal(video.tabIndex, -1);
+      assert.equal(video.attributes.get('playsinline'), '');
+      assert.equal(video.attributes.get('aria-hidden'), 'true');
+      assert.ok(video.src.startsWith('data:video/mp4;base64,'));
+      assert.equal(appendedChildren.length, 1);
+      assert.equal(video.playCalls, 1);
+      assert.equal(video.paused, false);
+
+      task.resolve();
+      await guardPromise;
+
+      assert.equal(video.pauseCalls, 1);
+      assert.equal(video.paused, true);
+      assert.equal(video.src, '');
+      assert.equal(video.removed, true);
+      assert.equal(documentListeners.get('pointerdown')?.size ?? 0, 0);
+      assert.equal(documentListeners.get('touchstart')?.size ?? 0, 0);
+      assert.equal(documentListeners.get('click')?.size ?? 0, 0);
+    });
+
+    it('starts video fallback when navigator.wakeLock.request rejects', async () => {
+      wakeLockBehavior = () => Promise.reject(new Error('NotAllowedError'));
+      const task = createDeferred<void>();
+
+      const guardPromise = withTransferGuard(() => task.promise);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.equal(createdVideos.length, 1);
+      const video = createdVideos[0];
+      assert.equal(video.playCalls, 1);
+      assert.equal(video.paused, false);
+
+      task.resolve();
+      await guardPromise;
+
+      assert.equal(video.pauseCalls, 1);
+      assert.equal(video.removed, true);
+    });
+
+    it('registers one-shot gesture retry listeners on NotAllowedError and retries playback on next tap', async () => {
+      setMockNavigator({});
+      let shouldReject = true;
+      videoPlayBehavior = async (video) => {
+        if (shouldReject) {
+          const err = new Error('Playback blocked outside user gesture');
+          err.name = 'NotAllowedError';
+          throw err;
+        }
+        video.paused = false;
+      };
+
+      const task = createDeferred<void>();
+      const guardPromise = withTransferGuard(() => task.promise);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.equal(createdVideos.length, 1);
+      const video = createdVideos[0];
+      assert.equal(video.playCalls, 1);
+      assert.equal(video.paused, true);
+      assert.equal(documentListeners.get('pointerdown')?.size, 1);
+      assert.equal(documentListeners.get('touchstart')?.size, 1);
+      assert.equal(documentListeners.get('click')?.size, 1);
+
+      // Next user gesture removes all three listeners and retries playback once
+      shouldReject = false;
+      dispatchDocumentEvent('touchstart');
+      await Promise.resolve();
+
+      assert.equal(documentListeners.get('pointerdown')?.size ?? 0, 0);
+      assert.equal(documentListeners.get('touchstart')?.size ?? 0, 0);
+      assert.equal(documentListeners.get('click')?.size ?? 0, 0);
+      assert.equal(video.playCalls, 2);
+      assert.equal(video.paused, false);
+
+      task.resolve();
+      await guardPromise;
+
+      assert.equal(video.pauseCalls, 1);
+      assert.equal(video.removed, true);
+    });
+
+    it('cleans up gesture retry listeners and video when transfer completes before a user gesture', async () => {
+      setMockNavigator({});
+      videoPlayBehavior = async () => {
+        const err = new Error('NotAllowedError');
+        err.name = 'NotAllowedError';
+        throw err;
+      };
+
+      const task = createDeferred<void>();
+      const guardPromise = withTransferGuard(() => task.promise);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.equal(documentListeners.get('pointerdown')?.size, 1);
+      assert.equal(documentListeners.get('touchstart')?.size, 1);
+      assert.equal(documentListeners.get('click')?.size, 1);
+
+      task.resolve();
+      await guardPromise;
+
+      assert.equal(documentListeners.get('pointerdown')?.size ?? 0, 0);
+      assert.equal(documentListeners.get('touchstart')?.size ?? 0, 0);
+      assert.equal(documentListeners.get('click')?.size ?? 0, 0);
+      assert.equal(createdVideos[0].pauseCalls, 1);
+      assert.equal(createdVideos[0].removed, true);
+    });
+
+    it('does not create fallback video when native navigator.wakeLock succeeds', async () => {
+      const task = createDeferred<void>();
+      const guardPromise = withTransferGuard(() => task.promise);
+      await Promise.resolve();
+
+      assert.equal(wakeLockRequests.length, 1);
+      assert.equal(createdVideos.length, 0);
+
+      task.resolve();
+      await guardPromise;
+      assert.equal(createdVideos.length, 0);
+    });
+
+    it('does not start fallback video if transfer completes before wakeLock.request rejects', async () => {
+      const wakeLockDeferred = createDeferred<MockSentinel>();
+      wakeLockBehavior = () => wakeLockDeferred.promise;
+
+      await withTransferGuard(async () => 'done-fast');
+      assert.equal(getActiveTransferCount(), 0);
+
+      wakeLockDeferred.reject(new Error('NotAllowedError'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.equal(createdVideos.length, 0);
+    });
+  });
 });
