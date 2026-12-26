@@ -538,7 +538,11 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<
+    | { mode: 'all' }
+    | { mode: 'matching'; query: string; targetIds: string[] }
+    | null
+  >(null);
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
   const [qrItem, setQrItem] = useState<ClipboardItem | null>(null);
   const [editRequest, setEditRequest] = useState<{ text: string; nonce: number } | null>(null);
@@ -561,13 +565,17 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     () => items.reduce((acc, item) => acc + (item.pinned === true ? 0 : 1), 0),
     [items],
   );
+  const matchingDeletableItems = useMemo(
+    () => recentItems.filter((item) => canDeleteClipboardItem(item, isHost, myDeviceId)),
+    [recentItems, isHost, myDeviceId],
+  );
   const isSearching = searchQuery.trim().length > 0;
 
   const [prevCanClearClipboard, setPrevCanClearClipboard] = useState(canClearClipboard);
   if (canClearClipboard !== prevCanClearClipboard) {
     setPrevCanClearClipboard(canClearClipboard);
     if (!canClearClipboard) {
-      setIsConfirmOpen(false);
+      setConfirmState(null);
     }
   }
 
@@ -692,6 +700,70 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     }
   }, [onDeleteClipboardItem, showToast, t]);
 
+  const handleConfirmClear = useCallback(async (): Promise<boolean> => {
+    if (!canClearClipboard || !confirmState) return false;
+    if (confirmState.mode === 'all') {
+      if (!onClearClipboard) return false;
+      const ok = await onClearClipboard();
+      return ok !== false;
+    }
+
+    if (!onDeleteClipboardItem) return false;
+    const targetIds = confirmState.targetIds;
+    if (targetIds.length === 0) return true;
+
+    let deletedCount = 0;
+    const failedIds: string[] = [];
+
+    for (const id of targetIds) {
+      setDeletingIds((prev) => {
+        if (prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+      try {
+        const result = await onDeleteClipboardItem(id);
+        if (result === false) {
+          failedIds.push(id);
+        } else {
+          deletedCount += 1;
+        }
+      } catch {
+        failedIds.push(id);
+      } finally {
+        setDeletingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+
+    if (failedIds.length === 0) {
+      showToast(
+        deletedCount === 1
+          ? t('clipboard.clearedMatchingOne')
+          : t('clipboard.clearedMatchingMany', { count: deletedCount }),
+        'info'
+      );
+      return true;
+    }
+
+    setConfirmState((prev) =>
+      prev && prev.mode === 'matching' ? { ...prev, targetIds: failedIds } : prev
+    );
+    throw new Error(
+      deletedCount > 0
+        ? t('clipboard.clearMatchingPartialError', {
+            deleted: deletedCount,
+            failed: failedIds.length,
+          })
+        : t('clipboard.clearMatchingFailed')
+    );
+  }, [canClearClipboard, confirmState, onClearClipboard, onDeleteClipboardItem, showToast, t]);
+
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Composer */}
@@ -809,17 +881,37 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                 )}
               </div>
 
-              {canClearClipboard && onClearClipboard && totalUnpinnedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setIsConfirmOpen(true)}
-                  className="apple-press inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
-                  title={t('common.clearAll')}
-                  aria-label={t('common.clearAll')}
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
+              {canClearClipboard &&
+                (isSearching
+                  ? onDeleteClipboardItem && matchingDeletableItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmState({
+                            mode: 'matching',
+                            query: searchQuery.trim(),
+                            targetIds: matchingDeletableItems.map((item) => item.id),
+                          })
+                        }
+                        className="apple-press inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-red-500/10 border border-red-500/25 text-red-700 dark:text-red-400 hover:bg-red-500/20 transition-colors whitespace-nowrap shrink-0"
+                        title={t('clipboard.clearMatching')}
+                        aria-label={t('clipboard.clearMatching')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('clipboard.clearMatching')}</span>
+                      </button>
+                    )
+                  : onClearClipboard && totalUnpinnedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmState({ mode: 'all' })}
+                        className="apple-press inline-flex items-center justify-center w-8 h-8 rounded-lg ab-icon-btn-muted hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
+                        title={t('common.clearAll')}
+                        aria-label={t('common.clearAll')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ))}
             </div>
           )}
         </div>
@@ -883,15 +975,40 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       </div>
 
       <ConfirmModal
-        isOpen={canClearClipboard && isConfirmOpen}
-        title={t('common.clearAll')}
-        message={t('clipboard.clearConfirmUnpinned')}
-        confirmLabel={t('common.clearAll')}
-        onConfirm={() => {
-          setIsConfirmOpen(false);
-          if (canClearClipboard && onClearClipboard) void onClearClipboard();
-        }}
-        onClose={() => setIsConfirmOpen(false)}
+        isOpen={canClearClipboard && confirmState !== null}
+        title={
+          confirmState?.mode === 'matching'
+            ? confirmState.targetIds.length === 1
+              ? t('clipboard.clearMatchingTitleOne')
+              : t('clipboard.clearMatchingTitleMany', { count: confirmState.targetIds.length })
+            : t('common.clearAll')
+        }
+        message={
+          confirmState?.mode === 'matching'
+            ? confirmState.targetIds.length === 1
+              ? t('clipboard.clearMatchingMessageOne', { query: confirmState.query })
+              : t('clipboard.clearMatchingMessageMany', {
+                  count: confirmState.targetIds.length,
+                  query: confirmState.query,
+                })
+            : t('clipboard.clearConfirmUnpinned')
+        }
+        itemName={
+          confirmState?.mode === 'matching'
+            ? confirmState.targetIds.length === 1
+              ? t('clipboard.clearMatchingScopeOne')
+              : t('clipboard.clearMatchingScopeMany', { count: confirmState.targetIds.length })
+            : undefined
+        }
+        itemType={confirmState?.mode === 'matching' ? 'clipboard' : 'general'}
+        confirmLabel={
+          confirmState?.mode === 'matching'
+            ? t('clipboard.clearMatchingConfirm', { count: confirmState.targetIds.length })
+            : t('common.clearAll')
+        }
+        pendingLabel={t('confirmModal.clearing')}
+        onConfirm={handleConfirmClear}
+        onClose={() => setConfirmState(null)}
       />
 
       {qrItem && (

@@ -38,6 +38,14 @@ import {
 } from '../utils/historyStore';
 import type { PendingOutboxMessage } from '../utils/chatChannels';
 import {
+  dismissToastEntry,
+  getActiveToastEntry,
+  getNextToastTimeoutMs,
+  pruneExpiredToasts,
+  pushToastEntry,
+  type QueuedToastEntry,
+} from '../utils/toastQueue';
+import {
   getBrowserLanguages,
   getSavedLanguagePreference,
   resolveLocale,
@@ -548,6 +556,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const deferredRemovalQueueRef = useRef<DeferredRemovalQueue | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastIdRef = useRef(0);
+  const toastStackRef = useRef<QueuedToastEntry[]>([]);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
 
@@ -829,6 +838,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     };
   }, [flushOutboxForDevices]);
 
+  const syncToastStack = useCallback((nextStack: QueuedToastEntry[]) => {
+    const applyStack = (candidate: QueuedToastEntry[]) => {
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+        toastTimeoutRef.current = null;
+      }
+      const now = Date.now();
+      const pruned = pruneExpiredToasts(candidate, now);
+      toastStackRef.current = pruned;
+      const top = getActiveToastEntry(pruned);
+      setActiveToast(top ? top.toast : null);
+
+      const nextDelay = getNextToastTimeoutMs(pruned, now);
+      if (nextDelay !== null) {
+        toastTimeoutRef.current = setTimeout(() => {
+          toastTimeoutRef.current = null;
+          applyStack(toastStackRef.current);
+        }, nextDelay);
+      }
+    };
+
+    applyStack(nextStack);
+  }, []);
+
   const showToast = useCallback(
     (
       msg: string,
@@ -846,8 +879,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               : 'info');
       toastIdRef.current += 1;
       const toastId = toastIdRef.current;
+      const isUndoable = Boolean(options?.onAction);
       const durationMs =
-        options?.durationMs ?? (options?.onAction ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
+        options?.durationMs ?? (isUndoable ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
       const toastObj: ToastInfo = {
         message: msg,
         type: detectedType,
@@ -857,28 +891,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ...(options?.onAction
           ? {
               onAction: () => {
-                setActiveToast((curr) =>
-                  typeof curr === 'object' && curr?.id === toastId ? null : curr
-                );
+                const remaining = dismissToastEntry(toastStackRef.current, toastId, Date.now());
+                syncToastStack(remaining);
                 options.onAction?.();
               },
             }
           : {}),
       };
-      if (toastTimeoutRef.current) {
-        clearTimeout(toastTimeoutRef.current);
-        toastTimeoutRef.current = null;
-      }
-      setActiveToast(toastObj);
+      const now = Date.now();
+      const nextStack = pushToastEntry(
+        toastStackRef.current,
+        {
+          id: toastId,
+          toast: toastObj,
+          expiresAt: now + durationMs,
+          isUndoable,
+        },
+        now
+      );
+      syncToastStack(nextStack);
       onToastRef.current?.(toastObj);
-      toastTimeoutRef.current = setTimeout(() => {
-        toastTimeoutRef.current = null;
-        setActiveToast((curr) =>
-          typeof curr === 'object' && curr?.id === toastId ? null : curr
-        );
-      }, durationMs);
     },
-    []
+    [syncToastStack]
   );
 
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {

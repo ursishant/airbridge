@@ -1038,7 +1038,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [showDeferredToast, onRefreshFiles]
   );
 
-  const executeDelete = async (filename: string) => {
+  const executeDelete = async (filename: string): Promise<boolean> => {
+    const fallbackError = 'Failed to delete file';
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       let res = await fetch(serverUrl('/api/files/delete'), {
@@ -1058,12 +1059,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showDeferredToast(`Removed ${filename}`);
         onOptimisticRemove(filename);
         onRefreshFiles();
-      } else {
-        const data = await res.json().catch(() => ({}));
-        showDeferredToast(data.error || 'Failed to delete file');
+        return true;
       }
-    } catch {
-      showDeferredToast('Failed to delete file');
+      const data = await res.json().catch(() => ({}));
+      const errorMsg = data.error || fallbackError;
+      showDeferredToast(errorMsg);
+      throw new Error(errorMsg);
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        throw err;
+      }
+      showDeferredToast(fallbackError);
+      throw new Error(fallbackError);
     }
   };
 
@@ -1084,13 +1091,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const executeBulkDelete = async () => {
-    if (selectedFiles.size === 0) return;
+  const executeBulkDelete = async (): Promise<boolean> => {
+    if (selectedFiles.size === 0) return true;
     setIsBulkDeleting(true);
     const toDelete = Array.from(selectedFiles);
     let totalDeleted = 0;
     const deletedNames: string[] = [];
     let failedError: string | null = null;
+    const pruneDeletedSelection = () => {
+      onOptimisticRemove(deletedNames);
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        for (const name of deletedNames) next.delete(name);
+        return next;
+      });
+    };
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       for (let i = 0; i < toDelete.length; i += MAX_BULK_DELETE_FILES) {
@@ -1114,12 +1129,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (deletedNames.length > 0) {
-        onOptimisticRemove(deletedNames);
-        setSelectedFiles((prev) => {
-          const next = new Set(prev);
-          for (const name of deletedNames) next.delete(name);
-          return next;
-        });
+        pruneDeletedSelection();
       }
 
       if (!failedError || deletedNames.length > 0) {
@@ -1127,29 +1137,30 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (failedError) {
-        showDeferredToast(
+        const errorMessage =
           totalDeleted > 0
             ? `Deleted ${totalDeleted} item(s), then failed: ${failedError}`
-            : failedError
-        );
-      } else {
-        showDeferredToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
-        setSelectedFiles(new Set());
+            : failedError;
+        showDeferredToast(errorMessage);
+        throw new Error(errorMessage);
       }
-    } catch {
-      if (deletedNames.length > 0) {
-        onOptimisticRemove(deletedNames);
-        setSelectedFiles((prev) => {
-          const next = new Set(prev);
-          for (const name of deletedNames) next.delete(name);
-          return next;
-        });
+
+      showDeferredToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
+      setSelectedFiles(new Set());
+      return true;
+    } catch (err) {
+      if (deletedNames.length > 0 && !failedError) {
+        pruneDeletedSelection();
         onRefreshFiles();
       }
-      showDeferredToast('Error during bulk deletion');
+      if (failedError && err instanceof Error) {
+        throw err;
+      }
+      const fallbackError = 'Error during bulk deletion';
+      showDeferredToast(fallbackError);
+      throw new Error(fallbackError);
     } finally {
       setIsBulkDeleting(false);
-      setShowBulkConfirm(false);
     }
   };
 
@@ -2196,8 +2207,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         itemName={deleteTarget?.name}
         itemType={deleteTarget?.isDirectory ? 'folder' : 'file'}
         confirmLabel={deleteTarget?.isDirectory ? t('fileTransfer.deleteFolderConfirm') : t('fileTransfer.deleteFileConfirm')}
-        onConfirm={() => {
-          if (deleteTarget) executeDelete(deleteTarget.name);
+        pendingLabel={t('fileTransfer.deleting')}
+        onConfirm={async () => {
+          if (!deleteTarget) return true;
+          return executeDelete(deleteTarget.name);
         }}
         onClose={() => setDeleteTarget(null)}
       />
@@ -2211,11 +2224,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         message={t('fileTransfer.deleteBulkMessage', { count: selectedFiles.size })}
         itemName={t('fileTransfer.deleteBulkItemName', { count: selectedFiles.size })}
         itemType="file"
-        confirmLabel={
-          isBulkDeleting
-            ? t('fileTransfer.deleting')
-            : t('fileTransfer.deleteBulkConfirm', { count: selectedFiles.size })
-        }
+        confirmLabel={t('fileTransfer.deleteBulkConfirm', { count: selectedFiles.size })}
+        pendingLabel={t('fileTransfer.deleting')}
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
       />

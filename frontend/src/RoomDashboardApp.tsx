@@ -372,8 +372,6 @@ const RoomDashboardContent: React.FC = () => {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
-    undoRoomDirectoryRemoval,
-    undoAllRoomDirectoryRemovals,
     retryConnection,
     isAndroid,
     isMac,
@@ -1331,8 +1329,13 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const cleanDevices = deduplicateDevices(devices);
-  const { peerPreferences, toggleFavoritePeer, setPeerNickname, clearFavoritePeer } =
-    usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
+  const {
+    peerPreferences,
+    toggleFavoritePeer,
+    setPeerNickname,
+    clearFavoritePeer,
+    restorePeerPreference,
+  } = usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
   useEffect(() => {
     clearFavoritePeerRef.current = clearFavoritePeer;
   }, [clearFavoritePeer]);
@@ -1951,16 +1954,15 @@ const RoomDashboardContent: React.FC = () => {
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
-                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
-                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
+                onRestorePeerPreference={restorePeerPreference}
                 onSetPeerNickname={setPeerNickname}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
-                showToast={(message) => showToast(message, 'error')}
+                showToast={showToast}
                 onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
                 compactStage={uiPrefs.compactStage}
                 uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
@@ -2279,10 +2281,9 @@ const RoomDashboardContent: React.FC = () => {
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
-                onUndoRoomDirectoryRemoval={undoRoomDirectoryRemoval}
-                onUndoAllRoomDirectoryRemovals={undoAllRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
+                onRestorePeerPreference={restorePeerPreference}
                 onSetPeerNickname={setPeerNickname}
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
