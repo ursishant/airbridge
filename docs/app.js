@@ -5,17 +5,22 @@
   const ACCENT_KEY = 'airbridge_landing_accent';
   const html = document.documentElement;
   const liveStatus = document.getElementById('live-status');
+  const toastEl = document.getElementById('island-toast');
+  const toastText = document.getElementById('island-toast-text');
+  const prefersReducedMotion =
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let toastTimer = null;
 
   // Exact accent presets mirrored from frontend/src/utils/uiPreferences.ts
   const ACCENTS = {
-    blue: { hex: '#1D4ED8', hover: '#1E40AF', dark: '#60A5FA', darkHover: '#93C5FD', soft: 'rgba(59, 130, 246, 0.12)', lightSoft: '#EFF6FF', border: 'rgba(96, 165, 250, 0.34)', lightBorder: 'rgba(29, 78, 216, 0.28)' },
-    indigo: { hex: '#4338CA', hover: '#3730A3', dark: '#818CF8', darkHover: '#A5B4FC', soft: 'rgba(99, 102, 241, 0.12)', lightSoft: '#EEF2FF', border: 'rgba(129, 140, 248, 0.34)', lightBorder: 'rgba(67, 56, 202, 0.28)' },
-    teal: { hex: '#0F766E', hover: '#115E59', dark: '#2DD4BF', darkHover: '#5EEAD4', soft: 'rgba(20, 184, 166, 0.12)', lightSoft: '#F0FDFA', border: 'rgba(45, 212, 191, 0.34)', lightBorder: 'rgba(15, 118, 110, 0.28)' },
-    emerald: { hex: '#047857', hover: '#065F46', dark: '#34D399', darkHover: '#6EE7B7', soft: 'rgba(16, 185, 129, 0.12)', lightSoft: '#ECFDF5', border: 'rgba(52, 211, 153, 0.34)', lightBorder: 'rgba(4, 120, 87, 0.28)' },
-    violet: { hex: '#6D28D9', hover: '#5B21B6', dark: '#A78BFA', darkHover: '#C4B5FD', soft: 'rgba(139, 92, 246, 0.12)', lightSoft: '#F5F3FF', border: 'rgba(167, 139, 250, 0.34)', lightBorder: 'rgba(109, 40, 217, 0.28)' },
-    amber: { hex: '#92400E', hover: '#78350F', dark: '#FBBF24', darkHover: '#FCD34D', soft: 'rgba(245, 158, 11, 0.12)', lightSoft: '#FFFBEB', border: 'rgba(251, 191, 36, 0.34)', lightBorder: 'rgba(146, 64, 14, 0.28)' },
-    rose: { hex: '#BE123C', hover: '#9F1239', dark: '#FB7185', darkHover: '#FDA4AF', soft: 'rgba(244, 63, 94, 0.12)', lightSoft: '#FFF1F2', border: 'rgba(251, 113, 133, 0.34)', lightBorder: 'rgba(190, 18, 60, 0.28)' },
-    slate: { hex: '#3F3F46', hover: '#27272A', dark: '#D4D4D8', darkHover: '#E4E4E7', soft: 'rgba(113, 113, 122, 0.12)', lightSoft: '#F4F4F5', border: 'rgba(212, 212, 216, 0.34)', lightBorder: 'rgba(63, 63, 70, 0.28)' },
+    blue: { label: 'Sky Blue', hex: '#1D4ED8', hover: '#1E40AF', dark: '#60A5FA', darkHover: '#93C5FD', soft: 'rgba(59, 130, 246, 0.12)', lightSoft: '#EFF6FF', border: 'rgba(96, 165, 250, 0.34)', lightBorder: 'rgba(29, 78, 216, 0.28)' },
+    indigo: { label: 'Indigo', hex: '#4338CA', hover: '#3730A3', dark: '#818CF8', darkHover: '#A5B4FC', soft: 'rgba(99, 102, 241, 0.12)', lightSoft: '#EEF2FF', border: 'rgba(129, 140, 248, 0.34)', lightBorder: 'rgba(67, 56, 202, 0.28)' },
+    teal: { label: 'Teal', hex: '#0F766E', hover: '#115E59', dark: '#2DD4BF', darkHover: '#5EEAD4', soft: 'rgba(20, 184, 166, 0.12)', lightSoft: '#F0FDFA', border: 'rgba(45, 212, 191, 0.34)', lightBorder: 'rgba(15, 118, 110, 0.28)' },
+    emerald: { label: 'Emerald', hex: '#047857', hover: '#065F46', dark: '#34D399', darkHover: '#6EE7B7', soft: 'rgba(16, 185, 129, 0.12)', lightSoft: '#ECFDF5', border: 'rgba(52, 211, 153, 0.34)', lightBorder: 'rgba(4, 120, 87, 0.28)' },
+    violet: { label: 'Violet', hex: '#6D28D9', hover: '#5B21B6', dark: '#A78BFA', darkHover: '#C4B5FD', soft: 'rgba(139, 92, 246, 0.12)', lightSoft: '#F5F3FF', border: 'rgba(167, 139, 250, 0.34)', lightBorder: 'rgba(109, 40, 217, 0.28)' },
+    amber: { label: 'Amber', hex: '#92400E', hover: '#78350F', dark: '#FBBF24', darkHover: '#FCD34D', soft: 'rgba(245, 158, 11, 0.12)', lightSoft: '#FFFBEB', border: 'rgba(251, 191, 36, 0.34)', lightBorder: 'rgba(146, 64, 14, 0.28)' },
+    rose: { label: 'Rose', hex: '#BE123C', hover: '#9F1239', dark: '#FB7185', darkHover: '#FDA4AF', soft: 'rgba(244, 63, 94, 0.12)', lightSoft: '#FFF1F2', border: 'rgba(251, 113, 133, 0.34)', lightBorder: 'rgba(190, 18, 60, 0.28)' },
+    slate: { label: 'Graphite', hex: '#3F3F46', hover: '#27272A', dark: '#D4D4D8', darkHover: '#E4E4E7', soft: 'rgba(113, 113, 122, 0.12)', lightSoft: '#F4F4F5', border: 'rgba(212, 212, 216, 0.34)', lightBorder: 'rgba(63, 63, 70, 0.28)' },
   };
 
   let currentAccent = 'blue';
@@ -29,7 +34,31 @@
     }, 10);
   }
 
-  function applyAccent(key) {
+  function showToast(msg) {
+    if (!toastEl || !toastText) return;
+    toastText.textContent = msg;
+    toastEl.classList.add('is-visible');
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.classList.remove('is-visible');
+    }, 1800);
+  }
+
+  function moveSlider(container, slider, target) {
+    if (!container || !slider || !target) return;
+    const cRect = container.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    if (!tRect.width || !tRect.height) return;
+    const x = tRect.left - cRect.left;
+    const y = tRect.top - cRect.top;
+    slider.style.width = `${tRect.width}px`;
+    slider.style.height = `${tRect.height}px`;
+    slider.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    slider.style.opacity = '1';
+    container.classList.add('has-slider');
+  }
+
+  function applyAccent(key, animatePop) {
     const preset = ACCENTS[key] || ACCENTS.blue;
     currentAccent = ACCENTS[key] ? key : 'blue';
     const isDark = html.classList.contains('dark');
@@ -47,6 +76,11 @@
       const match = btn.dataset.accent === currentAccent;
       btn.classList.toggle('is-active', match);
       btn.setAttribute('aria-pressed', String(match));
+      if (match && animatePop && !prefersReducedMotion) {
+        btn.classList.remove('is-pop');
+        void btn.offsetWidth;
+        btn.classList.add('is-pop');
+      }
     });
     try {
       localStorage.setItem(ACCENT_KEY, currentAccent);
@@ -70,7 +104,7 @@
       themeToggle.setAttribute('aria-label', label);
       themeToggle.setAttribute('title', label);
     }
-    applyAccent(currentAccent);
+    applyAccent(currentAccent, false);
     try {
       localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
     } catch {
@@ -101,6 +135,29 @@
         menuToggle.focus();
       }
     });
+  }
+
+  // Floating Dynamic Island nav hover pill + scroll spy
+  const navLinksWrap = document.getElementById('nav-links');
+  const navPill = document.getElementById('nav-pill');
+  const navLinks = navLinksWrap ? Array.from(navLinksWrap.querySelectorAll('a')) : [];
+  let currentNavLink = null;
+
+  function placeNavPill(link) {
+    if (!navLinksWrap || !navPill) return;
+    if (!link) {
+      navPill.style.opacity = '0';
+      return;
+    }
+    moveSlider(navLinksWrap, navPill, link);
+  }
+
+  navLinks.forEach((link) => {
+    link.addEventListener('mouseenter', () => placeNavPill(link));
+    link.addEventListener('focus', () => placeNavPill(link));
+  });
+  if (navLinksWrap) {
+    navLinksWrap.addEventListener('mouseleave', () => placeNavPill(currentNavLink));
   }
 
   // Interactive screenshot showcase
@@ -135,6 +192,7 @@
     },
     chat: {
       src: 'screenshots/chat-dark.png',
+      lightSrc: 'screenshots/chat-light.png',
       alt: 'AirBridge Direct LAN Peer Chat between macOS, Windows, and Android',
       url: 'http://192.168.1.41:5050/#chat',
       caption: 'Room Broadcast and private 1:1 peer chat with attachments, Ring/Ping controls, and copyable snippets.',
@@ -142,34 +200,48 @@
     },
     mobile: {
       src: 'screenshots/mobile-dark.png',
-      alt: 'AirBridge mobile dark mode interface on Android and iOS',
+      lightSrc: 'screenshots/mobile-light.png',
+      alt: 'AirBridge mobile interface on Android and iOS',
       url: 'http://192.168.1.41:5050',
       caption: 'Phones join straight from the camera QR code with zero app installation required.',
       mobile: true,
     },
   };
 
+  const shotTablist = document.getElementById('shot-tablist');
+  const shotSlider = document.getElementById('shot-slider');
   const shotTabs = Array.from(document.querySelectorAll('.shot-tab'));
   const showcaseImage = document.getElementById('showcase-image');
   const frameViewport = document.getElementById('frame-viewport');
   const frameUrl = document.getElementById('frame-url');
   const showcaseCaption = document.getElementById('showcase-caption');
 
+  function getShotSrc(shot) {
+    const isDark = html.classList.contains('dark');
+    return !isDark && shot.lightSrc ? shot.lightSrc : shot.src;
+  }
+
   function activateShot(key, focusTab) {
     const shot = SHOTS[key];
     if (!shot || !showcaseImage || !frameViewport) return;
     activeShot = key;
 
+    let activeTab = null;
     shotTabs.forEach((tab) => {
       const active = tab.dataset.shot === key;
       tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', String(active));
-      if (active && focusTab) tab.focus();
+      if (active) {
+        activeTab = tab;
+        if (focusTab) tab.focus();
+      }
     });
+
+    moveSlider(shotTablist, shotSlider, activeTab);
 
     frameViewport.classList.add('is-swapping');
     window.setTimeout(() => {
-      showcaseImage.src = shot.src;
+      showcaseImage.src = getShotSrc(shot);
       showcaseImage.alt = shot.alt;
       frameViewport.classList.toggle('is-mobile', shot.mobile);
       if (frameUrl) frameUrl.textContent = shot.url;
@@ -196,11 +268,20 @@
   if (themeToggle) {
     themeToggle.addEventListener('click', () => {
       const next = html.classList.contains('dark') ? 'light' : 'dark';
+      if (!prefersReducedMotion) {
+        themeToggle.classList.remove('is-spinning');
+        void themeToggle.offsetWidth;
+        themeToggle.classList.add('is-spinning');
+      }
       applyTheme(next);
       if (activeShot === 'desktop-dark' || activeShot === 'desktop-light') {
         activateShot(next === 'light' ? 'desktop-light' : 'desktop-dark', false);
+      } else if (SHOTS[activeShot]?.lightSrc) {
+        activateShot(activeShot, false);
       }
-      announce(next === 'light' ? 'Light mode enabled' : 'Dark mode enabled');
+      const msg = next === 'light' ? 'Light mode enabled' : 'Dark mode enabled';
+      announce(msg);
+      showToast(msg);
     });
   }
 
@@ -208,8 +289,10 @@
     btn.addEventListener('click', () => {
       const key = btn.dataset.accent;
       if (!key || !ACCENTS[key]) return;
-      applyAccent(key);
-      announce(`${btn.getAttribute('aria-label') || key} accent applied`);
+      applyAccent(key, true);
+      const label = `${ACCENTS[key].label} accent`;
+      announce(`${label} applied`);
+      showToast(label);
     });
   });
 
@@ -278,6 +361,8 @@
     },
   };
 
+  const termTablist = document.getElementById('term-tablist');
+  const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
   const terminalCode = document.getElementById('terminal-code');
   const terminalNote = document.getElementById('terminal-note');
@@ -286,32 +371,61 @@
   let activeTerm = 'standalone';
   let copyTimer = null;
 
-  function activateTerm(key, focusTab) {
+  function activateTerm(key, focusTab, animate) {
     const entry = COMMANDS[key];
     if (!entry || !terminalCode) return;
     activeTerm = key;
-    terminalCode.textContent = entry.code;
-    if (terminalNote) terminalNote.textContent = entry.note;
+
+    let activeTab = null;
     termTabs.forEach((tab) => {
       const active = tab.dataset.term === key;
       tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', String(active));
-      if (active && focusTab) tab.focus();
+      if (active) {
+        activeTab = tab;
+        if (focusTab) tab.focus();
+      }
     });
+
+    moveSlider(termTablist, termSlider, activeTab);
+
+    if (animate && !prefersReducedMotion) {
+      terminalCode.classList.add('is-swapping');
+      window.setTimeout(() => {
+        terminalCode.textContent = entry.code;
+        if (terminalNote) terminalNote.textContent = entry.note;
+        terminalCode.classList.remove('is-swapping');
+      }, 110);
+    } else {
+      terminalCode.textContent = entry.code;
+      if (terminalNote) terminalNote.textContent = entry.note;
+    }
   }
 
-  activateTerm('standalone', false);
+  activateTerm('standalone', false, false);
+
+  function syncSliders() {
+    const activeShotBtn = shotTabs.find((t) => t.classList.contains('is-active'));
+    const activeTermBtn = termTabs.find((t) => t.classList.contains('is-active'));
+    if (activeShotBtn) moveSlider(shotTablist, shotSlider, activeShotBtn);
+    if (activeTermBtn) moveSlider(termTablist, termSlider, activeTermBtn);
+    if (currentNavLink) placeNavPill(currentNavLink);
+  }
+
+  window.requestAnimationFrame(syncSliders);
+  window.addEventListener('resize', syncSliders);
+  window.addEventListener('load', syncSliders);
 
   termTabs.forEach((tab, index) => {
     tab.addEventListener('click', () => {
-      if (tab.dataset.term) activateTerm(tab.dataset.term, false);
+      if (tab.dataset.term) activateTerm(tab.dataset.term, false, true);
     });
     tab.addEventListener('keydown', (event) => {
       if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
       event.preventDefault();
       const dir = event.key === 'ArrowRight' ? 1 : -1;
       const next = termTabs[(index + dir + termTabs.length) % termTabs.length];
-      if (next.dataset.term) activateTerm(next.dataset.term, true);
+      if (next.dataset.term) activateTerm(next.dataset.term, true, true);
     });
   });
 
@@ -344,12 +458,118 @@
         document.body.removeChild(helper);
       }
       copyLabel.textContent = copied ? 'Copied' : 'Select text';
+      copyBtn.classList.toggle('is-copied', copied);
       announce(copied ? 'Commands copied to clipboard' : 'Copy unavailable');
+      if (copied) showToast('Commands copied');
       if (copyTimer) window.clearTimeout(copyTimer);
       copyTimer = window.setTimeout(() => {
         copyLabel.textContent = 'Copy';
+        copyBtn.classList.remove('is-copied');
       }, 1800);
     });
+  }
+
+  // Pointer spotlight tracking for metric, bento, and download cards
+  if (!prefersReducedMotion) {
+    document.querySelectorAll('.spotlight').forEach((card) => {
+      card.addEventListener('pointermove', (event) => {
+        if (event.pointerType === 'touch') return;
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty('--mx', `${event.clientX - rect.left}px`);
+        card.style.setProperty('--my', `${event.clientY - rect.top}px`);
+      });
+    });
+  }
+
+  // Interactive architecture diagram hover highlight
+  document.querySelectorAll('.arch-node').forEach((node) => {
+    const key = node.dataset.node;
+    if (!key) return;
+    const toggle = (on) => {
+      node.classList.toggle('is-active', on);
+      document.querySelectorAll(`[data-link="${key}"]`).forEach((el) => {
+        el.classList.toggle('is-active', on);
+      });
+    };
+    node.addEventListener('mouseenter', () => toggle(true));
+    node.addEventListener('mouseleave', () => toggle(false));
+  });
+
+  // Scroll progress bar, floating header elevation, and gentle showcase frame tilt settle
+  const progressBar = document.getElementById('scroll-progress');
+  const headerEl = document.getElementById('top');
+  const browserFrame = document.querySelector('.browser-frame');
+  const sections = ['quickstart', 'features', 'architecture', 'downloads', 'faq']
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+  let scrollRaf = 0;
+
+  function updateScrollEffects() {
+    scrollRaf = 0;
+    const scrollY = window.scrollY || 0;
+    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    if (progressBar) {
+      progressBar.style.transform = `scaleX(${Math.min(1, scrollY / maxScroll)})`;
+    }
+    if (headerEl) {
+      headerEl.classList.toggle('is-scrolled', scrollY > 36);
+    }
+    if (browserFrame && !prefersReducedMotion) {
+      const progress = Math.min(1, Math.max(0, scrollY / 380));
+      const tilt = (1 - progress) * 3.5;
+      const lift = (1 - progress) * 8;
+      browserFrame.style.setProperty('--frame-tilt', `${tilt.toFixed(2)}deg`);
+      browserFrame.style.setProperty('--frame-lift', `${lift.toFixed(2)}px`);
+    }
+    if (sections.length && navLinks.length) {
+      const probe = scrollY + 220;
+      let activeId = '';
+      for (const sec of sections) {
+        if (sec.offsetTop <= probe) activeId = sec.id;
+      }
+      const nextLink = navLinks.find((a) => a.getAttribute('href') === `#${activeId}`) || null;
+      if (nextLink !== currentNavLink) {
+        navLinks.forEach((a) => a.classList.toggle('is-current', a === nextLink));
+        currentNavLink = nextLink;
+        placeNavPill(nextLink);
+      }
+    }
+  }
+
+  function onScroll() {
+    if (!scrollRaf) {
+      scrollRaf = window.requestAnimationFrame(updateScrollEffects);
+    }
+  }
+
+  window.addEventListener('scroll', onScroll, { passive: true });
+  updateScrollEffects();
+
+  // Animated count-up for metrics strip
+  function animateCounter(el) {
+    if (el.dataset.counted === 'true') return;
+    el.dataset.counted = 'true';
+    const target = Number(el.dataset.count);
+    const decimals = Number(el.dataset.decimals || 0);
+    const suffix = el.dataset.suffix || '';
+    if (!Number.isFinite(target) || prefersReducedMotion || target === 0) {
+      el.textContent = `${target.toFixed(decimals)}${suffix}`;
+      return;
+    }
+    const duration = 820;
+    const start = performance.now();
+    function step(now) {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current = target * eased;
+      el.textContent = `${current.toFixed(decimals)}${suffix}`;
+      if (t < 1) {
+        window.requestAnimationFrame(step);
+      } else {
+        el.textContent = `${target.toFixed(decimals)}${suffix}`;
+      }
+    }
+    window.requestAnimationFrame(step);
   }
 
   // OS detection for download highlight & hero CTA
@@ -392,17 +612,15 @@
     }
   });
 
-  // Scroll-reveal observer
+  // Scroll-reveal observer + metric count-up trigger
   const reveals = Array.from(document.querySelectorAll('.reveal'));
-  if (
-    'IntersectionObserver' in window &&
-    !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  ) {
+  if ('IntersectionObserver' in window && !prefersReducedMotion) {
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             entry.target.classList.add('is-visible');
+            entry.target.querySelectorAll('[data-count]').forEach(animateCounter);
             observer.unobserve(entry.target);
           }
         });
@@ -411,6 +629,9 @@
     );
     reveals.forEach((el) => observer.observe(el));
   } else {
-    reveals.forEach((el) => el.classList.add('is-visible'));
+    reveals.forEach((el) => {
+      el.classList.add('is-visible');
+      el.querySelectorAll('[data-count]').forEach(animateCounter);
+    });
   }
 })();
