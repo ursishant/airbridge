@@ -24,7 +24,7 @@ import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { fetchBoundedTextPreview, getPreviewKind, isPreviewableFile } from '../utils/filePreview';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -57,7 +57,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -297,6 +297,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 onDownload={() => onDownload(file)}
                 codeLoading={textLoading}
                 codeError={textError}
+                codeErrorLang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                 codeContent={textContent}
                 onRetryCode={handleRetryCode}
               />

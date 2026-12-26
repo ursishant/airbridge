@@ -46,7 +46,7 @@ import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard, extractFilesFromClipboardData } from '../utils/clipboard';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
@@ -253,6 +253,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
   const [editingOutboxText, setEditingOutboxText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isDeferredStarterDraft, setIsDeferredStarterDraft] = useState(false);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
@@ -1468,6 +1469,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       type="button"
                       onClick={() => {
                         setInputText('Hello from ' + deviceName);
+                        setIsDeferredStarterDraft(true);
                         composerInputRef.current?.focus();
                       }}
                       className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
@@ -2298,8 +2300,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               ref={composerInputRef}
               id={composerInputId}
               rows={1}
+              lang={
+                isDeferredStarterDraft && inputText.startsWith('Hello from ')
+                  ? /* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)
+                  : undefined
+              }
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setInputText(next);
+                if (isDeferredStarterDraft && !next.startsWith('Hello from ')) {
+                  setIsDeferredStarterDraft(false);
+                }
+              }}
               onPaste={(e) => {
                 const pastedFiles = extractFilesFromClipboardData(e.clipboardData);
                 if (pastedFiles.length > 0) {

@@ -11,9 +11,9 @@ export interface ProgressAnnouncer {
 }
 
 export interface LiveAnnouncerContextValue {
-  announce: (message: string, politeness?: AnnouncePoliteness) => void;
-  announcePolite: (message: string) => void;
-  announceAssertive: (message: string) => void;
+  announce: (message: string, politeness?: AnnouncePoliteness, lang?: string) => void;
+  announcePolite: (message: string, lang?: string) => void;
+  announceAssertive: (message: string, lang?: string) => void;
   createProgressTracker: (direction: TransferDirection, label: string) => ProgressAnnouncer;
 }
 

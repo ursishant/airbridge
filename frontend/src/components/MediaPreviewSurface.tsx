@@ -15,6 +15,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AsyncStateNotice } from './AsyncStateNotice';
+import { DeferredEnglishText } from './DeferredEnglishText';
 import { ScrollableRegion } from './ScrollableRegion';
 import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
@@ -30,6 +31,7 @@ export interface MediaPreviewSurfaceProps {
   onDownload: () => void;
   codeLoading?: boolean;
   codeError?: string | null;
+  codeErrorLang?: string;
   codeContent?: string | null;
   onRetryCode?: () => void;
 }
@@ -588,6 +590,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   onDownload,
   codeLoading = false,
   codeError = null,
+  codeErrorLang,
   codeContent = null,
   onRetryCode,
 }) => {
@@ -692,6 +695,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
               title={t('filePreview.loadError')}
               description={t('filePreview.mediaUnavailableHint')}
               detail={codeError}
+              detailLang={codeErrorLang}
               onRetry={onRetryCode}
               secondaryAction={downloadAction}
               className="w-full max-w-md"
@@ -798,7 +802,9 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           </div>
           <div>
             <h4 className="font-display text-base font-bold text-white truncate">{fileName}</h4>
-            <p className="font-mono text-xs text-zinc-400 mt-1">Streaming directly over local Wi-Fi</p>
+            <DeferredEnglishText as="p" className="font-mono text-xs text-zinc-400 mt-1">
+              Streaming directly over local Wi-Fi
+            </DeferredEnglishText>
           </div>
           <audio
             key={`audio:${retryNonce}`}
