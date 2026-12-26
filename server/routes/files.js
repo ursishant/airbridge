@@ -6158,6 +6158,15 @@ function createFilesRouter(options) {
         });
       }
 
+      const encodedNewPath = newRel
+        .split('/')
+        .filter(Boolean)
+        .map(encodeURIComponent)
+        .join('/');
+      const canonicalUrl = isDirectory
+        ? `/api/download-folder/${encodedNewPath}`
+        : `/api/files/${encodedNewPath}`;
+
       if (currentLeafName === newLeafName) {
         return res.json({
           success: true,
@@ -6165,6 +6174,7 @@ function createFilesRouter(options) {
           oldPath: oldRel,
           newPath: newRel,
           name: newLeafName,
+          url: canonicalUrl,
           isDirectory,
         });
       }
@@ -6248,6 +6258,7 @@ function createFilesRouter(options) {
         oldPath: oldRel,
         newPath: newRel,
         name: newLeafName,
+        url: canonicalUrl,
         isDirectory,
       });
     } catch (err) {

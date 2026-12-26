@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { renameVaultItem, selectRenameInput } from '../src/utils/vaultRename.ts';
+import { buildVaultFileUrl, renameVaultItem, selectRenameInput } from '../src/utils/vaultRename.ts';
 
 function createMockInput() {
   const calls: Array<{ method: string; args?: unknown[] }> = [];
@@ -59,6 +59,22 @@ describe('vaultRename', () => {
     });
   });
 
+  describe('buildVaultFileUrl', () => {
+    it('encodes nested path segments individually under /api/files/', () => {
+      assert.equal(
+        buildVaultFileUrl('Project A/sub #1/100% draft? café.txt'),
+        '/api/files/Project%20A/sub%20%231/100%25%20draft%3F%20caf%C3%A9.txt'
+      );
+    });
+
+    it('normalizes backslashes and ignores empty path segments', () => {
+      assert.equal(
+        buildVaultFileUrl('/folder\\nested//file name.pdf/'),
+        '/api/files/folder/nested/file%20name.pdf'
+      );
+    });
+  });
+
   describe('renameVaultItem', () => {
     const originalFetch = globalThis.fetch;
     const originalWindow = globalThis.window;
@@ -105,6 +121,31 @@ describe('vaultRename', () => {
         newName: 'renamed.txt',
       });
       assert.deepEqual(result, { ok: true, newName: 'renamed (1).txt' });
+    });
+
+    it('parses canonical name and url from server rename response', async () => {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            oldPath: 'Project A/draft.txt',
+            newPath: 'Project A/final #1.txt',
+            name: 'final #1.txt',
+            url: '/api/files/Project%20A/final%20%231.txt',
+            isDirectory: false,
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )) as typeof fetch;
+
+      const result = await renameVaultItem('Project A/draft.txt', 'final #1.txt');
+      assert.deepEqual(result, {
+        ok: true,
+        newName: 'final #1.txt',
+        url: '/api/files/Project%20A/final%20%231.txt',
+      });
     });
 
     it('falls back to requested newName when server response omits newName', async () => {

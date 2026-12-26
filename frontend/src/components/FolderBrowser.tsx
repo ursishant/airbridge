@@ -15,6 +15,7 @@ import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
+import { buildVaultFileUrl } from '../utils/vaultRename';
 import {
   buildVaultItemInteractiveSurfaceProps,
   normalizeVaultShareRelPath,
@@ -170,7 +171,7 @@ interface FolderBrowserRowProps {
   getActiveDownload?: (trackingKey: string) => TransferJob | undefined;
   onStartRename: (entryName: string) => void;
   onCancelRename: () => void;
-  onRenamed: (entryName: string, updatedLeaf: string) => void;
+  onRenamed: (entryName: string, updatedLeaf: string, updatedUrl?: string) => void;
   onRenameError: (msg: string) => void;
   onPreviewFile: (file: VaultFileItem) => void;
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
@@ -217,8 +218,8 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
   }, [onStartRename, entry.name]);
 
   const handleRenamed = useCallback(
-    (updatedLeaf: string) => {
-      onRenamed(entry.name, updatedLeaf);
+    (updatedLeaf: string, updatedUrl?: string) => {
+      onRenamed(entry.name, updatedLeaf, updatedUrl);
     },
     [onRenamed, entry.name]
   );
@@ -586,16 +587,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   );
 
   const handleEntryRenamed = useCallback(
-    (entryRelName: string, updatedLeaf: string) => {
+    (entryRelName: string, updatedLeaf: string, updatedUrl?: string) => {
       const parentPrefix = entryRelName.includes('/')
         ? entryRelName.slice(0, entryRelName.lastIndexOf('/') + 1)
         : '';
       const updatedEntryRelName = `${parentPrefix}${updatedLeaf}`;
-      const updatedUrlPath = `/api/download/${`${folder.name}/${updatedEntryRelName}`
-        .split('/')
-        .filter(Boolean)
-        .map((seg) => encodeURIComponent(seg))
-        .join('/')}`;
+      const updatedUrlPath =
+        updatedUrl || buildVaultFileUrl(`${folder.name}/${updatedEntryRelName}`);
       setRenamingEntry(null);
       onUpdateFolder((prev) => {
         if (!prev || prev.name !== folder.name) return prev;

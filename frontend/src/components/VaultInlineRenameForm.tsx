@@ -11,7 +11,7 @@ export interface VaultInlineRenameFormProps {
   variant: 'list' | 'grid';
   testIdPrefix: string;
   fallbackError: string;
-  onRenamed: (newName: string) => void;
+  onRenamed: (newName: string, url?: string) => void;
   onError: (message: string) => void;
   onCancel: () => void;
 }
@@ -48,7 +48,7 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
     try {
       const result = await renameVaultItem(targetPath, trimmed);
       if (result.ok) {
-        onRenamed(result.newName ?? trimmed);
+        onRenamed(result.newName ?? trimmed, result.url);
       } else {
         onError(result.error || fallbackError);
       }

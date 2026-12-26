@@ -654,6 +654,8 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
         body: JSON.stringify({ path: 'ProjectA', newName: 'ProjectB' }),
       });
       assert.equal(folderRename.status, 200);
+      const folderRenameData = await folderRename.json();
+      assert.equal(folderRenameData.url, '/api/download-folder/ProjectB');
       assert.equal(fs.existsSync(path.join(uploadsDir, 'ProjectA')), false);
       assert.equal(
         fs.readFileSync(
@@ -667,6 +669,61 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
         stateStore.getTargetedFile('ProjectB/roadmap.md').recipientIds,
         ['dev_alice'],
       );
+    } finally {
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('returns canonical /api/files/ url from POST /api/files/rename that responds with HTTP 200 on GET', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const uploadsDir = serverModule.UPLOADS_DIR;
+
+    try {
+      const folderDir = path.join(uploadsDir, 'Folder With Spaces', 'Sub #1');
+      fs.mkdirSync(folderDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(folderDir, 'initial.txt'),
+        'inline-rename-payload',
+      );
+
+      const renameRes = await fetch(`${baseUrl}/api/files/rename`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          path: 'Folder With Spaces/Sub #1/initial.txt',
+          newName: 'final #2 café.txt',
+        }),
+      });
+      assert.equal(renameRes.status, 200);
+      const renameData = await renameRes.json();
+      assert.equal(renameData.success, true);
+      assert.equal(renameData.name, 'final #2 café.txt');
+      assert.equal(
+        renameData.url,
+        '/api/files/Folder%20With%20Spaces/Sub%20%231/final%20%232%20caf%C3%A9.txt',
+      );
+
+      const downloadRes = await fetch(`${baseUrl}${renameData.url}`, {
+        headers: hostHeaders(),
+      });
+      assert.equal(downloadRes.status, 200);
+      assert.equal(await downloadRes.text(), 'inline-rename-payload');
+
+      // Same-name rename (unchanged) also returns canonical url
+      const unchangedRes = await fetch(`${baseUrl}/api/files/rename`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          path: 'Folder With Spaces/Sub #1/final #2 café.txt',
+          newName: 'final #2 café.txt',
+        }),
+      });
+      assert.equal(unchangedRes.status, 200);
+      const unchangedData = await unchangedRes.json();
+      assert.equal(unchangedData.unchanged, true);
+      assert.equal(unchangedData.url, renameData.url);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
     }
