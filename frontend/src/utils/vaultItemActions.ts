@@ -2,7 +2,7 @@ import { formatByteCount, formatSecondsCompact } from './formatDuration.ts';
 
 export type VaultItemActionLayout = 'list' | 'grid' | 'folder';
 
-export type VaultDecryptStage = 'idle' | 'downloading' | 'decrypting';
+export type VaultDecryptStage = 'idle' | 'downloading' | 'streaming_decrypt' | 'decrypting';
 
 export interface VaultDownloadProgressState {
   status: string;
@@ -126,15 +126,16 @@ export function formatDecryptButtonLabel({
   if (decryptStage === 'decrypting') {
     return layout === 'grid' ? 'Decrypting...' : 'Decrypting file...';
   }
+  const verb = decryptStage === 'streaming_decrypt' ? 'Decrypting' : 'Downloading';
   if (layout === 'grid') {
     return decryptProgress && decryptProgress.percent !== null
       ? `${decryptProgress.percent}%`
-      : 'Downloading...';
+      : `${verb}...`;
   }
   if (decryptProgress && decryptProgress.percent !== null) {
-    return `Downloading ${decryptProgress.percent}% · ${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`;
+    return `${verb} ${decryptProgress.percent}% · ${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`;
   }
-  return `Downloading ${formatByteCount(decryptProgress?.loaded || 0)}`;
+  return `${verb} ${formatByteCount(decryptProgress?.loaded || 0)}`;
 }
 
 /**

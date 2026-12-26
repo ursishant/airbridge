@@ -940,7 +940,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   );
 
   const closeDecryptModal = () => {
-    if (isDecrypting) return;
     setDecryptTarget(null);
     resetDecrypt();
   };
@@ -1320,13 +1319,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       acquireSaveHandleInGesture: true,
       emptyPassphraseError: t('fileTransfer.enterDecryptPassphrase'),
       fallbackDecryptError: t('fileTransfer.decryptionFailed'),
-      fetchCiphertext: async () => {
+      fetchCiphertext: async (signal) => {
         const dlToken = await ensureDownloadToken().catch(() => '');
         const separator = target.path.includes('?') ? '&' : '?';
         const fetchPath = dlToken
           ? `${target.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
           : target.path;
-        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders() });
+        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders(), signal });
         if (!res.ok) {
           throw new Error(t('fileTransfer.fetchEncryptedFailed', { status: res.status }));
         }
@@ -1963,6 +1962,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             key={activeOpenedFolder.name}
             folder={activeOpenedFolder}
             localDownloadTimings={mergedDownloadTimings}
+            isDecrypting={isDecrypting}
+            decryptTargetPath={decryptTarget?.path ?? null}
+            decryptStage={decryptStage}
+            decryptProgress={decryptProgress}
             onBack={handleCloseFolder}
             onUpdateFolder={setOpenedFolder}
             onDownload={handleSafeDownload}

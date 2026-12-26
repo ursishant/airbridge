@@ -123,7 +123,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
         data-testid={`${testIdPrefix}-stage-status`}
       >
         {isDecrypting
-          ? decryptStage === 'decrypting'
+          ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
             ? t('vaultDecrypt.decryptingFile')
             : t('shareDownload.downloadingEncrypted')
           : null}
@@ -136,33 +136,42 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
             style={{ color: 'var(--text-secondary)' }}
           >
             <span>
-              {decryptStage === 'decrypting'
-                ? t('vaultDecrypt.decryptingFile')
-                : decryptProgress && decryptProgress.percent !== null
-                  ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                  : t('vaultDecrypt.downloading')}
+              {decryptStage === 'streaming_decrypt'
+                ? decryptProgress && decryptProgress.percent !== null
+                  ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
+                  : t('vaultDecrypt.decryptingAndSaving')
+                : decryptStage === 'decrypting'
+                  ? t('vaultDecrypt.decryptingFile')
+                  : decryptProgress && decryptProgress.percent !== null
+                    ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                    : t('vaultDecrypt.downloading')}
             </span>
-            {decryptStage === 'downloading' && decryptProgress && (
-              <span>
-                {decryptProgress.total > 0
-                  ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
-                  : formatByteCount(decryptProgress.loaded)}
-              </span>
-            )}
+            {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') &&
+              decryptProgress && (
+                <span>
+                  {decryptProgress.total > 0
+                    ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                    : formatByteCount(decryptProgress.loaded)}
+                </span>
+              )}
           </div>
           <ProgressBar
             value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
             label={
-              decryptStage === 'decrypting'
+              decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
                 ? t('vaultDecrypt.decryptingProgressAria')
                 : t('vaultDecrypt.downloadingProgressAria')
             }
             valueText={
-              decryptStage === 'decrypting'
-                ? t('vaultDecrypt.decryptingValueText')
-                : decryptProgress && decryptProgress.percent !== null
-                  ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                  : t('vaultDecrypt.downloadingValueText')
+              decryptStage === 'streaming_decrypt'
+                ? decryptProgress && decryptProgress.percent !== null
+                  ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
+                  : t('vaultDecrypt.decryptingAndSavingValueText')
+                : decryptStage === 'decrypting'
+                  ? t('vaultDecrypt.decryptingValueText')
+                  : decryptProgress && decryptProgress.percent !== null
+                    ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                    : t('vaultDecrypt.downloadingValueText')
             }
             trackStyle={{ background: surfaceBackground }}
             fillStyle={{ background: 'var(--success)' }}

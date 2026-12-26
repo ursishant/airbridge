@@ -1,5 +1,5 @@
 import React from 'react';
-import { Lock, Loader2, X } from 'lucide-react';
+import { Lock, Loader2, Shield, X } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
 import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
@@ -104,7 +104,6 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                disabled={isDecrypting}
                 className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
               >
                 {t('common.cancel')}
@@ -117,13 +116,22 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                 {isDecrypting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
                 <span>
                   {isDecrypting
-                    ? decryptStage === 'decrypting'
+                    ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
                       ? t('shareDownload.decrypting')
                       : t('shareDownload.downloadingEncrypted')
                     : t('encryptedMenu.decryptDownload')}
                 </span>
               </button>
             </div>
+          }
+          formFooter={
+            <p
+              className="flex items-center justify-center gap-1.5 pt-2 text-[11px]"
+              style={{ color: 'var(--text-secondary)', borderTop: '1px solid var(--border)' }}
+            >
+              <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+              <span>{t('shareDownload.decryptedLocally')}</span>
+            </p>
           }
         />
       </div>
