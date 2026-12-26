@@ -67,6 +67,7 @@ function DynamicIslandHarness() {
   const initialTheme = params.get('theme') === 'dark' ? 'dark' : 'light';
   const [theme, setTheme] = useState(initialTheme);
   const { setLanguagePreference } = useTranslation();
+  const [activeToast, setActiveToast] = useState(null);
   const [uiPrefs, setUiPrefs] = useState({
     accentColor: 'blue',
     confettiEnabled: false,
@@ -87,12 +88,35 @@ function DynamicIslandHarness() {
       if (patch.language !== undefined) {
         setLanguagePreference(patch.language);
       }
+      if (patch.themeMode === 'dark' || patch.themeMode === 'light') {
+        setTheme(patch.themeMode);
+      }
       window.__selectedLanguage = next.language;
+      window.__uiPrefs = next;
       return next;
     });
   };
 
+  const handleShowToast = (message, type = 'info', options) => {
+    setActiveToast({
+      message,
+      type,
+      ...(options?.lang ? { lang: options.lang } : {}),
+      ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+      ...(options?.onAction
+        ? {
+            onAction: () => {
+              setActiveToast(null);
+              options.onAction();
+            },
+          }
+        : {}),
+    });
+  };
+
   window.__selectedLanguage = uiPrefs.language;
+  window.__uiPrefs = uiPrefs;
+  window.__setUiPrefs = handleUpdateUiPrefs;
 
   return React.createElement(
     'div',
@@ -113,6 +137,7 @@ function DynamicIslandHarness() {
       onUpdateRoomSettings: async () => true,
       theme,
       activeTab: 'files',
+      activeToast,
       onTabChange: () => {},
       onToggleTheme: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
       onOpenQR: () => {},
@@ -120,6 +145,7 @@ function DynamicIslandHarness() {
       onUpdateName: () => {},
       onRingPhone: () => {},
       onPingMac: () => {},
+      onShowToast: handleShowToast,
     }),
     React.createElement(
       'main',
@@ -617,6 +643,206 @@ async function testCustomizeStudioFocusRings(browser, baseUrl) {
   console.log('  [PASS] Customization Studio search input and SwitchRow focus rings (light & dark)');
 }
 
+async function testCustomizeSearchResetUndoAndChatPreview(browser, baseUrl) {
+  console.log('Testing Customization Studio search indexing, scoped reset with Undo, and Chat live preview...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      localStorage.removeItem('airbridge_ui_prefs');
+    });
+    await page.goto(`${baseUrl}/dynamic-island-keyboard.html?theme=dark`);
+    await page.waitForSelector('header button[aria-expanded]', { timeout: 5000 });
+
+    await page.locator('header button[aria-expanded]').first().click();
+    await page.getByRole('tab', { name: 'Customize' }).click();
+
+    const searchInput = page.getByRole('textbox', { name: 'Find a setting...' });
+
+    // 1. Search indexing for Accent Color and Language
+    for (const term of ['accent', 'color']) {
+      await searchInput.fill(term);
+      assert.equal(
+        await page.getByText('No matching settings').count(),
+        0,
+        `Searching "${term}" must not show "No matching settings"`
+      );
+      const searchAccentGroups = page.locator('[role="group"][aria-labelledby$="-accent-color-search-label"]');
+      assert.equal(await searchAccentGroups.count(), 1, `Searching "${term}" must render interactive Accent Color swatches`);
+    }
+
+    // Interact with Accent Color from search results
+    await searchInput.fill('accent');
+    await maybeScreenshot(page, 'customize-search-accent.png');
+    await page
+      .locator('[role="group"][aria-labelledby$="-accent-color-search-label"] button[aria-label="Rose"]')
+      .click();
+    assert.equal(await page.evaluate(() => window.__uiPrefs.accentColor), 'rose');
+
+    for (const term of ['language', 'locale', '日本語']) {
+      await searchInput.fill(term);
+      assert.equal(
+        await page.getByText('No matching settings').count(),
+        0,
+        `Searching "${term}" must not show "No matching settings"`
+      );
+      const searchLangRadios = page.locator('input[type="radio"][name$="-language-search"]');
+      assert.equal(await searchLangRadios.count(), 9, `Searching "${term}" must render interactive Language radio group`);
+    }
+
+    // Clear search and verify zero duplicate rows across tabs
+    await page.getByRole('button', { name: 'Clear search' }).click();
+    assert.equal(
+      await page.locator('[role="group"][aria-labelledby$="-accent-color-search-label"]').count(),
+      0,
+      'Clearing search must remove search-result Accent Color row'
+    );
+    assert.equal(
+      await page.locator('fieldset', { has: page.locator('legend', { hasText: 'Language' }) }).count(),
+      1,
+      'Clearing search must leave exactly one Language fieldset'
+    );
+    await page.getByRole('tab', { name: 'Appearance' }).click();
+    assert.equal(
+      await page.locator('[role="group"][aria-labelledby*="accent-color"]').count(),
+      1,
+      'Appearance tab must not duplicate top-pinned Accent Color'
+    );
+
+    // 2. Chat Live preview updates for bubbles, density, timestamps, and avatars
+    await page.getByRole('tab', { name: 'Chat' }).click();
+    const preview = page.getByTestId('customize-chat-preview');
+    await preview.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await preview.getAttribute('data-chat-bubble-style'), 'soft');
+    assert.equal(await preview.getAttribute('data-chat-density'), 'comfortable');
+    assert.equal(await page.getByTestId('customize-chat-preview-avatar').count(), 1);
+    assert.equal(await page.getByTestId('customize-chat-preview-timestamp').count(), 2);
+
+    const comfortableHeight = (await preview.boundingBox())?.height ?? 0;
+    await maybeScreenshot(page, 'customize-chat-preview-comfortable.png');
+
+    // Toggle Chat Bubbles -> Outlined
+    await page.locator('input[type="radio"][name$="-chat-bubbles"][value="outlined"]').click({ force: true });
+    assert.equal(await preview.getAttribute('data-chat-bubble-style'), 'outlined');
+
+    // Toggle Chat Density -> Compact
+    await page.locator('input[type="radio"][name$="-chat-density"][value="compact"]').click({ force: true });
+    assert.equal(await preview.getAttribute('data-chat-density'), 'compact');
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    );
+    await maybeScreenshot(page, 'customize-chat-preview-compact.png');
+    const compactMetrics = await preview.evaluate((el) => {
+      const bubble = el.querySelector('[data-testid="customize-chat-preview-bubble-incoming"]');
+      return {
+        height: el.getBoundingClientRect().height,
+        previewPaddingTop: window.getComputedStyle(el).paddingTop,
+        bubblePaddingTop: bubble ? window.getComputedStyle(bubble).paddingTop : '',
+      };
+    });
+    assert.ok(
+      compactMetrics.height < comfortableHeight,
+      `Compact chat preview height (${compactMetrics.height}, pad=${compactMetrics.previewPaddingTop}, bubblePad=${compactMetrics.bubblePaddingTop}) must be smaller than comfortable (${comfortableHeight})`
+    );
+
+    // Toggle Timestamps -> Off
+    await page.getByRole('switch', { name: 'Timestamps' }).click();
+    assert.equal(await page.getByTestId('customize-chat-preview-timestamp').count(), 0);
+
+    // Toggle Chat Avatars -> Off
+    await page.getByRole('switch', { name: 'Chat Avatars' }).click();
+    assert.equal(await page.getByTestId('customize-chat-preview-avatar').count(), 0);
+
+    // 3. Reset appearance preserves behavioral prefs and Undo restores visual snapshot
+    await page.evaluate(() => {
+      window.__setUiPrefs({
+        accentColor: 'rose',
+        layoutWidth: 'wide',
+        themeMode: 'dark',
+        surfaceStyle: 'crisp',
+        cornerRadius: 'rounded',
+        fontFamily: 'mono',
+        fontScale: 'large',
+        reducedMotion: true,
+        showKeyboardHints: false,
+        compactHeader: true,
+        chatBubbleStyle: 'outlined',
+        chatDensity: 'compact',
+        showChatTimestamps: false,
+        showSenderAvatars: false,
+        // 6 behavioral prefs + language + desktopNotificationsEnabled
+        confettiEnabled: false,
+        soundEnabled: false,
+        compactStage: true,
+        autoClearCompletedTransfers: true,
+        defaultFileView: 'grid',
+        sendWithCtrlEnter: true,
+        language: 'en',
+        desktopNotificationsEnabled: true,
+      });
+    });
+
+    await page.getByRole('button', { name: 'Reset appearance' }).click();
+    const afterReset = await page.evaluate(() => window.__uiPrefs);
+    // Visual keys reset to defaults
+    assert.equal(afterReset.accentColor, 'blue');
+    assert.equal(afterReset.layoutWidth, 'normal');
+    assert.equal(afterReset.surfaceStyle, 'default');
+    assert.equal(afterReset.cornerRadius, 'default');
+    assert.equal(afterReset.fontFamily, 'sans');
+    assert.equal(afterReset.fontScale, 'default');
+    assert.equal(afterReset.reducedMotion, false);
+    assert.equal(afterReset.showKeyboardHints, true);
+    assert.equal(afterReset.compactHeader, false);
+    assert.equal(afterReset.chatBubbleStyle, 'soft');
+    assert.equal(afterReset.chatDensity, 'comfortable');
+    assert.equal(afterReset.showChatTimestamps, true);
+    assert.equal(afterReset.showSenderAvatars, true);
+    // Behavioral, language, and notification keys preserved
+    assert.equal(afterReset.confettiEnabled, false);
+    assert.equal(afterReset.soundEnabled, false);
+    assert.equal(afterReset.compactStage, true);
+    assert.equal(afterReset.autoClearCompletedTransfers, true);
+    assert.equal(afterReset.defaultFileView, 'grid');
+    assert.equal(afterReset.sendWithCtrlEnter, true);
+    assert.equal(afterReset.language, 'en');
+    assert.equal(afterReset.desktopNotificationsEnabled, true);
+
+    // Undo toast visible and restores snapshot on click
+    const undoBtn = page.getByRole('button', { name: 'Undo' });
+    await undoBtn.waitFor({ state: 'visible', timeout: 3000 });
+    assert.equal(await page.getByText('Appearance reset to defaults').isVisible(), true);
+    await page.waitForTimeout(260);
+    await maybeScreenshot(page, 'customize-reset-undo-toast.png');
+
+    await undoBtn.click();
+    const afterUndo = await page.evaluate(() => window.__uiPrefs);
+    assert.equal(afterUndo.accentColor, 'rose');
+    assert.equal(afterUndo.layoutWidth, 'wide');
+    assert.equal(afterUndo.surfaceStyle, 'crisp');
+    assert.equal(afterUndo.cornerRadius, 'rounded');
+    assert.equal(afterUndo.fontFamily, 'mono');
+    assert.equal(afterUndo.fontScale, 'large');
+    assert.equal(afterUndo.reducedMotion, true);
+    assert.equal(afterUndo.showKeyboardHints, false);
+    assert.equal(afterUndo.compactHeader, true);
+    assert.equal(afterUndo.chatBubbleStyle, 'outlined');
+    assert.equal(afterUndo.chatDensity, 'compact');
+    assert.equal(afterUndo.showChatTimestamps, false);
+    assert.equal(afterUndo.showSenderAvatars, false);
+    assert.equal(afterUndo.confettiEnabled, false);
+    assert.equal(afterUndo.sendWithCtrlEnter, true);
+
+    console.log('  [PASS] Customization Studio search indexing, scoped reset with Undo, and Chat live preview');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -667,6 +893,7 @@ async function main() {
   try {
     await testLanguagePickerAndEscapeFocus(browser, baseUrl);
     await testCustomizeStudioFocusRings(browser, baseUrl);
+    await testCustomizeSearchResetUndoAndChatPreview(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

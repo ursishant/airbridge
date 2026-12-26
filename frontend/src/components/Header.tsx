@@ -397,7 +397,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'tools', label: t('nav.tools'), icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
 
-  const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
+  const hasLiveActivity = isTransferring || !!toast;
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : t('header.brand');
 

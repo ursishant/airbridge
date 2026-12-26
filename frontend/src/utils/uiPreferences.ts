@@ -43,28 +43,62 @@ export const FONT_SCALE_VALUES: Record<FontScalePreset, string> = {
   large: '106.25%',
 };
 
-export const DEFAULT_APPEARANCE_PREFS: Omit<UiPreferences, 'language' | 'desktopNotificationsEnabled'> = {
+export type AppearancePreferenceKey =
+  | 'accentColor'
+  | 'layoutWidth'
+  | 'themeMode'
+  | 'surfaceStyle'
+  | 'cornerRadius'
+  | 'fontFamily'
+  | 'fontScale'
+  | 'reducedMotion'
+  | 'showKeyboardHints'
+  | 'compactHeader'
+  | 'chatBubbleStyle'
+  | 'chatDensity'
+  | 'showChatTimestamps'
+  | 'showSenderAvatars';
+
+export type AppearancePreferences = Pick<UiPreferences, AppearancePreferenceKey>;
+
+export const DEFAULT_APPEARANCE_PREFS: Required<AppearancePreferences> = {
   accentColor: 'blue',
-  confettiEnabled: true,
-  soundEnabled: true,
-  compactStage: false,
-  autoClearCompletedTransfers: false,
+  layoutWidth: 'normal',
   themeMode: 'dark',
   surfaceStyle: 'default',
   cornerRadius: 'default',
   fontFamily: 'sans',
-  layoutWidth: 'normal',
-  defaultFileView: 'table',
-  chatBubbleStyle: 'soft',
-  showSenderAvatars: true,
+  fontScale: 'default',
+  reducedMotion: false,
   showKeyboardHints: true,
   compactHeader: false,
-  fontScale: 'default',
+  chatBubbleStyle: 'soft',
   chatDensity: 'comfortable',
   showChatTimestamps: true,
-  reducedMotion: false,
-  sendWithCtrlEnter: false,
+  showSenderAvatars: true,
 };
+
+export function getAppearancePreferencesSnapshot(
+  prefs: UiPreferences,
+  fallbackThemeMode: ThemeMode = DEFAULT_APPEARANCE_PREFS.themeMode
+): Required<AppearancePreferences> {
+  return {
+    accentColor: prefs.accentColor ?? DEFAULT_APPEARANCE_PREFS.accentColor,
+    layoutWidth: prefs.layoutWidth ?? DEFAULT_APPEARANCE_PREFS.layoutWidth,
+    themeMode: prefs.themeMode ?? fallbackThemeMode,
+    surfaceStyle: prefs.surfaceStyle ?? DEFAULT_APPEARANCE_PREFS.surfaceStyle,
+    cornerRadius: prefs.cornerRadius ?? DEFAULT_APPEARANCE_PREFS.cornerRadius,
+    fontFamily: prefs.fontFamily ?? DEFAULT_APPEARANCE_PREFS.fontFamily,
+    fontScale: prefs.fontScale ?? DEFAULT_APPEARANCE_PREFS.fontScale,
+    reducedMotion: prefs.reducedMotion ?? DEFAULT_APPEARANCE_PREFS.reducedMotion,
+    showKeyboardHints: prefs.showKeyboardHints ?? DEFAULT_APPEARANCE_PREFS.showKeyboardHints,
+    compactHeader: prefs.compactHeader ?? DEFAULT_APPEARANCE_PREFS.compactHeader,
+    chatBubbleStyle: prefs.chatBubbleStyle ?? DEFAULT_APPEARANCE_PREFS.chatBubbleStyle,
+    chatDensity: prefs.chatDensity ?? DEFAULT_APPEARANCE_PREFS.chatDensity,
+    showChatTimestamps: prefs.showChatTimestamps ?? DEFAULT_APPEARANCE_PREFS.showChatTimestamps,
+    showSenderAvatars: prefs.showSenderAvatars ?? DEFAULT_APPEARANCE_PREFS.showSenderAvatars,
+  };
+}
 
 export const ACCENT_PRESETS: Record<
   AccentPreset,

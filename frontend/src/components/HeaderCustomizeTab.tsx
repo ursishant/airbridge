@@ -33,10 +33,11 @@ import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { SlidingIndicator } from './SlidingIndicator';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
-import type { ToastInfo } from '../hooks/useWebSocket';
+import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
 import {
   ACCENT_PRESETS,
   DEFAULT_APPEARANCE_PREFS,
+  getAppearancePreferencesSnapshot,
   type AccentPreset,
   type ChatBubbleStyle,
   type ChatDensity,
@@ -56,7 +57,7 @@ export interface HeaderCustomizeTabProps {
   uiPrefs: UiPreferences;
   onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
   onToggleTheme: () => void;
-  onShowToast?: (message: string, type?: ToastInfo['type']) => void;
+  onShowToast?: (message: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
   islandCard: string;
   islandMuted: string;
   islandText: string;
@@ -83,6 +84,7 @@ interface SettingItem {
   keywords: string;
   icon: React.ReactNode;
   row: React.ReactNode;
+  pinnedTop?: boolean;
 }
 
 function SettingRow({
@@ -292,7 +294,145 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   const segMeasureKey = `${locale}-${dir}-${section}-${query ? 's' : 't'}`;
   const sharedSegProps = { isDark, islandMuted, islandSoftBg, islandBorder, measureKey: segMeasureKey };
   const isOutlinedPreview = (uiPrefs.chatBubbleStyle || 'soft') === 'outlined';
+  const isCompactChatPreview = (uiPrefs.chatDensity || 'comfortable') === 'compact';
+  const showTimestampsPreview = uiPrefs.showChatTimestamps !== false;
+  const showAvatarsPreview = uiPrefs.showSenderAvatars !== false;
   const activeAccentLabel = t(`accent.${uiPrefs.accentColor || 'blue'}`);
+  const accentKeys = Object.keys(ACCENT_PRESETS) as AccentPreset[];
+  const accentKeywords = `accent color colour palette swatch theme highlight ${accentKeys
+    .map((key) => `${key} ${t(`accent.${key}`)}`)
+    .join(' ')}`;
+  const languageKeywords = `language locale rtl translation i18n auto ${t('header.languageAuto')} ${LOCALE_METADATA.map(
+    (item) => `${item.code} ${item.nativeName} ${item.englishName}`
+  ).join(' ')}`;
+
+  const renderAccentSwatches = (labelId: string) => (
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      className="flex flex-wrap items-center justify-end gap-2"
+    >
+      {accentKeys.map((key) => {
+        const preset = ACCENT_PRESETS[key];
+        const active = uiPrefs.accentColor === key;
+        const accentLabel = t(`accent.${key}`);
+        return (
+          <m.button
+            key={key}
+            type="button"
+            whileTap={{ scale: 0.88 }}
+            onClick={() => onUpdateUiPrefs({ accentColor: key })}
+            className="relative w-6 h-6 rounded-full flex items-center justify-center"
+            style={{ background: isDark ? preset.darkHex : preset.hex }}
+            title={accentLabel}
+            aria-label={accentLabel}
+            aria-pressed={active}
+          >
+            {active && (
+              <m.span
+                initial={{ scale: 0.72, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                className={`absolute -inset-0.5 rounded-full border-2 pointer-events-none ${
+                  isDark ? 'border-white' : 'border-[#111827]'
+                }`}
+                transition={{ type: 'spring', stiffness: 520, damping: 32 }}
+              />
+            )}
+            {active && (
+              <Check
+                className="w-3 h-3 relative z-10"
+                style={{ color: isDark ? '#0B0B0E' : '#FFFFFF' }}
+                aria-hidden="true"
+              />
+            )}
+          </m.button>
+        );
+      })}
+    </div>
+  );
+
+  const renderLanguageFieldset = (radioName: string) => (
+    <fieldset className="relative flex flex-wrap items-center gap-1 border-0 p-0 m-0 min-w-0">
+      <legend className="sr-only">{t('header.language')}</legend>
+      <SlidingIndicator
+        activeKey={uiPrefs.language}
+        measureKey={`${locale}-${dir}-${radioName}`}
+        className="rounded-full bg-[var(--accent)]"
+        stiffness={520}
+        damping={36}
+      />
+      <label
+        data-sliding-active={uiPrefs.language === 'auto' ? 'true' : undefined}
+        className={`relative z-10 cursor-pointer apple-press inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
+          uiPrefs.language === 'auto'
+            ? 'border-transparent text-[var(--accent-on)] font-semibold'
+            : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
+        }`}
+      >
+        <input
+          type="radio"
+          className="sr-only peer"
+          name={radioName}
+          value="auto"
+          checked={uiPrefs.language === 'auto'}
+          onChange={() => onUpdateUiPrefs({ language: 'auto' })}
+        />
+        <span className="relative z-10">{t('header.languageAuto')}</span>
+      </label>
+      {LOCALE_METADATA.map((item) => {
+        const active = uiPrefs.language === item.code;
+        return (
+          <label
+            key={item.code}
+            data-sliding-active={active ? 'true' : undefined}
+            className={`relative z-10 cursor-pointer apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
+              active
+                ? 'border-transparent text-[var(--accent-on)] font-semibold'
+                : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
+            }`}
+          >
+            <input
+              type="radio"
+              className="sr-only peer"
+              name={radioName}
+              value={item.code}
+              checked={active}
+              onChange={() => onUpdateUiPrefs({ language: item.code })}
+            />
+            <span lang={item.code} dir={item.dir} className="relative z-10 inline-flex items-center gap-1">
+              <span>{item.nativeName}</span>
+              {item.dir === 'rtl' && (
+                <span
+                  lang={locale}
+                  dir={dir}
+                  className={`text-[9px] font-mono uppercase px-1 rounded ${
+                    active
+                      ? 'bg-black/15 text-[var(--accent-on)]'
+                      : isDark
+                      ? 'bg-white/10 text-zinc-300'
+                      : 'bg-black/[0.08] text-gray-700'
+                  }`}
+                >
+                  {t('header.languageRtlBadge')}
+                </span>
+              )}
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+
+  const handleResetAppearance = () => {
+    const snapshot = getAppearancePreferencesSnapshot(uiPrefs, isDark ? 'dark' : 'light');
+    onUpdateUiPrefs(DEFAULT_APPEARANCE_PREFS);
+    onShowToast?.(t('header.resetAppearanceDone'), 'info', {
+      actionLabel: t('common.undo'),
+      onAction: () => {
+        onUpdateUiPrefs(snapshot);
+      },
+    });
+  };
 
   const sectionMeta: Record<CustomizeSection, { label: string; desc: string; icon: React.ReactNode }> = {
     general: {
@@ -318,6 +458,80 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   const badgeFor = (sec: CustomizeSection) => (isSearching ? sectionMeta[sec].label : undefined);
 
   const allSettings: SettingItem[] = [
+    // Top-pinned controls (indexed for search, excluded from regular tab lists)
+    {
+      id: 'accent-color',
+      section: 'style',
+      pinnedTop: true,
+      label: t('header.accentColor'),
+      keywords: accentKeywords,
+      icon: <Palette className="w-3.5 h-3.5" />,
+      row: (
+        <div
+          key="accent-color"
+          className={`flex items-center justify-between gap-2.5 py-2 px-3 border-b last:border-b-0 ${islandBorder}`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`shrink-0 opacity-75 ${islandMuted}`} aria-hidden="true">
+              <Palette className="w-3.5 h-3.5" />
+            </span>
+            <span
+              id={`${idPrefix}-accent-color-search-label`}
+              className={`text-[12px] font-medium truncate ${islandText}`}
+            >
+              {t('header.accentColor')}
+            </span>
+            {badgeFor('style') && (
+              <span
+                className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-mono uppercase tracking-wide shrink-0 border ${islandBorder} ${islandMuted}`}
+              >
+                {badgeFor('style')}
+              </span>
+            )}
+          </div>
+          <div className="shrink-0">{renderAccentSwatches(`${idPrefix}-accent-color-search-label`)}</div>
+        </div>
+      ),
+    },
+    {
+      id: 'language',
+      section: 'general',
+      pinnedTop: true,
+      label: t('header.language'),
+      keywords: languageKeywords,
+      icon: <Globe className="w-3.5 h-3.5" />,
+      row: (
+        <div
+          key="language"
+          className={`py-2 px-3 border-b last:border-b-0 space-y-1.5 ${islandBorder}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`shrink-0 opacity-75 ${islandMuted}`} aria-hidden="true">
+                <Globe className="w-3.5 h-3.5" />
+              </span>
+              <span className={`text-[12px] font-medium truncate ${islandText}`}>
+                {t('header.language')}
+              </span>
+              {badgeFor('general') && (
+                <span
+                  className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-mono uppercase tracking-wide shrink-0 border ${islandBorder} ${islandMuted}`}
+                >
+                  {badgeFor('general')}
+                </span>
+              )}
+            </div>
+            <span className={`text-[10px] font-mono truncate ${islandMuted}`}>
+              {uiPrefs.language === 'auto'
+                ? `${t('header.languageAuto')} · ${activeLocaleMeta.nativeName}`
+                : activeLocaleMeta.nativeName}
+            </span>
+          </div>
+          {renderLanguageFieldset(`${idPrefix}-language-search`)}
+        </div>
+      ),
+    },
+
     // Layout & Alerts
     {
       id: 'drop-zone',
@@ -884,7 +1098,9 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
       })
     : [];
 
-  const activeSectionSettings = allSettings.filter((item) => item.section === section);
+  const activeSectionSettings = allSettings.filter(
+    (item) => item.section === section && !item.pinnedTop
+  );
 
   return (
     <m.div
@@ -908,48 +1124,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
             {activeAccentLabel}
           </span>
         </div>
-        <div
-          role="group"
-          aria-labelledby={`${idPrefix}-accent-color-label`}
-          className="flex flex-wrap items-center justify-end gap-2"
-        >
-          {(Object.keys(ACCENT_PRESETS) as AccentPreset[]).map((key) => {
-            const preset = ACCENT_PRESETS[key];
-            const active = uiPrefs.accentColor === key;
-            const accentLabel = t(`accent.${key}`);
-            return (
-              <m.button
-                key={key}
-                type="button"
-                whileTap={{ scale: 0.88 }}
-                onClick={() => onUpdateUiPrefs({ accentColor: key })}
-                className="relative w-6 h-6 rounded-full flex items-center justify-center"
-                style={{ background: isDark ? preset.darkHex : preset.hex }}
-                title={accentLabel}
-                aria-label={accentLabel}
-                aria-pressed={active}
-              >
-                {active && (
-                  <m.span
-                    initial={{ scale: 0.72, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    className={`absolute -inset-0.5 rounded-full border-2 pointer-events-none ${
-                      isDark ? 'border-white' : 'border-[#111827]'
-                    }`}
-                    transition={{ type: 'spring', stiffness: 520, damping: 32 }}
-                  />
-                )}
-                {active && (
-                  <Check
-                    className="w-3 h-3 relative z-10"
-                    style={{ color: isDark ? '#0B0B0E' : '#FFFFFF' }}
-                    aria-hidden="true"
-                  />
-                )}
-              </m.button>
-            );
-          })}
-        </div>
+        {renderAccentSwatches(`${idPrefix}-accent-color-label`)}
       </div>
 
       {/* Compact Language Row */}
@@ -965,75 +1140,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               : activeLocaleMeta.nativeName}
           </span>
         </div>
-        <fieldset className="relative flex flex-wrap items-center gap-1 border-0 p-0 m-0 min-w-0">
-          <legend className="sr-only">{t('header.language')}</legend>
-          <SlidingIndicator
-            activeKey={uiPrefs.language}
-            measureKey={`${locale}-${dir}`}
-            className="rounded-full bg-[var(--accent)]"
-            stiffness={520}
-            damping={36}
-          />
-          <label
-            data-sliding-active={uiPrefs.language === 'auto' ? 'true' : undefined}
-            className={`relative z-10 cursor-pointer apple-press inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
-              uiPrefs.language === 'auto'
-                ? 'border-transparent text-[var(--accent-on)] font-semibold'
-                : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
-            }`}
-          >
-            <input
-              type="radio"
-              className="sr-only peer"
-              name={`${idPrefix}-language`}
-              value="auto"
-              checked={uiPrefs.language === 'auto'}
-              onChange={() => onUpdateUiPrefs({ language: 'auto' })}
-            />
-            <span className="relative z-10">{t('header.languageAuto')}</span>
-          </label>
-          {LOCALE_METADATA.map((item) => {
-            const active = uiPrefs.language === item.code;
-            return (
-              <label
-                key={item.code}
-                data-sliding-active={active ? 'true' : undefined}
-                className={`relative z-10 cursor-pointer apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
-                  active
-                    ? 'border-transparent text-[var(--accent-on)] font-semibold'
-                    : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
-                }`}
-              >
-                <input
-                  type="radio"
-                  className="sr-only peer"
-                  name={`${idPrefix}-language`}
-                  value={item.code}
-                  checked={active}
-                  onChange={() => onUpdateUiPrefs({ language: item.code })}
-                />
-                <span lang={item.code} dir={item.dir} className="relative z-10 inline-flex items-center gap-1">
-                  <span>{item.nativeName}</span>
-                  {item.dir === 'rtl' && (
-                    <span
-                      lang={locale}
-                      dir={dir}
-                      className={`text-[9px] font-mono uppercase px-1 rounded ${
-                        active
-                          ? 'bg-black/15 text-[var(--accent-on)]'
-                          : isDark
-                          ? 'bg-white/10 text-zinc-300'
-                          : 'bg-black/[0.08] text-gray-700'
-                      }`}
-                    >
-                      {t('header.languageRtlBadge')}
-                    </span>
-                  )}
-                </span>
-              </label>
-            );
-          })}
-        </fieldset>
+        {renderLanguageFieldset(`${idPrefix}-language`)}
       </div>
 
       {/* Live Search Box + Clear */}
@@ -1114,10 +1221,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              onUpdateUiPrefs(DEFAULT_APPEARANCE_PREFS);
-              onShowToast?.(t('header.resetAppearanceDone'), 'info');
-            }}
+            onClick={handleResetAppearance}
             className={`apple-press ab-target-min inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors ${islandHoverBg} ${islandMuted}`}
             title={t('header.resetAppearance')}
           >
@@ -1179,33 +1283,79 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           ) : section === 'chat' ? (
             <>
               <div
-                className={`px-3 py-2 flex items-center justify-between gap-3 border-b ${islandBorder}`}
+                data-testid="customize-chat-preview"
+                data-chat-bubble-style={isOutlinedPreview ? 'outlined' : 'soft'}
+                data-chat-density={isCompactChatPreview ? 'compact' : 'comfortable'}
+                className={`px-3 ${isCompactChatPreview ? 'py-1.5' : 'py-2.5'} flex items-center justify-between gap-3 border-b ${islandBorder}`}
                 aria-hidden="true"
               >
-                <span className={`text-[11px] font-medium ${islandMuted}`}>
+                <span className={`text-[11px] font-medium shrink-0 ${islandMuted}`}>
                   {t('header.livePreview')}
                 </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className="px-2.5 py-1 rounded-2xl rounded-es-sm text-[11px]"
-                    style={{
-                      background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
-                      border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {t('chat.starterHello')}
-                  </span>
-                  <span
-                    className="px-2.5 py-1 rounded-2xl rounded-ee-sm text-[11px]"
-                    style={{
-                      background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
-                      border: '1px solid var(--border-hover)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    OK
-                  </span>
+                <div className={`flex flex-col flex-1 max-w-[230px] ${isCompactChatPreview ? 'gap-1' : 'gap-2'}`}>
+                  <div className={`flex items-end justify-start ${isCompactChatPreview ? 'gap-1.5' : 'gap-2'}`}>
+                    {showAvatarsPreview && (
+                      <span
+                        data-testid="customize-chat-preview-avatar"
+                        className={`${
+                          isCompactChatPreview ? 'w-4 h-4 rounded' : 'w-5 h-5 rounded-md'
+                        } flex items-center justify-center shrink-0`}
+                        style={{
+                          background: 'var(--surface-alt)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <UserCircle2
+                          className={isCompactChatPreview ? 'w-2.5 h-2.5' : 'w-3 h-3'}
+                          style={{ color: 'var(--text-secondary)' }}
+                        />
+                      </span>
+                    )}
+                    <div
+                      data-testid="customize-chat-preview-bubble-incoming"
+                      className={`inline-flex items-baseline gap-1.5 rounded-2xl rounded-es-sm ${
+                        isCompactChatPreview ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
+                      }`}
+                      style={{
+                        background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
+                        border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span>{t('chat.starterHello')}</span>
+                      {showTimestampsPreview && (
+                        <span
+                          data-testid="customize-chat-preview-timestamp"
+                          className={`text-[9px] font-mono tabular-nums ${islandMuted}`}
+                        >
+                          10:42
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-end justify-end">
+                    <div
+                      data-testid="customize-chat-preview-bubble-outgoing"
+                      className={`inline-flex items-baseline gap-1.5 rounded-2xl rounded-ee-sm ${
+                        isCompactChatPreview ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
+                      }`}
+                      style={{
+                        background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
+                        border: '1px solid var(--border-hover)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span>OK</span>
+                      {showTimestampsPreview && (
+                        <span
+                          data-testid="customize-chat-preview-timestamp"
+                          className={`text-[9px] font-mono tabular-nums ${islandMuted}`}
+                        >
+                          10:43
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
               {activeSectionSettings.map((item) => item.row)}
