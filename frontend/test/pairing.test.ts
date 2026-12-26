@@ -378,6 +378,22 @@ describe('pairing utilities', () => {
       const aborted = await mintJoinTicket(controller.signal);
       assert.equal(aborted.ok, false);
       assert.equal(aborted.aborted, true);
+
+      globalThis.fetch = (async () => {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }) as typeof fetch;
+      const domAborted = await mintJoinTicket();
+      assert.equal(domAborted.ok, false);
+      assert.equal(domAborted.aborted, true);
+      assert.equal(domAborted.error, 'Request aborted');
+
+      globalThis.fetch = (async () => {
+        throw { name: 'AbortError', message: 'Cross-realm abort' };
+      }) as typeof fetch;
+      const crossRealmAborted = await mintJoinTicket();
+      assert.equal(crossRealmAborted.ok, false);
+      assert.equal(crossRealmAborted.aborted, true);
+      assert.equal(crossRealmAborted.error, 'Request aborted');
     });
 
     it('omits fetch body and preserves untrimmed ticket strings while rejecting whitespace-only tickets', async () => {
@@ -758,6 +774,32 @@ describe('pairing utilities', () => {
       }) as typeof fetch;
       const aborted = await mintPairingCode({ signal: controller.signal });
       assert.deepEqual(aborted, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Request aborted',
+        aborted: true,
+      });
+
+      globalThis.fetch = (async () => {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }) as typeof fetch;
+      const domAborted = await mintPairingCode();
+      assert.deepEqual(domAborted, {
+        ok: false,
+        code: '',
+        expiresInMs: 0,
+        expiresAt: null,
+        error: 'Request aborted',
+        aborted: true,
+      });
+
+      globalThis.fetch = (async () => {
+        throw { name: 'AbortError', message: 'Cross-realm abort' };
+      }) as typeof fetch;
+      const crossRealmAborted = await mintPairingCode();
+      assert.deepEqual(crossRealmAborted, {
         ok: false,
         code: '',
         expiresInMs: 0,

@@ -1,15 +1,7 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Download, MoreVertical } from 'lucide-react';
+import { useMenuButton } from '../hooks/useMenuButton';
 import { useTranslation } from '../i18n';
-import {
-  canActivateMenuItem,
-  focusMenuItem,
-  getMenuItems,
-  getMenuKeyAction,
-  getTriggerOpenFocusTarget,
-  shouldCloseMenuOnFocusOut,
-  type MenuFocusTarget,
-} from '../utils/encryptedFileOverflowMenu';
 
 export interface EncryptedFileOverflowMenuProps {
   fileName: string;
@@ -26,137 +18,41 @@ export const EncryptedFileOverflowMenu: React.FC<EncryptedFileOverflowMenuProps>
 }) => {
   const { t } = useTranslation();
   const [openedAtSignal, setOpenedAtSignal] = useState<number | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const pendingFocusTargetRef = useRef<MenuFocusTarget | null>(null);
-  const idPrefix = useId();
-  const triggerId = `${idPrefix}-trigger`;
-  const menuId = `${idPrefix}-menu`;
   const isOpen = openedAtSignal !== null && openedAtSignal === closeSignal;
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const target = pendingFocusTargetRef.current ?? 'first';
-    pendingFocusTargetRef.current = null;
-    focusMenuItem(getMenuItems(menuRef.current), target);
-
-    const handlePointerDown = (event: MouseEvent) => {
-      if (event.target instanceof Node && containerRef.current?.contains(event.target)) {
-        return;
-      }
-      setOpenedAtSignal(null);
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpenedAtSignal(null);
-        triggerRef.current?.focus();
-      }
-    };
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen]);
-
-  const openMenu = (target: MenuFocusTarget) => {
-    if (isOpen) {
-      focusMenuItem(getMenuItems(menuRef.current), target);
-      return;
-    }
-    pendingFocusTargetRef.current = target;
-    setOpenedAtSignal(closeSignal);
-  };
-
-  const handleTriggerClick = () => {
-    if (isOpen) {
-      setOpenedAtSignal(null);
-      return;
-    }
-    openMenu('first');
-  };
-
-  const handleTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    const focusTarget = getTriggerOpenFocusTarget(event.key);
-    if (!focusTarget) return;
-    event.preventDefault();
-    event.stopPropagation();
-    openMenu(focusTarget);
-  };
-
-  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = getMenuItems(menuRef.current);
-    const activeElement = document.activeElement;
-    const currentIndex = items.findIndex((item) => item === activeElement);
-    const action = getMenuKeyAction(event.key, currentIndex, items.length);
-
-    if (action.type === 'focus') {
-      event.preventDefault();
-      event.stopPropagation();
-      focusMenuItem(items, action.index);
-      return;
-    }
-
-    if (action.type === 'close') {
-      if (action.preventDefault) {
-        event.preventDefault();
-      }
-      if (action.stopPropagation) {
-        event.stopPropagation();
-      }
-      setOpenedAtSignal(null);
-      if (action.restoreFocus) {
-        triggerRef.current?.focus();
-      }
-    }
-  };
-
-  const handleContainerBlur = (event: React.FocusEvent<HTMLDivElement>) => {
-    if (!isOpen) return;
-    if (shouldCloseMenuOnFocusOut(containerRef.current, event.relatedTarget)) {
-      setOpenedAtSignal(null);
-    }
-  };
+  const { close, getTriggerProps, getMenuProps } = useMenuButton({
+    isOpen,
+    onOpenChange: (nextOpen) => {
+      setOpenedAtSignal(nextOpen ? closeSignal : null);
+    },
+    includeAriaDisabled: true,
+    closeOnTab: true,
+    closeOnBlur: true,
+  });
 
   const handleDownloadClick = () => {
-    if (!canActivateMenuItem(disabled)) return;
-    setOpenedAtSignal(null);
+    if (disabled) return;
+    close({ restoreFocus: true });
     onDownloadEncrypted();
-    triggerRef.current?.focus();
   };
 
+  const triggerProps = getTriggerProps();
+  const menuProps = getMenuProps();
+
   return (
-    <div className="relative" ref={containerRef} onBlur={handleContainerBlur}>
+    <div className="relative">
       <button
-        ref={triggerRef}
-        id={triggerId}
-        type="button"
-        onClick={handleTriggerClick}
-        onKeyDown={handleTriggerKeyDown}
+        {...triggerProps}
         className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
         style={{ color: 'var(--text-secondary)' }}
         title={t('encryptedMenu.moreActions')}
         aria-label={`${t('encryptedMenu.moreActions')}: ${fileName}`}
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-        aria-controls={isOpen ? menuId : undefined}
       >
         <MoreVertical className="w-4 h-4" />
       </button>
       {isOpen && (
         <div
-          ref={menuRef}
-          id={menuId}
-          role="menu"
-          aria-labelledby={triggerId}
-          onKeyDown={handleMenuKeyDown}
+          {...menuProps}
           className="absolute end-0 mt-1 w-48 rounded-xl shadow-lg py-1 z-30"
           style={{
             background: 'var(--surface)',

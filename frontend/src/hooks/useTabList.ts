@@ -54,7 +54,7 @@ export function useTabList<T extends string>({
   labelledBy,
   panelMode = 'per-tab',
 }: UseTabListOptions<T>): UseTabListResult<T> {
-  const { t } = useTranslation();
+  const { t, dir } = useTranslation();
   const baseId = useId();
   const tabRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
 
@@ -91,11 +91,16 @@ export function useTabList<T extends string>({
       const currentIndex = tabs.indexOf(currentTabId);
       if (currentIndex === -1) return;
 
+      const isRtl = dir === 'rtl';
       let nextIndex: number | null = null;
       if (e.key === 'ArrowRight') {
-        nextIndex = (currentIndex + 1) % tabs.length;
+        nextIndex = isRtl
+          ? (currentIndex - 1 + tabs.length) % tabs.length
+          : (currentIndex + 1) % tabs.length;
       } else if (e.key === 'ArrowLeft') {
-        nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+        nextIndex = isRtl
+          ? (currentIndex + 1) % tabs.length
+          : (currentIndex - 1 + tabs.length) % tabs.length;
       } else if (e.key === 'Home') {
         nextIndex = 0;
       } else if (e.key === 'End') {
@@ -109,7 +114,7 @@ export function useTabList<T extends string>({
         tabRefs.current.get(nextTab)?.focus();
       }
     },
-    [onChange, tabs]
+    [dir, onChange, tabs]
   );
 
   const getTabProps = useCallback(

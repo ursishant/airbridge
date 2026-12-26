@@ -19,6 +19,7 @@
     "test:incoming-modal": "node test/incomingTransferModal.test.mjs",
     "test:command-palette": "node test/commandPaletteFlows.test.mjs",
     "test:pairing-stage": "node test/pairingStage.test.mjs",
+    "test:drag-drop": "node test/dragDropVisibility.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

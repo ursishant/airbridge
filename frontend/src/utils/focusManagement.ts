@@ -77,10 +77,22 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   });
 }
 
-export function getEnabledMenuItems(container: HTMLElement): HTMLElement[] {
+export interface GetEnabledMenuItemsOptions {
+  includeAriaDisabled?: boolean;
+}
+
+export function getEnabledMenuItems(
+  container: HTMLElement,
+  options: GetEnabledMenuItemsOptions = {}
+): HTMLElement[] {
+  const { includeAriaDisabled = false } = options;
   const candidates = Array.from(container.querySelectorAll<HTMLElement>('[role="menuitem"]'));
   return candidates.filter((el) => {
-    if (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true') {
+    if (
+      !includeAriaDisabled &&
+      typeof el.getAttribute === 'function' &&
+      el.getAttribute('aria-disabled') === 'true'
+    ) {
       return false;
     }
     return isElementVisible(el);

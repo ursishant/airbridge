@@ -29,6 +29,7 @@ import {
   useDisclosure,
 } from '../hooks/useDisclosure';
 import { useTransferManager } from '../hooks/useTransferManager';
+import { isAbortError } from '../utils/abortError';
 import type {
   TransferEncryptedSource,
   TransferFileEntry,
@@ -250,7 +251,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
         title: job.label,
       });
     } catch (err: any) {
-      if (err?.name !== 'AbortError') {
+      if (!isAbortError(err)) {
         showToast?.(t('transferTray.shareSheetError'));
       }
     }

@@ -10,7 +10,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { SecurityTabPanel } from './SecurityTabPanel';
-import { NetworkTabPanel } from './NetworkTabPanel';
+import { NetworkTabPanel, type ManualRedirectFallback } from './NetworkTabPanel';
 import { SystemAboutTabPanel } from './SystemAboutTabPanel';
 import { useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
@@ -31,16 +31,17 @@ import {
   type NetworkAdapterEntry,
   type NetworkDraftSnapshot,
   type NetworkRuntimeInfo,
+  type NetworkSettings,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
 import {
   probeTargetOriginReachable,
   resolveRestartTarget,
 } from '../utils/serverLifecycleTransition';
+import { isAbortError } from '../utils/abortError';
 import {
   createInitialSecurityAuditState,
   getAuditLogViewState,
-  isAbortError,
   securityAuditReducer,
   toggleExpandedAuditId,
 } from '../utils/securityAuditHelpers';
@@ -147,6 +148,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : []
   ));
   const [netError, setNetError] = useState<string>('');
+  const [manualRedirectFallback, setManualRedirectFallback] = useState<ManualRedirectFallback | null>(null);
   const [systemError, setSystemError] = useState<string>('');
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
@@ -226,6 +228,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setNetSpeedPreset(resolveTransferSpeedPreset(netSavedSnapshot.transferRateLimitBytesPerSec));
     setNetCustomSpeedMBs(formatTransferSpeedMBs(netSavedSnapshot.transferRateLimitBytesPerSec));
     setNetError('');
+    setManualRedirectFallback(null);
   }, [netSavedSnapshot]);
 
   const handleSelectHostTab = useCallback(
@@ -245,6 +248,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setPendingDiscardAction({ type: 'close' });
       return;
     }
+    setManualRedirectFallback(null);
     onClose();
   }, [effectiveHostTab, isHost, isNetworkDirty, onClose]);
 
@@ -348,6 +352,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
+      setManualRedirectFallback(null);
       setSystemError('');
       setPendingDiscardAction(null);
       setUpdateCheckError('');
@@ -356,6 +361,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setLoadingNetwork(false);
       setAutostartLoading(false);
       setConfirmingStop(false);
+      setManualRedirectFallback(null);
       setPendingDiscardAction(null);
       setUpdateCheckError('');
       setRefreshingAdapters(false);
@@ -511,7 +517,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     } catch (err) {
       if (
         controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError') ||
+        isAbortError(err) ||
         networkRequestIdRef.current !== requestId
       ) {
         return;
@@ -821,12 +827,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setNetPatterns((prev) => [...prev, trimmed]);
     setNetPatternInput('');
     setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
   };
 
   const handleRemovePattern = (patternToRemove: string) => {
     if (networkInputsDisabled) return;
     setNetPatterns((prev) => prev.filter((p) => p !== patternToRemove));
     if (netError) setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
   };
 
   const flushPendingPatternInput = (): { ok: true; patterns: string[] } | { ok: false; error: string } => {
@@ -856,6 +864,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
     }
     if (netError) setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
   };
 
   const handleCustomSpeedChange = (raw: string) => {
@@ -877,6 +886,62 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     }
     if (netError) setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
+  };
+
+  const syncSavedNetworkState = (
+    data: {
+      networkSettings?: Partial<NetworkSettings>;
+      activeRuntime?: NetworkRuntimeInfo;
+      restartRequired?: boolean;
+      preview?: { allIps?: NetworkAdapterEntry[] };
+    } | null,
+    fallbackSettings: NetworkSettings
+  ) => {
+    const savedSettings = data?.networkSettings ?? fallbackSettings;
+    const savedHttpPort = String(savedSettings.httpPort ?? fallbackSettings.httpPort);
+    const savedHttpsEnabled = Boolean(
+      typeof savedSettings.httpsEnabled === 'boolean'
+        ? savedSettings.httpsEnabled
+        : fallbackSettings.httpsEnabled
+    );
+    const savedHttpsPort = String(savedSettings.httpsPort ?? fallbackSettings.httpsPort);
+    const savedFilterMode: InterfaceFilterMode =
+      savedSettings.interfaceFilterMode ?? fallbackSettings.interfaceFilterMode;
+    const savedPatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
+      ? savedSettings.interfacePatterns
+      : [...fallbackSettings.interfacePatterns];
+    const savedRateLimit =
+      typeof savedSettings.transferRateLimitBytesPerSec === 'number'
+        ? savedSettings.transferRateLimitBytesPerSec
+        : fallbackSettings.transferRateLimitBytesPerSec;
+
+    setNetHttpPort(savedHttpPort);
+    setNetHttpsEnabled(savedHttpsEnabled);
+    setNetHttpsPort(savedHttpsPort);
+    setNetFilterMode(savedFilterMode);
+    setNetPatterns(savedPatterns);
+    setNetPatternInput('');
+    setNetSpeedPreset(resolveTransferSpeedPreset(savedRateLimit));
+    setNetCustomSpeedMBs(formatTransferSpeedMBs(savedRateLimit));
+    setNetSavedSnapshot({
+      httpPort: savedHttpPort,
+      httpsEnabled: savedHttpsEnabled,
+      httpsPort: savedHttpsPort,
+      interfaceFilterMode: savedFilterMode,
+      interfacePatterns: [...savedPatterns],
+      transferRateLimitBytesPerSec: savedRateLimit,
+    });
+
+    if (data?.activeRuntime) {
+      setNetActiveRuntime(data.activeRuntime);
+    }
+    if (typeof data?.restartRequired === 'boolean') {
+      setNetSavedRestartRequired(data.restartRequired);
+    }
+    if (Array.isArray(data?.preview?.allIps)) {
+      setNetAdapters(data.preview.allIps);
+    }
   };
 
   const handleSaveNetworkSettings = async () => {
@@ -905,6 +970,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
     setIsSavingNetwork(true);
     setNetError('');
+    setManualRedirectFallback(null);
     try {
       const res = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -919,45 +985,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetError(data?.error || t('networkSettings.saveError'));
         return;
       }
-      const savedSettings = data?.networkSettings ?? validation.settings;
-      const savedHttpPort = String(savedSettings.httpPort);
-      const savedHttpsEnabled = Boolean(savedSettings.httpsEnabled);
-      const savedHttpsPort = String(savedSettings.httpsPort);
-      const savedFilterMode: InterfaceFilterMode = savedSettings.interfaceFilterMode;
-      const savedPatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
-        ? savedSettings.interfacePatterns
-        : [];
-      const savedRateLimit =
-        typeof savedSettings.transferRateLimitBytesPerSec === 'number'
-          ? savedSettings.transferRateLimitBytesPerSec
-          : validation.settings.transferRateLimitBytesPerSec;
-
-      setNetHttpPort(savedHttpPort);
-      setNetHttpsEnabled(savedHttpsEnabled);
-      setNetHttpsPort(savedHttpsPort);
-      setNetFilterMode(savedFilterMode);
-      setNetPatterns(savedPatterns);
-      setNetPatternInput('');
-      setNetSpeedPreset(resolveTransferSpeedPreset(savedRateLimit));
-      setNetCustomSpeedMBs(formatTransferSpeedMBs(savedRateLimit));
-      setNetSavedSnapshot({
-        httpPort: savedHttpPort,
-        httpsEnabled: savedHttpsEnabled,
-        httpsPort: savedHttpsPort,
-        interfaceFilterMode: savedFilterMode,
-        interfacePatterns: [...savedPatterns],
-        transferRateLimitBytesPerSec: savedRateLimit,
-      });
-
-      if (data?.activeRuntime) {
-        setNetActiveRuntime(data.activeRuntime);
-      }
-      if (typeof data?.restartRequired === 'boolean') {
-        setNetSavedRestartRequired(data.restartRequired);
-      }
-      if (Array.isArray(data?.preview?.allIps)) {
-        setNetAdapters(data.preview.allIps);
-      }
+      syncSavedNetworkState(data, validation.settings);
       showToast(
         data?.restartRequired
           ? t('networkSettings.savedRestartRequired')
@@ -1000,6 +1028,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
     setIsRestartingServer(true);
     setNetError('');
+    setManualRedirectFallback(null);
     try {
       const saveRes = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -1014,6 +1043,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetError(saveData?.error || t('networkSettings.saveError'));
         return;
       }
+      syncSavedNetworkState(saveData, validation.settings);
 
       const restartRes = await fetch(buildServerUrl('/api/network-settings/restart'), {
         method: 'POST',
@@ -1044,7 +1074,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (typeof window !== 'undefined') {
         const resolved = resolveRestartTarget(window.location, targetRuntime);
 
-        if (isBoundSynchronously) {
+        if (isBoundSynchronously && !resolved.isHttpsTarget) {
           showToast(
             t('networkSettings.restartRedirecting', {
               httpPort: resolved.httpPort,
@@ -1054,21 +1084,47 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           return;
         }
 
-        // Verified fallback probing for close-then-bind same-port transitions
-        const reachable = await probeTargetOriginReachable(resolved.targetOrigin, {
-          timeoutMs: 4500,
-          intervalMs: 180,
-          initialDelayMs: 180,
-        });
+        const reachable = await probeTargetOriginReachable(
+          resolved.targetOrigin,
+          isBoundSynchronously
+            ? {
+                timeoutMs: 1800,
+                intervalMs: 250,
+              }
+            : {
+                timeoutMs: 4500,
+                intervalMs: 180,
+                initialDelayMs: 180,
+              }
+        );
         if (!reachable) {
-          setNetError(t('networkSettings.restartUnreachable', { url: resolved.targetOrigin }));
+          if (resolved.isHttpsTarget) {
+            if (isBoundSynchronously) {
+              if (restartData?.activeRuntime) {
+                setNetActiveRuntime(restartData.activeRuntime);
+              }
+              setNetSavedRestartRequired(false);
+            }
+            setManualRedirectFallback({
+              targetUrl: resolved.targetUrl,
+              targetOrigin: resolved.targetOrigin,
+              fallbackHttpUrl: resolved.fallbackHttpUrl,
+              httpPort: resolved.httpPort,
+            });
+          } else {
+            setNetError(t('networkSettings.restartUnreachable', { url: resolved.targetOrigin }));
+          }
           return;
         }
 
         showToast(
-          t('networkSettings.restartRedirecting', {
-            httpPort: resolved.httpPort,
-          })
+          resolved.isHttpsTarget && resolved.httpsPort !== null
+            ? t('networkSettings.restartRedirectingHttps', {
+                httpsPort: resolved.httpsPort,
+              })
+            : t('networkSettings.restartRedirecting', {
+                httpPort: resolved.httpPort,
+              })
         );
         window.location.assign(resolved.targetUrl);
       }
@@ -1436,30 +1492,36 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               refreshingAdapters={refreshingAdapters}
               netLoadFailed={netLoadFailed}
               netError={netError}
+              manualRedirectFallback={manualRedirectFallback}
               isRestartingServer={isRestartingServer}
               isSavingNetwork={isSavingNetwork}
               isStoppingServer={isStoppingServer}
               onHttpPortChange={(value) => {
                 setNetHttpPort(value.replace(/[^0-9]/g, '').slice(0, 5));
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onHttpsEnabledChange={(enabled) => {
                 setNetHttpsEnabled(enabled);
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onHttpsPortChange={(value) => {
                 setNetHttpsPort(value.replace(/[^0-9]/g, '').slice(0, 5));
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onSelectSpeedPreset={handleSelectSpeedPreset}
               onCustomSpeedChange={handleCustomSpeedChange}
               onFilterModeChange={(mode) => {
                 setNetFilterMode(mode);
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onPatternInputChange={(value) => {
                 setNetPatternInput(value);
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onAddPattern={handleAddPattern}
               onRemovePattern={handleRemovePattern}
