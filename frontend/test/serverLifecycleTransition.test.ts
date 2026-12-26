@@ -5,6 +5,7 @@ import {
   WS_CLOSE_SERVER_STOPPING,
   probeTargetOriginReachable,
   resolveRestartTarget,
+  waitForRestartedServerInstance,
 } from '../src/utils/serverLifecycleTransition.ts';
 
 describe('serverLifecycleTransition', () => {
@@ -124,5 +125,86 @@ describe('serverLifecycleTransition', () => {
       }) as typeof fetch,
     });
     assert.equal(unreachable, false);
+  });
+
+  it('waits for a new serverInstanceId across old-instance responses and transient errors', async () => {
+    let attempts = 0;
+    const seenInits: Array<RequestInit | undefined> = [];
+
+    const restarted = await waitForRestartedServerInstance('http://127.0.0.1:5050', {
+      previousInstanceId: 'instance-old',
+      timeoutMs: 1000,
+      intervalMs: 15,
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        attempts += 1;
+        seenInits.push(init);
+        if (attempts <= 2) {
+          return new Response(JSON.stringify({ serverInstanceId: 'instance-old' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (attempts === 3) {
+          throw new TypeError('Failed to fetch');
+        }
+        if (attempts === 4) {
+          return new Response('restarting', { status: 503 });
+        }
+        return new Response(JSON.stringify({ serverInstanceId: 'instance-new' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    assert.equal(restarted, true);
+    assert.equal(attempts, 5);
+    assert.equal(seenInits[0]?.cache, 'no-store');
+    assert.equal(seenInits[0]?.mode, undefined);
+  });
+
+  it('times out when serverInstanceId never changes or server remains unreachable', async () => {
+    const stuckOnOld = await waitForRestartedServerInstance('http://127.0.0.1:5050', {
+      previousInstanceId: 'instance-old',
+      timeoutMs: 120,
+      intervalMs: 25,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ serverInstanceId: 'instance-old' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    });
+    assert.equal(stuckOnOld, false);
+
+    const unreachable = await waitForRestartedServerInstance('http://127.0.0.1:5050', {
+      previousInstanceId: 'instance-old',
+      timeoutMs: 120,
+      intervalMs: 25,
+      fetchImpl: (async () => {
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch,
+    });
+    assert.equal(unreachable, false);
+  });
+
+  it('requires a failed probe before succeeding when previousInstanceId is omitted', async () => {
+    let attempts = 0;
+    const restarted = await waitForRestartedServerInstance('http://127.0.0.1:5050', {
+      timeoutMs: 500,
+      intervalMs: 15,
+      fetchImpl: (async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        if (attempts === 2) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    assert.equal(restarted, true);
+    assert.equal(attempts, 3);
   });
 });

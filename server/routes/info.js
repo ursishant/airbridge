@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
@@ -20,6 +21,9 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+const { INTERNAL_WORKER_FLAG } = require('../lib/autoUpdater');
+
+const DEFAULT_SERVER_INSTANCE_ID = crypto.randomUUID();
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -138,7 +142,12 @@ function createServerInfoBuilder(options) {
     getSanitizedDownloadsDir,
     getUniqueDevices,
     getPublicUrlInfo: getPublicUrlInfoOpt,
+    serverInstanceId: serverInstanceIdOpt,
   } = options;
+  const serverInstanceId =
+    typeof serverInstanceIdOpt === 'string' && serverInstanceIdOpt.trim()
+      ? serverInstanceIdOpt.trim()
+      : DEFAULT_SERVER_INSTANCE_ID;
 
   return function buildServerInfo({
     req,
@@ -231,6 +240,7 @@ function createServerInfoBuilder(options) {
     }
 
     return {
+      serverInstanceId,
       primaryIp: net.primaryIp,
       allIps: net.allIps,
       port: activeHttpPort,
@@ -312,16 +322,45 @@ function createInfoRouter(options) {
     spawnImpl = spawn,
     execPath = process.execPath,
     relaunchArgs = process.argv.slice(2),
+    serverInstanceId: serverInstanceIdOpt,
   } = options;
+
+  const serverInstanceId =
+    typeof serverInstanceIdOpt === 'string' && serverInstanceIdOpt.trim()
+      ? serverInstanceIdOpt.trim()
+      : DEFAULT_SERVER_INSTANCE_ID;
 
   let updateCheckInFlight = null;
   let lastUpdateCheckAt = 0;
   let updateRestartScheduled = false;
 
+  function getUpdateCooldownRemainingMs(
+    currentTime = Number(now()) || Date.now(),
+  ) {
+    const cooldownMs = Math.max(0, Number(updateCheckCooldownMs) || 0);
+    if (cooldownMs <= 0 || lastUpdateCheckAt <= 0) {
+      return 0;
+    }
+    const elapsed = Math.max(0, currentTime - lastUpdateCheckAt);
+    return Math.max(0, cooldownMs - elapsed);
+  }
+
+  function withActiveCooldown(status, currentTime) {
+    const base =
+      status && typeof status === 'object'
+        ? status
+        : { status: 'idle', enabled: false };
+    const cooldownRemainingMs = getUpdateCooldownRemainingMs(currentTime);
+    return cooldownRemainingMs > 0 ? { ...base, cooldownRemainingMs } : base;
+  }
+
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
   );
-  const buildServerInfo = createServerInfoBuilder(options);
+  const buildServerInfo = createServerInfoBuilder({
+    ...options,
+    serverInstanceId,
+  });
 
   function getOsDisplay() {
     return getOsDisplayForPlatform({ isWindows, isLinux });
@@ -534,7 +573,7 @@ function createInfoRouter(options) {
       typeof getUpdateStatus === 'function'
         ? getUpdateStatus()
         : { status: 'disabled', enabled: false };
-    res.json(status);
+    res.json(withActiveCooldown(status));
   });
 
   router.post('/update/check', async (req, res) => {
@@ -549,33 +588,25 @@ function createInfoRouter(options) {
         typeof getUpdateStatus === 'function'
           ? getUpdateStatus()
           : { status: 'disabled', enabled: false };
-      return res.json(fallback);
+      return res.json(withActiveCooldown(fallback));
     }
 
     if (updateCheckInFlight) {
       try {
         const status = await updateCheckInFlight;
-        return res.json(status);
+        return res.json(withActiveCooldown(status));
       } catch {
         return res.status(500).json({ error: 'Failed to check for updates' });
       }
     }
 
     const currentTime = Number(now()) || Date.now();
-    const cooldownMs = Math.max(0, Number(updateCheckCooldownMs) || 0);
-    if (
-      cooldownMs > 0 &&
-      lastUpdateCheckAt > 0 &&
-      currentTime - lastUpdateCheckAt < cooldownMs
-    ) {
+    const cooldownRemainingMs = getUpdateCooldownRemainingMs(currentTime);
+    if (cooldownRemainingMs > 0) {
       const cached =
         typeof getUpdateStatus === 'function'
           ? getUpdateStatus()
           : { status: 'idle', enabled: false };
-      const cooldownRemainingMs = Math.max(
-        0,
-        cooldownMs - (currentTime - lastUpdateCheckAt),
-      );
       return res.json({ ...cached, cooldownRemainingMs });
     }
 
@@ -596,7 +627,7 @@ function createInfoRouter(options) {
 
     try {
       const status = await activeCheck;
-      return res.json(status);
+      return res.json(withActiveCooldown(status));
     } catch {
       return res.status(500).json({ error: 'Failed to check for updates' });
     }
@@ -648,9 +679,7 @@ function createInfoRouter(options) {
     updateRestartScheduled = true;
     const safeArgs = Array.isArray(relaunchArgs)
       ? relaunchArgs.filter(
-          (arg) =>
-            typeof arg === 'string' &&
-            arg !== '--airbridge-internal-auto-update-worker',
+          (arg) => typeof arg === 'string' && arg !== INTERNAL_WORKER_FLAG,
         )
       : [];
 
@@ -690,6 +719,7 @@ function createInfoRouter(options) {
     return res.json({
       success: true,
       restarting: true,
+      serverInstanceId,
     });
   });
 

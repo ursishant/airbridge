@@ -122,3 +122,80 @@ export async function probeTargetOriginReachable(
 
   return false;
 }
+
+export interface WaitForRestartedServerOptions {
+  previousInstanceId?: string | null;
+  timeoutMs?: number;
+  intervalMs?: number;
+  initialDelayMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export async function waitForRestartedServerInstance(
+  origin: string,
+  options: WaitForRestartedServerOptions = {}
+): Promise<boolean> {
+  const {
+    previousInstanceId = null,
+    timeoutMs = 15000,
+    intervalMs = 300,
+    initialDelayMs = 0,
+    fetchImpl = fetch,
+  } = options;
+
+  const normalizedPrevId =
+    typeof previousInstanceId === 'string' && previousInstanceId.trim()
+      ? previousInstanceId.trim()
+      : null;
+
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  if (initialDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, initialDelayMs));
+  }
+
+  let sawDisconnect = false;
+
+  while (Date.now() < deadline) {
+    const remaining = Math.max(100, deadline - Date.now());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(1500, remaining));
+    try {
+      const res = await fetchImpl(`${origin}/api/info`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (res.status === 200) {
+        const payload = await res.json().catch(() => null);
+        const nextInstanceId =
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { serverInstanceId?: unknown }).serverInstanceId === 'string' &&
+          (payload as { serverInstanceId: string }).serverInstanceId.trim()
+            ? (payload as { serverInstanceId: string }).serverInstanceId.trim()
+            : null;
+
+        if (normalizedPrevId) {
+          if (nextInstanceId && nextInstanceId !== normalizedPrevId) {
+            return true;
+          }
+        } else if (sawDisconnect) {
+          return true;
+        }
+      } else {
+        sawDisconnect = true;
+      }
+    } catch {
+      clearTimeout(timer);
+      sawDisconnect = true;
+    }
+
+    if (Date.now() + intervalMs >= deadline) {
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+
+  return false;
+}

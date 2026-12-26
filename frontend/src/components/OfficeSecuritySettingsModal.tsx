@@ -37,6 +37,7 @@ import {
 import {
   probeTargetOriginReachable,
   resolveRestartTarget,
+  waitForRestartedServerInstance,
 } from '../utils/serverLifecycleTransition';
 import { isAbortError } from '../utils/abortError';
 import {
@@ -568,6 +569,20 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     };
   }, [shouldLoadAudit, executeNetworkSettingsFetch]);
 
+  const syncUpdateCooldown = useCallback((status: UpdateStatusInfo) => {
+    const now = Date.now();
+    setUpdateCooldownNowMs(now);
+    if (
+      typeof status.cooldownRemainingMs === 'number' &&
+      Number.isFinite(status.cooldownRemainingMs) &&
+      status.cooldownRemainingMs > 0
+    ) {
+      setUpdateCooldownDeadlineMs(now + status.cooldownRemainingMs);
+    } else {
+      setUpdateCooldownDeadlineMs(null);
+    }
+  }, []);
+
   // Fetch installed version and update status when modal opens (both host and non-host)
   useEffect(() => {
     if (!isOpen) return;
@@ -591,7 +606,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         const data = await res.json().catch(() => null);
         if (cancelled) return;
         if (data && typeof data === 'object') {
-          setUpdateStatus(data as UpdateStatusInfo);
+          const nextStatus = data as UpdateStatusInfo;
+          setUpdateStatus(nextStatus);
+          syncUpdateCooldown(nextStatus);
           setUpdateCheckError('');
         } else if (isHost) {
           setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
@@ -611,7 +628,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         updateStatusAbortRef.current = null;
       }
     };
-  }, [isOpen, isHost]);
+  }, [isOpen, isHost, syncUpdateCooldown]);
 
   const pollUpdateStatus = useCallback(
     async (signal: AbortSignal): Promise<boolean> => {
@@ -630,6 +647,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         const nextStatus = data as UpdateStatusInfo;
         updatePollFailureCountRef.current = 0;
         setUpdateStatus(nextStatus);
+        syncUpdateCooldown(nextStatus);
         setUpdateCheckError('');
         return shouldStopUpdateStatusPoll(nextStatus.status);
       } catch (err) {
@@ -650,7 +668,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return false;
       }
     },
-    [isHost]
+    [isHost, syncUpdateCooldown]
   );
 
   useVisibilityAwarePoll({
@@ -699,24 +717,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (data && typeof data === 'object') {
         const nextStatus = data as UpdateStatusInfo;
         setUpdateStatus(nextStatus);
-        if (
-          typeof nextStatus.cooldownRemainingMs === 'number' &&
-          Number.isFinite(nextStatus.cooldownRemainingMs) &&
-          nextStatus.cooldownRemainingMs > 0
-        ) {
-          const now = Date.now();
-          setUpdateCooldownNowMs(now);
-          setUpdateCooldownDeadlineMs(now + nextStatus.cooldownRemainingMs);
-        } else {
-          setUpdateCooldownDeadlineMs(null);
-        }
+        syncUpdateCooldown(nextStatus);
       }
     } catch {
       setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
     } finally {
       setIsCheckingUpdates(false);
     }
-  }, [isHost, isCheckingUpdates, isApplyingUpdateRestart]);
+  }, [isHost, isCheckingUpdates, isApplyingUpdateRestart, syncUpdateCooldown]);
+
+  const currentServerInstanceId =
+    typeof serverInfo?.serverInstanceId === 'string' ? serverInfo.serverInstanceId : null;
 
   const handleApplyUpdateRestart = useCallback(async () => {
     if (!isHost || isApplyingUpdateRestart || isRestartingServer || isStoppingServer) return;
@@ -745,10 +756,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       showToast(tRef.current('aboutUpdates.restartReconnecting'));
 
       if (typeof window !== 'undefined') {
-        const reachable = await probeTargetOriginReachable(window.location.origin, {
+        const previousInstanceId =
+          data &&
+          typeof data === 'object' &&
+          typeof (data as { serverInstanceId?: unknown }).serverInstanceId === 'string'
+            ? (data as { serverInstanceId: string }).serverInstanceId
+            : currentServerInstanceId;
+        const reachable = await waitForRestartedServerInstance(window.location.origin, {
+          previousInstanceId,
           timeoutMs: 15000,
           intervalMs: 300,
-          initialDelayMs: 600,
+          initialDelayMs: 300,
         });
         if (!reachable) {
           setUpdateCheckError(tRef.current('aboutUpdates.restartTimeout'));
@@ -763,7 +781,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setUpdateCheckError(tRef.current('aboutUpdates.restartFailed'));
       setIsApplyingUpdateRestart(false);
     }
-  }, [isHost, isApplyingUpdateRestart, isRestartingServer, isStoppingServer, showToast]);
+  }, [
+    isHost,
+    isApplyingUpdateRestart,
+    isRestartingServer,
+    isStoppingServer,
+    showToast,
+    currentServerInstanceId,
+  ]);
 
   const installedVersionTag = formatVersionTag(updateStatus?.currentVersion);
   const readyVersionTag = formatVersionTag(

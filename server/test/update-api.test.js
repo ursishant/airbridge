@@ -5,6 +5,7 @@ const http = require('http');
 
 const { createInfoRouter } = require('../routes/info');
 const { BOOT_HOST_SECRET } = require('../middleware/auth');
+const { INTERNAL_WORKER_FLAG } = require('../lib/autoUpdater');
 
 function createTestServer(router) {
   const app = express();
@@ -188,6 +189,9 @@ describe('Update status and manual check API', () => {
       const [r1, r2] = await Promise.all([p1, p2]);
       assert.equal(r1.status, 200);
       assert.equal(r2.status, 200);
+      const [d1, d2] = await Promise.all([r1.json(), r2.json()]);
+      assert.equal(d1.cooldownRemainingMs, 60_000);
+      assert.equal(d2.cooldownRemainingMs, 60_000);
       assert.equal(checkCalls, 1);
 
       // Immediate retry within 60s cooldown returns cached status without calling checkForUpdates
@@ -200,6 +204,7 @@ describe('Update status and manual check API', () => {
       assert.equal(r3.status, 200);
       const d3 = await r3.json();
       assert.equal(d3.status, 'up_to_date');
+      assert.equal(d3.cooldownRemainingMs, 30_000);
       assert.equal(checkCalls, 1);
 
       // After 60s cooldown expires, triggers a new check
@@ -222,7 +227,7 @@ describe('Update status and manual check API', () => {
     }
   });
 
-  it('includes cooldownRemainingMs on cached cooldown responses after a successful check', async () => {
+  it('includes cooldownRemainingMs on fresh checks, status reads, and cached cooldown responses after a successful check', async () => {
     let checkCalls = 0;
     let fakeNow = 2_000_000;
     let state = {
@@ -263,6 +268,11 @@ describe('Update status and manual check API', () => {
     };
 
     try {
+      const beforeStatus = await fetch(`${baseUrl}/api/update/status`);
+      assert.equal(beforeStatus.status, 200);
+      const beforeData = await beforeStatus.json();
+      assert.equal(beforeData.cooldownRemainingMs, undefined);
+
       const first = await fetch(`${baseUrl}/api/update/check`, {
         method: 'POST',
         headers: hostHeaders,
@@ -271,10 +281,16 @@ describe('Update status and manual check API', () => {
       assert.equal(first.status, 200);
       const firstData = await first.json();
       assert.equal(firstData.status, 'up_to_date');
-      assert.equal(firstData.cooldownRemainingMs, undefined);
+      assert.equal(firstData.cooldownRemainingMs, 60_000);
       assert.equal(checkCalls, 1);
 
-      fakeNow += 15_000;
+      fakeNow += 10_000;
+      const statusDuringCooldown = await fetch(`${baseUrl}/api/update/status`);
+      assert.equal(statusDuringCooldown.status, 200);
+      const statusDuringData = await statusDuringCooldown.json();
+      assert.equal(statusDuringData.cooldownRemainingMs, 50_000);
+
+      fakeNow += 5_000;
       const cached = await fetch(`${baseUrl}/api/update/check`, {
         method: 'POST',
         headers: hostHeaders,
@@ -285,6 +301,12 @@ describe('Update status and manual check API', () => {
       assert.equal(cachedData.status, 'up_to_date');
       assert.equal(cachedData.cooldownRemainingMs, 45_000);
       assert.equal(checkCalls, 1);
+
+      fakeNow += 45_000;
+      const statusAfterCooldown = await fetch(`${baseUrl}/api/update/status`);
+      assert.equal(statusAfterCooldown.status, 200);
+      const statusAfterData = await statusAfterCooldown.json();
+      assert.equal(statusAfterData.cooldownRemainingMs, undefined);
     } finally {
       await new Promise((resolve) => srv.close(resolve));
     }
@@ -348,6 +370,7 @@ describe('Update status and manual check API', () => {
       assert.equal(r1.status, 200);
       const d1 = await r1.json();
       assert.equal(d1.status, 'error');
+      assert.equal(d1.cooldownRemainingMs, undefined);
       assert.equal(checkCalls, 1);
 
       // Immediate retry 1s later rejects with 500 -> must still not start cooldown
@@ -371,6 +394,7 @@ describe('Update status and manual check API', () => {
       const d3 = await r3.json();
       assert.equal(d3.status, 'available');
       assert.equal(d3.latestVersion, '1.2.0');
+      assert.equal(d3.cooldownRemainingMs, 60_000);
       assert.equal(checkCalls, 3);
 
       // Subsequent check 10s later hits cooldown with cooldownRemainingMs
@@ -547,11 +571,8 @@ describe('Update status and manual check API', () => {
           isStandalone: true,
         }),
         execPath: '/opt/airbridge/airbridge',
-        relaunchArgs: [
-          '--no-tray',
-          '--airbridge-internal-auto-update-worker',
-          '--hidden',
-        ],
+        serverInstanceId: 'instance-before-restart',
+        relaunchArgs: ['--no-tray', INTERNAL_WORKER_FLAG, '--hidden'],
         serverLifecycle: {
           isRebinding: () => false,
           isStopping: () => false,
@@ -584,6 +605,11 @@ describe('Update status and manual check API', () => {
     };
 
     try {
+      const infoRes = await fetch(`${baseUrl}/api/info`);
+      assert.equal(infoRes.status, 200);
+      const infoData = await infoRes.json();
+      assert.equal(infoData.serverInstanceId, 'instance-before-restart');
+
       const res = await fetch(`${baseUrl}/api/update/apply-restart`, {
         method: 'POST',
         headers: hostHeaders,
@@ -591,7 +617,11 @@ describe('Update status and manual check API', () => {
       });
       assert.equal(res.status, 200);
       const data = await res.json();
-      assert.deepEqual(data, { success: true, restarting: true });
+      assert.deepEqual(data, {
+        success: true,
+        restarting: true,
+        serverInstanceId: 'instance-before-restart',
+      });
 
       // Duplicate request while scheduled -> 409
       const dupRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
