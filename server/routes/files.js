@@ -4088,6 +4088,7 @@ function createFilesRouter(options) {
     {
       inlineSafe = false,
       targetRelPath = null,
+      resolvedEntry = null,
       skipTargetedCheck = false,
       excludeAllTargeted = false,
       cacheControl = null,
@@ -4096,18 +4097,36 @@ function createFilesRouter(options) {
     } = {},
   ) {
     try {
-      const resolved = await resolveSafeVaultEntry(
-        req,
-        typeof targetRelPath === 'string' ? targetRelPath : req.params[0],
-        {
-          alreadyDecoded: typeof targetRelPath === 'string',
-          invalidPathMessage: 'Forbidden',
-          notFoundMessage: 'File not found',
-          symlinkDetailPrefix: 'Download path blocked',
-        },
-      );
-      if (!resolved.ok) {
-        return res.status(resolved.status).json({ error: resolved.error });
+      let resolved;
+      if (
+        resolvedEntry &&
+        typeof resolvedEntry.fullPath === 'string' &&
+        resolvedEntry.fullPath &&
+        typeof resolvedEntry.relFromUploads === 'string' &&
+        resolvedEntry.relFromUploads &&
+        resolvedEntry.stat &&
+        typeof resolvedEntry.stat.isFile === 'function'
+      ) {
+        resolved = {
+          ok: true,
+          fullPath: resolvedEntry.fullPath,
+          relFromUploads: resolvedEntry.relFromUploads,
+          stat: resolvedEntry.stat,
+        };
+      } else {
+        resolved = await resolveSafeVaultEntry(
+          req,
+          typeof targetRelPath === 'string' ? targetRelPath : req.params[0],
+          {
+            alreadyDecoded: typeof targetRelPath === 'string',
+            invalidPathMessage: 'Forbidden',
+            notFoundMessage: 'File not found',
+            symlinkDetailPrefix: 'Download path blocked',
+          },
+        );
+        if (!resolved.ok) {
+          return res.status(resolved.status).json({ error: resolved.error });
+        }
       }
 
       const { fullPath: filePath, relFromUploads, stat } = resolved;
@@ -4237,15 +4256,31 @@ function createFilesRouter(options) {
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
-        res.setHeader(
-          'Content-Security-Policy',
-          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
-        );
         if (UNSAFE_INLINE_EXTS.has(ext)) {
+          res.setHeader(
+            'Content-Security-Policy',
+            "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
+          );
           res.setHeader('Content-Type', 'application/octet-stream');
           res.setHeader(
             'Content-Disposition',
             `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          );
+        } else if (ext === '.pdf') {
+          // Built-in browser PDF viewers fail inside an opaque sandbox origin.
+          res.setHeader(
+            'Content-Security-Policy',
+            "default-src 'none'; img-src 'self' data:; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self';",
+          );
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader(
+            'Content-Disposition',
+            `inline; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          );
+        } else {
+          res.setHeader(
+            'Content-Security-Policy',
+            "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
           );
         }
         return res.sendFile(filePath);
@@ -6274,6 +6309,7 @@ function createFilesRouter(options) {
     handleServeFile(req, res, {
       ...options,
       targetRelPath,
+      resolvedEntry: options.resolvedEntry || null,
       excludeAllTargeted: true,
       allowOnDemandSha256: false,
       cacheControl: 'no-store, no-cache, must-revalidate, private',

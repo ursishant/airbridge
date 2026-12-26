@@ -493,3 +493,12 @@ export function getFallbackLang(locale: SupportedLocale, isFallback: boolean): '
   return isFallback && locale !== 'en' ? 'en' : undefined;
 }
 
+/**
+ * H58_DEFERRED_EN: Returns `'en'` when the active locale is non-English so
+ * deferred English passages can be tagged with `lang="en"` per WCAG 2.2
+ * Technique H58 (SC 3.1.2 Language of Parts).
+ */
+export function getDeferredEnglishLang(locale: SupportedLocale): 'en' | undefined {
+  return getFallbackLang(locale, true);
+}
+

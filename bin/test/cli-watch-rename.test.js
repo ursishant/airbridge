@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { Writable } = require('node:stream');
@@ -196,6 +197,72 @@ describe('CLI --rename and watch/receive argument parsing', () => {
     });
     assert.equal(code2, 1);
     assert.match(stderr2.getText(), /Cannot combine --rename with --resume/);
+  });
+
+  it('rejects --throttle with watch/receive and clarifies help text', async () => {
+    const rejectedCases = [
+      {
+        args: ['watch', '--throttle', '500k'],
+        pattern: /Cannot use --throttle with "watch".*airbridge get/s,
+      },
+      {
+        args: ['watch', '--throttle=0'],
+        pattern: /Cannot use --throttle with "watch".*airbridge get/s,
+      },
+      {
+        args: ['receive', '--throttle', '1m'],
+        pattern: /Cannot use --throttle with "watch".*airbridge get/s,
+      },
+      {
+        args: ['watch', '--encrypt'],
+        pattern: /--encrypt is only supported with "send"/,
+      },
+    ];
+
+    for (const { args, pattern } of rejectedCases) {
+      assert.throws(() => parseArgs(args, {}), pattern);
+    }
+
+    for (const { args, pattern } of [
+      {
+        args: ['watch', '--throttle', '500k'],
+        pattern: /Cannot use --throttle with "watch".*airbridge get/s,
+      },
+      {
+        args: ['watch', '--encrypt'],
+        pattern: /--encrypt is only supported with "send"/,
+      },
+    ]) {
+      const stderr = createCaptureStream();
+      const code = await runCli(args, {
+        stdout: createCaptureStream(),
+        stderr,
+      });
+      assert.equal(code, 1);
+      assert.match(stderr.getText(), pattern);
+    }
+
+    // Watch supports E2EE decryption flags
+    const watchDecryptParsed = parseArgs(
+      ['watch', '--decrypt', '--passphrase-env', 'AIRBRIDGE_PASS'],
+      {},
+    );
+    assert.equal(watchDecryptParsed.command, 'watch');
+    assert.equal(watchDecryptParsed.decrypt, true);
+    assert.equal(watchDecryptParsed.passphraseEnv, 'AIRBRIDGE_PASS');
+
+    const watchKeepParsed = parseArgs(['watch', '--keep-encrypted'], {});
+    assert.equal(watchKeepParsed.command, 'watch');
+    assert.equal(watchKeepParsed.keepEncrypted, true);
+
+    const help = getHelpText();
+    assert.match(help, /--throttle <rate>\s+.*for "send"\/"get"/);
+    assert.match(help, /--encrypt\s+.*ABENC2/);
+    assert.match(help, /--decrypt\s+.*ABENC1\/ABENC2/);
+    assert.match(help, /--keep-encrypted\s+.*for "get"\/"watch"/);
+    assert.match(help, /--passphrase <passphrase>\s+.*encrypting\/decrypting/);
+    assert.match(help, /--passphrase-env <var>\s+.*encryption\/decryption/);
+    assert.match(help, /--passphrase-file <path>\s+.*encryption\/decryption/);
   });
 });
 
@@ -621,6 +688,103 @@ describe('CLI watch unit tests (backoff, files_uploaded dispatch, fatal errors)'
       await new Promise((resolve) => wss.close(resolve));
     }
   });
+
+  it('aborts in-flight downloads immediately when signal fires, cleans up partial files, and suppresses AbortError', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-abort-'));
+    const sockets = [];
+    class FakeWebSocket extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+      terminate() {
+        this.readyState = 3;
+      }
+    }
+
+    const controller = new AbortController();
+    const errorEvents = [];
+    const receivedEvents = [];
+    let receivedSignal = null;
+    let firstChunkSent = false;
+
+    const watchPromise = watchFiles({
+      baseUrl: 'http://127.0.0.1:5050',
+      outDir,
+      WebSocketImpl: FakeWebSocket,
+      signal: controller.signal,
+      fetchImpl: async (_url, init) => {
+        receivedSignal = init && init.signal ? init.signal : null;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: {
+            async *[Symbol.asyncIterator]() {
+              firstChunkSent = true;
+              yield Buffer.from('partial-bytes');
+              await new Promise((_resolve, reject) => {
+                if (receivedSignal && receivedSignal.aborted) {
+                  const err = new Error('The operation was aborted.');
+                  err.name = 'AbortError';
+                  reject(err);
+                  return;
+                }
+                if (receivedSignal) {
+                  receivedSignal.addEventListener(
+                    'abort',
+                    () => {
+                      const err = new Error('The operation was aborted.');
+                      err.name = 'AbortError';
+                      reject(err);
+                    },
+                    { once: true },
+                  );
+                }
+              });
+            },
+          },
+        };
+      },
+      onFileReceived: (evt) => receivedEvents.push(evt),
+      onFileError: (evt) => errorEvents.push(evt),
+    });
+
+    await waitForCondition(() => sockets.length === 1);
+    sockets[0].emit(
+      'message',
+      JSON.stringify({ type: 'init', clientId: 'cli-abort', devices: [] }),
+    );
+    sockets[0].emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Sender',
+        files: [{ name: 'big.bin', relativePath: 'big.bin' }],
+      }),
+    );
+
+    const partialPath = path.join(outDir, 'big.bin');
+    await waitForCondition(
+      () => firstChunkSent && fs.existsSync(partialPath) && receivedSignal,
+    );
+    assert.equal(receivedSignal, controller.signal);
+
+    controller.abort();
+    const summary = await watchPromise;
+
+    assert.equal(summary.stopped, true);
+    assert.equal(summary.downloadsCompleted, 0);
+    assert.equal(receivedEvents.length, 0);
+    assert.equal(errorEvents.length, 0);
+    assert.equal(fs.existsSync(partialPath), false);
+  });
 });
 
 describe('End-to-end CLI --rename and watch against live AirBridge server', () => {
@@ -829,6 +993,166 @@ describe('End-to-end CLI --rename and watch against live AirBridge server', () =
     } finally {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('aborts an active slow HTTP download immediately on io.signal and SIGINT without stderr download errors', async () => {
+    const activeResponses = new Set();
+    const slowServer = http.createServer((req, res) => {
+      if (req.url === '/api/health' || req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            hostname: 'test-host',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Test Room' },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/files/slow.bin') {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(1024 * 1024 * 10),
+        });
+        res.write(Buffer.alloc(16 * 1024, 0x61));
+        activeResponses.add(res);
+        res.on('close', () => {
+          activeResponses.delete(res);
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    const slowWss = new WebSocketServer({ server: slowServer, path: '/ws' });
+    slowWss.on('connection', (ws) => {
+      ws.send(
+        JSON.stringify({ type: 'init', clientId: 'slow-cli', devices: [] }),
+      );
+      ws.send(
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Phone',
+          files: [{ name: 'slow.bin', relativePath: 'slow.bin' }],
+        }),
+      );
+    });
+
+    await new Promise((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+    const slowPort = slowServer.address().port;
+    const slowBaseUrl = `http://127.0.0.1:${slowPort}`;
+
+    try {
+      // 1. In-process runCli with io.signal abort during active HTTP transfer
+      const signalOutDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'e2e-abort-signal-'),
+      );
+      const signalPartialPath = path.join(signalOutDir, 'slow.bin');
+      const stdout = createCaptureStream();
+      const stderr = createCaptureStream();
+      const controller = new AbortController();
+
+      const cliPromise = runCli(
+        [
+          'watch',
+          '--no-autostart',
+          '--url',
+          slowBaseUrl,
+          '--out',
+          signalOutDir,
+        ],
+        {
+          stdout,
+          stderr,
+          signal: controller.signal,
+          WebSocketImpl: WsPackageWebSocket,
+        },
+      );
+
+      await waitForCondition(
+        () =>
+          fs.existsSync(signalPartialPath) &&
+          fs.statSync(signalPartialPath).size > 0,
+      );
+
+      controller.abort();
+      const exitCode = await cliPromise;
+      assert.equal(exitCode, 0, stderr.getText());
+      assert.doesNotMatch(stderr.getText(), /Error downloading/);
+      assert.equal(fs.existsSync(signalPartialPath), false);
+
+      // 2. Real child process receiving SIGINT during active HTTP transfer
+      const sigintOutDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'e2e-abort-sigint-'),
+      );
+      const sigintPartialPath = path.join(sigintOutDir, 'slow.bin');
+      const cliScript = path.resolve(__dirname, '../airbridge.js');
+      const child = spawn(
+        process.execPath,
+        [
+          cliScript,
+          'watch',
+          '--no-autostart',
+          '--url',
+          slowBaseUrl,
+          '--out',
+          sigintOutDir,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+
+      let stderrText = '';
+      child.stderr.on('data', (chunk) => {
+        stderrText += chunk.toString('utf8');
+      });
+
+      await waitForCondition(
+        () =>
+          fs.existsSync(sigintPartialPath) &&
+          fs.statSync(sigintPartialPath).size > 0,
+      );
+
+      child.kill('SIGINT');
+      const exitResult = await new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Child process hung instead of aborting download on SIGINT',
+              ),
+            ),
+          5000,
+        );
+        child.once('exit', (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code, signal });
+        });
+      });
+
+      assert.equal(
+        exitResult.code,
+        0,
+        `Expected exit 0 on SIGINT, got code=${exitResult.code} signal=${exitResult.signal} stderr=${stderrText}`,
+      );
+      assert.doesNotMatch(stderrText, /Error downloading/);
+      assert.equal(fs.existsSync(sigintPartialPath), false);
+    } finally {
+      for (const res of activeResponses) {
+        res.destroy();
+      }
+      for (const client of slowWss.clients) {
+        client.terminate();
+      }
+      await new Promise((resolve) => slowWss.close(resolve));
+      slowServer.closeAllConnections?.();
+      await new Promise((resolve) => slowServer.close(resolve));
     }
   });
 });

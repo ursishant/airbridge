@@ -6,6 +6,7 @@ import { MediaPreviewSurface } from './MediaPreviewSurface';
 import {
   X,
   Download,
+  ExternalLink,
   ChevronLeft,
   ChevronRight,
   ZoomIn,
@@ -23,7 +24,7 @@ import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { fetchBoundedTextPreview, getPreviewKind, isPreviewableFile } from '../utils/filePreview';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -39,8 +40,12 @@ interface FilePreviewModalProps {
   showToast: (msg: string) => void;
 }
 
+function toRawPreviewPath(filePath: string): string {
+  return filePath.replace(/\/api\/files(?:-ranged)?\//, '/api/files-raw/');
+}
+
 function buildRawMediaUrl(filePath: string): string {
-  const rawPath = serverUrl(filePath.replace('/api/files/', '/api/files-raw/'));
+  const rawPath = serverUrl(toRawPreviewPath(filePath));
   return appendAuthQueryParams(rawPath);
 }
 
@@ -52,7 +57,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -61,7 +66,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [copiedText, setCopiedText] = useState(false);
 
   const previewableList = files.filter((f) => isPreviewableFile(f.name, f.isDirectory));
-  const currentIdx = file ? previewableList.findIndex((f) => f.name === file.name) : -1;
+  const currentIdx = file
+    ? (() => {
+        const byPath = previewableList.findIndex((f) => f.path === file.path);
+        if (byPath >= 0) return byPath;
+        return previewableList.findIndex((f) => f.name === file.name);
+      })()
+    : -1;
   const prevFile = currentIdx > 0 ? previewableList[currentIdx - 1] : null;
   const nextFile = currentIdx >= 0 && currentIdx < previewableList.length - 1 ? previewableList[currentIdx + 1] : null;
 
@@ -88,7 +99,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
     let cancelled = false;
     const controller = new AbortController();
-    const rawUrl = filePath.replace('/api/files/', '/api/files-raw/');
+    const rawUrl = toRawPreviewPath(filePath);
 
     fetchBoundedTextPreview(serverUrl(rawUrl), {
       headers: getAuthHeaders(),
@@ -123,6 +134,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   useEffect(() => {
     if (!file) return;
     const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
       if (e.key === 'ArrowLeft' && prevFile) {
         onSelectFile(prevFile);
       } else if (e.key === 'ArrowRight' && nextFile) {
@@ -169,10 +187,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#121621]/90 border border-white/10 text-white shadow-2xl"
+            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#141416]/95 border border-white/10 text-white shadow-2xl"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 text-[#60A5FA]">
+              <div className="w-9 h-9 rounded-xl bg-white/[0.08] border border-white/10 flex items-center justify-center shrink-0 text-zinc-200">
                 {kind === 'image' && <ImageIcon className="w-4 h-4" />}
                 {kind === 'video' && <Film className="w-4 h-4" />}
                 {kind === 'audio' && <Music className="w-4 h-4" />}
@@ -183,22 +201,34 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <p id={titleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
                   {file.name}
                 </p>
-                <p className="font-mono text-[10px] text-slate-400">
+                <p className="font-mono text-[10px] text-zinc-400">
                   {formatByteCount(file.size)}
-                  {previewableList.length > 1 && ` • ${currentIdx + 1} of ${previewableList.length}`}
-                  {' • Use ← → arrows'}
+                  {previewableList.length > 1 && ` · ${currentIdx + 1}/${previewableList.length}`}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {kind === 'pdf' && (
+                <a
+                  href={mediaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+                  title={t('common.open')}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t('common.open')}</span>
+                </a>
+              )}
+
               {kind === 'image' && (
                 <button
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
                   aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
                   title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
@@ -217,7 +247,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
               <button
                 onClick={() => onDownload(file)}
-                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{t('filePreview.download')}</span>
@@ -240,23 +270,25 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           >
             {prevFile && (
               <button
+                type="button"
                 onClick={() => onSelectFile(prevFile)}
-                className="apple-press hidden sm:flex absolute start-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
+                aria-label={`${t('common.previous')}: ${prevFile.name}`}
+                className="apple-press flex absolute start-2 z-20 p-2.5 sm:p-3 rounded-full bg-black/70 hover:bg-black/85 text-white border border-white/15 backdrop-blur-md transition-colors"
                 title={`${t('common.previous')}: ${prevFile.name}`}
               >
-                <ChevronLeft className="w-5 h-5 rtl:rotate-180" />
+                <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5 rtl:rotate-180" />
               </button>
             )}
 
             <m.div
-              key={file.name}
+              key={fileKey ?? file.path}
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl flex items-center justify-center"
+              className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0C0C0E] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               <MediaPreviewSurface
-                key={fileKey ?? file.name}
+                key={fileKey ?? file.path}
                 kind={kind}
                 fileName={file.name}
                 mediaUrl={mediaUrl}
@@ -265,6 +297,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 onDownload={() => onDownload(file)}
                 codeLoading={textLoading}
                 codeError={textError}
+                codeErrorLang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                 codeContent={textContent}
                 onRetryCode={handleRetryCode}
               />
@@ -272,11 +305,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
             {nextFile && (
               <button
+                type="button"
                 onClick={() => onSelectFile(nextFile)}
-                className="apple-press hidden sm:flex absolute end-2 z-20 p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-md transition-colors"
+                aria-label={`${t('common.next')}: ${nextFile.name}`}
+                className="apple-press flex absolute end-2 z-20 p-2.5 sm:p-3 rounded-full bg-black/70 hover:bg-black/85 text-white border border-white/15 backdrop-blur-md transition-colors"
                 title={`${t('common.next')}: ${nextFile.name}`}
               >
-                <ChevronRight className="w-5 h-5 rtl:rotate-180" />
+                <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 rtl:rotate-180" />
               </button>
             )}
           </div>

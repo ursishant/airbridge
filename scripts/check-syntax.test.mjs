@@ -29,6 +29,11 @@ function createFixture() {
   );
   writeFile(tmpDir, 'server/test/sample.test.js', 'const x = 1 + 1;\n');
   writeFile(tmpDir, 'scripts/helper.mjs', 'export const ok = true;\n');
+  writeFile(
+    tmpDir,
+    'tools/tray-helper/build.mjs',
+    'export const built = true;\n',
+  );
   return tmpDir;
 }
 
@@ -48,7 +53,7 @@ test('passes on valid JS/CJS/MJS files', (t) => {
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 4 JS\/CJS\/MJS file\(s\)/);
+  assert.match(output, /Syntax check passed: 5 JS\/CJS\/MJS file\(s\)/);
 });
 
 test('skips generated build outputs and node_modules', (t) => {
@@ -57,14 +62,24 @@ test('skips generated build outputs and node_modules', (t) => {
 
   writeFile(tmpDir, 'server/public/app.js', 'const broken = ;\n');
   writeFile(tmpDir, 'server/node_modules/pkg/index.js', 'const broken = ;\n');
+  writeFile(
+    tmpDir,
+    'tools/standalone/node_modules/pkg/index.js',
+    'const broken = ;\n',
+  );
   writeFile(tmpDir, 'frontend/dist/index.js', 'const broken = ;\n');
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 4 JS\/CJS\/MJS file\(s\)/);
+  assert.match(output, /Syntax check passed: 5 JS\/CJS\/MJS file\(s\)/);
 });
 
-test('fails on syntax errors in bin, server, or scripts', (t) => {
-  const targets = ['bin/airbridge.js', 'server/index.js', 'scripts/helper.mjs'];
+test('fails on syntax errors in bin, server, scripts, or tools/tray-helper', (t) => {
+  const targets = [
+    'bin/airbridge.js',
+    'server/index.js',
+    'scripts/helper.mjs',
+    'tools/tray-helper/build.mjs',
+  ];
 
   for (const relPath of targets) {
     const tmpDir = createFixture();

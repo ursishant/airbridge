@@ -1,6 +1,6 @@
 import React from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { Upload, ShieldCheck } from 'lucide-react';
+import { Upload } from 'lucide-react';
 import { useTranslation } from '../i18n';
 
 interface DragDropPortalProps {
@@ -15,58 +15,52 @@ export const DragDropPortal: React.FC<DragDropPortalProps> = ({ isDragging, targ
     <AnimatePresence>
       {isDragging && (
         <m.div
+          data-testid="drag-drop-portal"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className="fixed inset-0 z-50 pointer-events-none flex flex-col items-center justify-center"
-          style={{ background: 'rgba(255,255,255,0.92)' }}
+          className="fixed inset-0 z-50 pointer-events-none"
         >
-          {/* Dark mode override */}
-          <style>{`.dark .ab-drop-bg { background: rgba(17,17,19,0.94) !important; }`}</style>
-          <div className="ab-drop-bg fixed inset-0 -z-10 dark:bg-[#111113]/94 backdrop-blur-sm" />
+          {/* Non-occluding inset viewport accent frame */}
+          <div
+            data-testid="drag-drop-frame"
+            aria-hidden="true"
+            className="fixed inset-2 rounded-xl border-2 pointer-events-none"
+            style={{ borderColor: 'color-mix(in srgb, var(--accent) 60%, transparent)' }}
+          />
 
-          {/* Concentric rings */}
-          <div className="relative flex items-center justify-center">
+          {/* Compact floating bottom status pill */}
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 pointer-events-none max-w-[calc(100vw-2rem)]">
             <m.div
-              animate={{ scale: [1, 1.15, 1], opacity: [0.15, 0.35, 0.15] }}
-              transition={{ repeat: Infinity, duration: 2.4, ease: 'easeInOut' }}
-              className="absolute w-64 h-64 rounded-full"
-              style={{ border: '1.5px dashed var(--accent)', opacity: 0.25 }}
-            />
-            <m.div
-              animate={{ scale: [1, 1.08, 1], opacity: [0.25, 0.5, 0.25] }}
-              transition={{ repeat: Infinity, duration: 1.8, ease: 'easeInOut', delay: 0.1 }}
-              className="absolute w-44 h-44 rounded-full"
-              style={{ border: '1px solid var(--accent)', opacity: 0.3 }}
-            />
-
-            <m.div
-              initial={{ scale: 0.9 }}
-              animate={{ scale: 1 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 26 }}
-              className="relative z-10 w-20 h-20 rounded-2xl flex items-center justify-center shadow-lg"
-              style={{ background: 'var(--text-primary)', color: 'var(--surface)' }}
+              data-testid="drag-drop-pill"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.15 }}
+              className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full shadow-md"
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
             >
-              <Upload className="w-8 h-8 stroke-[2]" />
+              <Upload className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              <span className="text-xs sm:text-sm font-medium whitespace-nowrap">
+                {t('fileTransfer.dragOverlayTitle')}
+              </span>
+              {targetCount > 0 && (
+                <span
+                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap"
+                  style={{
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  {t('fileTransfer.selectedCount', { count: targetCount })}
+                </span>
+              )}
             </m.div>
-          </div>
-
-          <div className="mt-10 text-center space-y-2 px-6">
-            {targetCount > 0 && (
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono font-semibold uppercase tracking-wider"
-                style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--border)' }}
-              >
-                <ShieldCheck className="w-3 h-3" />
-                <span>{t('fileTransfer.selectedCount', { count: targetCount })}</span>
-              </div>
-            )}
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {t('fileTransfer.dragOverlayTitle')}
-            </h2>
-            <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
-              {t('fileTransfer.dragOverlaySubtitle')}
-            </p>
           </div>
         </m.div>
       )}

@@ -207,7 +207,8 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--resume']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Resume partially downloaded files when possible',
+      description:
+        'Resume partially uploaded large files or partially downloaded files when possible',
     }),
     Object.freeze({
       flags: Object.freeze(['--concurrency']),
@@ -221,7 +222,8 @@ const CLI_SPEC = Object.freeze({
       valueType: 'string',
       valueHint: '<rate>',
       repeatable: false,
-      description: 'Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
+      description:
+        'Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-archive-stream']),
@@ -877,7 +879,7 @@ function tryParseValueOption(argv, index, parsed, cliFlags) {
       flagName,
       fromEquals: true,
     });
-    return { matched: true, nextIndex: index };
+    return { matched: true, nextIndex: index, flagName };
   }
 
   const descriptor = VALUE_OPTION_HANDLERS.get(arg);
@@ -893,7 +895,7 @@ function tryParseValueOption(argv, index, parsed, cliFlags) {
     flagName: arg,
     fromEquals: false,
   });
-  return { matched: true, nextIndex: index + 1 };
+  return { matched: true, nextIndex: index + 1, flagName: arg };
 }
 
 function getHelpText() {
@@ -932,9 +934,9 @@ function getHelpText() {
     '  --all                       Download all shared files/folders (with "get")',
     '  --overwrite                 Overwrite existing local files when downloading',
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
-    '  --resume                    Resume partially downloaded files when possible',
+    '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
-    '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
+    '  --throttle <rate>           Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
     '  --encrypt                   Encrypt uploaded files or stdin with ABENC2 (AES-256-GCM) before sending',
     '  --decrypt                   Decrypt downloaded ABENC1/ABENC2 payloads (auto-enabled for .abenc files)',
@@ -1104,6 +1106,7 @@ function parseArgs(argv, env = process.env) {
 
   let positionalOnly = false;
   let allowSpaceRememberAlias = false;
+  let throttleExplicit = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1292,6 +1295,9 @@ function parseArgs(argv, env = process.env) {
 
     const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
     if (valueOption.matched) {
+      if (valueOption.flagName === '--throttle') {
+        throttleExplicit = true;
+      }
       i = valueOption.nextIndex;
       continue;
     }
@@ -1488,8 +1494,31 @@ function parseArgs(argv, env = process.env) {
     throw new Error('Cannot combine --rename with --resume.');
   }
 
+  if (
+    parsed.command === 'send' &&
+    parsed.resume &&
+    Array.isArray(parsed.paths) &&
+    parsed.paths.includes('-')
+  ) {
+    throw new Error(
+      'Cannot use --resume with piped stdin uploads (stdin has no stable file identity or seekable byte offsets). Save stdin to a regular file first, or omit --resume.',
+    );
+  }
+
+  if (parsed.command === 'send' && parsed.resume && parsed.encrypt) {
+    throw new Error(
+      'Cannot combine --resume with --encrypt (each ABENC2 encryption session uses a fresh random salt and nonce prefix). Omit --resume to upload a fresh encrypted payload.',
+    );
+  }
+
   if (parsed.command === 'watch' && parsed.stdout) {
     throw new Error('Cannot use --stdout with "watch".');
+  }
+
+  if (parsed.command === 'watch' && throttleExplicit) {
+    throw new Error(
+      'Cannot use --throttle with "watch". Use "airbridge get --throttle <rate>" for rate-limited downloads.',
+    );
   }
 
   if (parsed.command === 'watch' && parsed.paths.length > 0) {

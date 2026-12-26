@@ -9,6 +9,10 @@
       "filename": "node-v20.20.2-darwin-x64.tar.xz",
       "sha256": "4d4c020eb534497e616de38f3733289ff33c615ddab38c048edec6547b7f76ea"
     },
+    "linux-arm64.tar.xz": {
+      "filename": "node-v20.20.2-linux-arm64.tar.xz",
+      "sha256": "73093db209e4e9e09dd7d15a47aeaab1b74833830df03efa5f942a1122c5fa71"
+    },
     "linux-x64.tar.xz": {
       "filename": "node-v20.20.2-linux-x64.tar.xz",
       "sha256": "df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d"

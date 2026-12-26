@@ -27,7 +27,7 @@ import {
   Star,
   RefreshCw,
 } from 'lucide-react';
-import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
 import {
   resolvePeerLabel,
   sortPeersWithFavorites,
@@ -89,7 +89,7 @@ import {
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { formatSecondsCompact } from '../utils/formatDuration';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 interface HeaderProps {
   isConnected: boolean;
@@ -130,7 +130,7 @@ interface HeaderProps {
   onUpdateName: (name: string) => void;
   onRingPhone: () => void;
   onPingMac: () => void;
-  onShowToast?: (msg: string, type?: ToastInfo['type']) => void;
+  onShowToast?: (msg: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
 }
 
 const ISLAND_TAB_IDS = ['overview', 'room', 'customize'] as const;
@@ -189,6 +189,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const { t, dir, locale } = useTranslation();
+  const deferredEnLang = getDeferredEnglishLang(locale);
   const idPrefix = useId();
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -326,12 +327,17 @@ export const Header: React.FC<HeaderProps> = ({
       const res = await copyImageToClipboard(latestClipboard.imageUrl, latestClipboard.imageId, isHost);
       if (res.ok) {
         setCopiedClip(true);
-        onShowToast?.('Image copied to clipboard', 'success');
+        /* H58_DEFERRED_EN */
+        onShowToast?.('Image copied to clipboard', 'success', { lang: deferredEnLang });
         setTimeout(() => setCopiedClip(false), 1800);
       } else if (res.method === 'unsupported') {
-        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning');
+        /* H58_DEFERRED_EN */
+        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning', {
+          lang: deferredEnLang,
+        });
       } else {
-        onShowToast?.('Failed to copy image', 'error');
+        /* H58_DEFERRED_EN */
+        onShowToast?.('Failed to copy image', 'error', { lang: deferredEnLang });
       }
       return;
     }
@@ -414,14 +420,15 @@ export const Header: React.FC<HeaderProps> = ({
   const islandText = isDark ? 'text-white' : 'text-[#111827]';
   const islandMuted = isDark ? 'text-zinc-400' : 'text-gray-600';
   const islandDivider = isDark ? 'bg-white/10' : 'bg-black/10';
-  const islandPillActive = isDark ? 'bg-white text-[#0B0B0E]' : 'bg-[#111827] text-white';
+  const islandLogoBadge = isDark ? 'bg-white text-[#0B0B0E]' : 'bg-[#111827] text-white';
+  const islandPillActive = 'bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)]';
   const islandSoftBg = isDark ? 'bg-white/[0.06]' : 'bg-black/[0.04]';
   const islandHoverBg = isDark ? 'hover:bg-white/[0.12]' : 'hover:bg-black/[0.08]';
   const islandBorder = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
   const islandCard = isDark ? 'bg-white/[0.04] border-white/[0.07]' : 'bg-black/[0.025] border-black/[0.07]';
   const islandInput = isDark
-    ? 'bg-white/[0.07] border-white/10 text-white placeholder-zinc-500 focus-visible:border-[var(--focus-ring)]'
-    : 'bg-white border-black/10 text-[#111827] placeholder-gray-400 focus-visible:border-[var(--focus-ring)]';
+    ? 'bg-white/[0.07] border-[#7E7E8A] text-white placeholder-zinc-400 focus-visible:border-[var(--focus-ring)]'
+    : 'bg-white border-[#6B7280] text-[#111827] placeholder-[#59606D] focus-visible:border-[var(--focus-ring)]';
 
   return (
     <>
@@ -481,7 +488,7 @@ export const Header: React.FC<HeaderProps> = ({
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
               title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
             >
-              <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandPillActive}`}>
+              <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandLogoBadge}`}>
                 <AirBridgeEmblem className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </span>
               <span className="font-display font-bold text-xs tracking-tight truncate max-w-[88px] sm:max-w-[130px]">
@@ -522,7 +529,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <SlidingIndicator
                     activeKey={activeTab || ''}
                     measureKey={`${locale}-${dir}`}
-                    className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                    className="rounded-full bg-[var(--accent)]"
                     stiffness={500}
                     damping={36}
                   />
@@ -535,25 +542,23 @@ export const Header: React.FC<HeaderProps> = ({
                         onClick={() => onTabChange(tab.id)}
                         {...createPrefetchHandlers(() => preloadTab(tab.id))}
                         aria-current={active ? 'page' : undefined}
+                        aria-label={uiPrefs.compactHeader ? tab.label : undefined}
+                        title={uiPrefs.compactHeader ? tab.label : undefined}
                         data-sliding-active={active ? 'true' : undefined}
-                        className={`relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
+                        className={`apple-press relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
                           active
-                            ? isDark
-                              ? 'text-[#0B0B0E] font-semibold'
-                              : 'text-white font-semibold'
+                            ? 'text-[var(--accent-on)] font-semibold'
                             : `${islandMuted} font-medium`
                         }`}
                       >
                         <span className="relative z-10 flex items-center gap-1.5">
                           {tab.icon}
-                          <span>{tab.label}</span>
+                          {!uiPrefs.compactHeader && <span>{tab.label}</span>}
                           {tab.badge && tab.badge > 0 ? (
                             <span
                               className={`inline-flex items-center justify-center text-[9px] px-1.5 py-0.5 leading-none rounded-full font-mono tabular-nums ${
                                 active
-                                  ? isDark
-                                    ? 'bg-black/10 text-[#0B0B0E]'
-                                    : 'bg-white/20 text-white'
+                                  ? 'bg-black/15 text-[var(--accent-on)]'
                                   : isDark
                                   ? 'bg-white/10 text-zinc-300'
                                   : 'bg-black/[0.06] text-gray-600'
@@ -596,7 +601,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}
-                  className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
+                  className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-[var(--status-success-text)] flex items-center justify-center border border-emerald-500/25 shrink-0"
                   aria-label={t('pairing.roomPin', { pin: officePin })}
                   title={t('pairing.roomPin', { pin: officePin })}
                 >
@@ -681,7 +686,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <Upload className="w-2 h-2 absolute" aria-hidden="true" />
                         </div>
                         <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
-                          {transferFileName || 'Sending files...'}
+                          {transferFileName || t('header.sendingFiles')}
                         </span>
                       </div>
 
@@ -701,7 +706,7 @@ export const Header: React.FC<HeaderProps> = ({
                 ) : toast ? (
                   <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
                     {toastIcon[toast.type]}
-                    <span className="font-medium truncate">{toast.message}</span>
+                    <span className="font-medium truncate" lang={toast.lang}>{toast.message}</span>
                     {toast.actionLabel && toast.onAction && (
                       <CompactButton
                         variant="pill"
@@ -733,7 +738,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                <div className="p-4 space-y-4">
+                <div className="p-4 space-y-4 max-h-[calc(100dvh-6.5rem)] overflow-y-auto">
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
@@ -743,7 +748,7 @@ export const Header: React.FC<HeaderProps> = ({
                       <SlidingIndicator
                         activeKey={islandTab}
                         measureKey={`${isExpanded}-${locale}-${dir}`}
-                        className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                        className="rounded-full bg-[var(--accent)]"
                         stiffness={520}
                         damping={36}
                       />
@@ -754,11 +759,9 @@ export const Header: React.FC<HeaderProps> = ({
                             key={tab.id}
                             {...getIslandTabProps(tab.id)}
                             data-sliding-active={active ? 'true' : undefined}
-                            className={`ab-focus-inset relative z-10 flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
+                            className={`apple-press ab-focus-inset relative z-10 flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-medium transition-colors shrink-0 ${
                               active
-                                ? isDark
-                                  ? 'text-[#0B0B0E] font-semibold'
-                                  : 'text-white font-semibold'
+                                ? 'text-[var(--accent-on)] font-semibold'
                                 : islandMuted
                             }`}
                           >
@@ -772,7 +775,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {onOpenCommandPalette && (
+                      {onOpenCommandPalette && uiPrefs.showKeyboardHints !== false && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1150,7 +1153,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   }}
                                 >
                                   <LazyBoundary
-                                    label="Loading pairing QR code..."
+                                    label={t('header.loadingPairingQr')}
                                     data-testid="quick-qr-lazy-status"
                                     visualFallback={
                                       <div
@@ -1259,11 +1262,13 @@ export const Header: React.FC<HeaderProps> = ({
                               <>
                                 <img
                                   src={getClipboardImageSrc(latestClipboard.imageUrl)}
-                                  alt={latestClipboard.filename || 'Clipboard image'}
+                                  alt={latestClipboard.filename || t('header.clipboardImageAlt')}
                                   className="w-7 h-7 rounded-md object-cover border border-black/10 dark:border-white/10 shrink-0"
                                 />
                                 <span className="text-xs font-mono truncate">
-                                  Image: {latestClipboard.filename || 'clipboard.png'}
+                                  {t('header.clipboardImageLabel', {
+                                    filename: latestClipboard.filename || 'clipboard.png',
+                                  })}
                                 </span>
                               </>
                             ) : (
@@ -1278,7 +1283,7 @@ export const Header: React.FC<HeaderProps> = ({
                             onClick={handleCopyLatestClip}
                             className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 inline-flex items-center gap-1 ${islandPillActive}`}
                           >
-                            {copiedClip ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                            {copiedClip ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                             <span>{copiedClip ? t('common.copied') : t('common.copy')}</span>
                           </button>
                         </div>
@@ -1408,7 +1413,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 <SlidingIndicator
                                   activeKey={maxLimit}
                                   measureKey={`${isExpanded}-${islandTab}-${locale}-${dir}`}
-                                  className={`rounded-full ${isDark ? 'bg-white' : 'bg-[#111827]'}`}
+                                  className="rounded-full bg-[var(--accent)]"
                                   stiffness={520}
                                   damping={36}
                                 />
@@ -1427,11 +1432,9 @@ export const Header: React.FC<HeaderProps> = ({
                                       disabled={savingRoom}
                                       onClick={() => handleApplyRoomLimit(preset.val)}
                                       data-sliding-active={active ? 'true' : undefined}
-                                      className={`relative z-10 px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
+                                      className={`apple-press relative z-10 px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
                                         active
-                                          ? isDark
-                                            ? 'text-[#0B0B0E] font-semibold'
-                                            : 'text-white font-semibold'
+                                          ? 'text-[var(--accent-on)] font-semibold'
                                           : islandMuted
                                       }`}
                                     >
@@ -1481,7 +1484,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <span
                               aria-hidden="true"
                               className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 shrink-0 ${
-                                perm.val ? 'bg-emerald-500' : isDark ? 'bg-white/15' : 'bg-black/15'
+                                perm.val ? 'bg-emerald-500' : isDark ? 'bg-[#71717A]' : 'bg-[#6B7280]'
                               }`}
                             >
                               <m.span

@@ -43,6 +43,7 @@ const ALLOWED_STATUS_VALUES = new Set([
 const TARGET_MAP = {
   'darwin-arm64': { ext: '.tar.xz', binName: 'AirBridge-macos-arm64' },
   'darwin-x64': { ext: '.tar.xz', binName: 'AirBridge-macos-x64' },
+  'linux-arm64': { ext: '.tar.xz', binName: 'AirBridge-linux-arm64' },
   'linux-x64': { ext: '.tar.xz', binName: 'AirBridge-linux-x64' },
   'win32-x64': { ext: '.zip', binName: 'AirBridge-windows-x64.exe' },
 };

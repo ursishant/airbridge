@@ -14,6 +14,7 @@ const {
   normalizeSha256Fingerprint,
   loadCaCertPem,
   isTlsCertificateError,
+  AirBridgeTlsAgent,
   createMultipartFormDataStream,
   createBlobStream,
   createTlsClient,
@@ -91,6 +92,7 @@ function createMockHttpsAirBridgeServer(certBundle) {
   const storedFiles = new Map();
   const clipboardItems = [];
   let requestCount = 0;
+  let secureConnectionCount = 0;
 
   const server = https.createServer(
     {
@@ -249,6 +251,10 @@ function createMockHttpsAirBridgeServer(certBundle) {
     },
   );
 
+  server.on('secureConnection', () => {
+    secureConnectionCount += 1;
+  });
+
   const wss = new WebSocketServer({ server, path: '/ws' });
   wss.on('connection', (ws) => {
     ws.send(
@@ -281,6 +287,10 @@ function createMockHttpsAirBridgeServer(certBundle) {
     getRequestCount: () => requestCount,
     resetRequestCount: () => {
       requestCount = 0;
+    },
+    getSecureConnectionCount: () => secureConnectionCount,
+    resetSecureConnectionCount: () => {
+      secureConnectionCount = 0;
     },
   };
 }
@@ -878,6 +888,219 @@ describe('End-to-end self-signed HTTPS and WSS CLI workflows', () => {
     );
 
     assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, prevEnvVal);
+  });
+
+  it('configures AirBridgeTlsAgent with bounded keep-alive defaults, supports overrides, and enforces maxCachedSessions: 0 with fingerprint pinning', () => {
+    const defaultAgent = new AirBridgeTlsAgent();
+    try {
+      assert.equal(defaultAgent.keepAlive, true);
+      assert.equal(defaultAgent.keepAliveMsecs > 0, true);
+      assert.equal(Number.isFinite(defaultAgent.maxSockets), true);
+      assert.equal(defaultAgent.maxSockets > 0, true);
+      assert.equal(Number.isFinite(defaultAgent.maxFreeSockets), true);
+      assert.equal(defaultAgent.maxFreeSockets > 0, true);
+      assert.equal(defaultAgent.options.timeout > 0, true);
+      assert.equal(defaultAgent.options.timeout < 300000, true);
+    } finally {
+      defaultAgent.destroy();
+    }
+
+    const overriddenAgent = new AirBridgeTlsAgent({
+      keepAlive: false,
+      keepAliveMsecs: 2500,
+      maxSockets: 4,
+      maxFreeSockets: 2,
+      timeout: 15000,
+    });
+    try {
+      assert.equal(overriddenAgent.keepAlive, false);
+      assert.equal(overriddenAgent.keepAliveMsecs, 2500);
+      assert.equal(overriddenAgent.maxSockets, 4);
+      assert.equal(overriddenAgent.maxFreeSockets, 2);
+      assert.equal(overriddenAgent.options.timeout, 15000);
+    } finally {
+      overriddenAgent.destroy();
+    }
+
+    const pinnedAgent = new AirBridgeTlsAgent({
+      expectedFingerprint: certBundle.fingerprint256,
+      maxCachedSessions: 50,
+    });
+    try {
+      assert.equal(pinnedAgent.keepAlive, true);
+      assert.equal(pinnedAgent.maxCachedSessions, 0);
+    } finally {
+      pinnedAgent.destroy();
+    }
+
+    const noopClient = createTlsClient({});
+    assert.equal(noopClient.hasCustomTls, false);
+    assert.equal(typeof noopClient.destroy, 'function');
+    assert.doesNotThrow(() => noopClient.destroy());
+  });
+
+  it('reuses keep-alive TLS sockets across concurrent HTTPS requests with fingerprint pinning and cleans up on destroy()', async () => {
+    const client = createTlsClient({
+      fingerprint: certBundle.fingerprint256,
+    });
+    try {
+      mockServer.resetRequestCount();
+      mockServer.resetSecureConnectionCount();
+
+      const totalRequests = 20;
+      const concurrency = 4;
+      let nextIdx = 0;
+
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (nextIdx < totalRequests) {
+            nextIdx += 1;
+            const res = await client.fetchImpl(`${httpsBaseUrl}/api/info`);
+            assert.equal(res.ok, true);
+            const data = await res.json();
+            assert.equal(data.hostname, 'tls-test-host');
+          }
+        }),
+      );
+
+      assert.equal(mockServer.getRequestCount(), totalRequests);
+      assert.ok(
+        mockServer.getSecureConnectionCount() >= 1 &&
+          mockServer.getSecureConnectionCount() <= concurrency,
+        `Expected at most ${concurrency} TLS handshakes for ${totalRequests} requests, got ${mockServer.getSecureConnectionCount()}`,
+      );
+      assert.ok(
+        Object.keys(client.httpsAgent.freeSockets).length > 0,
+        'Expected pooled keep-alive sockets to remain available before destroy()',
+      );
+    } finally {
+      client.destroy();
+    }
+
+    const pendingClose = [];
+    for (const sockets of Object.values(client.httpsAgent.freeSockets)) {
+      for (const socket of sockets) {
+        assert.equal(socket.destroyed, true);
+        pendingClose.push(
+          new Promise((resolve) => socket.once('close', resolve)),
+        );
+      }
+    }
+    await Promise.all(pendingClose);
+    assert.equal(
+      Object.keys(client.httpsAgent.freeSockets).length,
+      0,
+      'Expected destroy() to close all pooled keep-alive sockets',
+    );
+  });
+
+  it('fails closed with ERR_TLS_FINGERPRINT_MISMATCH and sends no HTTP request when keep-alive is enabled', async () => {
+    const client = createTlsClient({
+      fingerprint: wrongCertBundle.fingerprint256,
+    });
+    try {
+      assert.equal(client.httpsAgent.keepAlive, true);
+      assert.equal(client.httpsAgent.maxCachedSessions, 0);
+      mockServer.resetRequestCount();
+
+      await assert.rejects(
+        () =>
+          client.fetchImpl(`${httpsBaseUrl}/api/clipboard`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'must-not-be-sent' }),
+          }),
+        (err) => err && err.code === 'ERR_TLS_FINGERPRINT_MISMATCH',
+      );
+      assert.equal(mockServer.getRequestCount(), 0);
+      assert.equal(Object.keys(client.httpsAgent.freeSockets).length, 0);
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it('destroys the TLS agent in runCli finally block on both successful and failing commands', async () => {
+    const origDestroy = AirBridgeTlsAgent.prototype.destroy;
+    let destroyCalls = 0;
+    const seenAgents = [];
+
+    AirBridgeTlsAgent.prototype.destroy = function trackedDestroy(...args) {
+      destroyCalls += 1;
+      seenAgents.push(this);
+      return origDestroy.apply(this, args);
+    };
+
+    try {
+      // Successful command
+      const okIo = createCaptureIo({ env: {} });
+      const okCode = await runCli(
+        [
+          'status',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          certBundle.fingerprint256,
+        ],
+        okIo,
+      );
+      assert.equal(okCode, 0);
+      assert.equal(destroyCalls, 1);
+
+      // Failing command (404 / missing file)
+      const failIo = createCaptureIo({ env: {} });
+      const failCode = await runCli(
+        [
+          'get',
+          'does-not-exist-file.txt',
+          '--out',
+          tmpDir,
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          certBundle.fingerprint256,
+          '--no-progress',
+        ],
+        failIo,
+      );
+      assert.equal(failCode, 1);
+      assert.equal(destroyCalls, 2);
+
+      // Failing command (fingerprint mismatch)
+      const mismatchIo = createCaptureIo({ env: {} });
+      const mismatchCode = await runCli(
+        [
+          'ls',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          wrongCertBundle.fingerprint256,
+        ],
+        mismatchIo,
+      );
+      assert.equal(mismatchCode, 1);
+      assert.equal(destroyCalls, 3);
+
+      const pendingClose = [];
+      for (const agent of seenAgents) {
+        for (const set of [agent.freeSockets, agent.sockets]) {
+          for (const sockets of Object.values(set)) {
+            for (const socket of sockets) {
+              assert.equal(socket.destroyed, true);
+              pendingClose.push(
+                new Promise((resolve) => socket.once('close', resolve)),
+              );
+            }
+          }
+        }
+      }
+      await Promise.all(pendingClose);
+      for (const agent of seenAgents) {
+        assert.equal(Object.keys(agent.freeSockets).length, 0);
+        assert.equal(Object.keys(agent.sockets).length, 0);
+      }
+    } finally {
+      AirBridgeTlsAgent.prototype.destroy = origDestroy;
+    }
   });
 });
 
