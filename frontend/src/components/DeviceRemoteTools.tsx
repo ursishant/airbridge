@@ -133,7 +133,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       : [];
 
   const effectiveDirectory: RoomDirectoryEntry[] =
-    roomDirectory.length > 0
+    roomDirectory.length > 0 || pendingRoomDirectoryRemovals.length > 0
       ? roomDirectory
       : displayDevices.map((dev) => ({
           deviceId: dev.id,

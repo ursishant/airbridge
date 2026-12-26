@@ -158,7 +158,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const isHost = Boolean(serverInfo?.isHost);
 
   const effectiveDirectory: RoomDirectoryEntry[] =
-    roomDirectory.length > 0
+    roomDirectory.length > 0 || pendingRoomDirectoryRemovals.length > 0
       ? roomDirectory
       : devices.map((dev) => ({
           deviceId: dev.id,

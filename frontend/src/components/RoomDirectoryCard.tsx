@@ -236,9 +236,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     [getRowFocusTarget, scheduleFocus]
   );
 
-  const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
-  const serverBackedIds = new Set(normalizedEntries.map((e) => e.deviceId));
   const pendingRemovalIds = new Set(pendingRemovals.map((e) => e.deviceId));
+  const normalizedEntries = (isConnected ? entries : markRoomDirectoryOffline(entries)).filter(
+    (entry) => !pendingRemovalIds.has(entry.deviceId)
+  );
+  const serverBackedIds = new Set(normalizedEntries.map((e) => e.deviceId));
 
   // Merge offline favorites from local peerPreferences if not already in server entries
   // and not currently pending deferred removal from the room directory.
