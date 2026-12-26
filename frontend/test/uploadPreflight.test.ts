@@ -30,7 +30,14 @@ describe('abortError helpers', () => {
     assert.equal(customErr.message, 'Upload cancelled');
     assert.equal(isAbortError(customErr), true);
 
+    assert.equal(isAbortError(new DOMException('The operation was aborted.', 'AbortError')), true);
+    assert.equal(isAbortError(new DOMException('Not allowed', 'NotAllowedError')), false);
     assert.equal(isAbortError({ name: 'AbortError' }), true);
+    const crossRealmAbort = Object.assign(Object.create(null), {
+      name: 'AbortError',
+      message: 'Aborted in another realm',
+    });
+    assert.equal(isAbortError(crossRealmAbort), true);
     assert.equal(isAbortError(new Error('Other error')), false);
     assert.equal(isAbortError(null), false);
     assert.equal(isAbortError(undefined), false);

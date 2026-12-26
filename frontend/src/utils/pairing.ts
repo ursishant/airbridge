@@ -1,5 +1,6 @@
 import { translate } from '../i18n/locale.ts';
 import type { SupportedLocale } from '../i18n/types.ts';
+import { isAbortError } from './abortError.ts';
 import { getAuthHeaders } from './device.ts';
 import { serverOrigin, serverUrl } from './serverUrl.ts';
 
@@ -180,7 +181,7 @@ async function requestPairingMint(
   } catch (err) {
     const isAbort =
       Boolean(signal?.aborted) ||
-      (err instanceof Error && err.name === 'AbortError');
+      isAbortError(err);
     return {
       ok: false,
       expiresInMs: 0,

@@ -1,6 +1,6 @@
 import React, { useCallback, useRef } from 'react';
 import { m } from 'framer-motion';
-import { X, RefreshCw, AlertCircle } from 'lucide-react';
+import { X, RefreshCw, AlertCircle, ExternalLink } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { AccessibleSwitch } from './AccessibleSwitch';
@@ -14,6 +14,13 @@ import {
   type NetworkRuntimeInfo,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
+
+export interface ManualRedirectFallback {
+  targetUrl: string;
+  targetOrigin: string;
+  fallbackHttpUrl: string;
+  httpPort: number;
+}
 
 export interface NetworkTabPanelProps {
   tabPanelProps: TabPanelProps;
@@ -37,6 +44,7 @@ export interface NetworkTabPanelProps {
   refreshingAdapters: boolean;
   netLoadFailed: boolean;
   netError: string;
+  manualRedirectFallback?: ManualRedirectFallback | null;
   isRestartingServer: boolean;
   isSavingNetwork: boolean;
   isStoppingServer: boolean;
@@ -76,6 +84,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
   refreshingAdapters,
   netLoadFailed,
   netError,
+  manualRedirectFallback = null,
   isRestartingServer,
   isSavingNetwork,
   isStoppingServer,
@@ -472,6 +481,48 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
                   : t('networkSettings.applyAndRestart')}
               </span>
             </button>
+          </section>
+        )}
+      </LiveStatusRegion>
+
+      {/* Manual HTTPS Redirect Fallback Card */}
+      <LiveStatusRegion
+        politeness="polite"
+        active={Boolean(manualRedirectFallback)}
+        data-testid="network-https-fallback"
+      >
+        {manualRedirectFallback && (
+          <section className="bg-[#FFFBEB] dark:bg-amber-950/25 border border-[#F59E0B]/35 dark:border-amber-500/25 rounded-2xl p-3.5 space-y-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <h4 className="text-xs font-semibold text-[#92400E] dark:text-amber-400">
+                  {t('app.serverRestartingTitle')}
+                </h4>
+                <p className="text-xs text-[#92400E] dark:text-amber-200/90 leading-relaxed">
+                  {t('app.serverRestartingDesc', { url: manualRedirectFallback.targetOrigin })}
+                </p>
+                <p className="text-xs text-[#92400E] dark:text-amber-200/80 leading-relaxed">
+                  {t('app.serverRestartingHttpsFallback')}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={manualRedirectFallback.targetUrl}
+                className="apple-press inline-flex items-center justify-center gap-1.5 min-h-[32px] px-3.5 py-1.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('app.openNewAddress')}</span>
+              </a>
+              <a
+                href={manualRedirectFallback.fallbackHttpUrl}
+                className="apple-press inline-flex items-center justify-center gap-1.5 min-h-[32px] px-3.5 py-1.5 rounded-full border border-black/[0.14] dark:border-white/[0.16] bg-white dark:bg-white/[0.06] hover:bg-black/[0.04] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('app.openHttpFallback', { port: manualRedirectFallback.httpPort })}</span>
+              </a>
+            </div>
           </section>
         )}
       </LiveStatusRegion>

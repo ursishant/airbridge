@@ -348,6 +348,8 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const isChatActive = activeTab === 'chat';
+  const [hasVisitedChat, setHasVisitedChat] = useState(isChatActive);
   const activeTabRef = useRef<TabType>(activeTab);
   const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
@@ -836,6 +838,7 @@ const RoomDashboardContent: React.FC = () => {
     setActiveTab(tab);
     activeTabRef.current = tab;
     if (tab === 'chat') {
+      setHasVisitedChat(true);
       const ch = activeChatChannelIdRef.current;
       setUnreadByChannel((prev) => {
         if (!prev[ch]) return prev;
@@ -1130,10 +1133,9 @@ const RoomDashboardContent: React.FC = () => {
       );
     }
 
+    const trimmedTargetId = typeof targetId === 'string' ? targetId.trim() : '';
     const cleanTargetId =
-      typeof targetId === 'string' && targetId.trim().length > 0 && targetId !== ROOM_BROADCAST_CHANNEL
-        ? targetId.trim()
-        : null;
+      trimmedTargetId && trimmedTargetId !== ROOM_BROADCAST_CHANNEL ? trimmedTargetId : null;
 
     const { uploadChatAttachmentsWithPreflight } = await import('./utils/chatAttachmentUpload');
     const result = await uploadChatAttachmentsWithPreflight({
@@ -1155,7 +1157,12 @@ const RoomDashboardContent: React.FC = () => {
       return null;
     }
     if (result.status === 'failed') {
-      showToast(result.error, 'error');
+      showToast(
+        activeTabRef.current === 'chat'
+          ? result.error
+          : `${t('chat.uploadFailedBackground')}: ${result.error}`,
+        'error',
+      );
       return null;
     }
     void refreshInfo();
@@ -2179,8 +2186,8 @@ const RoomDashboardContent: React.FC = () => {
           </m.div>
         )}
 
-        {activeTab === 'chat' && (
-          <m.div key="chat" {...TAB_FADE}>
+        {hasVisitedChat && (
+          <m.div key="chat" {...TAB_FADE} hidden={!isChatActive}>
             <Suspense
               fallback={
                 <TabLoadingShell
@@ -2222,6 +2229,7 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                isActiveTab={isChatActive}
                 onDraggingFilesChange={setIsChatDraggingFiles}
                 chatDensity={uiPrefs.chatDensity || 'comfortable'}
                 showTimestamps={uiPrefs.showChatTimestamps !== false}

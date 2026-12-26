@@ -45,9 +45,10 @@ import { AccessibleModal } from './AccessibleModal';
 import { ExpiryCountdown } from './ExpiryCountdown';
 import { CompactButton } from './CompactButton';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
-import { PassphraseInput } from './PassphraseInput';
+import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
+import { isAbortError } from '../utils/abortError';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
 import { scheduleExpiryTimer } from '../utils/expiryCountdown';
@@ -443,7 +444,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               setPinErrorIsFallback(resolved.isFallback);
             }
           } catch (verifyErr) {
-            if (cancelled || (verifyErr instanceof Error && verifyErr.name === 'AbortError')) return;
+            if (cancelled || isAbortError(verifyErr)) return;
             setPinError(t('shareDownload.pinVerifyNetworkError'));
             setPinErrorIsFallback(false);
           } finally {
@@ -454,7 +455,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setErrorState({
           status: 'error',
           message: t('shareDownload.hostUnreachable'),
@@ -748,7 +749,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         if (!cancelled) setPreviewCodeContent(content);
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setPreviewCodeError(err?.message || t('shareDownload.previewLoadError'));
       })
       .finally(() => {
@@ -1587,7 +1588,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
       })
       .catch((err) => {
-        if (cancelled || err?.name === 'AbortError') return;
+        if (cancelled || isAbortError(err)) return;
         setInlineTextError(err?.message || t('shareDownload.previewLoadError'));
       })
       .finally(() => {
@@ -2361,146 +2362,64 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   </div>
                 </div>
               ) : isEncrypted ? (
-                !webCryptoReady ? (
-                  <div className="flex flex-col gap-3 text-center">
-                    <div
-                      className="rounded-xl p-3.5 text-start text-xs space-y-1"
-                      style={{
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                      }}
-                    >
-                      <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {t('shareDownload.webCryptoRequired')}
-                      </p>
-                      <p style={{ color: 'var(--text-secondary)' }}>
-                        {httpsSwitchUrl
-                          ? t('shareDownload.switchToHttps')
-                          : t('shareDownload.webCryptoRequired')}
-                      </p>
-                    </div>
-
-                    {httpsSwitchUrl && (
-                      <a
-                        href={httpsSwitchUrl}
-                        className="ab-btn ab-btn-success w-full h-11 text-sm"
-                      >
-                        <Lock className="w-4 h-4" />
-                        <span>{t('shareDownload.switchToHttps')}</span>
-                      </a>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
-                      onClick={() => handleDownloadAction(null)}
-                      className="text-xs font-medium hover:underline py-1 disabled:opacity-50"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {t('shareDownload.downloadEncryptedFile')}
-                    </button>
-
-                    <LiveStatusRegion
-                      politeness="assertive"
-                      active={Boolean(downloadError || approvalFeedback)}
-                      lang={getFallbackLang(locale, !downloadError && approvalFeedbackIsFallback)}
-                      data-testid="share-encrypted-fallback-error"
-                      className="text-xs font-medium text-center"
-                      style={{ color: 'var(--status-danger-text)' }}
-                    >
-                      {downloadError || approvalFeedback}
-                    </LiveStatusRegion>
-                  </div>
-                ) : (
-                  <form onSubmit={(e) => void handleDecryptAndSave(e)} className="flex flex-col gap-3.5">
-                    <div className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor="share-passphrase"
-                        className="text-xs font-semibold"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {t('shareDownload.encryptedTitle')}
-                      </label>
-                      <PassphraseInput
-                        id="share-passphrase"
-                        size="lg"
-                        value={passphrase}
-                        onChange={(e) => {
-                          setPassphrase(e.target.value);
-                          if (decryptError) setDecryptError('');
-                        }}
-                        placeholder={t('shareDownload.passphrasePlaceholder')}
-                        autoFocus
-                        disabled={decryptStage !== 'idle' || isRequestingAccess}
-                      />
-                    </div>
-
-                    <LiveStatusRegion
-                      politeness="polite"
-                      visuallyHidden
-                      active={decryptStage !== 'idle'}
-                      data-testid="share-decrypt-stage-status"
-                    >
-                      {decryptStage === 'decrypting'
-                        ? t('vaultDecrypt.decryptingFile')
-                        : decryptStage === 'downloading'
-                          ? t('shareDownload.downloadingEncrypted')
-                          : null}
-                    </LiveStatusRegion>
-
-                    {decryptStage !== 'idle' && (
-                      <div className="space-y-1.5">
-                        <div
-                          className="flex items-center justify-between text-[11px] font-mono tabular-nums"
-                          style={{ color: 'var(--text-secondary)' }}
+                <EncryptedDecryptPanel
+                  webCryptoReady={webCryptoReady}
+                  httpsSwitchUrl={httpsSwitchUrl}
+                  passphrase={passphrase}
+                  onPassphraseChange={(value) => {
+                    setPassphrase(value);
+                    if (decryptError) setDecryptError('');
+                  }}
+                  isDecrypting={decryptStage !== 'idle'}
+                  decryptStage={decryptStage}
+                  decryptProgress={decryptProgress}
+                  errorMessage={decryptError || approvalFeedback || null}
+                  errorLang={getFallbackLang(locale, !decryptError && approvalFeedbackIsFallback)}
+                  onSubmit={(e) => void handleDecryptAndSave(e)}
+                  testIdPrefix="share-decrypt"
+                  inputSize="lg"
+                  inputId="share-passphrase"
+                  inputLabel={t('shareDownload.encryptedTitle')}
+                  inputDisabled={decryptStage !== 'idle' || isRequestingAccess}
+                  surfaceBackground="var(--surface)"
+                  fallbackContainerClassName="flex flex-col gap-3 text-center"
+                  fallbackCardClassName="rounded-xl p-3.5 text-start text-xs space-y-1"
+                  formClassName="flex flex-col gap-3.5"
+                  fallbackActions={
+                    <>
+                      {httpsSwitchUrl && (
+                        <a
+                          href={httpsSwitchUrl}
+                          className="ab-btn ab-btn-success w-full h-11 text-sm"
                         >
-                          <span>
-                            {decryptStage === 'decrypting'
-                              ? t('vaultDecrypt.decryptingFile')
-                              : decryptProgress && decryptProgress.percent !== null
-                                ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                                : t('vaultDecrypt.downloading')}
-                          </span>
-                          {decryptStage === 'downloading' && decryptProgress && (
-                            <span>
-                              {decryptProgress.total > 0
-                                ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
-                                : formatByteCount(decryptProgress.loaded)}
-                            </span>
-                          )}
-                        </div>
-                        <ProgressBar
-                          value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                          label={
-                            decryptStage === 'decrypting'
-                              ? t('vaultDecrypt.decryptingProgressAria')
-                              : t('vaultDecrypt.downloadingProgressAria')
-                          }
-                          valueText={
-                            decryptStage === 'decrypting'
-                              ? t('vaultDecrypt.decryptingValueText')
-                              : decryptProgress && decryptProgress.percent !== null
-                                ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                                : t('vaultDecrypt.downloadingValueText')
-                          }
-                          trackStyle={{ background: 'var(--surface)' }}
-                          fillStyle={{ background: 'var(--success)' }}
-                          data-testid="share-decrypt-progressbar"
-                        />
-                      </div>
-                    )}
+                          <Lock className="w-4 h-4" />
+                          <span>{t('shareDownload.switchToHttps')}</span>
+                        </a>
+                      )}
 
-                    <LiveStatusRegion
-                      politeness="assertive"
-                      active={Boolean(decryptError || approvalFeedback)}
-                      lang={getFallbackLang(locale, !decryptError && approvalFeedbackIsFallback)}
-                      data-testid="share-decrypt-error"
-                      className="text-xs font-medium"
-                      style={{ color: 'var(--status-danger-text)' }}
-                    >
-                      {decryptError || approvalFeedback}
-                    </LiveStatusRegion>
+                      <button
+                        type="button"
+                        disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
+                        onClick={() => handleDownloadAction(null)}
+                        className="text-xs font-medium hover:underline py-1 disabled:opacity-50"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {t('shareDownload.downloadEncryptedFile')}
+                      </button>
 
+                      <LiveStatusRegion
+                        politeness="assertive"
+                        active={Boolean(downloadError || approvalFeedback)}
+                        lang={getFallbackLang(locale, !downloadError && approvalFeedbackIsFallback)}
+                        data-testid="share-encrypted-fallback-error"
+                        className="text-xs font-medium text-center"
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {downloadError || approvalFeedback}
+                      </LiveStatusRegion>
+                    </>
+                  }
+                  formActions={
                     <button
                       type="submit"
                       disabled={decryptStage !== 'idle' || isRequestingAccess || !passphrase}
@@ -2521,44 +2440,47 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                               : t('shareDownload.decryptAndDownload')}
                       </span>
                     </button>
+                  }
+                  formFooter={
+                    <>
+                      <p
+                        className="flex items-center justify-center gap-1.5 text-xs"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+                        <span>{t('shareDownload.decryptedLocally')}</span>
+                      </p>
 
-                    <p
-                      className="flex items-center justify-center gap-1.5 text-xs"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <Shield className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-                      <span>{t('shareDownload.decryptedLocally')}</span>
-                    </p>
-
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      aria-atomic="true"
-                      className={
-                        downloadStarted
-                          ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
-                          : 'sr-only'
-                      }
-                      style={downloadStarted ? { color: 'var(--status-success-text)' } : undefined}
-                      data-testid="share-download-status"
-                    >
-                      {downloadStarted ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>
-                            {unlockedFilename
-                              ? meta.singleUse
-                                ? t('shareDownload.unlockedAndSavedSingleUse', { name: unlockedFilename })
-                                : t('shareDownload.unlockedAndSaved', { name: unlockedFilename })
-                              : meta.singleUse
-                                ? t('shareDownload.downloadStartedSingleUse')
-                                : t('shareDownload.downloadStarted')}
-                          </span>
-                        </>
-                      ) : null}
-                    </div>
-                  </form>
-                )
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                        className={
+                          downloadStarted
+                            ? 'flex items-center justify-center gap-1.5 text-xs font-medium'
+                            : 'sr-only'
+                        }
+                        style={downloadStarted ? { color: 'var(--status-success-text)' } : undefined}
+                        data-testid="share-download-status"
+                      >
+                        {downloadStarted ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              {unlockedFilename
+                                ? meta.singleUse
+                                  ? t('shareDownload.unlockedAndSavedSingleUse', { name: unlockedFilename })
+                                  : t('shareDownload.unlockedAndSaved', { name: unlockedFilename })
+                                : meta.singleUse
+                                  ? t('shareDownload.downloadStartedSingleUse')
+                                  : t('shareDownload.downloadStarted')}
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+                    </>
+                  }
+                />
               ) : (
                 <div className="flex flex-col gap-3">
                   {!isBundle && canPreviewSingleFile && meta && (

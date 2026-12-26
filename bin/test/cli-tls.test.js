@@ -1423,6 +1423,25 @@ describe('Streaming FormData and Blob uploads with fixed Content-Length', () => 
 
       const grownForm = new FormData();
       // Directly validate createMultipartFormDataStream + createBlobStream with growing source
+      const grownMultipart = createMultipartFormDataStream({
+        entries: () => [['files', new GrowingBlob([])]][Symbol.iterator](),
+      });
+      await assert.rejects(
+        async () => {
+          for await (const _chunk of grownMultipart.stream) {
+            // drain
+          }
+        },
+        (err) => {
+          assert.equal(err.code, 'ERR_CONTENT_LENGTH_MISMATCH');
+          assert.match(
+            err.message,
+            /multipart field "files": expected 16 bytes, received more than 16 bytes/,
+          );
+          return true;
+        },
+      );
+
       const grownBlob = new GrowingBlob([]);
       const blobResult = createBlobStream(grownBlob);
       await assert.rejects(async () => {

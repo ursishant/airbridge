@@ -19,6 +19,7 @@ import {
   buildVaultItemInteractiveSurfaceProps,
   normalizeVaultShareRelPath,
 } from '../utils/vaultItemActions';
+import { isAbortError } from '../utils/abortError';
 import { isPreviewableFile } from '../utils/filePreview';
 import { classifyVaultFile } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
@@ -435,7 +436,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           };
         });
       } catch (err: unknown) {
-        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+        if (isAbortError(err)) {
           return;
         }
       } finally {
