@@ -6,6 +6,7 @@ import {
   detectAbencFormat,
   isWebCryptoAvailable,
   openAbenc2DecryptStream,
+  parseAndAuthenticateAbenc2Prefix,
   readResponseWithProgress,
   readStreamWithProgress,
   stripEncryptedExtension,
@@ -30,7 +31,12 @@ export interface DecryptAndSaveSuccess {
 }
 
 export const DECRYPT_FETCH_ABORT = Symbol('DECRYPT_FETCH_ABORT');
+export const DECRYPT_HEADER_UNSUPPORTED = Symbol('DECRYPT_HEADER_UNSUPPORTED');
 export type DecryptFetchResult = Response | typeof DECRYPT_FETCH_ABORT;
+export type DecryptHeaderPrefixResult =
+  | Uint8Array<ArrayBuffer>
+  | typeof DECRYPT_FETCH_ABORT
+  | typeof DECRYPT_HEADER_UNSUPPORTED;
 
 export interface DecryptAndSaveOptions {
   cacheKey: string;
@@ -40,6 +46,7 @@ export interface DecryptAndSaveOptions {
   clearPassphraseOnSuccess?: boolean;
   fileHandle?: FileSystemFileHandle | null;
   acquireSaveHandleInGesture?: boolean;
+  fetchHeaderPrefix?: () => Promise<DecryptHeaderPrefixResult>;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
   onSuccess?: (result: DecryptAndSaveSuccess) => void;
@@ -67,6 +74,8 @@ export type DecryptAndSaveResult =
 export interface ExecuteEncryptedFileDecryptCallbacks {
   getCache: () => DecryptCacheEntry | null;
   setCache: (entry: DecryptCacheEntry | null) => void;
+  getHeaderPrefixCache?: () => DecryptCacheEntry | null;
+  setHeaderPrefixCache?: (entry: DecryptCacheEntry | null) => void;
   setIsDecrypting: (value: boolean) => void;
   setDecryptStage: (stage: DecryptStage) => void;
   setDecryptProgress: (progress: DownloadProgress | null) => void;
@@ -198,6 +207,7 @@ export async function executeEncryptedFileDecrypt(
     clearPassphraseOnSuccess = true,
     fileHandle: preAcquiredFileHandle,
     acquireSaveHandleInGesture,
+    fetchHeaderPrefix,
     fetchCiphertext,
     revokeAfterMs,
     onSuccess,
@@ -249,6 +259,29 @@ export async function executeEncryptedFileDecrypt(
     };
     const cached = callbacks.getCache();
     let cipherBytes = cached && cached.key === cacheKey ? cached.bytes : null;
+
+    if (!cipherBytes && fetchHeaderPrefix) {
+      const cachedHeader = callbacks.getHeaderPrefixCache?.() ?? null;
+      let headerPrefixBytes =
+        cachedHeader && cachedHeader.key === cacheKey ? cachedHeader.bytes : null;
+
+      if (!headerPrefixBytes) {
+        callbacks.setDecryptStage('decrypting');
+        const prefixResult = await fetchHeaderPrefix();
+        if (prefixResult === DECRYPT_FETCH_ABORT) {
+          return { status: 'aborted' };
+        }
+        if (prefixResult !== DECRYPT_HEADER_UNSUPPORTED) {
+          headerPrefixBytes = prefixResult;
+          callbacks.setHeaderPrefixCache?.({ key: cacheKey, bytes: headerPrefixBytes });
+        }
+      }
+
+      if (headerPrefixBytes && detectAbencFormat(headerPrefixBytes) === 'ABENC2') {
+        callbacks.setDecryptStage('decrypting');
+        await parseAndAuthenticateAbenc2Prefix(headerPrefixBytes, passphrase, fallbackName);
+      }
+    }
 
     if (!cipherBytes) {
       const totalBytes =
@@ -512,6 +545,7 @@ export function useEncryptedFileDecrypt({
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
 
   const cacheRef = useRef<DecryptCacheEntry | null>(null);
+  const headerPrefixCacheRef = useRef<DecryptCacheEntry | null>(null);
   const passphraseRef = useRef('');
 
   if (resetKey !== prevResetKey) {
@@ -525,6 +559,7 @@ export function useEncryptedFileDecrypt({
 
   useEffect(() => {
     cacheRef.current = null;
+    headerPrefixCacheRef.current = null;
     passphraseRef.current = '';
   }, [resetKey]);
 
@@ -535,6 +570,7 @@ export function useEncryptedFileDecrypt({
 
   const clearCache = useCallback(() => {
     cacheRef.current = null;
+    headerPrefixCacheRef.current = null;
   }, []);
 
   const hasCachedCiphertext = useCallback((cacheKey: string) => {
@@ -543,6 +579,7 @@ export function useEncryptedFileDecrypt({
 
   const reset = useCallback(() => {
     cacheRef.current = null;
+    headerPrefixCacheRef.current = null;
     passphraseRef.current = '';
     setPassphraseState('');
     setIsDecrypting(false);
@@ -564,6 +601,10 @@ export function useEncryptedFileDecrypt({
         getCache: () => cacheRef.current,
         setCache: (entry) => {
           cacheRef.current = entry;
+        },
+        getHeaderPrefixCache: () => headerPrefixCacheRef.current,
+        setHeaderPrefixCache: (entry) => {
+          headerPrefixCacheRef.current = entry;
         },
         setIsDecrypting,
         setDecryptStage,

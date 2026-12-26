@@ -54,6 +54,13 @@ const {
 
 const MAX_BUNDLE_ITEMS = 500;
 const SHARE_BUNDLE_FS_CONCURRENCY = 16;
+const ABENC2_MAGIC = Buffer.from('ABENC2', 'ascii');
+const ABENC2_HEADER_BYTES = 38; // 6 magic + 16 salt + 12 baseNonce + 4 chunkSize
+const ABENC2_MAX_METADATA_BYTES = 64 * 1024; // 64 KiB
+const ABENC2_GCM_TAG_BYTES = 16;
+const ABENC2_FIXED_PREFIX_BYTES = ABENC2_HEADER_BYTES + 4; // 42 bytes
+const ABENC2_MAX_PREFIX_BYTES =
+  ABENC2_FIXED_PREFIX_BYTES + ABENC2_MAX_METADATA_BYTES + ABENC2_GCM_TAG_BYTES; // 65594 bytes
 const shareUploadContextMap = new WeakMap();
 const shareUploadFileTargetMap = new WeakMap();
 
@@ -1189,6 +1196,21 @@ function createShareLinksPublicRouter({
       !(req.headers && req.headers['x-airbridge-simulated-peer']),
   });
 
+  const encryptedHeaderStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(encryptedHeaderStore);
+
+  const encryptedHeaderLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    store: encryptedHeaderStore,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    skip: (req) =>
+      isHostRequest(req) &&
+      !(req.headers && req.headers['x-airbridge-simulated-peer']),
+  });
+
   const shareDropStorage = multer.diskStorage({
     destination: async function (req, file, cb) {
       try {
@@ -1574,6 +1596,7 @@ function createShareLinksPublicRouter({
       onError,
       beforeItemValidation = null,
       requireItemForBundle = false,
+      missingItemError = 'Specify an item index to preview a file in a bundle',
     } = {},
   ) {
     const link = resolveShareLinkOrRespond(req, res, {
@@ -1625,7 +1648,7 @@ function createShareLinksPublicRouter({
       setNoStoreHeaders(res);
       res.status(400).json({
         status: 'bad_request',
-        error: 'Specify an item index to preview a file in a bundle',
+        error: missingItemError,
       });
       return null;
     }
@@ -2279,6 +2302,170 @@ function createShareLinksPublicRouter({
 
   router.get('/:token/download', handleScopedDownload);
   router.head('/:token/download', handleScopedDownload);
+
+  // Public read-only ABENC2 header prefix endpoint for pre-download passphrase verification (never consumes quota)
+  const handleScopedEncryptedHeader = async (req, res) => {
+    const onHeaderGuardError = (err) => {
+      setNoStoreHeaders(res);
+      return sendJsonShareError(res, err);
+    };
+    const guarded = await guardScopedSendShareRequest(req, res, {
+      onError: onHeaderGuardError,
+      requireItemForBundle: true,
+      missingItemError:
+        'Specify an item index to read an encrypted header in a bundle',
+    });
+    if (!guarded) return;
+    const { link, live, clientIp, requestedItemIndex } = guarded;
+
+    if (!link.autoAccept) {
+      const approvalToken = extractShareApproval(req);
+      if (
+        !verifyShareApprovalToken(
+          approvalToken,
+          link.id,
+          clientIp,
+          'download',
+          requestedItemIndex,
+        )
+      ) {
+        return onHeaderGuardError({
+          httpStatus: 403,
+          status: 'approval_required',
+          error: 'Host approval required before downloading',
+        });
+      }
+    }
+
+    const selected = live.selectedItem || live.items[0];
+    if (!selected || selected.item.isDirectory) {
+      setNoStoreHeaders(res);
+      return res.status(400).json({
+        status: 'bad_request',
+        error: 'Folders do not have an encrypted header',
+      });
+    }
+
+    if (
+      !String(selected.item.name || '')
+        .trim()
+        .toLowerCase()
+        .endsWith('.abenc')
+    ) {
+      setNoStoreHeaders(res);
+      return res.status(415).json({
+        status: 'unsupported_media_type',
+        error: 'Only encrypted .abenc files have an encrypted header',
+      });
+    }
+
+    let fh = null;
+    try {
+      fh = await fs.promises.open(selected.resolved.fullPath, 'r');
+      const fixedBuf = Buffer.alloc(ABENC2_FIXED_PREFIX_BYTES);
+      let fixedRead = 0;
+      while (fixedRead < ABENC2_FIXED_PREFIX_BYTES) {
+        const { bytesRead } = await fh.read(
+          fixedBuf,
+          fixedRead,
+          ABENC2_FIXED_PREFIX_BYTES - fixedRead,
+          fixedRead,
+        );
+        if (bytesRead === 0) break;
+        fixedRead += bytesRead;
+      }
+
+      if (
+        fixedRead < ABENC2_MAGIC.length ||
+        !fixedBuf.subarray(0, ABENC2_MAGIC.length).equals(ABENC2_MAGIC)
+      ) {
+        setNoStoreHeaders(res);
+        return res.status(415).json({
+          status: 'unsupported_media_type',
+          error: 'File is not an ABENC2 encrypted payload',
+        });
+      }
+
+      if (fixedRead < ABENC2_FIXED_PREFIX_BYTES) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Truncated ABENC2 header',
+        });
+      }
+
+      const metaCipherLen = fixedBuf.readUInt32BE(ABENC2_HEADER_BYTES);
+      if (
+        metaCipherLen < ABENC2_GCM_TAG_BYTES ||
+        metaCipherLen > ABENC2_MAX_METADATA_BYTES + ABENC2_GCM_TAG_BYTES
+      ) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Invalid ABENC2 metadata length',
+        });
+      }
+
+      const prefixBytesLength = ABENC2_FIXED_PREFIX_BYTES + metaCipherLen;
+      if (prefixBytesLength > ABENC2_MAX_PREFIX_BYTES) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Invalid ABENC2 metadata length',
+        });
+      }
+
+      const prefixBuf = Buffer.allocUnsafe(prefixBytesLength);
+      fixedBuf.copy(prefixBuf, 0, 0, ABENC2_FIXED_PREFIX_BYTES);
+      let metaRead = 0;
+      while (metaRead < metaCipherLen) {
+        const { bytesRead } = await fh.read(
+          prefixBuf,
+          ABENC2_FIXED_PREFIX_BYTES + metaRead,
+          metaCipherLen - metaRead,
+          ABENC2_FIXED_PREFIX_BYTES + metaRead,
+        );
+        if (bytesRead === 0) break;
+        metaRead += bytesRead;
+      }
+
+      if (metaRead < metaCipherLen) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Truncated ABENC2 metadata frame',
+        });
+      }
+
+      setNoStoreHeaders(res);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(prefixBytesLength));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(prefixBuf);
+    } catch (err) {
+      setNoStoreHeaders(res);
+      if (err && err.code === 'ENOENT') {
+        return res.status(404).json({
+          status: 'unavailable',
+          error: 'The shared item is no longer available',
+        });
+      }
+      return res.status(500).json({
+        status: 'error',
+        error: 'Failed to read encrypted header',
+      });
+    } finally {
+      if (fh) {
+        await fh.close().catch(() => {});
+      }
+    }
+  };
+
+  router.get(
+    '/:token/encrypted-header',
+    encryptedHeaderLimiter,
+    handleScopedEncryptedHeader,
+  );
 
   // Public sandboxed inline preview endpoint (verified, auto-accepted, unlimited-download, non-encrypted files only)
   const handleScopedPreview = async (req, res) => {
