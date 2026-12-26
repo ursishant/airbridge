@@ -2611,21 +2611,6 @@ const sharedInfoOptions = {
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
 
-// Wire modular routes
-app.use(
-  '/api',
-  createInfoRouter({
-    ...sharedInfoOptions,
-    getWsClientCount: () => wss.clients.size,
-    maxWsClients: MAX_WS_CLIENTS,
-    stateStore,
-    getHostBattery,
-    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
-    getUpdateStatus: () => autoUpdater.getStatus(),
-    checkForUpdates: () => autoUpdater.checkForUpdates(),
-  }),
-);
-
 let writtenRuntimeTokenPort = null;
 const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
 
@@ -2724,6 +2709,22 @@ const serverLifecycle = createServerLifecycleManager({
     }
   },
 });
+
+// Wire modular routes
+app.use(
+  '/api',
+  createInfoRouter({
+    ...sharedInfoOptions,
+    getWsClientCount: () => wss.clients.size,
+    maxWsClients: MAX_WS_CLIENTS,
+    stateStore,
+    getHostBattery,
+    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
+    getUpdateStatus: () => autoUpdater.getStatus(),
+    checkForUpdates: () => autoUpdater.checkForUpdates(),
+    serverLifecycle,
+  }),
+);
 
 app.use(
   '/api',
