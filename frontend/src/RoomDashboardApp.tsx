@@ -109,6 +109,11 @@ const ERR_LOCKED_STAGE = 'Room is locked. Unlock to stage files for upload.';
 const ERR_UPLOADS_DISABLED = 'File uploads are disabled by the room host';
 const ERR_HIDDEN_FILES = 'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.';
 const ERR_NOT_CONNECTED = 'Not connected to the room';
+const TAB_PANEL_MOTION = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  transition: { duration: 0.14, ease: 'easeOut' as const },
+};
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -332,6 +337,8 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
+  const isChatActive = activeTab === 'chat';
+  const [hasVisitedChat, setHasVisitedChat] = useState(isChatActive);
   const activeTabRef = useRef<TabType>(activeTab);
   const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
@@ -826,6 +833,7 @@ const RoomDashboardContent: React.FC = () => {
     setActiveTab(tab);
     activeTabRef.current = tab;
     if (tab === 'chat') {
+      setHasVisitedChat(true);
       const ch = activeChatChannelIdRef.current;
       setUnreadByChannel((prev) => {
         if (!prev[ch]) return prev;
@@ -1107,10 +1115,9 @@ const RoomDashboardContent: React.FC = () => {
       );
     }
 
+    const trimmedTargetId = typeof targetId === 'string' ? targetId.trim() : '';
     const cleanTargetId =
-      typeof targetId === 'string' && targetId.trim().length > 0 && targetId !== ROOM_BROADCAST_CHANNEL
-        ? targetId.trim()
-        : null;
+      trimmedTargetId && trimmedTargetId !== ROOM_BROADCAST_CHANNEL ? trimmedTargetId : null;
 
     const { uploadChatAttachmentsWithPreflight } = await import('./utils/chatAttachmentUpload');
     const result = await uploadChatAttachmentsWithPreflight({
@@ -1132,7 +1139,12 @@ const RoomDashboardContent: React.FC = () => {
       return null;
     }
     if (result.status === 'failed') {
-      showToast(result.error, 'error');
+      showToast(
+        activeTabRef.current === 'chat'
+          ? result.error
+          : `${t('chat.uploadFailedBackground')}: ${result.error}`,
+        'error',
+      );
       return null;
     }
     void refreshInfo();
@@ -1148,6 +1160,7 @@ const RoomDashboardContent: React.FC = () => {
     refreshInfo,
     showToast,
     showDeferredToast,
+    t,
   ]);
 
   const handleClipboardFilePaste = (clipboardData: DataTransfer | null): boolean => {
@@ -1886,9 +1899,7 @@ const RoomDashboardContent: React.FC = () => {
         {activeTab === 'files' && (
           <m.div
             key="files"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
             className="space-y-8"
           >
             {showFirstRunPairingStage ? (
@@ -2139,9 +2150,7 @@ const RoomDashboardContent: React.FC = () => {
         {activeTab === 'clipboard' && (
           <m.div
             key="clipboard"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
           >
             <Suspense
               fallback={
@@ -2175,12 +2184,11 @@ const RoomDashboardContent: React.FC = () => {
           </m.div>
         )}
 
-        {activeTab === 'chat' && (
+        {hasVisitedChat && (
           <m.div
             key="chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
+            hidden={!isChatActive}
           >
             <Suspense
               fallback={
@@ -2223,6 +2231,7 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                isActiveTab={isChatActive}
                 onDraggingFilesChange={setIsChatDraggingFiles}
                 chatDensity={uiPrefs.chatDensity || 'comfortable'}
                 showTimestamps={uiPrefs.showChatTimestamps !== false}
@@ -2238,9 +2247,7 @@ const RoomDashboardContent: React.FC = () => {
         {activeTab === 'tools' && (
           <m.div
             key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            {...TAB_PANEL_MOTION}
           >
             <Suspense
               fallback={
