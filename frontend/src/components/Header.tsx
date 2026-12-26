@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, useRef } from 'react';
+import React, { useState, useId, useRef, useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -36,7 +36,8 @@ import {
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTabList } from '../hooks/useTabList';
-import { hasOpenModal } from '../hooks/useModalFocusTrap';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import {
   M3AirDropIcon,
   M3QrCodeIcon,
@@ -190,13 +191,14 @@ export const Header: React.FC<HeaderProps> = ({
   const [savingRoom, setSavingRoom] = useState(false);
   const { t, dir, locale } = useTranslation();
   const idPrefix = useId();
-  const leftToggleRef = useRef<HTMLButtonElement | null>(null);
-  const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const islandOverlayRef = useRef<HTMLDivElement | null>(null);
+  const islandContainerRef = useRef<HTMLDivElement | null>(null);
+  const editDeviceNameBtnRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
   const {
-    toggle: toggleIsland,
     getTriggerProps: getIslandTriggerProps,
     getPanelProps: getIslandPanelProps,
   } = useDisclosure({
@@ -274,26 +276,41 @@ export const Header: React.FC<HeaderProps> = ({
     setTempMaxLimit(syncedMaxLimit);
   }
 
-  useEffect(() => {
-    if (!isExpanded) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (e.defaultPrevented || hasOpenModal()) return;
-        setIsExpanded(false);
-        setIsEditingName(false);
-        const trigger = lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
-        trigger?.focus({ preventScroll: true });
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isExpanded]);
+  const handleCollapseIsland = useCallback(() => {
+    setIsExpanded(false);
+    setIsEditingName(false);
+  }, []);
+
+  useModalFocusTrap({
+    isOpen: isExpanded,
+    containerRef: islandContainerRef,
+    inertRootRef: islandOverlayRef,
+    returnFocusRef: lastToggleTriggerRef,
+    dismissible: true,
+    onClose: handleCollapseIsland,
+    restoreFocus: true,
+  });
+
+  const { onClick: toggleIslandClick, ...islandTriggerRest } = getIslandTriggerProps();
+  const handleIslandTriggerClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    lastToggleTriggerRef.current = e.currentTarget;
+    toggleIslandClick(e);
+  };
+  const islandTriggerProps = {
+    ...islandTriggerRest,
+    onClick: handleIslandTriggerClick,
+  };
+
+  const handleCancelEditName = () => {
+    setIsEditingName(false);
+    scheduleFocus(() => editDeviceNameBtnRef.current);
+  };
 
   const handleSaveName = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (tempName.trim()) {
       onUpdateName(tempName.trim());
-      setIsEditingName(false);
+      handleCancelEditName();
     }
   };
 
@@ -425,19 +442,17 @@ export const Header: React.FC<HeaderProps> = ({
     : 'bg-white border-black/10 text-[#111827] placeholder-gray-400 focus-visible:border-[var(--focus-ring)]';
 
   return (
-    <>
+    <div ref={islandOverlayRef}>
       <AnimatePresence>
         {isExpanded && (
           <m.div
             key="island-backdrop"
+            aria-hidden="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            onClick={() => {
-              setIsExpanded(false);
-              setIsEditingName(false);
-            }}
+            onClick={handleCollapseIsland}
             className="fixed inset-0 z-30 bg-black/20 backdrop-blur-[3px]"
           />
         )}
@@ -446,6 +461,8 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
       <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
         <m.div
+          ref={islandContainerRef}
+          tabIndex={isExpanded ? -1 : undefined}
           initial={false}
           animate={{
             borderRadius: isExpanded ? 26 : 21,
@@ -473,12 +490,7 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
             {/* Left: Brand / Room Identity + Live Occupancy Pill */}
             <button
-              ref={leftToggleRef}
-              {...getIslandTriggerProps()}
-              onClick={() => {
-                lastToggleTriggerRef.current = leftToggleRef.current;
-                toggleIsland();
-              }}
+              {...islandTriggerProps}
               className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
               title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
             >
@@ -615,12 +627,7 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               <button
-                ref={rightToggleRef}
-                {...getIslandTriggerProps()}
-                onClick={() => {
-                  lastToggleTriggerRef.current = rightToggleRef.current;
-                  toggleIsland();
-                }}
+                {...islandTriggerProps}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
                 aria-label={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
                 title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
@@ -818,6 +825,12 @@ export const Header: React.FC<HeaderProps> = ({
                                 type="text"
                                 value={tempName}
                                 onChange={(e) => setTempName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    handleCancelEditName();
+                                  }
+                                }}
                                 className={`border rounded-lg px-2.5 py-1 text-xs w-36 ${islandInput}`}
                                 autoFocus
                               />
@@ -826,7 +839,7 @@ export const Header: React.FC<HeaderProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setIsEditingName(false)}
+                                onClick={handleCancelEditName}
                                 className={`p-1.5 rounded-lg ${islandSoftBg} ${islandMuted}`}
                                 title={t('common.cancel')}
                                 aria-label={t('common.cancel')}
@@ -838,6 +851,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="font-display text-sm font-bold truncate">{deviceName}</span>
                               <button
+                                ref={editDeviceNameBtnRef}
                                 type="button"
                                 onClick={() => {
                                   setTempName(deviceName);
@@ -1534,6 +1548,6 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </m.div>
       </header>
-    </>
+    </div>
   );
 };

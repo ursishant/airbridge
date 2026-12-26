@@ -1,5 +1,6 @@
-import { useCallback, useId, useState } from 'react';
-import type { MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
+import type { MouseEvent, RefObject } from 'react';
+import { useFocusTransition, type FocusTransitionScheduler } from './useFocusTransition.ts';
 
 export interface DisclosureTriggerOverrides {
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -48,11 +49,32 @@ export function getDisclosurePanelProps(panelId: string): DisclosurePanelProps {
   };
 }
 
+export interface DisclosureEscapeHandlerOptions {
+  onClose: () => void;
+  getTriggerElement: () => HTMLElement | null | undefined;
+  scheduleFocus: FocusTransitionScheduler['scheduleFocus'];
+}
+
+export function createDisclosureEscapeHandler({
+  onClose,
+  getTriggerElement,
+  scheduleFocus,
+}: DisclosureEscapeHandlerOptions): (event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'preventDefault'>) => void {
+  return (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    onClose();
+    scheduleFocus(getTriggerElement);
+  };
+}
+
 export interface UseDisclosureOptions {
   isOpen?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (nextOpen: boolean) => void;
   panelId?: string;
+  restoreFocusOnEscape?: boolean;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
 }
 
 export interface UseDisclosureResult {
@@ -71,12 +93,15 @@ export function useDisclosure({
   defaultOpen = false,
   onOpenChange,
   panelId: explicitPanelId,
+  restoreFocusOnEscape = false,
+  triggerRef,
 }: UseDisclosureOptions = {}): UseDisclosureResult {
   const generatedId = useId();
   const panelId = explicitPanelId ?? `${generatedId}-panel`;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isControlled = controlledOpen !== undefined;
   const isOpen = isControlled ? controlledOpen : uncontrolledOpen;
+  const { scheduleFocus } = useFocusTransition();
 
   const setIsOpen = useCallback(
     (nextOpen: boolean) => {
@@ -99,6 +124,19 @@ export function useDisclosure({
   const toggle = useCallback(() => {
     setIsOpen(!isOpen);
   }, [isOpen, setIsOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !restoreFocusOnEscape) return;
+    const handleKeyDown = createDisclosureEscapeHandler({
+      onClose: close,
+      getTriggerElement: () => triggerRef?.current,
+      scheduleFocus,
+    });
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [close, isOpen, restoreFocusOnEscape, scheduleFocus, triggerRef]);
 
   const getTriggerProps = useCallback(
     (overrides?: DisclosureTriggerOverrides): DisclosureTriggerProps =>

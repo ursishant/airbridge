@@ -1,9 +1,47 @@
 import { useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { TranslationKey } from '../i18n/types.ts';
+import type { TextDirection, TranslationKey } from '../i18n/types.ts';
 import { useTranslation } from '../i18n/useTranslation.ts';
 
 export type TabPanelMode = 'per-tab' | 'shared';
+
+export function resolveTabListDirection(
+  contextDir?: TextDirection | null,
+  docDir?: string | null
+): TextDirection {
+  if (contextDir === 'rtl') return 'rtl';
+  if (docDir === 'rtl') return 'rtl';
+  return 'ltr';
+}
+
+export function getNextTabIndex(
+  currentIndex: number,
+  tabCount: number,
+  key: string,
+  dir: TextDirection = 'ltr'
+): number | null {
+  if (tabCount <= 0 || currentIndex < 0 || currentIndex >= tabCount) {
+    return null;
+  }
+  const isRtl = dir === 'rtl';
+  if (key === 'ArrowRight') {
+    return isRtl
+      ? (currentIndex - 1 + tabCount) % tabCount
+      : (currentIndex + 1) % tabCount;
+  }
+  if (key === 'ArrowLeft') {
+    return isRtl
+      ? (currentIndex + 1) % tabCount
+      : (currentIndex - 1 + tabCount) % tabCount;
+  }
+  if (key === 'Home') {
+    return 0;
+  }
+  if (key === 'End') {
+    return tabCount - 1;
+  }
+  return null;
+}
 
 export interface UseTabListOptions<T extends string> {
   tabs: readonly T[];
@@ -54,7 +92,7 @@ export function useTabList<T extends string>({
   labelledBy,
   panelMode = 'per-tab',
 }: UseTabListOptions<T>): UseTabListResult<T> {
-  const { t } = useTranslation();
+  const { t, dir } = useTranslation();
   const baseId = useId();
   const tabRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
 
@@ -91,16 +129,11 @@ export function useTabList<T extends string>({
       const currentIndex = tabs.indexOf(currentTabId);
       if (currentIndex === -1) return;
 
-      let nextIndex: number | null = null;
-      if (e.key === 'ArrowRight') {
-        nextIndex = (currentIndex + 1) % tabs.length;
-      } else if (e.key === 'ArrowLeft') {
-        nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-      } else if (e.key === 'Home') {
-        nextIndex = 0;
-      } else if (e.key === 'End') {
-        nextIndex = tabs.length - 1;
-      }
+      const resolvedDir = resolveTabListDirection(
+        dir,
+        typeof document !== 'undefined' ? document.dir : undefined
+      );
+      const nextIndex = getNextTabIndex(currentIndex, tabs.length, e.key, resolvedDir);
 
       if (nextIndex !== null) {
         e.preventDefault();
@@ -109,7 +142,7 @@ export function useTabList<T extends string>({
         tabRefs.current.get(nextTab)?.focus();
       }
     },
-    [onChange, tabs]
+    [dir, onChange, tabs]
   );
 
   const getTabProps = useCallback(

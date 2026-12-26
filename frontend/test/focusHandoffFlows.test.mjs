@@ -32,6 +32,9 @@ import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { SystemAboutTabPanel } from '/src/components/SystemAboutTabPanel.tsx';
 import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
+import { FilePreviewModal } from '/src/components/FilePreviewModal.tsx';
+import { FileTransfer } from '/src/components/FileTransfer.tsx';
+import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 function OnTheGoHarness() {
   const [open, setOpen] = useState(true);
@@ -147,6 +150,21 @@ function RoomDirectoryHarness() {
           return prev.filter((item) => item.deviceId !== deviceId);
         });
         return true;
+      },
+      onUndoRemoveEntry: (deviceId) => {
+        setPendingRemovals((curr) => {
+          const restored = curr.find((item) => item.deviceId === deviceId);
+          if (restored) {
+            setEntries((prev) => [...prev, restored]);
+          }
+          return curr.filter((item) => item.deviceId !== deviceId);
+        });
+      },
+      onUndoAllRemovals: () => {
+        setPendingRemovals((curr) => {
+          setEntries((prev) => [...prev, ...curr]);
+          return [];
+        });
       },
       onToggleFavoritePeer: async (peer) => {
         setPeerPreferences((prev) => {
@@ -276,8 +294,57 @@ function NetworkTabHarness() {
 }
 
 function PeerChatHarness() {
-  const mode = new URLSearchParams(window.location.search).get('uploadMode') || 'cancel';
-  const [messages] = useState([]);
+  const sp = new URLSearchParams(window.location.search);
+  const mode = sp.get('uploadMode') || 'cancel';
+  const withOutbox = sp.get('withOutbox') === '1';
+  const [messages] = useState(
+    withOutbox
+      ? [
+          {
+            id: 'msg-off-1',
+            fromId: 'offline-peer-1',
+            from: 'Old iPad',
+            targetId: 'host-self',
+            text: 'Earlier note',
+            timestamp: Date.now() - 20000,
+          },
+          {
+            id: 'msg-off-2',
+            fromId: 'offline-peer-2',
+            from: 'Spare Phone',
+            targetId: 'host-self',
+            text: 'Another note',
+            timestamp: Date.now() - 10000,
+          },
+        ]
+      : []
+  );
+  const [outboxMessages, setOutboxMessages] = useState(
+    withOutbox
+      ? [
+          {
+            id: 'outbox-1',
+            targetId: 'offline-peer-1',
+            targetName: 'Old iPad',
+            text: 'First queued message',
+            createdAt: Date.now() - 5000,
+            status: 'queued',
+            retryCount: 0,
+            lastError: null,
+          },
+          {
+            id: 'outbox-2',
+            targetId: 'offline-peer-1',
+            targetName: 'Old iPad',
+            text: 'Second queued message',
+            createdAt: Date.now() - 3000,
+            status: 'queued',
+            retryCount: 0,
+            lastError: null,
+          },
+        ]
+      : []
+  );
 
   return React.createElement(
     'main',
@@ -316,6 +383,10 @@ function PeerChatHarness() {
       myDeviceId: 'host-self',
       deviceName: 'MacBook Pro',
       chatMessages: messages,
+      outboxMessages,
+      onCancelOutboxMessage: (id) => setOutboxMessages((prev) => prev.filter((item) => item.id !== id)),
+      onUpdateOutboxMessage: (id, text) =>
+        setOutboxMessages((prev) => prev.map((item) => (item.id === id ? { ...item, text } : item))),
       onSendMessage: () => (mode === 'fail-send' ? false : true),
       onUploadChatAttachments: async (files, _targetId, options) => {
         if (mode === 'cancel') {
@@ -352,6 +423,78 @@ function PeerChatHarness() {
   );
 }
 
+function FilePreviewHarness() {
+  const files = [
+    { name: 'first.txt', path: '/api/files/first.txt', size: 12, isDirectory: false, modified: Date.now() },
+    { name: 'second.txt', path: '/api/files/second.txt', size: 14, isDirectory: false, modified: Date.now() },
+  ];
+  const [selected, setSelected] = useState(files[0]);
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement(FilePreviewModal, {
+      file: selected,
+      files,
+      onClose: () => setSelected(null),
+      onSelectFile: (next) => setSelected(next),
+      onDownload: () => {},
+      showToast: () => {},
+    })
+  );
+}
+
+function VaultOptionsHarness() {
+  const mockTransferManager = {
+    jobs: [],
+    activeCount: 0,
+    queuedCount: 0,
+    pausedCount: 0,
+    completedCount: 0,
+    failedCount: 0,
+    enqueueUpload: () => 'job-1',
+    enqueueDownload: () => 'job-1',
+    enqueueBatchZipDownload: () => 'job-1',
+    recordCompletedDownload: () => 'job-1',
+    pauseTransfer: () => {},
+    resumeTransfer: () => {},
+    cancelTransfer: () => {},
+    retryTransfer: () => {},
+    retryTransferFile: () => {},
+    skipTransferFile: () => {},
+    clearCompleted: () => {},
+    removeJob: () => {},
+    dismissJob: () => {},
+    setAutoClearCompleted: () => {},
+  };
+  return React.createElement(
+    TransferManagerContext,
+    { value: mockTransferManager },
+    React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(FileTransfer, {
+        isMac: true,
+        serverInfo: {
+          primaryIp: '192.168.1.42',
+          port: 5050,
+          httpsPort: 5443,
+          isMac: true,
+          isWindows: false,
+          isLinux: false,
+          isHost: true,
+          downloadsDir: '/tmp/uploads',
+          allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        },
+        files: [],
+        onOptimisticRemove: () => {},
+        onRefreshFiles: () => {},
+        showToast: () => {},
+      })
+    )
+  );
+}
+
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || 'onthego';
 
@@ -362,6 +505,8 @@ function App() {
   else if (view === 'system') content = React.createElement(SystemAboutHarness);
   else if (view === 'network') content = React.createElement(NetworkTabHarness);
   else if (view === 'chat') content = React.createElement(PeerChatHarness);
+  else if (view === 'preview') content = React.createElement(FilePreviewHarness);
+  else if (view === 'vault') content = React.createElement(VaultOptionsHarness);
 
   return React.createElement(
     I18nProvider,
@@ -606,7 +751,49 @@ async function testRoomDirectoryCard(browser, baseUrl, screenshotDir) {
     assert.equal(active?.isBody, false, 'Removing row must not drop focus to document.body');
     assert.match(active?.ariaLabel || '', /Pixel 9/i, 'Removing row should focus next surviving row trigger');
 
-    console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal focus handoff');
+    // Remove Pixel 9 too so there are 2 pending removals, then test Undo & Undo all focus handoffs
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
+    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
+    await waitForRafs(page, 4);
+
+    const undoButtons = page.locator('button:has-text("Undo")').filter({ hasNotText: 'Undo all' });
+    assert.equal(await undoButtons.count(), 2, 'Expected 2 individual Undo buttons');
+    await undoButtons.first().focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Individual Undo must not drop focus to document.body');
+    assert.equal(active?.text, 'Undo', 'Individual Undo must move focus to next surviving Undo button');
+
+    // Undo the last remaining pending removal -> focuses directory section header (h2)
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Final Undo must not drop focus to document.body');
+    assert.equal(active?.tag, 'H2', 'Final Undo must focus the Room Directory section header');
+
+    // Remove Studio iPad and Pixel 9 again and test Undo all -> focuses directory section header (h2)
+    await page.locator('button[aria-haspopup="menu"][aria-label*="Studio iPad"]').focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
+    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
+    await waitForRafs(page, 3);
+    await page.locator('button[aria-haspopup="menu"][aria-label*="Pixel 9"]').focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
+    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
+    await waitForRafs(page, 3);
+
+    const undoAllBtn = page.locator('button:has-text("Undo all")');
+    await undoAllBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Undo all must not drop focus to document.body');
+    assert.equal(active?.tag, 'H2', 'Undo all must focus the Room Directory section header');
+
+    console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal/Undo focus handoff');
   } finally {
     await context.close();
   }
@@ -760,7 +947,123 @@ async function testPeerChat(browser, baseUrl) {
     active = await getActiveSummary(page);
     assert.equal(active?.tag, 'TEXTAREA', 'Discarding pending attachments must restore focus to composer textarea');
 
-    console.log('  [PASS] PeerChat: staged removal, upload cancel, and pending discard focus handoff');
+    // 3. PeerChat channel switcher DOM order === visual order (no CSS order), offline dismiss & outbox cancel focus handoffs
+    await page.goto(`${baseUrl}/__focus-handoff-harness?view=chat&withOutbox=1`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[role="tablist"] [role="tab"]', { timeout: 10000 });
+
+    const switcherOrderCheck = await page.evaluate(() => {
+      const tablist = document.querySelector('[role="tablist"]');
+      const wrapper = tablist?.parentElement;
+      if (!tablist || !wrapper) return null;
+      const buttons = Array.from(wrapper.querySelectorAll('button'));
+      const nonZeroOrders = buttons
+        .map((btn) => window.getComputedStyle(btn).order)
+        .filter((val) => val !== '0');
+      const lefts = buttons.map((btn) => btn.getBoundingClientRect().left);
+      const isMonotonic = lefts.every((x, i) => i === 0 || x >= lefts[i - 1] - 1);
+      const tablistChildrenOnlyTabs = Array.from(tablist.children).every(
+        (child) => child.getAttribute('role') === 'tab'
+      );
+      return { nonZeroOrders, isMonotonic, tablistChildrenOnlyTabs, count: buttons.length };
+    });
+    assert.ok(switcherOrderCheck, 'Expected PeerChat channel switcher');
+    assert.deepEqual(switcherOrderCheck.nonZeroOrders, [], 'Channel switcher must not use CSS order interleaving');
+    assert.equal(switcherOrderCheck.isMonotonic, true, 'Channel switcher DOM order must match visual horizontal order');
+    assert.equal(switcherOrderCheck.tablistChildrenOnlyTabs, true, 'tablist must strictly contain role="tab" children');
+
+    // Select offline-peer-1 ("Old iPad") to reveal its 2 outbox messages
+    await page.getByRole('tab', { name: /Old iPad/i }).click();
+    await waitForRafs(page, 2);
+
+    // Edit first outbox item then Cancel editing -> focuses composer textarea
+    await page.getByRole('button', { name: /Edit/i }).first().click();
+    const cancelEditBtn = page.locator('button:has-text("Cancel")').last();
+    await cancelEditBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.tag, 'TEXTAREA', 'Canceling outbox edit must focus composer textarea');
+
+    // Cancel first outbox item -> focuses surviving outbox Cancel button
+    const outboxCancelBtns = page.locator('button:has-text("Cancel")');
+    assert.equal(await outboxCancelBtns.count(), 2, 'Expected 2 outbox Cancel buttons');
+    await outboxCancelBtns.first().focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Canceling first outbox item must not drop focus to document.body');
+    assert.equal(active?.text, 'Cancel', 'Canceling first outbox item must focus next outbox Cancel button');
+
+    // Cancel last outbox item -> focuses composer textarea
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.tag, 'TEXTAREA', 'Canceling last outbox item must focus composer textarea');
+
+    // Dismiss offline-peer-2 ("Spare Phone") -> focuses adjacent surviving channel tab
+    const dismissSpareBtn = page.locator('button[aria-label*="Spare Phone"]');
+    await dismissSpareBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Dismissing offline channel must not drop focus to document.body');
+    assert.equal(active?.role, 'tab', 'Dismissing offline channel must focus a surviving channel tab');
+
+    console.log('  [PASS] PeerChat: DOM order, offline dismiss, outbox cancel/edit, staged removal, upload cancel & discard');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testFilePreviewModalBoundary(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/files-raw/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/plain', body: 'Hello preview file' });
+    });
+    await page.goto(`${baseUrl}/__focus-handoff-harness?view=preview`, { waitUntil: 'networkidle' });
+    const nextBtn = page.getByRole('button', { name: /^Next:/i });
+    await nextBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await nextBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+
+    // At last file, Next chevron unmounts -> focus shifts to surviving Previous chevron
+    let active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Reaching last file must not drop focus to document.body');
+    assert.match(active?.ariaLabel || '', /^Previous:/i, 'Reaching last file must focus surviving Previous chevron');
+
+    // Activate Previous chevron -> returns to first file, Previous unmounts -> focus shifts to Next chevron
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Returning to first file must not drop focus to document.body');
+    assert.match(active?.ariaLabel || '', /^Next:/i, 'Returning to first file must focus surviving Next chevron');
+
+    console.log('  [PASS] FilePreviewModal: boundary prev/next chevron focus handoff');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testVaultOptionsDisclosure(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/__focus-handoff-harness?view=vault`, { waitUntil: 'networkidle' });
+    const vaultTrigger = page.getByRole('button', { name: /More.*options/i });
+    await vaultTrigger.waitFor({ state: 'visible', timeout: 10000 });
+    await vaultTrigger.click();
+    assert.equal(await vaultTrigger.getAttribute('aria-expanded'), 'true', 'Vault Options disclosure must expand');
+
+    await page.keyboard.press('Escape');
+    await waitForRafs(page, 4);
+    assert.equal(await vaultTrigger.getAttribute('aria-expanded'), 'false', 'Escape must close Vault Options disclosure');
+    const restoredToTrigger = await vaultTrigger.evaluate((el) => document.activeElement === el);
+    assert.equal(restoredToTrigger, true, 'Escape must restore focus to Vault Options trigger button');
+
+    console.log('  [PASS] FileTransfer: Vault Options disclosure Escape focus restoration');
   } finally {
     await context.close();
   }
@@ -863,6 +1166,8 @@ async function main() {
     await testSystemAboutTabPanel(browser, baseUrl);
     await testNetworkTabPanel(browser, baseUrl);
     await testPeerChat(browser, baseUrl);
+    await testFilePreviewModalBoundary(browser, baseUrl);
+    await testVaultOptionsDisclosure(browser, baseUrl);
     await testJoinRoomNetworkError(browser, baseUrl);
     console.log('\nAll focus handoff and menu button flow tests passed.');
   } finally {

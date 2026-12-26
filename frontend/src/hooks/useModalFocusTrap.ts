@@ -17,6 +17,7 @@ interface SavedInertState {
 interface ModalStackEntry {
   id: symbol;
   portalElement: HTMLElement | null;
+  inertRootRef?: RefObject<HTMLElement | null>;
   containerRef: RefObject<HTMLElement | null>;
 }
 
@@ -30,6 +31,40 @@ export function hasOpenModal(): boolean {
 function getTopModalContainer(): HTMLElement | null {
   const topModal = activeModalStack[activeModalStack.length - 1];
   return topModal?.containerRef.current ?? topModal?.portalElement ?? null;
+}
+
+/**
+ * Collects all non-ignored sibling subtrees along the ancestor chain from
+ * `activeRoot` up to `body`. Works uniformly for both portaled modals (direct
+ * child of `body`) and inline non-portal overlays (nested inside `#root`),
+ * ensuring neither `activeRoot` nor any of its ancestors is marked `inert`.
+ */
+export function collectInertTargets(
+  activeRoot: HTMLElement | null,
+  body: HTMLElement | null
+): Set<HTMLElement> {
+  const targets = new Set<HTMLElement>();
+  if (!activeRoot || !body || activeRoot === body) {
+    return targets;
+  }
+
+  let current: HTMLElement | null = activeRoot;
+  while (current && current !== body) {
+    const parent: HTMLElement | null = current.parentElement;
+    if (!parent) return new Set();
+
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling === current || IGNORED_BODY_TAGS.has(sibling.tagName)) continue;
+      if (typeof (sibling as HTMLElement).setAttribute === 'function') {
+        targets.add(sibling as HTMLElement);
+      }
+    }
+
+    if (parent === body) return targets;
+    current = parent;
+  }
+
+  return new Set();
 }
 
 function setElementInert(el: HTMLElement, active: boolean) {
@@ -61,26 +96,25 @@ function setElementInert(el: HTMLElement, active: boolean) {
 }
 
 function syncBodyInert() {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || !document.body) return;
   const topModal = activeModalStack[activeModalStack.length - 1];
-  const activePortal = topModal?.portalElement ?? null;
+  const activeRoot =
+    topModal?.portalElement ??
+    topModal?.inertRootRef?.current ??
+    topModal?.containerRef.current ??
+    null;
 
-  for (const child of Array.from(document.body.children)) {
-    if (!(child instanceof HTMLElement)) continue;
-    if (IGNORED_BODY_TAGS.has(child.tagName)) continue;
+  const desiredInert = collectInertTargets(activeRoot, document.body);
 
-    if (activePortal && child !== activePortal) {
-      setElementInert(child, true);
-    } else {
-      setElementInert(child, false);
+  // Restore any previously inert elements that are no longer outside the active overlay
+  for (const el of Array.from(savedInertStates.keys())) {
+    if (!desiredInert.has(el)) {
+      setElementInert(el, false);
     }
   }
 
-  // Clean up any tracked elements that may have been removed from document.body
-  if (!activePortal) {
-    for (const el of Array.from(savedInertStates.keys())) {
-      setElementInert(el, false);
-    }
+  for (const el of desiredInert) {
+    setElementInert(el, true);
   }
 }
 
@@ -88,7 +122,9 @@ export interface UseModalFocusTrapOptions {
   isOpen: boolean;
   containerRef: RefObject<HTMLElement | null>;
   portalRef?: RefObject<HTMLElement | null>;
+  inertRootRef?: RefObject<HTMLElement | null>;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   dismissible?: boolean;
   onClose?: () => void;
   restoreFocus?: boolean;
@@ -98,7 +134,9 @@ export function useModalFocusTrap({
   isOpen,
   containerRef,
   portalRef,
+  inertRootRef,
   initialFocusRef,
+  returnFocusRef,
   dismissible = true,
   onClose,
   restoreFocus = true,
@@ -114,14 +152,16 @@ export function useModalFocusTrap({
   useEffect(() => {
     if (!isOpen) return;
 
-    // Capture trigger element BEFORE marking #root inert, because inert blurs activeElement
+    // Capture trigger element BEFORE marking background inert, because inert blurs activeElement
     const previousActiveElement =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const capturedReturnTarget = returnFocusRef?.current ?? null;
 
     const modalId = Symbol('accessible-modal');
     const entry: ModalStackEntry = {
       id: modalId,
       portalElement: portalRef?.current ?? null,
+      inertRootRef,
       containerRef,
     };
 
@@ -251,13 +291,16 @@ export function useModalFocusTrap({
 
       if (restoreFocus && wasTopmost) {
         const parentContainer = getTopModalContainer();
-        const canFocusPrevious = Boolean(
-          isElementInteractable(previousActiveElement) &&
-            (!parentContainer || parentContainer.contains(previousActiveElement))
+        const restoreTarget = isElementInteractable(capturedReturnTarget)
+          ? capturedReturnTarget
+          : previousActiveElement;
+        const canFocusRestoreTarget = Boolean(
+          isElementInteractable(restoreTarget) &&
+            (!parentContainer || parentContainer.contains(restoreTarget))
         );
 
-        if (canFocusPrevious && previousActiveElement) {
-          previousActiveElement.focus({ preventScroll: true });
+        if (canFocusRestoreTarget && restoreTarget) {
+          restoreTarget.focus({ preventScroll: true });
         } else if (parentContainer) {
           const focusables = getFocusableElements(parentContainer);
           if (focusables.length > 0) {
@@ -273,5 +316,5 @@ export function useModalFocusTrap({
         }
       }
     };
-  }, [isOpen, containerRef, portalRef, initialFocusRef, restoreFocus]);
+  }, [isOpen, containerRef, portalRef, inertRootRef, initialFocusRef, returnFocusRef, restoreFocus]);
 }

@@ -27,6 +27,8 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './utils/deviceOs';
+import { useFocusTransition } from './hooks/useFocusTransition';
+import { focusFallbackElement } from './utils/focusManagement';
 import {
   copyToClipboard,
   copyImageToClipboard,
@@ -59,6 +61,21 @@ import {
   createPrefetchHandlers,
   preloadTab,
 } from './utils/lazyRegistry';
+
+const APPROVAL_BANNER_PROPS = {
+  initial: { opacity: 0, y: -8 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -8, transition: { duration: 0.16 } },
+  transition: { duration: 0.18 },
+  className: 'ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4',
+  style: { borderColor: 'var(--accent)' },
+} as const;
+
+const TAB_FADE_PROPS = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  transition: { duration: 0.14, ease: 'easeOut' },
+} as const;
 
 const loadMotionFeatures = () => import('./motionFeatures').then((mod) => mod.default);
 
@@ -891,6 +908,53 @@ const RoomDashboardContent: React.FC = () => {
     stageIncomingFilesRef.current = handleGlobalUpload;
   }, [handleGlobalUpload]);
 
+  const hostApproveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingBannerStateRef = useRef({ host: false, share: false });
+  const { scheduleFocus } = useFocusTransition();
+
+  useEffect(() => {
+    pendingBannerStateRef.current = {
+      host: Boolean(serverInfo?.isHost) && (serverInfo?.pendingApprovalRequests || []).length > 0,
+      share: visiblePendingShareRequests.length > 0,
+    };
+  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, visiblePendingShareRequests.length]);
+
+  const scheduleApprovalBannerFocus = (preferHost: boolean) => {
+    scheduleFocus(
+      () => {
+        const { host, share } = pendingBannerStateRef.current;
+        const hostBtn = host ? hostApproveButtonRef.current : null;
+        const shareBtn = share ? shareAcceptButtonRef.current : null;
+        return preferHost ? hostBtn ?? shareBtn : shareBtn ?? hostBtn;
+      },
+      { fallback: () => (focusFallbackElement(), null) }
+    );
+  };
+
+  const handleHostApprovalDecision = async (reqId: string, approved: boolean) => {
+    if (isApprovingReq) return;
+    setIsApprovingReq(true);
+    try {
+      await handleApproveDevice(reqId, approved);
+    } finally {
+      setIsApprovingReq(false);
+      scheduleApprovalBannerFocus(true);
+    }
+  };
+
+  const handleShareApprovalDecision = async (
+    linkId: string,
+    requestId: string,
+    decision: 'accept' | 'decline'
+  ) => {
+    try {
+      await decideShareRequest(linkId, requestId, decision);
+    } finally {
+      scheduleApprovalBannerFocus(false);
+    }
+  };
+
   // Window-level Drag & Drop detection
   useEffect(() => {
     let dragCounter = 0;
@@ -1671,12 +1735,7 @@ const RoomDashboardContent: React.FC = () => {
                 key="host-approval-banner"
                 role="region"
                 aria-label={t('app.hostApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
+                {...APPROVAL_BANNER_PROPS}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
@@ -1695,17 +1754,10 @@ const RoomDashboardContent: React.FC = () => {
 
                 <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
                   <button
+                    ref={hostApproveButtonRef}
                     type="button"
                     disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, true);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
+                    onClick={() => void handleHostApprovalDecision(firstReq.id, true)}
                     className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
                     {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
@@ -1714,15 +1766,7 @@ const RoomDashboardContent: React.FC = () => {
                   <button
                     type="button"
                     disabled={isApprovingReq}
-                    onClick={async () => {
-                      if (isApprovingReq) return;
-                      setIsApprovingReq(true);
-                      try {
-                        await handleApproveDevice(firstReq.id, false);
-                      } finally {
-                        setIsApprovingReq(false);
-                      }
-                    }}
+                    onClick={() => void handleHostApprovalDecision(firstReq.id, false)}
                     className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
                     <UserX className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1744,12 +1788,7 @@ const RoomDashboardContent: React.FC = () => {
                 key="share-approval-banner"
                 role="region"
                 aria-label={t('app.shareApprovalRequestAria')}
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8, transition: { duration: 0.16 } }}
-                transition={{ duration: 0.18 }}
-                className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
-                style={{ borderColor: 'var(--accent)' }}
+                {...APPROVAL_BANNER_PROPS}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
@@ -1773,10 +1812,11 @@ const RoomDashboardContent: React.FC = () => {
 
                 <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 justify-end">
                   <button
+                    ref={shareAcceptButtonRef}
                     type="button"
                     disabled={Boolean(decidingShareRequestId)}
                     onClick={() =>
-                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'accept')
+                      void handleShareApprovalDecision(firstEntry.link.id, firstEntry.request.id, 'accept')
                     }
                     className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
@@ -1791,7 +1831,7 @@ const RoomDashboardContent: React.FC = () => {
                     type="button"
                     disabled={Boolean(decidingShareRequestId)}
                     onClick={() =>
-                      void decideShareRequest(firstEntry.link.id, firstEntry.request.id, 'decline')
+                      void handleShareApprovalDecision(firstEntry.link.id, firstEntry.request.id, 'decline')
                     }
                     className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
@@ -1823,13 +1863,7 @@ const RoomDashboardContent: React.FC = () => {
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
         {activeTab === 'files' && (
-          <m.div
-            key="files"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className="space-y-8"
-          >
+          <m.div key="files" {...TAB_FADE_PROPS} className="space-y-8">
             {showFirstRunPairingStage ? (
               <Suspense
                 fallback={
@@ -2110,12 +2144,7 @@ const RoomDashboardContent: React.FC = () => {
         )}
 
         {activeTab === 'clipboard' && (
-          <m.div
-            key="clipboard"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
+          <m.div key="clipboard" {...TAB_FADE_PROPS}>
             <Suspense
               fallback={
                 <TabLoadingShell
@@ -2149,12 +2178,7 @@ const RoomDashboardContent: React.FC = () => {
         )}
 
         {activeTab === 'chat' && (
-          <m.div
-            key="chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
+          <m.div key="chat" {...TAB_FADE_PROPS}>
             <Suspense
               fallback={
                 <TabLoadingShell
@@ -2208,12 +2232,7 @@ const RoomDashboardContent: React.FC = () => {
         )}
 
         {activeTab === 'tools' && (
-          <m.div
-            key="tools"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-          >
+          <m.div key="tools" {...TAB_FADE_PROPS}>
             <Suspense
               fallback={
                 <TabLoadingShell

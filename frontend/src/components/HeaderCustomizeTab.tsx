@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { m } from 'framer-motion';
 import {
   Bell,
@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { SlidingIndicator } from './SlidingIndicator';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
 import type { ToastInfo } from '../hooks/useWebSocket';
@@ -272,6 +273,13 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   const activeLocaleMeta = getLocaleMetadata(locale);
   const [section, setSection] = useState<CustomizeSection>('general');
   const [query, setQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
+
+  const handleClearSearch = () => {
+    setQuery('');
+    scheduleFocus(() => searchInputRef.current);
+  };
 
   const { getTabListProps, getTabProps, getTabPanelProps } = useTabList<CustomizeSection>({
     tabs: CUSTOMIZE_SECTIONS,
@@ -1027,6 +1035,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           aria-hidden="true"
         />
         <input
+          ref={searchInputRef}
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -1041,7 +1050,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
         {query && (
           <button
             type="button"
-            onClick={() => setQuery('')}
+            onClick={handleClearSearch}
             aria-label={t('header.clearSearch')}
             className={`apple-press ab-target-min absolute end-1 w-6 h-6 rounded-lg flex items-center justify-center ${islandHoverBg} ${islandMuted}`}
           >
@@ -1115,7 +1124,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={handleClearSearch}
                 className="apple-press ab-btn ab-btn-primary h-7 px-3 text-[11px]"
               >
                 {t('header.clearSearch')}

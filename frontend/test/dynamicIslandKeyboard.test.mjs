@@ -28,6 +28,7 @@ import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { I18nProvider, useTranslation } from '/src/i18n/index.ts';
 import { Header } from '/src/components/Header.tsx';
+import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
 
 const MOCK_SERVER_INFO = {
   primaryIp: '192.168.1.42',
@@ -66,6 +67,8 @@ function DynamicIslandHarness() {
   const params = new URLSearchParams(window.location.search);
   const initialTheme = params.get('theme') === 'dark' ? 'dark' : 'light';
   const [theme, setTheme] = useState(initialTheme);
+  const [deviceName, setDeviceName] = useState('MacBook Pro');
+  const [nestedModalOpen, setNestedModalOpen] = useState(false);
   const { setLanguagePreference } = useTranslation();
   const [uiPrefs, setUiPrefs] = useState({
     accentColor: 'blue',
@@ -106,7 +109,7 @@ function DynamicIslandHarness() {
       devices: MOCK_DEVICES,
       myDeviceId: 'dev-host',
       serverInfo: MOCK_SERVER_INFO,
-      deviceName: 'MacBook Pro',
+      deviceName,
       roomSettings: MOCK_ROOM_SETTINGS,
       uiPrefs,
       onUpdateUiPrefs: handleUpdateUiPrefs,
@@ -115,12 +118,32 @@ function DynamicIslandHarness() {
       activeTab: 'files',
       onTabChange: () => {},
       onToggleTheme: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
-      onOpenQR: () => {},
+      onOpenQR: () => setNestedModalOpen(true),
       onOpenOnTheGo: () => {},
-      onUpdateName: () => {},
+      onUpdateName: (nextName) => setDeviceName(nextName),
       onRingPhone: () => {},
       onPingMac: () => {},
     }),
+    React.createElement(
+      AccessibleModal,
+      {
+        isOpen: nestedModalOpen,
+        onClose: () => setNestedModalOpen(false),
+        ariaLabel: 'Nested Test Modal',
+        backdropClassName: 'fixed inset-0 z-[100] flex items-center justify-center bg-black/50',
+        contentClassName: 'ab-card p-6',
+      },
+      React.createElement('h2', { className: 'text-sm font-semibold mb-3' }, 'Nested Test Modal'),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'ab-btn ab-btn-primary px-3 py-1.5 text-xs',
+          onClick: () => setNestedModalOpen(false),
+        },
+        'Close Nested Modal'
+      )
+    ),
     React.createElement(
       'main',
       { className: 'max-w-xl mx-auto space-y-4' },
@@ -375,20 +398,135 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     const focusedRightToggle = await rightToggle.evaluate((el) => document.activeElement === el);
     assert.equal(focusedRightToggle, true, 'Escape must restore focus to the activating right toggle button');
 
-    // 8. Escape respects e.defaultPrevented
+    // 8. Expanded Dynamic Island traps focus, marks background <main> inert, and respects Escape defaultPrevented
     await rightToggle.click();
     assert.equal(await rightToggle.getAttribute('aria-expanded'), 'true');
-    const guardInput = page.getByLabel('Prevent-default Escape input');
-    await guardInput.focus();
+
+    const inertStateOpen = await page.evaluate(() => {
+      const main = document.querySelector('main');
+      const root = document.getElementById('root');
+      const header = document.querySelector('header');
+      return {
+        mainInert: Boolean(main?.hasAttribute('inert')),
+        mainAriaHidden: main?.getAttribute('aria-hidden'),
+        rootInert: Boolean(root?.hasAttribute('inert')),
+        headerInert: Boolean(header?.hasAttribute('inert')),
+      };
+    });
+    assert.equal(inertStateOpen.mainInert, true, 'Background <main> must be marked inert while Dynamic Island is expanded');
+    assert.equal(inertStateOpen.mainAriaHidden, 'true', 'Background <main> must be aria-hidden while Dynamic Island is expanded');
+    assert.equal(inertStateOpen.rootInert, false, '#root ancestor must not be marked inert for inline overlay');
+    assert.equal(inertStateOpen.headerInert, false, '<header> must remain interactive while Dynamic Island is expanded');
+
+    // Verify Shift+Tab from first focusable wraps to last focusable inside <header>
+    await leftToggle.focus();
+    await page.keyboard.press('Shift+Tab');
+    const wrappedInsideHeader = await page.evaluate(() => {
+      const header = document.querySelector('header');
+      return Boolean(header && document.activeElement && header.contains(document.activeElement));
+    });
+    assert.equal(wrappedInsideHeader, true, 'Shift+Tab must wrap inside expanded Dynamic Island header');
+
+    // Device-name inline edit: Escape (defaultPrevented) closes edit only and restores focus to edit button
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    const editNameBtn = page.getByRole('button', { name: 'Edit device name' });
+    await editNameBtn.click();
+    const editInput = page.locator('header form input[type="text"]');
+    await editInput.waitFor({ state: 'visible', timeout: 3000 });
     await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => window.__childEscapeCount), 1, 'Child Escape handler must run');
     assert.equal(
       await rightToggle.getAttribute('aria-expanded'),
       'true',
-      'Dynamic Island must remain open when Escape event is defaultPrevented'
+      'Dynamic Island must remain open when inline device-name Escape is defaultPrevented'
+    );
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Edit device name',
+      { timeout: 3000 }
     );
 
-    console.log('  [PASS] Dynamic Island language picker native radios and Escape focus restoration');
+    // Device-name inline edit Save restores focus to edit button
+    await editNameBtn.click();
+    await editInput.fill('Studio Mac');
+    await editInput.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Edit device name',
+      { timeout: 3000 }
+    );
+
+    // 9. HeaderCustomizeTab Clear Search buttons restore focus to search input
+    await page.getByRole('tab', { name: 'Customize' }).click();
+    const searchInput = page.locator('header input[type="text"]').first();
+    await searchInput.waitFor({ state: 'visible', timeout: 3000 });
+    await searchInput.fill('zzzz-no-match');
+    const inlineClearBtn = page.getByRole('button', { name: 'Clear search' }).first();
+    await inlineClearBtn.click();
+    await page.waitForFunction(
+      () => document.activeElement?.tagName === 'INPUT',
+      { timeout: 3000 }
+    );
+
+    await searchInput.fill('zzzz-no-match');
+    const emptyClearBtn = page.getByRole('button', { name: 'Clear search' }).last();
+    await emptyClearBtn.click();
+    await page.waitForFunction(
+      () => document.activeElement?.tagName === 'INPUT',
+      { timeout: 3000 }
+    );
+
+    // 10. useTabList RTL arrow navigation in Dynamic Island tabs
+    await page.locator('label', { has: page.locator('input[type="radio"][value="ar"]') }).click();
+    await page.waitForFunction(() => document.documentElement.dir === 'rtl', { timeout: 3000 });
+    const islandTabs = page.locator('header [role="tablist"] [role="tab"]');
+    const overviewTab = islandTabs.nth(0);
+    const secondTab = islandTabs.nth(1);
+    const customizeTab = islandTabs.last();
+    await overviewTab.click();
+    await overviewTab.focus();
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(
+      await secondTab.getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowLeft from Overview tab must advance to the second tab'
+    );
+    await page.keyboard.press('ArrowRight');
+    assert.equal(
+      await overviewTab.getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowRight from the second tab must move back to Overview tab'
+    );
+    await maybeScreenshot(page, 'dynamic-island-rtl-tablist.png');
+    await customizeTab.click();
+    await page.locator('label', { has: page.locator('input[type="radio"][value="auto"]') }).click();
+    await page.waitForFunction(() => document.documentElement.dir === 'ltr', { timeout: 3000 });
+
+    // 11. Nested modal stacking on top of expanded Dynamic Island
+    await overviewTab.click();
+    const pairDeviceBtn = page.getByRole('button', { name: /QR|Pair|Add Device/i }).first();
+    await pairDeviceBtn.click();
+    const nestedModal = page.getByRole('dialog', { name: 'Nested Test Modal' });
+    await nestedModal.waitFor({ state: 'visible', timeout: 3000 });
+
+    const inertWhileNested = await page.evaluate(() => ({
+      rootInert: Boolean(document.getElementById('root')?.hasAttribute('inert')),
+    }));
+    assert.equal(inertWhileNested.rootInert, true, '#root must be marked inert while portaled nested modal is open');
+
+    await page.keyboard.press('Escape');
+    await nestedModal.waitFor({ state: 'hidden', timeout: 3000 });
+    const inertAfterNestedClose = await page.evaluate(() => ({
+      rootInert: Boolean(document.getElementById('root')?.hasAttribute('inert')),
+      mainInert: Boolean(document.querySelector('main')?.hasAttribute('inert')),
+    }));
+    assert.equal(inertAfterNestedClose.rootInert, false, '#root must be restored when nested modal closes');
+    assert.equal(inertAfterNestedClose.mainInert, true, '<main> must remain inert while Dynamic Island is still expanded');
+
+    // Final Escape collapses Dynamic Island and restores <main>
+    await page.keyboard.press('Escape');
+    assert.equal(await rightToggle.getAttribute('aria-expanded'), 'false');
+    const mainInertAfterClose = await page.evaluate(() => Boolean(document.querySelector('main')?.hasAttribute('inert')));
+    assert.equal(mainInertAfterClose, false, '<main> inert must be cleared after Dynamic Island collapses');
+
+    console.log('  [PASS] Dynamic Island language picker, focus trap, inline edit, clear search, RTL tabs, and nested modal stacking');
   } finally {
     await context.close();
   }

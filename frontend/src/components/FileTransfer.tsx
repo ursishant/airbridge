@@ -25,6 +25,7 @@ import {
   Check,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
+import { useDisclosure } from '../hooks/useDisclosure';
 import { useTabList } from '../hooks/useTabList';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
@@ -880,8 +881,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   );
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
   const [showSnippetModal, setShowSnippetModal] = useState(false);
-  const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
+  const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const {
+    isOpen: isVaultMenuOpen,
+    setIsOpen: setIsVaultMenuOpen,
+    getTriggerProps: getVaultMenuTriggerProps,
+    getPanelProps: getVaultMenuPanelProps,
+  } = useDisclosure({
+    restoreFocusOnEscape: true,
+    triggerRef: vaultMenuTriggerRef,
+  });
   const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   useEffect(() => {
@@ -891,18 +901,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         setIsVaultMenuOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsVaultMenuOpen(false);
-      }
-    };
     document.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isVaultMenuOpen]);
+  }, [isVaultMenuOpen, setIsVaultMenuOpen]);
 
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -1571,9 +1574,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {/* Compact Options Popover for secondary controls (Finder, Receive Link, Auto-Save, Collisions) */}
           <div ref={vaultMenuRef} className="relative">
             <button
-              type="button"
-              onClick={() => setIsVaultMenuOpen((prev) => !prev)}
-              aria-expanded={isVaultMenuOpen}
+              ref={vaultMenuTriggerRef}
+              {...getVaultMenuTriggerProps()}
               aria-label={t('fileTransfer.moreOptions')}
               title={t('fileTransfer.moreOptions')}
               className="ab-btn ab-btn-ghost h-8 w-8 p-0 text-xs relative"
@@ -1599,6 +1601,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <AnimatePresence>
               {isVaultMenuOpen && (
                 <m.div
+                  {...getVaultMenuPanelProps()}
                   initial={{ opacity: 0, y: 4, scale: 0.98 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 2, scale: 0.98 }}

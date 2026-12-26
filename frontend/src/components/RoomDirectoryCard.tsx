@@ -202,8 +202,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   }
 
   const directorySectionRef = useRef<HTMLElement | null>(null);
+  const directoryHeaderRef = useRef<HTMLHeadingElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const undoButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const { scheduleFocus, scheduleListRemovalFocus } = useFocusTransition();
 
   useStatusAnnouncement(aliasError, 'assertive');
@@ -842,6 +844,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     );
   };
 
+  const getDirectoryFallback = () => directoryHeaderRef.current ?? directorySectionRef.current;
+
   const undoSeconds = Math.max(1, Math.round(ROOM_DIRECTORY_UNDO_WINDOW_MS / 1000));
   const sections: Array<{ key: string; title: string; items: DirectoryRowEntry[] }> = [
     { key: 'pinned', title: t('roomDirectory.pinnedSection'), items: pinnedInRoom },
@@ -858,7 +862,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       {/* Card Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+          <h2
+            ref={directoryHeaderRef}
+            className="font-display text-sm font-semibold"
+            style={{ color: 'var(--text-primary)' }}
+          >
             {t('roomDirectory.title')}
           </h2>
           <span
@@ -971,7 +979,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {pendingRemovals.length >= 2 && onUndoAllRemovals && (
               <button
                 type="button"
-                onClick={() => onUndoAllRemovals()}
+                onClick={() => {
+                  onUndoAllRemovals();
+                  scheduleFocus(getDirectoryFallback, { allowProgrammaticTabIndex: true });
+                }}
                 className={`apple-press text-xs font-semibold hover:underline underline-offset-2 min-h-[28px] px-2 rounded-md ${INTERACTIVE_FOCUS_RING_CLASS}`}
                 style={{ color: 'var(--accent)' }}
               >
@@ -1006,8 +1017,20 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   </div>
                   {onUndoRemoveEntry && (
                     <button
+                      ref={(el) => {
+                        undoButtonRefs.current[pendingEntry.deviceId] = el;
+                      }}
                       type="button"
-                      onClick={() => onUndoRemoveEntry(pendingEntry.deviceId)}
+                      onClick={() => {
+                        onUndoRemoveEntry(pendingEntry.deviceId);
+                        scheduleListRemovalFocus({
+                          orderedKeys: pendingRemovalIdList,
+                          removedKey: pendingEntry.deviceId,
+                          getElement: (key) => undoButtonRefs.current[key],
+                          fallback: getDirectoryFallback,
+                          allowProgrammaticTabIndex: true,
+                        });
+                      }}
                       aria-label={t('roomDirectory.undoRemovalAria', { name: pendingName })}
                       className={`apple-press shrink-0 rounded-full px-3 py-1 min-h-[28px] text-xs font-semibold border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
                       style={{

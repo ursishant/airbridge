@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { MouseEvent } from 'react';
 import {
+  createDisclosureEscapeHandler,
   getDisclosurePanelProps,
   getDisclosureTriggerProps,
 } from '../src/hooks/useDisclosure.ts';
@@ -79,5 +80,54 @@ describe('useDisclosure prop getters', () => {
 
     assert.equal(leftTrigger['aria-controls'], panelProps.id);
     assert.equal(rightTrigger['aria-controls'], panelProps.id);
+  });
+
+  it('closes and restores focus to trigger on Escape while ignoring other keys or defaultPrevented', () => {
+    const triggerEl = { id: 'vault-options-btn' } as unknown as HTMLElement;
+    const events: string[] = [];
+    let scheduledTarget: HTMLElement | null | undefined = null;
+
+    const handler = createDisclosureEscapeHandler({
+      onClose: () => {
+        events.push('close');
+      },
+      getTriggerElement: () => triggerEl,
+      scheduleFocus: (resolveTarget) => {
+        events.push('scheduleFocus');
+        scheduledTarget = typeof resolveTarget === 'function' ? resolveTarget() : resolveTarget;
+      },
+    });
+
+    let prevented = false;
+    handler({
+      key: 'Enter',
+      defaultPrevented: false,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, false);
+    assert.deepEqual(events, []);
+
+    handler({
+      key: 'Escape',
+      defaultPrevented: true,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, false);
+    assert.deepEqual(events, []);
+
+    handler({
+      key: 'Escape',
+      defaultPrevented: false,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, true);
+    assert.deepEqual(events, ['close', 'scheduleFocus']);
+    assert.equal(scheduledTarget, triggerEl);
   });
 });
