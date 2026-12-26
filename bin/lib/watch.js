@@ -9,9 +9,12 @@ const {
   formatWsErrorMessage,
   closeSocketSafely,
 } = require('./wsPeers');
-const { mapWithConcurrency } = require('../../server/lib/concurrency');
+const { createConcurrencyLimiter } = require('../../server/lib/concurrency');
 const {
   DEFAULT_CONCURRENCY,
+  normalizeConcurrency,
+  getDefaultDecryptConcurrency,
+  resolveDecryptConcurrency,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
@@ -92,6 +95,7 @@ function watchFiles(options) {
     overwrite = false,
     rename = false,
     concurrency = DEFAULT_CONCURRENCY,
+    decryptConcurrency = null,
     pin = null,
     name = 'AirBridge CLI',
     decrypt = false,
@@ -155,6 +159,13 @@ function watchFiles(options) {
   const createdDirs = new Set();
   const inFlightDirs = new Map();
   const inFlightBatches = new Set();
+  const effectiveConcurrency = normalizeConcurrency(concurrency);
+  const effectiveDecryptConcurrency = resolveDecryptConcurrency(
+    decryptConcurrency ??
+      Math.min(effectiveConcurrency, getDefaultDecryptConcurrency()),
+  );
+  const downloadLimiter = createConcurrencyLimiter(effectiveConcurrency);
+  const decryptLimiter = createConcurrencyLimiter(effectiveDecryptConcurrency);
 
   let cachedPassphrasePromise = null;
   const getPassphrase = () => {
@@ -271,62 +282,69 @@ function watchFiles(options) {
           ? msg.senderDeviceId.trim()
           : null;
 
-      const batchPromise = mapWithConcurrency(
-        rawPaths,
-        concurrency,
-        async (rawPath) => {
-          if (stopping || settled || (signal && signal.aborted)) {
-            return;
-          }
-          try {
-            const safeRel = normalizeSafeRelativePath(rawPath);
-            const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
-            const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
-            const res = await downloadAndMaybeDecryptFile({
-              url: fileUrl,
-              destPath,
-              remotePath: safeRel,
-              outDir: resolvedOutDir,
-              overwrite,
-              rename,
-              resume: false,
-              pin,
-              decrypt,
-              keepEncrypted,
-              getPassphrase,
-              createdDirs,
-              inFlightDirs,
-              fetchImpl,
-              signal,
-            });
-            downloadsCompleted += 1;
-            if (typeof onFileReceived === 'function') {
-              onFileReceived({
-                remotePath: safeRel,
-                localPath: res.localPath,
-                size: res.size,
-                renamed: res.decrypted
-                  ? Boolean(res.renamed)
-                  : res.localPath !== destPath,
-                ...(res.decrypted ? { decrypted: true } : {}),
-                sender,
-                senderDeviceId,
-              });
-            }
-          } catch (err) {
-            if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+      const batchPromise = Promise.all(
+        rawPaths.map((rawPath) =>
+          downloadLimiter(async () => {
+            if (stopping || settled || (signal && signal.aborted)) {
               return;
             }
-            if (typeof onFileError === 'function') {
-              onFileError({
-                remotePath: rawPath,
-                error: err instanceof Error ? err : new Error(String(err)),
-                sender,
-                senderDeviceId,
+            try {
+              const safeRel = normalizeSafeRelativePath(rawPath);
+              const { destPath } = resolveSafeOutputPath(
+                resolvedOutDir,
+                safeRel,
+              );
+              const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
+              const res = await downloadAndMaybeDecryptFile({
+                url: fileUrl,
+                destPath,
+                remotePath: safeRel,
+                outDir: resolvedOutDir,
+                overwrite,
+                rename,
+                resume: false,
+                pin,
+                decrypt,
+                keepEncrypted,
+                getPassphrase,
+                createdDirs,
+                inFlightDirs,
+                fetchImpl,
+                decryptLimiter,
+                signal,
               });
+              downloadsCompleted += 1;
+              if (typeof onFileReceived === 'function') {
+                onFileReceived({
+                  remotePath: safeRel,
+                  localPath: res.localPath,
+                  size: res.size,
+                  renamed: res.decrypted
+                    ? Boolean(res.renamed)
+                    : res.localPath !== destPath,
+                  ...(res.decrypted ? { decrypted: true } : {}),
+                  sender,
+                  senderDeviceId,
+                });
+              }
+            } catch (err) {
+              if (
+                (stopping || (signal && signal.aborted)) &&
+                isAbortError(err)
+              ) {
+                return;
+              }
+              if (typeof onFileError === 'function') {
+                onFileError({
+                  remotePath: rawPath,
+                  error: err instanceof Error ? err : new Error(String(err)),
+                  sender,
+                  senderDeviceId,
+                });
+              }
             }
-          }
-        },
+          }),
+        ),
       );
 
       inFlightBatches.add(batchPromise);

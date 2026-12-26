@@ -310,13 +310,14 @@ function getDefaultDecryptConcurrency() {
   const uvPool = Number.parseInt(process.env.UV_THREADPOOL_SIZE || '', 10);
   const threadpoolSize =
     Number.isFinite(uvPool) && uvPool > 0 ? Math.min(uvPool, 1024) : 4;
+  const ioSafeThreadpoolSize = threadpoolSize > 1 ? threadpoolSize - 1 : 1;
   const cpuCount =
     typeof os.availableParallelism === 'function'
       ? os.availableParallelism()
       : Array.isArray(os.cpus()) && os.cpus().length > 0
         ? os.cpus().length
         : 1;
-  return Math.max(1, Math.min(cpuCount, threadpoolSize));
+  return Math.max(1, Math.min(cpuCount, ioSafeThreadpoolSize));
 }
 
 function resolveDecryptConcurrency(value = null) {
@@ -2010,6 +2011,7 @@ async function downloadAndMaybeDecryptFile(options) {
     label = '',
     addTotalFromHeader = false,
     bandwidthLimiter = null,
+    decryptLimiter = null,
     signal = null,
   } = options;
 
@@ -2072,19 +2074,28 @@ async function downloadAndMaybeDecryptFile(options) {
     });
 
     const passphrase = await getPassphrase();
-    const decrypted = await decryptDownloadedFile({
-      encryptedPath: tempEncPath,
-      removeEncryptedSource: true,
-      targetDir,
-      outDir,
-      fallbackName: path.basename(destPath),
-      overwrite,
-      rename,
-      passphrase,
-      createdDirs,
-      inFlightDirs,
-      signal,
-    });
+    const runDecrypt = () => {
+      if (signal && signal.aborted) {
+        throw createAbortError();
+      }
+      return decryptDownloadedFile({
+        encryptedPath: tempEncPath,
+        removeEncryptedSource: true,
+        targetDir,
+        outDir,
+        fallbackName: path.basename(destPath),
+        overwrite,
+        rename,
+        passphrase,
+        createdDirs,
+        inFlightDirs,
+        signal,
+      });
+    };
+    const decrypted =
+      typeof decryptLimiter === 'function'
+        ? await decryptLimiter(runDecrypt)
+        : await runDecrypt();
 
     return {
       remotePath: decrypted.remotePath,
@@ -3335,6 +3346,8 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
+  normalizeConcurrency,
+  getDefaultDecryptConcurrency,
   getResumeSidecarPath,
   getSha256CheckpointPath,
   parseShareLinkUrl,
