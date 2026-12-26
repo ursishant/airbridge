@@ -187,7 +187,7 @@ jobs:
           cache-dependency-path: tools/standalone/package-lock.json
 
       - name: Check CLI and script syntax
-        run: node scripts/check-syntax.mjs bin scripts
+        run: node scripts/check-syntax.mjs bin scripts tools/tray-helper
 
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
@@ -205,6 +205,50 @@ jobs:
         run: |
           ./tools/standalone/node_modules/esbuild/bin/esbuild --version
           node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
+
+  tray-helper:
+    name: Tray Helper Compile (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+            bin_name: airbridge-tray
+          - target: macos-arm64
+            runner: macos-latest
+            bin_name: airbridge-tray
+          - target: windows-x64
+            runner: windows-latest
+            bin_name: airbridge-tray.exe
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Compile native tray helper
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            OUT_PATH="$(cygpath -w "${RUNNER_TEMP}/${BIN_NAME}")"
+          else
+            OUT_PATH="${RUNNER_TEMP}/${BIN_NAME}"
+          fi
+          node tools/tray-helper/build.mjs --target "$TARGET" --out "$OUT_PATH"
+          test -s "${RUNNER_TEMP}/${BIN_NAME}"
 
   contrast:
     name: Accessibility Contrast Audit
