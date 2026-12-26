@@ -124,6 +124,10 @@ describe('hostActions shared helper and host-only Finder gating', () => {
       path.resolve(testDir, '../src/components/FileTransfer.tsx'),
       'utf8'
     );
+    const vaultBrowserItemSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/VaultBrowserItem.tsx'),
+      'utf8'
+    );
     const clipboardSrc = fs.readFileSync(
       path.resolve(testDir, '../src/components/UniversalClipboard.tsx'),
       'utf8'
@@ -142,8 +146,8 @@ describe('hostActions shared helper and host-only Finder gating', () => {
       'UniversalClipboard must route /api/open-url through requestHostAction'
     );
     // Guardrail: PR #171 Grid View thumbnail logic must remain intact
-    assert.ok(fileTransferSrc.includes('appendAuthQueryParams(serverUrl(file.path))'));
-    assert.ok(fileTransferSrc.includes('buildGridThumbnailPath('));
+    assert.ok(vaultBrowserItemSrc.includes('appendAuthQueryParams(serverUrl(file.path))'));
+    assert.ok(vaultBrowserItemSrc.includes('buildGridThumbnailPath('));
     assert.ok(fileTransferSrc.includes('canFallbackToRawThumbnail('));
   });
 });
