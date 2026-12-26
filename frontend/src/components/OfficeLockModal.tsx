@@ -8,6 +8,14 @@ import { useAnnouncer } from '../hooks/useAnnouncer';
 import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import { useTranslation } from '../i18n';
 
+interface ApprovalStatusResponse {
+  status?: 'approved' | 'pending' | 'denied' | 'expired';
+  approved?: boolean;
+  pending?: boolean;
+  denied?: boolean;
+  expired?: boolean;
+}
+
 interface OfficeLockModalProps {
   isOpen: boolean;
   isConnected: boolean;
@@ -37,10 +45,13 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   const { announceAssertive } = useAnnouncer();
   const pinErrorId = 'office-pin-error';
 
-  const reportError = (msg: string) => {
-    setErrorMsg(msg);
-    announceAssertive(msg);
-  };
+  const reportError = useCallback(
+    (msg: string) => {
+      setErrorMsg(msg);
+      announceAssertive(msg);
+    },
+    [announceAssertive]
+  );
 
   const [prevModalSync, setPrevModalSync] = useState({
     isOpen,
@@ -70,17 +81,28 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
         signal,
       });
       if (res.ok) {
-        const data = await res.json();
-        if (data.approved && !signal.aborted) {
+        const data = (await res.json()) as ApprovalStatusResponse;
+        if (signal.aborted) return false;
+        if (data.approved || data.status === 'approved') {
           setIsWaitingApproval(false);
           showToast(t('officeLock.hostApproved'));
           window.location.reload();
           return true;
         }
+        if (data.denied || data.status === 'denied') {
+          setIsWaitingApproval(false);
+          reportError(t('officeLock.requestDenied'));
+          return true;
+        }
+        if (data.expired || data.status === 'expired') {
+          setIsWaitingApproval(false);
+          reportError(t('officeLock.requestExpired'));
+          return true;
+        }
       }
       return false;
     },
-    [showToast, t]
+    [reportError, showToast, t]
   );
 
   useVisibilityAwarePoll({
@@ -221,7 +243,11 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                     </div>
 
                     {errorMsg && (
-                      <p id={pinErrorId} className="text-[11px] font-semibold text-ab-danger text-center mt-2">
+                      <p
+                        id={pinErrorId}
+                        role="alert"
+                        className="text-[11px] font-semibold text-ab-danger text-center mt-2"
+                      >
                         {errorMsg}
                       </p>
                     )}

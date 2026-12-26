@@ -24,7 +24,7 @@ import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatByteCount } from '../utils/formatDuration';
 import { fetchBoundedTextPreview, getPreviewKind, isPreviewableFile } from '../utils/filePreview';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 export interface PreviewableFileItem extends UploadedFileItem {
   isDirectory?: boolean;
@@ -57,7 +57,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -134,6 +134,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   useEffect(() => {
     if (!file) return;
     const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
       if (e.key === 'ArrowLeft' && prevFile) {
         onSelectFile(prevFile);
       } else if (e.key === 'ArrowRight' && nextFile) {
@@ -221,7 +228,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
                   aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
                   title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
@@ -240,7 +247,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
               <button
                 onClick={() => onDownload(file)}
-                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{t('filePreview.download')}</span>
@@ -290,6 +297,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 onDownload={() => onDownload(file)}
                 codeLoading={textLoading}
                 codeError={textError}
+                codeErrorLang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                 codeContent={textContent}
                 onRetryCode={handleRetryCode}
               />
