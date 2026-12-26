@@ -890,14 +890,21 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
       {/* Compact Accent Row (must remain directly before Language fieldset) */}
       <div className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-3 ${islandCard}`}>
         <div className="flex items-center gap-2 min-w-0">
-          <span className={`text-[11px] font-medium shrink-0 ${islandText}`}>
+          <span
+            id={`${idPrefix}-accent-color-label`}
+            className={`text-[11px] font-medium shrink-0 ${islandText}`}
+          >
             {t('header.accentColor')}
           </span>
           <span className={`text-[10px] font-mono truncate hidden sm:inline ${islandMuted}`}>
             {activeAccentLabel}
           </span>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div
+          role="group"
+          aria-labelledby={`${idPrefix}-accent-color-label`}
+          className="flex flex-wrap items-center justify-end gap-2"
+        >
           {(Object.keys(ACCENT_PRESETS) as AccentPreset[]).map((key) => {
             const preset = ACCENT_PRESETS[key];
             const active = uiPrefs.accentColor === key;
@@ -928,6 +935,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
                   <Check
                     className="w-3 h-3 relative z-10"
                     style={{ color: isDark ? '#0B0B0E' : '#FFFFFF' }}
+                    aria-hidden="true"
                   />
                 )}
               </m.button>
@@ -1048,6 +1056,19 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
             <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         )}
+      </div>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="customize-search-status"
+      >
+        {isSearching
+          ? filteredSettings.length > 0
+            ? t('fileTransfer.itemsCount', { count: filteredSettings.length })
+            : t('header.noSettingsFound')
+          : ''}
       </div>
 
       {/* Clear Section Switcher + Reset */}

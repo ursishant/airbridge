@@ -271,6 +271,19 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
         </div>
         {isDecrypting && (
           <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={
+              decryptStage === 'decrypting'
+                ? 100
+                : Math.min(100, Math.max(0, decryptProgress?.percent ?? 15))
+            }
+            aria-label={
+              decryptStage === 'decrypting'
+                ? t('vaultDecrypt.decryptingProgressAria')
+                : t('vaultDecrypt.downloadingProgressAria')
+            }
             className="mt-2 w-full h-1.5 rounded-full overflow-hidden"
             style={{ background: 'var(--surface)' }}
           >

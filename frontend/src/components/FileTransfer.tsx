@@ -182,6 +182,13 @@ const VaultArchiveDownloadButton = React.memo<VaultArchiveDownloadButtonProps>((
 });
 VaultArchiveDownloadButton.displayName = 'VaultArchiveDownloadButton';
 
+const GRID_MEDIA_BADGE_CLASS =
+  'pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm';
+const VAULT_MENU_ROW_CLASS =
+  'apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
+const VAULT_MENU_BETWEEN_CLASS =
+  'apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
+
 interface VaultTableRowProps {
   entry: VaultRowEntry;
   isSelected: boolean;
@@ -304,7 +311,9 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
       <div className="flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
+            type="button"
             onClick={handleToggleSelect}
+            aria-pressed={isSelected}
             className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
               isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
             }`}
@@ -362,22 +371,27 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
               </span>
             </div>
           ) : (
-            <InteractiveSurface
-              {...buildVaultItemInteractiveSurfaceProps({
-                name: file.name,
-                isDirectory,
-                canPreview,
-                onOpenFolder: handleOpenFolder,
-                onPreview: handlePreview,
-                openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
-                previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-              })}
-              className="min-w-0 flex-1 rounded-lg"
-            >
-              <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                {file.name}
-              </span>
-              <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+            <div className="min-w-0 flex-1">
+              <InteractiveSurface
+                {...buildVaultItemInteractiveSurfaceProps({
+                  name: file.name,
+                  isDirectory,
+                  canPreview,
+                  onOpenFolder: handleOpenFolder,
+                  onPreview: handlePreview,
+                  openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+                  previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
+                })}
+                className="block w-full rounded-lg"
+              >
+                <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {file.name}
+                </span>
+              </InteractiveSurface>
+              <span
+                className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {isEncrypted ? (
                   <>
                     <span>{formatByteCount(file.size)}</span>
@@ -407,7 +421,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
                   </>
                 )}
               </span>
-            </InteractiveSurface>
+            </div>
           )}
         </div>
 
@@ -440,17 +454,32 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
         />
       </div>
 
-      {isDecrypting && (
-        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
+      {isDecrypting && (() => {
+        const decryptWidth = getDecryptProgressBarWidth(decryptStage, decryptProgress);
+        return (
           <div
-            className="h-full rounded-full transition-all duration-200"
-            style={{
-              background: 'var(--success)',
-              width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
-            }}
-          />
-        </div>
-      )}
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={parseInt(decryptWidth, 10)}
+            aria-label={
+              decryptStage === 'decrypting'
+                ? t('vaultDecrypt.decryptingProgressAria')
+                : t('vaultDecrypt.downloadingProgressAria')
+            }
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--surface-alt)' }}
+          >
+            <div
+              className="h-full rounded-full transition-all duration-200"
+              style={{
+                background: 'var(--success)',
+                width: decryptWidth,
+              }}
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 });
@@ -629,10 +658,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
             height={GRID_THUMBNAIL_HEIGHT}
             onError={handleImageError}
           />
-          <span
-            className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
-            aria-hidden="true"
-          >
+          <span className={GRID_MEDIA_BADGE_CLASS} aria-hidden="true">
             {classification.label}
           </span>
         </InteractiveSurface>
@@ -671,56 +697,59 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
               <Play className="w-4 h-4 fill-white translate-x-[1px]" />
             </span>
           </span>
-          <span
-            className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
-            aria-hidden="true"
-          >
+          <span className={GRID_MEDIA_BADGE_CLASS} aria-hidden="true">
             {classification.label}
           </span>
         </InteractiveSurface>
       ) : (
-        <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: file.name,
-            isDirectory,
-            canPreview,
-            onOpenFolder: handleOpenFolder,
-            onPreview: handlePreview,
-            openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
-            previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-          })}
-          className="relative w-full h-36 mb-3 rounded-xl flex flex-col items-center justify-center gap-2"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <span
-            className="w-11 h-11 rounded-2xl flex items-center justify-center"
-            style={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-            }}
+        <div className="relative w-full h-36 mb-3">
+          <InteractiveSurface
+            {...buildVaultItemInteractiveSurfaceProps({
+              name: file.name,
+              isDirectory,
+              canPreview,
+              onOpenFolder: handleOpenFolder,
+              onPreview: handlePreview,
+              openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+              previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
+            })}
+            className="w-full h-full rounded-xl flex flex-col items-center justify-center gap-2 pb-5"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
           >
-            {isDirectory ? (
-              <M3FolderIcon className="w-6 h-6 text-amber-500" />
-            ) : isEncrypted ? (
-              <Lock className="w-5 h-5" style={{ color: 'var(--success)' }} />
-            ) : isAudioFile ? (
-              <Music className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-            ) : (
-              <M3DocumentIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-            )}
-          </span>
+            <span
+              aria-hidden="true"
+              className="w-11 h-11 rounded-2xl flex items-center justify-center"
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              {isDirectory ? (
+                <M3FolderIcon className="w-6 h-6 text-amber-500" />
+              ) : isEncrypted ? (
+                <Lock className="w-5 h-5" style={{ color: 'var(--success)' }} />
+              ) : isAudioFile ? (
+                <Music className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+              ) : (
+                <M3DocumentIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+              )}
+            </span>
+          </InteractiveSurface>
           <span
-            className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
             style={{ background: 'var(--surface)', color: 'var(--text-tertiary)', border: '1px solid var(--border)' }}
           >
             {classification.label}
           </span>
-        </InteractiveSurface>
+        </div>
       )}
 
       <div className="flex items-center gap-2.5 min-w-0">
         <button
+          type="button"
           onClick={handleToggleSelect}
+          aria-pressed={isSelected}
           className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
           style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
           title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
@@ -1617,7 +1646,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         setShareModalConfig({ mode: 'receive' });
                       }}
                       {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-                      className="apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      className={VAULT_MENU_ROW_CLASS}
                       style={{ color: 'var(--text-primary)' }}
                       title={t('shareLink.receiveTitle')}
                     >
@@ -1632,7 +1661,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           setIsVaultMenuOpen(false);
                           handleOpenInFinder();
                         }}
-                        className="apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                        className={VAULT_MENU_ROW_CLASS}
                         style={{ color: 'var(--text-primary)' }}
                         title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
                       >
@@ -1647,7 +1676,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       type="button"
                       onClick={onToggleAutoReceiveDrops}
                       aria-pressed={autoReceiveDrops}
-                      className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      className={VAULT_MENU_BETWEEN_CLASS}
                       style={{ color: 'var(--text-primary)' }}
                       title={t('fileTransfer.autoSaveTitle')}
                     >
@@ -1708,7 +1737,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           type="button"
                           onClick={onToggleMobileTurboParallel}
                           aria-pressed={mobileTurboParallel}
-                          className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                          className={VAULT_MENU_BETWEEN_CLASS}
                           style={{ color: mobileTurboParallel ? 'var(--accent)' : 'var(--text-primary)' }}
                           title={modeTooltip}
                         >
